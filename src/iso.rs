@@ -981,13 +981,22 @@ fn vortices(world: &World, player: (i32, i32), reach: i32) -> Vec<Vortex> {
 ///
 /// `sun` is the world light as a plain multiplier, so the existing day
 /// cycle drives the diorama's lighting without a second source of truth.
+///
+/// `phase` is animation time, measured in simulation ticks but
+/// *continuous*: the integer part is the tick and the fraction is how far
+/// through it this frame falls. Everything that moves was written against
+/// the tick, so the unit is unchanged and so is the speed of the motion;
+/// what changes is that the swell can now be drawn at any instant between
+/// two ticks instead of only on them. It is f64 because a long session
+/// accumulates a lot of ticks and an f32 would quietly stop resolving the
+/// fraction after a few hours.
 pub fn render(
     world: &World,
     player: (i32, i32),
     w: i32,
     h: i32,
     sun: (f32, f32, f32),
-    tick: u64,
+    phase: f64,
     marks: Marks,
 ) -> Canvas {
     let prof = std::env::var_os("FISHCLI_ISO_PROF").is_some();
@@ -1199,7 +1208,7 @@ pub fn render(
     // Camera right in world space, for billboarded blades.
     let wr = V3::new(YAW.cos(), 0.0, -YAW.sin());
     // Phase of everything that moves: the swell, the surf and the smoke.
-    let wave = tick as f32 * 0.06;
+    let wave = (phase * 0.06) as f32;
 
     /// Shadow test: march the tile height field toward the sun and ask
     /// whether anything rises above the ray. Exact for a height field,
@@ -3449,7 +3458,7 @@ pub fn render(
             // back, so the bite is visible in the world and not only in
             // the text log.
             let dip = if cv.biting {
-                0.085 * (0.45 + 0.55 * (tick as f32 * 0.55).sin())
+                0.085 * (0.45 + 0.55 * ((phase * 0.55) as f32).sin())
             } else {
                 0.0
             };
@@ -3504,7 +3513,7 @@ pub fn render(
             // Ripples spreading from the float. Blended, so they lie on
             // the water rather than painting over it.
             for k in 0..3 {
-                let ph = ((tick as f32 * 0.035 + k as f32 * 0.34) % 1.0).max(0.02);
+                let ph = ((phase * 0.035 + k as f64 * 0.34) % 1.0).max(0.02) as f32;
                 let rad = 0.18 + ph * (if cv.biting { 0.70 } else { 0.46 });
                 let a = (1.0 - ph) * if cv.biting { 0.34 } else { 0.20 };
                 if a < 0.015 {
@@ -3696,7 +3705,7 @@ mod tests {
             w,
             h,
             (1.0, 1.0, 1.0),
-            110,
+            110.0,
             Marks {
                 hover: Some((2, 1)),
                 target: Some((-2, 4)),
@@ -3766,7 +3775,7 @@ mod tests {
         }
         println!("forest at {best:?}");
         let (w, h) = (1332, 940);
-        let c = render(&world, best, w, h, (1.0, 1.0, 1.0), 40, Marks::default());
+        let c = render(&world, best, w, h, (1.0, 1.0, 1.0), 40.0, Marks::default());
         let mut f = std::fs::File::create("/tmp/fishcli-forest.ppm").unwrap();
         write!(f, "P6\n{w} {h}\n255\n").unwrap();
         let rgb: Vec<u8> =
@@ -3894,7 +3903,7 @@ mod tests {
         let world = World::new(0xDEAD_BEEF);
         let (w, h) = (1332, 940);
         for (name, px) in [("a", 0), ("b", 4)] {
-            let c = render(&world, (px, 2), w, h, (1.0, 1.0, 1.0), 40, Marks::default());
+            let c = render(&world, (px, 2), w, h, (1.0, 1.0, 1.0), 40.0, Marks::default());
             let mut f = std::fs::File::create(format!("/tmp/anchor-{name}.ppm")).unwrap();
             write!(f, "P6\n{w} {h}\n255\n").unwrap();
             let rgb: Vec<u8> =
@@ -3915,7 +3924,7 @@ mod tests {
             1500,
             1000,
             (1.0, 1.0, 1.0),
-            0,
+            0.0,
             Marks::default(),
         );
         let start = std::time::Instant::now();
@@ -3927,7 +3936,7 @@ mod tests {
                 1500,
                 1000,
                 (1.0, 1.0, 1.0),
-                i as u64,
+                i as f64,
                 Marks {
                     hover: Some((3, 2)),
                     target: Some((-4, 5)),
@@ -3944,5 +3953,42 @@ mod tests {
         let per = start.elapsed().as_secs_f64() * 1000.0 / N as f64;
         println!("iso frame: {per:.1} ms");
         assert!(per < 45.0, "frame too slow: {per:.1} ms");
+    }
+
+    /// Frame cost against canvas size, for answering "does this hold 60
+    /// at the size the window actually is".
+    ///
+    /// The viewport is capped at 150x50 cells, so the canvas size is set
+    /// by the terminal's cell size: 8x16 gives 1184x752, a large font or
+    /// a HiDPI display several times that.
+    #[test]
+    #[ignore]
+    fn frame_cost_by_resolution() {
+        let world = World::new(0xDEAD_BEEF);
+        let marks = Marks {
+            hover: Some((3, 2)),
+            target: Some((-4, 5)),
+            cast: Some(CastView {
+                bobber: (-2, 3),
+                facing: (-1, 0),
+                charge: None,
+                biting: true,
+            }),
+            slide: (0.0, 0.0),
+        };
+        for (w, h) in [(1184, 752), (1500, 1000), (1960, 1248), (2560, 1600)] {
+            let _ = render(&world, (0, 2), w, h, (1.0, 1.0, 1.0), 0.0, marks);
+            let start = std::time::Instant::now();
+            const N: u32 = 20;
+            for i in 0..N {
+                let _ = render(&world, (0, 2), w, h, (1.0, 1.0, 1.0), i as f64, marks);
+            }
+            let per = start.elapsed().as_secs_f64() * 1000.0 / N as f64;
+            println!(
+                "{w}x{h} ({:.2} Mpx): {per:.2} ms/frame, {:.0} fps ceiling",
+                (w * h) as f64 / 1e6,
+                1000.0 / per
+            );
+        }
     }
 }
