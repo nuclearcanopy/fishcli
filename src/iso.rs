@@ -1134,6 +1134,104 @@ fn is_boulder(t: Tile) -> bool {
     )
 }
 
+/// Tiles the generator uses to spell out a building.
+fn is_building(t: Tile) -> bool {
+    matches!(
+        t,
+        Tile::Wall | Tile::Roof | Tile::DoorHouse | Tile::DoorRod | Tile::DoorSchool
+    )
+}
+
+/// Footprint of the house a building tile belongs to, inclusive, or
+/// `None` when the tile is not part of one.
+///
+/// The generator writes a house in the convention the 2D view, the
+/// collision map and the door logic all need: one row of `Roof` along
+/// the back of the plan, `Wall` over the rest of it, and a door in the
+/// front row. That is a top-down drawing, not a model. Read literally by
+/// a renderer that has a third axis it becomes a two-deep block of
+/// full-height masonry with a stripe of tile laid along the far edge,
+/// which is exactly what it looked like. So the renderer recovers the
+/// footprint instead and builds one house over the whole of it, the same
+/// way it already treats a jetty as timber on posts rather than as a
+/// kind of ground.
+///
+/// The generator guarantees the shape: a solid rectangle, at most 8x5,
+/// roof row on the -z edge. Those bounds are what keeps this cheap
+/// enough to run per tile per frame. They also stop the scan running
+/// away down a village rampart, because the walk along the plan follows
+/// the roof course, and a rampart has no roof.
+fn house_plan<P, R>(part: P, roof: R, dx: i32, dz: i32) -> Option<(i32, i32, i32, i32)>
+where
+    P: Fn(i32, i32) -> bool,
+    R: Fn(i32, i32) -> bool,
+{
+    const MAX_W: i32 = 8;
+    const MAX_D: i32 = 5;
+    let mut z0 = dz;
+    while part(dx, z0 - 1) {
+        z0 -= 1;
+        if dz - z0 >= MAX_D {
+            return None;
+        }
+    }
+    if !roof(dx, z0) {
+        return None;
+    }
+    let mut z1 = dz;
+    while part(dx, z1 + 1) {
+        z1 += 1;
+        if z1 - z0 >= MAX_D {
+            return None;
+        }
+    }
+    let mut x0 = dx;
+    while roof(x0 - 1, z0) {
+        x0 -= 1;
+        if dx - x0 >= MAX_W {
+            return None;
+        }
+    }
+    let mut x1 = dx;
+    while roof(x1 + 1, z0) {
+        x1 += 1;
+        if x1 - x0 >= MAX_W {
+            return None;
+        }
+    }
+    Some((x0, z0, x1, z1))
+}
+
+/// Masonry, doors and loose stone: everything the object pass builds as
+/// a thing *standing on* the ground rather than as a shape the ground
+/// itself takes.
+///
+/// Mountains, cave walls and stalagmites are deliberately not in here.
+/// They are landscape: they tile into continuous cliffs and the terrain
+/// mesh is what gives them their bulk.
+fn stands_on_ground(t: Tile) -> bool {
+    matches!(
+        t,
+        Tile::Wall
+            | Tile::LandmarkWall
+            | Tile::Roof
+            | Tile::DoorHouse
+            | Tile::DoorRod
+            | Tile::DoorSchool
+            | Tile::LandmarkDoor
+            | Tile::Rock
+            | Tile::MediumRock
+            | Tile::BigRock
+    )
+}
+
+/// Height the bare earth takes under anything that merely stands on it.
+///
+/// Within a few hundredths of grass, path and sand, so swapping a
+/// structure's height for this leaves no step for the terrain mesh to
+/// ramp across.
+const PLOT_H: f32 = 0.58;
+
 /// Which tree model an instance gets.
 ///
 /// Picked from the world hash and from what is around the tile, never
@@ -1171,15 +1269,33 @@ fn tree_kind(wx: i32, wy: i32, sandy: bool, cold: bool) -> Tree {
 /// Tile-scale ground height, the one value the camera, the picker and the
 /// height field all have to agree on. The mesh adds fine relief on top of
 /// this; nothing that needs to know "where is the ground here" does.
+///
+/// A wall is 1.55 tall and the grass beside it is 0.60, and the terrain
+/// mesh interpolates this field bilinearly: left to itself it ramps the
+/// earth up to meet every building and every boulder, so each one sits
+/// on its own conical anthill and nothing in the village has a sharp
+/// base. Anything the object pass draws standing on the ground is
+/// therefore flattened to `PLOT_H` here and gets its height back as
+/// geometry instead.
 #[inline]
 fn tile_h(tl: Tile, wx: i32, wy: i32) -> f32 {
     let (th, _, sf) = tile_look(tl);
+    let th = if stands_on_ground(tl) { PLOT_H } else { th };
     if sf == Surf::Water {
         th
     } else {
         // Broad undulation so open ground is never a flat plane.
         th + (r01(wx / 3, wy / 3, 0x51ED) - 0.5) * 0.10
     }
+}
+
+/// Top of whatever occupies the tile, ground plus anything standing on
+/// it. Only the shadow march wants this: a rampart still has to throw a
+/// rampart's shadow after `tile_h` stopped calling it terrain.
+#[inline]
+fn solid_h(tl: Tile, wx: i32, wy: i32) -> f32 {
+    let (th, _, _) = tile_look(tl);
+    tile_h(tl, wx, wy) + if stands_on_ground(tl) { th } else { 0.0 }
 }
 
 /// A cast in progress, as the renderer needs to see it. The game owns the
@@ -1408,6 +1524,10 @@ pub fn render(
             + (dx.clamp(-radius, radius) + radius) as usize
     };
     let mut hgt = vec![0.0f32; span * span];
+    // Second height field, terrain plus whatever stands on it. The
+    // shadow march reads this one so a rampart keeps casting a
+    // rampart's shadow even though the terrain under it is now flat.
+    let mut occh = vec![0.0f32; span * span];
     let mut col = vec![[0.0f32; 3]; span * span];
     let mut surf = vec![Surf::Plain; span * span];
     let mut tiles = vec![Tile::Grass; span * span];
@@ -1416,19 +1536,21 @@ pub fn render(
     // rather than the whole square's.
     (
         hgt.par_chunks_mut(span),
+        occh.par_chunks_mut(span),
         col.par_chunks_mut(span),
         surf.par_chunks_mut(span),
         tiles.par_chunks_mut(span),
     )
         .into_par_iter()
         .enumerate()
-        .for_each(|(j, (hgt, col, surf, tiles))| {
+        .for_each(|(j, (hgt, occh, col, surf, tiles))| {
             let wy = player.1 - radius + j as i32;
             for dx in 0..span {
                 let wx = player.0 - radius + dx as i32;
                 let tl = world.get_cached(wx, wy);
                 let (_, c, sf) = tile_look(tl);
                 hgt[dx] = tile_h(tl, wx, wy);
+                occh[dx] = solid_h(tl, wx, wy);
                 col[dx] = jit(c, wx, wy, 0xA11C, 0.09);
                 surf[dx] = sf;
                 tiles[dx] = tl;
@@ -1626,6 +1748,13 @@ pub fn render(
             if sx < -radius || sx > radius || sz < -radius || sz > radius {
                 break;
             }
+            // Never let a column shadow itself. The field now carries
+            // the top of the building standing on a tile, and the first
+            // couple of steps still round back onto the tile the ray
+            // left, which put every rampart inside its own shadow.
+            if sx == dx0 && sz == dy0 {
+                continue;
+            }
             let ray = top + slope * d;
             let blocker = hgt[at(sx, sz)];
             if blocker > ray {
@@ -1663,7 +1792,7 @@ pub fn render(
                 {
                     continue;
                 }
-                *o = shadowed(&hgt, &at, radius, dx, dy, hgt[at(dx, dy)], sun_dir);
+                *o = shadowed(&occh, &at, radius, dx, dy, hgt[at(dx, dy)], sun_dir);
             }
         });
         v
@@ -2432,6 +2561,87 @@ pub fn render(
     let oorder = baked(&OBJECT_ORDER, radius, || {
         diagonals(-radius, radius + 1).collect()
     });
+    // A brick stack and its smoke, standing on a roof whose height the
+    // caller already knows. Shared by the house builder and by the
+    // per-tile roof fallback so the two cannot drift apart.
+    let chimney = |t: &mut Mesh, cxp: f32, czp: f32, foot: f32, occ: f32, kx: i32, kz: i32| {
+        let p = |x: f32, y: f32, z: f32| cam.project(V3::new(x, y, z));
+        let stack = foot + 0.46 + 0.30 * r01(kx, kz, 0x7201);
+        let cr = 0.10;
+        let brick = jit([0.44, 0.33, 0.28], kx, kz, 0x7202, 0.10);
+        // Four courses of brick, each its own colour.
+        const NC: i32 = 4;
+        for k in 0..NC {
+            let ya = foot + (stack - foot) * k as f32 / NC as f32;
+            let yb = foot + (stack - foot) * (k + 1) as f32 / NC as f32;
+            for (ax, az, bx2, bz2, nx, nz) in [
+                (-cr, -cr, cr, -cr, 0.0f32, -1.0f32),
+                (cr, -cr, cr, cr, 1.0, 0.0),
+                (cr, cr, -cr, cr, 0.0, 1.0),
+                (-cr, cr, -cr, -cr, -1.0, 0.0),
+            ] {
+                let c = jit(brick, kx * 11 + k, kz * 11 + nx as i32, 0x7203, 0.16);
+                t.quad(
+                    [
+                        p(cxp + ax, yb, czp + az),
+                        p(cxp + bx2, yb, czp + bz2),
+                        p(cxp + bx2, ya, czp + bz2),
+                        p(cxp + ax, ya, czp + az),
+                    ],
+                    shade(V3::new(nx, 0.0, nz), c, occ * 0.5),
+                );
+            }
+        }
+        // Flared cap with a dark flue down the middle.
+        let cap = cr * 1.35;
+        t.quad(
+            [
+                p(cxp - cap, stack, czp - cap),
+                p(cxp + cap, stack, czp - cap),
+                p(cxp + cap, stack, czp + cap),
+                p(cxp - cap, stack, czp + cap),
+            ],
+            shade(
+                up,
+                [brick[0] * 1.2, brick[1] * 1.15, brick[2] * 1.1],
+                occ * 0.4,
+            ),
+        );
+        t.quad(
+            [
+                p(cxp - cr * 0.5, stack + 0.006, czp - cr * 0.5),
+                p(cxp + cr * 0.5, stack + 0.006, czp - cr * 0.5),
+                p(cxp + cr * 0.5, stack + 0.006, czp + cr * 0.5),
+                p(cxp - cr * 0.5, stack + 0.006, czp + cr * 0.5),
+            ],
+            [0.035, 0.030, 0.030],
+        );
+        // Smoke. Blended rather than opaque, billboarded onto the screen
+        // plane, drifting downwind as it rises and widening as it thins.
+        for k in 0..5 {
+            let ph = (wave * 0.22 + k as f32 * 0.21 + r01(kx, kz, 0x7204)) % 1.0;
+            let rise = ph * 1.05;
+            let rad = 0.055 + ph * 0.17;
+            let fade = (1.0 - ph) * 0.42 * (1.0 - occ * 0.4);
+            if fade < 0.02 {
+                continue;
+            }
+            let px2 = cxp + wr.x * rise * 0.30 + (ph * 9.0 + k as f32).sin() * 0.035;
+            let pz2 = czp + wr.z * rise * 0.30;
+            let py2 = stack + 0.06 + rise;
+            t.quad_blend(
+                [
+                    p(px2 - wr.x * rad, py2 + rad, pz2 - wr.z * rad),
+                    p(px2 + wr.x * rad, py2 + rad, pz2 + wr.z * rad),
+                    p(px2 + wr.x * rad, py2 - rad, pz2 + wr.z * rad),
+                    p(px2 - wr.x * rad, py2 - rad, pz2 - wr.z * rad),
+                ],
+                [0.70, 0.71, 0.74],
+                fade,
+            );
+        }
+    };
+
     // `mut` because the prop builders are generic over the sink and the
     // call sites pass `&mut t`, which needs a mutable binding to reborrow.
     let object = |mut t: &mut Mesh, dx: i32, dy: i32| {
@@ -2441,8 +2651,8 @@ pub fn render(
         let tl = tiles[i];
         let is_deck = matches!(tl, Tile::Dock | Tile::Bench);
         let is_roof = matches!(tl, Tile::Roof);
-        let is_rock = is_boulder(tl);
-        let is_struct = matches!(
+        let mut is_rock = is_boulder(tl);
+        let mut is_struct = matches!(
             tl,
             Tile::Wall
                 | Tile::LandmarkWall
@@ -2458,11 +2668,63 @@ pub fn render(
         if !is_struct && !is_rock && !is_deck && !is_tree(tl) && !(dx == 0 && dy == 0) {
             return;
         }
+        // Which house this tile belongs to, if any. Resolved before the
+        // cull because the answer for all but one tile of a house is
+        // "nothing to do": the corner tile builds the whole thing.
+        let plan = if matches!(
+            tl,
+            Tile::Wall | Tile::Roof | Tile::DoorHouse | Tile::DoorRod | Tile::DoorSchool
+        ) {
+            house_plan(
+                |ax, az| is_building(tiles[at(ax, az)]),
+                |ax, az| matches!(tiles[at(ax, az)], Tile::Roof),
+                dx,
+                dy,
+            )
+        } else {
+            None
+        };
+        if let Some((hx0, hz0, _, _)) = plan {
+            if (dx, dy) != (hx0, hz0) {
+                return;
+            }
+        }
+        // A lone wall tile is not a piece of rampart. Built as one it
+        // reads as a chunk of village masonry dropped in a field, which
+        // is what made the scattered ones look like tombstones; as a
+        // boulder it reads as the standing stone it is meant to be.
+        if matches!(tl, Tile::Wall | Tile::LandmarkWall)
+            && plan.is_none()
+            && ![(1i32, 0i32), (-1, 0), (0, 1), (0, -1)]
+                .iter()
+                .any(|&(ex, ez)| {
+                    matches!(
+                        tiles[at(dx + ex, dy + ez)],
+                        Tile::Wall
+                            | Tile::LandmarkWall
+                            | Tile::Roof
+                            | Tile::DoorHouse
+                            | Tile::DoorRod
+                            | Tile::DoorSchool
+                            | Tile::LandmarkDoor
+                    )
+                })
+        {
+            is_struct = false;
+            is_rock = true;
+        }
         let x0 = dx as f32;
         let z0 = dy as f32;
         // Cull before sampling the ground, not after: `ground` is the
         // expensive call here and most of the window is off screen.
-        let (cxp, cyp) = flat_screen(x0 + 0.5, z0 + 0.5);
+        // A house is culled on the centre of its plan, not on its corner
+        // tile, or an eight-wide one vanishes while half of it is still
+        // on screen.
+        let (ccx, ccz) = match plan {
+            Some((a, b, c, d)) => ((a + c + 1) as f32 * 0.5, (b + d + 1) as f32 * 0.5),
+            None => (x0 + 0.5, z0 + 0.5),
+        };
+        let (cxp, cyp) = flat_screen(ccx, ccz);
         if cxp < -tile_px * 3.0
             || cxp > lw as f32 + tile_px * 3.0
             || cyp < -tile_px * 9.0
@@ -2478,10 +2740,558 @@ pub fn render(
             ground(x0 + 0.5, z0 + 0.5)
         };
         let p = |x: f32, y: f32, z: f32| cam.project(V3::new(x, y, z));
-        let occ = shadowed(&hgt, &at, radius, dx, dy, gy, sun_dir);
-        let detail = dx * dx + dy * dy < 15 * 15;
         let (th, base, sf) = tile_look(tl);
+        // Sampled near the top of the object rather than at its foot.
+        // The shadow field carries structures now, so testing at ground
+        // level puts every wall in the shade of the wall beside it.
+        let occ = shadowed(
+            &occh,
+            &at,
+            radius,
+            dx,
+            dy,
+            gy + if stands_on_ground(tl) { th * 0.8 } else { 0.0 },
+            sun_dir,
+        );
+        let detail = dx * dx + dy * dy < 15 * 15;
         let base = jit(base, wx, wy, 0xA11C, 0.07);
+
+        // ---- a house, built from its plan ---------------------------
+        //
+        // See `house_plan`. One tile of the footprint gets here and
+        // raises the whole building: masonry round the outside up to an
+        // eave, and one pitched roof over the entire plan with its ridge
+        // on the long axis. Nothing inside the footprint is drawn,
+        // because nothing inside a house is visible from outside it.
+        if let Some((hx0, hz0, hx1, hz1)) = plan {
+            let (ax0, az0) = (hx0 as f32, hz0 as f32);
+            let (ax1, az1) = ((hx1 + 1) as f32, (hz1 + 1) as f32);
+            let (bw, bd) = (ax1 - ax0, az1 - az0);
+            // Every roll the house makes is keyed on its own corner in
+            // world space, so it keeps its shape as the player walks and
+            // across runs of the game.
+            let (kx, kz) = (player.0 + hx0, player.1 + hz0);
+
+            // One floor level for the whole plan, read still and at the
+            // highest corner. A building does not follow the ground the
+            // way terrain does, and a building over water does not ride
+            // the swell.
+            let (mut floor, mut foot) = (f32::MIN, f32::MAX);
+            for (sx, sz) in [
+                (ax0 + 0.5, az0 + 0.5),
+                (ax1 - 0.5, az0 + 0.5),
+                (ax0 + 0.5, az1 - 0.5),
+                (ax1 - 0.5, az1 - 0.5),
+            ] {
+                let g = ground_still(sx, sz).0;
+                floor = floor.max(g);
+                foot = foot.min(g);
+            }
+            // Standing in water it is a stilt house: a plank platform
+            // on driven posts under a thatched roof. Anchored to mean
+            // sea level like the jetty, so it does not bob.
+            //
+            // The question is asked of what is *around* the plan, not
+            // of what is under it: the footprint tiles are the house,
+            // so the height field reads them as ground whatever they
+            // are standing in.
+            let (mut seaward, mut sea) = (0, 0.0f32);
+            for (sx, sz) in [
+                (hx0 - 1, hz0 - 1),
+                (hx1 + 1, hz0 - 1),
+                (hx0 - 1, hz1 + 1),
+                (hx1 + 1, hz1 + 1),
+            ] {
+                if matches!(
+                    tiles[at(sx, sz)],
+                    Tile::Water | Tile::DeepWater | Tile::MineralWater | Tile::Seabed | Tile::Kelp
+                ) {
+                    seaward += 1;
+                    sea = sea.max(ground_still(sx as f32 + 0.5, sz as f32 + 0.5).0);
+                }
+            }
+            let stilt = seaward >= 2;
+            if stilt {
+                // Level with the jetty it is tied to, which uses the
+                // same offset off the same still reference.
+                floor = sea + 0.62;
+                foot = floor;
+            }
+            let occ = shadowed(&occh, &at, radius, dx, dy, floor + 1.1, sun_dir);
+
+            let eave = floor + if stilt { 1.34 } else { 1.48 };
+            // Ridge on the long axis, the way a roof is actually framed.
+            let along_x = bw >= bd;
+            let half = if along_x { bd } else { bw } * 0.5;
+            // Eaves overhang. Most of what separates a roof from a lid.
+            const OH: f32 = 0.26;
+            let rise = (half + OH) * 0.66;
+            let ridge = eave + rise;
+            let (mx, mz) = ((ax0 + ax1) * 0.5, (az0 + az1) * 0.5);
+            // The roof as one surface. Gables, verges, fascia and the
+            // chimney foot all read it, so none of them can disagree
+            // with the shingles about where the roof is.
+            let roof_y = |x: f32, z: f32| -> f32 {
+                let d = if along_x { (z - mz).abs() } else { (x - mx).abs() };
+                ridge - d * (rise / (half + OH))
+            };
+
+            let stone = jit([0.60, 0.55, 0.47], kx, kz, 0x9101, 0.07);
+            let plank = jit([0.47, 0.33, 0.21], kx, kz, 0x9102, 0.07);
+            let wallc = if stilt { plank } else { stone };
+            let roofc = if stilt {
+                jit([0.58, 0.48, 0.27], kx, kz, 0x9103, 0.06)
+            } else {
+                jit([0.45, 0.23, 0.18], kx, kz, 0x9104, 0.06)
+            };
+
+            // ---- platform and posts, over water only ----------------
+            if stilt {
+                let post = [plank[0] * 0.44, plank[1] * 0.42, plank[2] * 0.40];
+                t.quad(
+                    [
+                        p(ax0 - 0.18, floor, az0 - 0.18),
+                        p(ax1 + 0.18, floor, az0 - 0.18),
+                        p(ax1 + 0.18, floor, az1 + 0.18),
+                        p(ax0 - 0.18, floor, az1 + 0.18),
+                    ],
+                    shade(up, plank, occ * 0.6),
+                );
+                for (px2, pz2) in [
+                    (ax0 - 0.1, az0 - 0.1),
+                    (ax1 + 0.1, az0 - 0.1),
+                    (ax0 - 0.1, az1 + 0.1),
+                    (ax1 + 0.1, az1 + 0.1),
+                    (mx, az1 + 0.1),
+                    (ax1 + 0.1, mz),
+                ] {
+                    let r = 0.075;
+                    for (qx, qz, rx2, rz2, nx, nz) in [
+                        (r, -r, r, r, 1.0f32, 0.0f32),
+                        (r, r, -r, r, 0.0, 1.0),
+                    ] {
+                        t.quad(
+                            [
+                                p(px2 + qx, floor, pz2 + qz),
+                                p(px2 + rx2, floor, pz2 + rz2),
+                                p(px2 + rx2, sea - 0.62, pz2 + rz2),
+                                p(px2 + qx, sea - 0.62, pz2 + qz),
+                            ],
+                            shade(V3::new(nx, 0.0, nz), post, occ * 0.45),
+                        );
+                    }
+                }
+            }
+
+            // ---- the two facades the camera can see -----------------
+            //
+            // The other two face away and are never built. Both of these
+            // are laid out across the whole wall rather than tile by
+            // tile: a bond that restarts at every tile boundary leaves a
+            // mortar joint running the full height of the wall at each
+            // one, which is the black line that used to be drawn down
+            // every tile edge in the village.
+            let night = 1.0 - ((sun.0 + sun.1 + sun.2) / 3.0).clamp(0.0, 1.0);
+            for (fe, dim) in [(true, 0.88f32), (false, 0.64f32)] {
+                let normal = if fe {
+                    V3::new(1.0, 0.0, 0.0)
+                } else {
+                    V3::new(0.0, 0.0, 1.0)
+                };
+                let len = if fe { bd } else { bw };
+                let fq = |a: f32, b: f32, y0: f32, y1: f32, out: f32| -> [(f32, f32, f32); 4] {
+                    if fe {
+                        let xx = ax1 + out;
+                        [
+                            p(xx, y1, az0 + a * bd),
+                            p(xx, y1, az0 + b * bd),
+                            p(xx, y0, az0 + b * bd),
+                            p(xx, y0, az0 + a * bd),
+                        ]
+                    } else {
+                        let zz = az1 + out;
+                        [
+                            p(ax0 + a * bw, y1, zz),
+                            p(ax0 + b * bw, y1, zz),
+                            p(ax0 + b * bw, y0, zz),
+                            p(ax0 + a * bw, y0, zz),
+                        ]
+                    }
+                };
+                // Solid backing behind the courses, so the joints never
+                // open onto the sky or onto the inside of the house.
+                t.quad_behind(
+                    fq(0.0, 1.0, foot - 0.4, ridge, 0.0),
+                    shade(
+                        normal,
+                        [
+                            wallc[0] * 0.40 * dim,
+                            wallc[1] * 0.40 * dim,
+                            wallc[2] * 0.42 * dim,
+                        ],
+                        occ * 0.5,
+                    ),
+                );
+                // Openings are measured out first so the courses can be
+                // laid *around* them. Drawn over the finished wall
+                // instead they lose the depth test to the stones,
+                // which stand proud of the wall plane by more than a
+                // window is recessed into it: that is why the old
+                // houses had window frames with no glass in them.
+                //
+                // Door and window go on the tiles the generator chose,
+                // so the way in is where the game says it is.
+                let ntile = if fe { hz1 - hz0 + 1 } else { hx1 - hx0 + 1 };
+                let mut holes = [(0.0f32, 0.0f32, 0.0f32, 0.0f32, false); 8];
+                let mut nh = 0usize;
+                for k in 0..ntile.min(8) {
+                    let (tx, tz) = if fe { (hx1, hz0 + k) } else { (hx0 + k, hz1) };
+                    let u0 = k as f32 / ntile as f32;
+                    let u1 = (k + 1) as f32 / ntile as f32;
+                    let mid = (u0 + u1) * 0.5;
+                    let wq = u1 - u0;
+                    let door = matches!(
+                        tiles[at(tx, tz)],
+                        Tile::DoorHouse | Tile::DoorRod | Tile::DoorSchool
+                    );
+                    if door {
+                        holes[nh] = (
+                            mid - wq * 0.30,
+                            mid + wq * 0.30,
+                            foot - 0.4,
+                            floor + (eave - floor) * 0.78,
+                            true,
+                        );
+                        nh += 1;
+                    } else if r01(kx * 5 + k, kz * 5 + fe as i32, 0x9122) < 0.70 {
+                        holes[nh] = (
+                            mid - wq * 0.24,
+                            mid + wq * 0.24,
+                            floor + (eave - floor) * 0.34,
+                            floor + (eave - floor) * 0.72,
+                            false,
+                        );
+                        nh += 1;
+                    }
+                }
+                let holes = &holes[..nh];
+                // How far the courses can bite past an opening, which
+                // is what the glass and the door leaf have to cover.
+                let (ou, oy) = (0.5 / (len * 2.6).max(3.0), (eave - floor) * 0.1);
+                // Courses. Stone lies in beds, sawn timber stands on
+                // end, so one grid serves both with different counts.
+                let (nco, ncol) = if stilt {
+                    (1, ((len * 4.0) as i32).max(4))
+                } else {
+                    (5, ((len * 2.6) as i32).max(3))
+                };
+                for r in 0..nco {
+                    // Bed joints wobble, but the wobble is a function of
+                    // the course and not of position along the wall, so
+                    // a joint stays one straight line end to end.
+                    let bed = |k: i32| -> f32 {
+                        let f = k as f32 / nco as f32;
+                        let w = if k == 0 || k == nco {
+                            0.0
+                        } else {
+                            (hf(k, fe as i32 + kx, 0x9105) - 0.5) * 0.06
+                        };
+                        floor - 0.14 + (eave - floor + 0.14) * f + w
+                    };
+                    let y0 = bed(r);
+                    let y1 = bed(r + 1);
+                    let offs = 0.5 / ncol as f32 * (r % 2) as f32;
+                    for c in -1..=ncol {
+                        let a = (c as f32 / ncol as f32 + offs).clamp(0.0, 1.0);
+                        let b = ((c + 1) as f32 / ncol as f32 + offs).clamp(0.0, 1.0);
+                        if b - a < 0.3 / ncol as f32 {
+                            continue;
+                        }
+                        // Drop a stone only when the opening takes most
+                        // of it. Dropping every stone the opening so
+                        // much as touches leaves a hole half a course
+                        // wider than the window on all four sides.
+                        if holes.iter().any(|h| {
+                            (b.min(h.1) - a.max(h.0)) > (b - a) * 0.5
+                                && (y1.min(h.3) - y0.max(h.2)) > (y1 - y0) * 0.5
+                        }) {
+                            continue;
+                        }
+                        let key = (kx * 31 + c + fe as i32 * 7, kz * 31 + r);
+                        let mut cc = jit(wallc, key.0, key.1, 0x9106, 0.13);
+                        if hf(key.0, key.1, 0x9107) > 0.86 {
+                            cc = [cc[0] * 0.80, cc[1] * 0.78, cc[2] * 0.80];
+                        }
+                        let out = 0.006 + 0.016 * hf(key.0, key.1, 0x9108);
+                        let m = 0.004 + 0.006 / len;
+                        t.quad(
+                            fq(a + m, b - m, y0 + 0.012, y1 - 0.012, out),
+                            shade(normal, [cc[0] * dim, cc[1] * dim, cc[2] * dim], occ * 0.6),
+                        );
+                    }
+                }
+                // Gable above the eave on whichever pair of walls the
+                // ridge runs into. Stepped finely so its top edge
+                // follows the slope instead of staircasing under it.
+                if if fe { along_x } else { !along_x } {
+                    const NG: i32 = 12;
+                    let gc = [wallc[0] * 1.06, wallc[1] * 1.04, wallc[2] * 0.98];
+                    for g in 0..NG {
+                        let a = g as f32 / NG as f32;
+                        let b = (g + 1) as f32 / NG as f32;
+                        let at_u = |u: f32| {
+                            if fe {
+                                roof_y(ax1, az0 + u * bd)
+                            } else {
+                                roof_y(ax0 + u * bw, az1)
+                            }
+                        };
+                        let ytop = at_u(a).min(at_u(b)) - 0.03;
+                        if ytop <= eave {
+                            continue;
+                        }
+                        t.quad(
+                            fq(a, b, eave - 0.05, ytop, 0.004),
+                            shade(normal, [gc[0] * dim, gc[1] * dim, gc[2] * dim], occ * 0.6),
+                        );
+                    }
+                }
+                // Now fill the openings that were measured out above.
+                // Each sits inside the hole the courses left for it, so
+                // a pane really is behind the wall face and a door
+                // really is recessed under its frame.
+                for (hi, &(a, b, y0, y1, door)) in holes.iter().enumerate() {
+                    let jamb = jit(
+                        [0.40, 0.33, 0.26],
+                        kx * 3 + hi as i32,
+                        kz * 3 + fe as i32,
+                        0x9120,
+                        0.10,
+                    );
+                    let wq = b - a;
+                    if door {
+                        // Reveal round the opening, then the leaf.
+                        t.quad(
+                            fq(a - wq * 0.14, b + wq * 0.14, y0, y1 + 0.07, -0.004),
+                            shade(
+                                normal,
+                                [jamb[0] * dim, jamb[1] * dim, jamb[2] * dim],
+                                occ * 0.5,
+                            ),
+                        );
+                        const NP: i32 = 4;
+                        for q in 0..NP {
+                            let p0 = a - ou + (wq + 2.0 * ou) * q as f32 / NP as f32 + 0.003;
+                            let p1 = a - ou + (wq + 2.0 * ou) * (q + 1) as f32 / NP as f32 - 0.003;
+                            let pc = jit(
+                                [0.33, 0.21, 0.13],
+                                kx * 7 + q,
+                                kz * 7 + hi as i32,
+                                0x9121,
+                                0.16,
+                            );
+                            t.quad(
+                                fq(p0, p1, y0, y1 + oy, -0.018),
+                                shade(normal, [pc[0] * dim, pc[1] * dim, pc[2] * dim], occ * 0.7),
+                            );
+                        }
+                        // Lintel over the head, and a step at the foot,
+                        // so the door is a hole in a wall and not a
+                        // rectangle painted on one.
+                        t.quad(
+                            fq(a - wq * 0.16, b + wq * 0.16, y1 + 0.02, y1 + 0.13, 0.030),
+                            shade(up, [jamb[0] * 1.2, jamb[1] * 1.16, jamb[2] * 1.08], occ * 0.4),
+                        );
+                        let (sa, sb) = (a - wq * 0.14, b + wq * 0.14);
+                        let step = |u: f32, o: f32| -> (f32, f32) {
+                            if fe {
+                                (ax1 + o, az0 + u * bd)
+                            } else {
+                                (ax0 + u * bw, az1 + o)
+                            }
+                        };
+                        let (q0, q1, q2, q3) = (
+                            step(sa, 0.0),
+                            step(sb, 0.0),
+                            step(sb, 0.22),
+                            step(sa, 0.22),
+                        );
+                        t.quad(
+                            [
+                                p(q0.0, floor, q0.1),
+                                p(q1.0, floor, q1.1),
+                                p(q2.0, floor, q2.1),
+                                p(q3.0, floor, q3.1),
+                            ],
+                            shade(up, [0.54, 0.51, 0.46], occ * 0.6),
+                        );
+                    } else {
+                        // Window. After dark the pane carries a lamp,
+                        // which is what turns a cluster of boxes into a
+                        // village.
+                        let lamp = [0.98, 0.76, 0.38];
+                        let dark = [0.10, 0.13, 0.17];
+                        let pane = [
+                            dark[0] + (lamp[0] - dark[0]) * night,
+                            dark[1] + (lamp[1] - dark[1]) * night,
+                            dark[2] + (lamp[2] - dark[2]) * night,
+                        ];
+                        t.quad(
+                            fq(a - ou, b + ou, y0 - oy, y1 + oy, -0.020),
+                            if night > 0.25 {
+                                pane
+                            } else {
+                                shade(normal, pane, occ * 0.5)
+                            },
+                        );
+                        // Sill, lintel and two jambs, standing proud of
+                        // the courses so the frame reads at this size.
+                        let fr = 0.045;
+                        for (qa, qb, ya, yb) in [
+                            (a - wq * 0.10, b + wq * 0.10, y0 - fr, y0 + 0.012),
+                            (a - wq * 0.10, b + wq * 0.10, y1 - 0.012, y1 + fr),
+                            (a - wq * 0.10, a + 0.004, y0, y1),
+                            (b - 0.004, b + wq * 0.10, y0, y1),
+                        ] {
+                            t.quad(
+                                fq(qa, qb, ya, yb, 0.030),
+                                shade(
+                                    up,
+                                    [jamb[0] * 1.15, jamb[1] * 1.12, jamb[2] * 1.05],
+                                    occ * 0.5,
+                                ),
+                            );
+                        }
+                    }
+                }
+            }
+
+            // ---- the roof -------------------------------------------
+            let (rx0, rx1) = (ax0 - OH, ax1 + OH);
+            let (rz0, rz1) = (az0 - OH, az1 + OH);
+            let nu = ((if along_x { bw } else { bd } * 2.4) as i32).max(3);
+            const NV: i32 = 4;
+            for side in [0i32, 1] {
+                // v runs from the ridge out to the eave, u along it.
+                let rp = |u: f32, v: f32| -> (f32, f32, f32) {
+                    let (x, z) = if along_x {
+                        let e = if side == 0 { rz0 } else { rz1 };
+                        (rx0 + u * (rx1 - rx0), mz + v * (e - mz))
+                    } else {
+                        let e = if side == 0 { rx0 } else { rx1 };
+                        (mx + v * (e - mx), rz0 + u * (rz1 - rz0))
+                    };
+                    (x, roof_y(x, z), z)
+                };
+                for iv in 0..NV {
+                    let v0 = iv as f32 / NV as f32;
+                    let v1 = (iv + 1) as f32 / NV as f32;
+                    for iu in 0..nu {
+                        let u0 = iu as f32 / nu as f32;
+                        let u1 = (iu + 1) as f32 / nu as f32;
+                        let a = rp(u0, v0);
+                        let b = rp(u1, v0);
+                        let c = rp(u1, v1);
+                        let d = rp(u0, v1);
+                        // Alternate courses darkened, so the roof bands
+                        // even where two neighbours jitter alike.
+                        let band = if (iu + iv) % 2 == 0 { 1.0 } else { 0.91 };
+                        let c0 = jit(roofc, kx * 17 + iu, kz * 17 + iv + side * 5, 0x9130, 0.14);
+                        let e1 = V3::new(b.0 - a.0, b.1 - a.1, b.2 - a.2);
+                        let e2 = V3::new(d.0 - a.0, d.1 - a.1, d.2 - a.2);
+                        let nrm = e2.cross(e1).norm();
+                        // The slope facing away from the sun takes no
+                        // direct light at all under plain lambert, and
+                        // this ambient is strongly blue, so half the
+                        // roof came out as a flat grey plane with none
+                        // of the tile colour left in it. Tilting the
+                        // normal toward the sky keeps the hue on the
+                        // shaded pitch while the lit one is unchanged.
+                        let lit = V3::new(nrm.x * 0.55, nrm.y + 0.34, nrm.z * 0.55).norm();
+                        t.quad(
+                            [
+                                p(a.0, a.1, a.2),
+                                p(b.0, b.1, b.2),
+                                p(c.0, c.1, c.2),
+                                p(d.0, d.1, d.2),
+                            ],
+                            shade(lit, [c0[0] * band, c0[1] * band, c0[2] * band], occ),
+                        );
+                    }
+                }
+                // Fascia under the eave, so the overhang has thickness
+                // and throws a line of shade onto the wall below it.
+                let fa = [roofc[0] * 0.46, roofc[1] * 0.43, roofc[2] * 0.40];
+                let (ea, eb) = (rp(0.0, 1.0), rp(1.0, 1.0));
+                let fn2 = if along_x {
+                    V3::new(0.0, 0.0, if side == 0 { -1.0 } else { 1.0 })
+                } else {
+                    V3::new(if side == 0 { -1.0 } else { 1.0 }, 0.0, 0.0)
+                };
+                t.quad(
+                    [
+                        p(ea.0, ea.1, ea.2),
+                        p(eb.0, eb.1, eb.2),
+                        p(eb.0, eb.1 - 0.10, eb.2),
+                        p(ea.0, ea.1 - 0.10, ea.2),
+                    ],
+                    shade(fn2, fa, occ * 0.8),
+                );
+                // Verge board down the sloping end of the roof, the
+                // camera-facing one only.
+                let (va, vb) = (rp(1.0, 0.0), rp(1.0, 1.0));
+                t.quad(
+                    [
+                        p(va.0, va.1, va.2),
+                        p(vb.0, vb.1, vb.2),
+                        p(vb.0, vb.1 - 0.09, vb.2),
+                        p(va.0, va.1 - 0.09, va.2),
+                    ],
+                    shade(
+                        if along_x {
+                            V3::new(1.0, 0.0, 0.0)
+                        } else {
+                            V3::new(0.0, 0.0, 1.0)
+                        },
+                        fa,
+                        occ * 0.8,
+                    ),
+                );
+            }
+            // Ridge cap, straddling the peak.
+            {
+                let rg = jit([roofc[0] * 0.78, roofc[1] * 0.74, roofc[2] * 0.72], kx, kz, 0x9131, 0.08);
+                let (pa, pb) = if along_x {
+                    ((rx0, mz), (rx1, mz))
+                } else {
+                    ((mx, rz0), (mx, rz1))
+                };
+                let (nx2, nz2) = if along_x { (0.0f32, 0.075f32) } else { (0.075f32, 0.0f32) };
+                for sgn in [-1.0f32, 1.0] {
+                    t.quad(
+                        [
+                            p(pa.0, ridge + 0.055, pa.1),
+                            p(pb.0, ridge + 0.055, pb.1),
+                            p(pb.0 + nx2 * sgn, ridge - 0.02, pb.1 + nz2 * sgn),
+                            p(pa.0 + nx2 * sgn, ridge - 0.02, pa.1 + nz2 * sgn),
+                        ],
+                        shade(V3::new(nx2 * sgn, 0.6, nz2 * sgn).norm(), rg, occ * 0.9),
+                    );
+                }
+            }
+            // Chimney, sitting on the roof rather than beside it. Thatch
+            // does not get one.
+            if !stilt && r01(kx, kz, 0x9200) < 0.86 {
+                let f = 0.26 + 0.46 * r01(kx, kz, 0x9201);
+                let (cxp, czp) = if along_x {
+                    (ax0 + 0.45 + f * (bw - 0.9), mz + 0.26)
+                } else {
+                    (mx + 0.26, az0 + 0.45 + f * (bd - 0.9))
+                };
+                chimney(t, cxp, czp, roof_y(cxp, czp) - 0.06, occ, kx, kz);
+            }
+            return;
+        }
 
         if is_struct && !is_roof {
             // Rugged masonry. The previous version was a perfect grid of
@@ -2492,6 +3302,13 @@ pub fn render(
             // is not a plane, and stones come from a small palette with
             // per-stone jitter. The top course is eroded so the wall has
             // a ruined lip rather than a machined edge.
+            //
+            // Landmarks are not villages. A drowned temple built out of
+            // the same rubble course as a town rampart reads as a town
+            // rampart that fell in a lake, which is what the Atlantis
+            // ruins looked like. They get dressed ashlar instead: big
+            // squared blocks, deep beds, and a cold green stone.
+            let dressed = matches!(tl, Tile::LandmarkWall | Tile::LandmarkDoor);
             let hvar = 0.88 + 0.26 * fbm(wx as f32 * 0.17, wy as f32 * 0.17, 0x8801, 2);
             let top = gy + th * hvar;
             // Inset only where the wall actually ends. Insetting every
@@ -2522,7 +3339,11 @@ pub fn render(
                 let mut y = top;
                 let mut k = 0;
                 while y > gy && lv.len() < 10 {
-                    let thick = 0.16 + 0.17 * hf(wx * 7 + k, wy * 7, 0x8802);
+                    let thick = if dressed {
+                        0.38 + 0.10 * hf(wx * 7 + k, wy * 7, 0x8802)
+                    } else {
+                        0.16 + 0.17 * hf(wx * 7 + k, wy * 7, 0x8802)
+                    };
                     y -= thick;
                     lv.push(y.max(gy));
                     k += 1;
@@ -2532,12 +3353,21 @@ pub fn render(
                 }
             }
 
-            let palette = [
-                [0.56, 0.51, 0.43],
-                [0.49, 0.45, 0.39],
-                [0.60, 0.54, 0.45],
-                [0.44, 0.42, 0.40],
-            ];
+            let palette = if dressed {
+                [
+                    [0.44, 0.52, 0.49],
+                    [0.38, 0.47, 0.45],
+                    [0.49, 0.56, 0.51],
+                    [0.34, 0.43, 0.43],
+                ]
+            } else {
+                [
+                    [0.56, 0.51, 0.43],
+                    [0.49, 0.45, 0.39],
+                    [0.60, 0.54, 0.45],
+                    [0.44, 0.42, 0.40],
+                ]
+            };
             let mortar = [base[0] * 0.34, base[1] * 0.34, base[2] * 0.38];
 
             // Cap.
@@ -2576,25 +3406,6 @@ pub fn render(
                     }
                 };
 
-            // Coping over the joints.
-            //
-            // Every tile stands on its own sample of the ground, so a
-            // run of wall is a staircase of cap heights that differ by a
-            // fraction of a tile. Where the far tile is the taller one
-            // that step is camera-facing, and all it had in it was the
-            // mortar behind the stones: a black line along the joint,
-            // one per tile, across the whole view. Facing the step with
-            // the cap's own stone makes a run read as one rampart. Where
-            // the neighbour is the taller one its cap covers this, so
-            // the band only ever shows inside a step.
-            const COPE: f32 = 0.10;
-            for fe in [true, false] {
-                if !if fe { solid(1, 0) } else { solid(0, 1) } {
-                    continue;
-                }
-                t.quad(face(fe, 0.0, 1.0, top - COPE, top, 0.0), cap_rgb);
-            }
-
             for (fe, dim) in [(true, 0.86f32), (false, 0.62f32)] {
                 let normal = if fe {
                     V3::new(1.0, 0.0, 0.0)
@@ -2602,12 +3413,41 @@ pub fn render(
                     V3::new(0.0, 0.0, 1.0)
                 };
                 let q = |a: f32, b: f32, y0: f32, y1: f32, out: f32| face(fe, a, b, y0, y1, out);
+                // A face buried in the next tile of the wall is capped
+                // over, not detailed.
+                //
+                // Every tile stands on its own sample of the ground, so
+                // a run of wall is a staircase of caps differing by a
+                // fraction of a tile, and the only part of a buried
+                // face ever on screen is the sliver where this tile
+                // stands taller than its neighbour. Detailing that
+                // sliver put the top course of stones in it, shaded
+                // away from the sun and so near black: one speck of it
+                // per tile, a dotted line down the middle of every
+                // rampart in the village. A coping band cannot win the
+                // argument either, because laying it proud of the
+                // stones to beat them on depth also slides it *down*
+                // the screen, out from under them. Facing the whole
+                // joint with the cap's own stone makes a run read as
+                // one rampart, and skips most of the geometry in a
+                // thick wall into the bargain.
+                if if fe { solid(1, 0) } else { solid(0, 1) } {
+                    t.quad(q(0.0, 1.0, gy, top, 0.0), cap_rgb);
+                    continue;
+                }
                 // Recessed mortar behind everything. Its top edge is
                 // the cap's own edge, which the neighbouring tile's cap
                 // starts from too, so it has to lose that depth tie.
                 t.quad_behind(q(0.0, 1.0, gy, top, 0.0), shade(normal, mortar, occ * 0.5));
 
                 let side = if fe { 11 } else { 0 };
+                // Does the wall carry on past each end of this face?
+                // The +x face runs along z, the +z face runs along x.
+                let (cont_lo, cont_hi) = if fe {
+                    (solid(0, -1), solid(0, 1))
+                } else {
+                    (solid(-1, 0), solid(1, 0))
+                };
                 for r in 0..lv.len().saturating_sub(1) {
                     let y1 = lv[r];
                     let y0 = lv[r + 1];
@@ -2616,7 +3456,11 @@ pub fn render(
                     }
                     // Whole-course inset wobble: the face is not a plane.
                     let course_out = 0.006 + 0.020 * hf(wx * 13 + r as i32, wy * 13 + side, 0x8803);
-                    let cols = 2 + (h2(wx * 5 + r as i32, wy * 5 + side, 0x8804) % 2) as i32;
+                    let cols = if dressed {
+                        1
+                    } else {
+                        2 + (h2(wx * 5 + r as i32, wy * 5 + side, 0x8804) % 2) as i32
+                    };
                     let offs = 0.5 / cols as f32 * (r % 2) as f32;
                     for cix in -1..=cols {
                         let a = (cix as f32 / cols as f32 + offs).clamp(0.0, 1.0);
@@ -2624,10 +3468,23 @@ pub fn render(
                         if b - a < 0.05 {
                             continue;
                         }
+                        // Carry the end stones over the tile edge
+                        // wherever the wall continues.
+                        //
+                        // Each tile used to lay its bond inside its own
+                        // 0..1 span with a mortar margin at both ends,
+                        // so a run of wall had one joint at exactly the
+                        // same place in every course, at every tile
+                        // boundary: a continuous black line down the
+                        // face per tile, which is the border the
+                        // village walls were drawn with. Inside a tile
+                        // the courses stagger and no such line forms.
+                        let m0 = if a <= 0.0 && cont_lo { -0.012 } else { 0.016 };
+                        let m1 = if b >= 1.0 && cont_hi { -0.012 } else { 0.016 };
                         let key = (wx * 29 + cix + side, wy * 29 + r as i32);
                         let roll = hf(key.0, key.1, 0x3C19);
                         // Erode the top course and chip a few elsewhere.
-                        let eroded = r == 0 && roll < 0.45;
+                        let eroded = !dressed && r == 0 && roll < 0.45;
                         if eroded && roll < 0.18 {
                             continue; // stone missing entirely
                         }
@@ -2645,7 +3502,7 @@ pub fn render(
                         };
                         let m = 0.016;
                         t.quad(
-                            q(a + m, b - m, y0 + m * 0.5, y1 - drop - m * 0.5, out),
+                            q(a + m0, b - m1, y0 + m * 0.5, y1 - drop - m * 0.5, out),
                             shade(normal, [c[0] * dim, c[1] * dim, c[2] * dim], occ * 0.6),
                         );
                         // Lit top lip of each stone, which is what makes
@@ -2653,7 +3510,7 @@ pub fn render(
                         // printed on a flat surface.
                         if !eroded {
                             t.quad(
-                                q(a + m, b - m, y1 - m * 0.5, y1 - m * 0.5, out),
+                                q(a + m0, b - m1, y1 - m * 0.5, y1 - m * 0.5, out),
                                 shade(up, [c[0] * 1.25, c[1] * 1.25, c[2] * 1.22], occ * 0.6),
                             );
                         }
@@ -2770,7 +3627,7 @@ pub fn render(
             // Shadow must be sampled at the deck's own height. Testing
             // it at the water line put the whole pier in the bank's
             // shadow and rendered it almost black.
-            let occ = shadowed(&hgt, &at, radius, dx, dy, deck, sun_dir);
+            let occ = shadowed(&occh, &at, radius, dx, dy, deck, sun_dir);
             let board = jit([0.46, 0.32, 0.19], wx, wy, 0x7001, 0.14);
             const NB: i32 = 4;
             let bw = 1.0 / NB as f32;
@@ -2948,7 +3805,7 @@ pub fn render(
                     depth(cx - 1, cz - 1) + depth(cx, cz - 1) + depth(cx - 1, cz) + depth(cx, cz);
                 gy + 1.30 + d * 0.5 * 0.34
             };
-            let occ = shadowed(&hgt, &at, radius, dx, dy, gy + 1.6, sun_dir);
+            let occ = shadowed(&occh, &at, radius, dx, dy, gy + 1.6, sun_dir);
             let tile_c = jit([0.42, 0.22, 0.18], wx, wy, 0x7101, 0.13);
             let y00 = corner(0, 0);
             let y10 = corner(1, 0);
@@ -3070,87 +3927,8 @@ pub fn render(
             // rectangular roof, so the stack lands in the same place
             // every frame without the renderer tracking building identity.
             if !rf(-1, 0) && !rf(0, -1) && r01(wx, wy, 0x7200) < 0.82 {
-                let (cu, cv) = (0.80, 0.80);
-                let cxp = x0 + cu;
-                let czp = z0 + cv;
-                let foot = hv(cu, cv) - 0.06;
-                let stack = foot + 0.46 + 0.30 * r01(wx, wy, 0x7201);
-                let cr = 0.10;
-                let brick = jit([0.44, 0.33, 0.28], wx, wy, 0x7202, 0.10);
-                // Four courses of brick, each its own colour.
-                const NC: i32 = 4;
-                for k in 0..NC {
-                    let ya = foot + (stack - foot) * k as f32 / NC as f32;
-                    let yb = foot + (stack - foot) * (k + 1) as f32 / NC as f32;
-                    for (ax, az, bx2, bz2, nx, nz) in [
-                        (-cr, -cr, cr, -cr, 0.0f32, -1.0f32),
-                        (cr, -cr, cr, cr, 1.0, 0.0),
-                        (cr, cr, -cr, cr, 0.0, 1.0),
-                        (-cr, cr, -cr, -cr, -1.0, 0.0),
-                    ] {
-                        let c = jit(brick, wx * 11 + k, wy * 11 + nx as i32, 0x7203, 0.16);
-                        t.quad(
-                            [
-                                p(cxp + ax, yb, czp + az),
-                                p(cxp + bx2, yb, czp + bz2),
-                                p(cxp + bx2, ya, czp + bz2),
-                                p(cxp + ax, ya, czp + az),
-                            ],
-                            shade(V3::new(nx, 0.0, nz), c, occ * 0.5),
-                        );
-                    }
-                }
-                // Flared cap with a dark flue down the middle.
-                let cap = cr * 1.35;
-                t.quad(
-                    [
-                        p(cxp - cap, stack, czp - cap),
-                        p(cxp + cap, stack, czp - cap),
-                        p(cxp + cap, stack, czp + cap),
-                        p(cxp - cap, stack, czp + cap),
-                    ],
-                    shade(
-                        up,
-                        [brick[0] * 1.2, brick[1] * 1.15, brick[2] * 1.1],
-                        occ * 0.4,
-                    ),
-                );
-                t.quad(
-                    [
-                        p(cxp - cr * 0.5, stack + 0.006, czp - cr * 0.5),
-                        p(cxp + cr * 0.5, stack + 0.006, czp - cr * 0.5),
-                        p(cxp + cr * 0.5, stack + 0.006, czp + cr * 0.5),
-                        p(cxp - cr * 0.5, stack + 0.006, czp + cr * 0.5),
-                    ],
-                    [0.035, 0.030, 0.030],
-                );
-                // Smoke. Blended rather than opaque, billboarded onto the
-                // screen plane, drifting downwind as it rises and
-                // widening as it thins.
-                for k in 0..5 {
-                    let ph = (wave * 0.22 + k as f32 * 0.21 + r01(wx, wy, 0x7204)) % 1.0;
-                    let rise = ph * 1.05;
-                    let rad = 0.055 + ph * 0.17;
-                    let fade = (1.0 - ph) * 0.42 * (1.0 - occ * 0.4);
-                    if fade < 0.02 {
-                        continue;
-                    }
-                    let px2 = cxp + wr.x * rise * 0.30 + (ph * 9.0 + k as f32).sin() * 0.035;
-                    let pz2 = czp + wr.z * rise * 0.30;
-                    let py2 = stack + 0.06 + rise;
-                    t.quad_blend(
-                        [
-                            p(px2 - wr.x * rad, py2 + rad, pz2 - wr.z * rad),
-                            p(px2 + wr.x * rad, py2 + rad, pz2 + wr.z * rad),
-                            p(px2 + wr.x * rad, py2 - rad, pz2 + wr.z * rad),
-                            p(px2 - wr.x * rad, py2 - rad, pz2 - wr.z * rad),
-                        ],
-                        [0.70, 0.71, 0.74],
-                        fade,
-                    );
-                }
+                chimney(t, x0 + 0.80, z0 + 0.80, hv(0.80, 0.80) - 0.06, occ, wx, wy);
             }
-
             // Gable walls under any open eave, so the roof sits on the
             // house instead of floating. Drawn at the wall line, not the
             // eave line, so the overhang still reads as an overhang.
@@ -3324,7 +4102,7 @@ pub fn render(
             // leaves rendered at ambient only and the tree read as a bare
             // stump - except near the edge of the sampled window, where
             // the shadow ray marched out of bounds and gave up.
-            let occ_leaf = shadowed(&hgt, &at, radius, dx, dy, gy + tall * 0.85, sun_dir);
+            let occ_leaf = shadowed(&occh, &at, radius, dx, dy, gy + tall * 0.85, sun_dir);
             let bark = match kind {
                 Tree::Birch => jit([0.80, 0.75, 0.63], wx, wy, 0x6004, 0.07),
                 Tree::Dead => jit([0.37, 0.31, 0.25], wx, wy, 0x6004, 0.14),
@@ -4300,6 +5078,92 @@ mod tests {
                 .flat_map(|p| [p[0], p[1], p[2]])
                 .collect();
         f.write_all(&rgb).unwrap();
+    }
+
+    /// Per-stage cost in the three village views, at the canvas size a
+    /// default 8x16 terminal cell gives. The object stage is the one
+    /// buildings and masonry land in.
+    #[test]
+    #[ignore]
+    fn village_frame_cost() {
+        let world = World::new(0xDEAD_BEEF);
+        let (w, h) = (1184, 752);
+        for p in [(0, -8), (-30, -4), (-20, -14)] {
+            let _ = render(&world, p, w, h, (1.0, 1.0, 1.0), 40.0, Marks::default());
+            let start = std::time::Instant::now();
+            const N: u32 = 40;
+            for i in 0..N {
+                let _ = render(&world, p, w, h, (1.0, 1.0, 1.0), 40.0 + i as f64, Marks::default());
+            }
+            println!(
+                "{p:?}: {:.2} ms/frame",
+                start.elapsed().as_secs_f64() * 1000.0 / N as f64
+            );
+        }
+    }
+
+    /// Views of the home village: the perimeter rampart, a terrace of
+    /// houses, and a procedural town. Buildings and long wall runs are
+    /// the two things the game cannot show you at spawn, and both are
+    /// where the joints between tiles have to disappear.
+    #[test]
+    #[ignore]
+    fn dump_village() {
+        use std::io::Write;
+        let world = World::new(0xDEAD_BEEF);
+        let (w, h) = (1332, 940);
+        let mut shots: Vec<(String, (i32, i32))> = vec![
+            // Looking north across the plaza at the top rampart, with
+            // the terrace house at (-2..2, -5..-3) in the near field.
+            ("wall".into(), (0, -8)),
+            // The west houses and the west rampart corner in one frame.
+            ("terrace".into(), (-30, -4)),
+            // Along the top rampart, so a long run of wall fills the view.
+            ("rampart".into(), (-20, -14)),
+        ];
+        // Nearest procedural town, which is where the generated
+        // footprints (up to 8x5) actually live.
+        if let Some(v) = crate::world::villages_in_rect(-600, -1200, 600, -60, world.seed)
+            .into_iter()
+            .find(|v| matches!(v.kind, crate::world::VillageKind::Town))
+        {
+            shots.push(("town".into(), (v.ax + 6, v.ay + 10)));
+        }
+        // Nearest floating village, where the huts stand over water and
+        // have to be built on posts.
+        if let Some(v) = crate::world::villages_in_rect(-900, -1600, 900, -60, world.seed)
+            .into_iter()
+            .find(|v| matches!(v.kind, crate::world::VillageKind::Floating))
+        {
+            shots.push(("lake".into(), (v.ax - 18, v.ay - 2)));
+        }
+        // The Atlantis citadel, which is landmark masonry rather than
+        // village masonry and has to look like it.
+        {
+            let mut sea = World::new(0xDEAD_BEEF);
+            sea.dim = crate::world::Dimension::Atlantis;
+            let c = render(&sea, (6, 10), w, h, (1.0, 1.0, 1.0), 40.0, Marks::default());
+            let mut f =
+                std::fs::File::create("/tmp/fishcli-houses-village-landmark.ppm").unwrap();
+            write!(f, "P6\n{w} {h}\n255\n").unwrap();
+            let rgb: Vec<u8> =
+                c.px.chunks_exact(4)
+                    .flat_map(|p| [p[0], p[1], p[2]])
+                    .collect();
+            f.write_all(&rgb).unwrap();
+        }
+        for (name, p) in shots {
+            println!("{name} at {p:?}");
+            let c = render(&world, p, w, h, (1.0, 1.0, 1.0), 40.0, Marks::default());
+            let mut f =
+                std::fs::File::create(format!("/tmp/fishcli-houses-village-{name}.ppm")).unwrap();
+            write!(f, "P6\n{w} {h}\n255\n").unwrap();
+            let rgb: Vec<u8> =
+                c.px.chunks_exact(4)
+                    .flat_map(|p| [p[0], p[1], p[2]])
+                    .collect();
+            f.write_all(&rgb).unwrap();
+        }
     }
 
     /// Render wherever props are packed densest, which is the only view
