@@ -12239,16 +12239,32 @@ fn render_stamina_bar(frame: &mut Frame, area: Rect, current: f32, max: f32) {
             .fg(crate::theme::MUTE)
             .bg(crate::theme::BG_PANEL),
     )];
-    // Phase comes off the wall clock rather than a tick, so the sweep
-    // runs at one speed whatever the player set the refresh rate to.
-    static T0: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
-    let phase = T0.get_or_init(std::time::Instant::now).elapsed().as_secs_f32() * 0.55;
-    spans.extend(crate::theme::meter_pulse(
+    // Phase is accumulated rather than derived from the elapsed time,
+    // because the rate changes with stamina: multiplying a running
+    // clock by the current rate would jump the beat every time the
+    // player spent or regained any. Integrating keeps it continuous.
+    // Wall time, not ticks, so it beats the same at any refresh rate.
+    static BEAT: std::sync::Mutex<Option<(std::time::Instant, f32)>> =
+        std::sync::Mutex::new(None);
+    let lit = {
+        let now = std::time::Instant::now();
+        match BEAT.lock() {
+            Ok(mut b) => {
+                let (last, mut phase) = b.unwrap_or((now, 0.0));
+                let dt = now.duration_since(last).as_secs_f32().min(0.25);
+                phase = (phase + dt * crate::theme::heartbeat_hz(pct)).rem_euclid(1.0);
+                *b = Some((now, phase));
+                crate::theme::heartbeat(phase)
+            }
+            Err(_) => 0.0,
+        }
+    };
+    spans.extend(crate::theme::meter_lit(
         pct,
         bar_w,
         color,
         crate::theme::BG_PANEL,
-        phase,
+        lit,
     ));
     spans.push(ratatui::text::Span::styled(
         readout,

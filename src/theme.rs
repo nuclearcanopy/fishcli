@@ -398,77 +398,6 @@ pub fn meter(frac: f32, width: usize, fg: Color) -> Vec<Span<'static>> {
     meter_on(frac, width, fg, Color::Rgb(30, 38, 48))
 }
 
-/// `meter`, with highlights sweeping along the fill.
-///
-/// `phase` advances with wall time, so the sweep runs at the same speed
-/// whatever the refresh rate. Each pulse holds dark for most of its
-/// length and then ramps hard into the highlight, which is what gives
-/// the leading edge its slash shape rather than a sine glow.
-///
-/// One span per cell, because the colour changes every cell. That is
-/// fine at the width of a status bar and nowhere near the cost of
-/// anything the renderer does.
-pub fn meter_pulse(
-    frac: f32,
-    width: usize,
-    fg: Color,
-    trough: Color,
-    phase: f32,
-) -> Vec<Span<'static>> {
-    if width == 0 {
-        return Vec::new();
-    }
-    /// Pulses visible along the whole bar at once.
-    const PULSES: f32 = 2.2;
-    /// Fraction of a pulse spent ramping up. The rest is flat.
-    const EDGE: f32 = 0.22;
-
-    let hot = mix(fg, Color::Rgb(255, 255, 255), 0.62);
-    let f = frac.clamp(0.0, 1.0);
-    let exact = f * width as f32;
-    let full = exact.floor() as usize;
-    let rem = exact - full as f32;
-
-    let lit_at = |i: usize| -> f32 {
-        let t = i as f32 / width as f32;
-        let s = (t * PULSES - phase).rem_euclid(1.0);
-        if s > 1.0 - EDGE {
-            (s - (1.0 - EDGE)) / EDGE
-        } else {
-            0.0
-        }
-    };
-
-    let mut spans = Vec::with_capacity(width + 1);
-    for i in 0..full.min(width) {
-        spans.push(Span::styled(
-            "█".to_string(),
-            Style::default().fg(mix(fg, hot, lit_at(i))).bg(trough),
-        ));
-    }
-    if full < width {
-        let idx = (rem * 8.0).round() as usize;
-        if idx > 0 {
-            spans.push(Span::styled(
-                EIGHTHS[(idx - 1).min(7)].to_string(),
-                Style::default().fg(mix(fg, hot, lit_at(full))).bg(trough),
-            ));
-            if full + 1 < width {
-                spans.push(Span::styled(
-                    " ".repeat(width - full - 1),
-                    Style::default().bg(trough),
-                ));
-            }
-        } else {
-            spans.push(Span::styled(
-                " ".repeat(width - full),
-                Style::default().bg(trough),
-            ));
-        }
-    }
-    spans
-}
-
 /// `meter` with an explicit trough colour.
 pub fn meter_on(frac: f32, width: usize, fg: Color, trough: Color) -> Vec<Span<'static>> {
     if width == 0 {
@@ -506,6 +435,47 @@ pub fn meter_on(frac: f32, width: usize, fg: Color, trough: Color) -> Vec<Span<'
         }
     }
     spans
+}
+
+/// Heartbeat envelope: a hard first thump, a softer second, then rest.
+///
+/// `phase` wraps at 1.0 and is one full beat. Two gaussians rather than
+/// a sine, because a sine reads as a glow pulsing and this has to read
+/// as a pulse with a gap after it.
+pub fn heartbeat(phase: f32) -> f32 {
+    let p = phase.rem_euclid(1.0);
+    let thump = |x: f32, w: f32| (-(x / w) * (x / w)).exp();
+    // The beat sits just after the wrap, so the previous cycle's tail is
+    // sampled too and the envelope stays continuous across it.
+    let lub = thump(p, 0.050) + thump(p - 1.0, 0.050);
+    let dub = thump(p - 0.165, 0.046);
+    (lub + 0.58 * dub).min(1.0)
+}
+
+/// How fast the stamina heart beats, in beats per second.
+///
+/// Slow while there is plenty left, quickening as it drains, so the bar
+/// reads as effort before the number does. Superlinear, so most of the
+/// acceleration happens in the last third where it matters.
+pub fn heartbeat_hz(frac: f32) -> f32 {
+    0.45 + 2.0 * (1.0 - frac.clamp(0.0, 1.0)).powf(1.6)
+}
+
+/// `meter` with the whole fill lit uniformly by `lit` (0 = base colour,
+/// 1 = full highlight). The brightness is the animation; nothing moves
+/// along the bar.
+///
+/// One span per cell is unnecessary here since the colour is uniform,
+/// so the fill is emitted as a single run.
+pub fn meter_lit(
+    frac: f32,
+    width: usize,
+    fg: Color,
+    trough: Color,
+    lit: f32,
+) -> Vec<Span<'static>> {
+    let hot = mix(fg, Color::Rgb(255, 255, 255), 0.70);
+    meter_on(frac, width, mix(fg, hot, lit.clamp(0.0, 1.0)), trough)
 }
 
 /// Meter whose fill colour walks the red->green ramp with its own value.
