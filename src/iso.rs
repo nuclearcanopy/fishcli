@@ -2564,6 +2564,13 @@ pub fn render(
             // is not a plane, and stones come from a small palette with
             // per-stone jitter. The top course is eroded so the wall has
             // a ruined lip rather than a machined edge.
+            //
+            // Landmarks are not villages. A drowned temple built out of
+            // the same rubble course as a town rampart reads as a town
+            // rampart that fell in a lake, which is what the Atlantis
+            // ruins looked like. They get dressed ashlar instead: big
+            // squared blocks, deep beds, and a cold green stone.
+            let dressed = matches!(tl, Tile::LandmarkWall | Tile::LandmarkDoor);
             let hvar = 0.88 + 0.26 * fbm(wx as f32 * 0.17, wy as f32 * 0.17, 0x8801, 2);
             let top = gy + th * hvar;
             // Inset only where the wall actually ends. Insetting every
@@ -2594,7 +2601,11 @@ pub fn render(
                 let mut y = top;
                 let mut k = 0;
                 while y > gy && lv.len() < 10 {
-                    let thick = 0.16 + 0.17 * hf(wx * 7 + k, wy * 7, 0x8802);
+                    let thick = if dressed {
+                        0.38 + 0.10 * hf(wx * 7 + k, wy * 7, 0x8802)
+                    } else {
+                        0.16 + 0.17 * hf(wx * 7 + k, wy * 7, 0x8802)
+                    };
                     y -= thick;
                     lv.push(y.max(gy));
                     k += 1;
@@ -2604,12 +2615,21 @@ pub fn render(
                 }
             }
 
-            let palette = [
-                [0.56, 0.51, 0.43],
-                [0.49, 0.45, 0.39],
-                [0.60, 0.54, 0.45],
-                [0.44, 0.42, 0.40],
-            ];
+            let palette = if dressed {
+                [
+                    [0.44, 0.52, 0.49],
+                    [0.38, 0.47, 0.45],
+                    [0.49, 0.56, 0.51],
+                    [0.34, 0.43, 0.43],
+                ]
+            } else {
+                [
+                    [0.56, 0.51, 0.43],
+                    [0.49, 0.45, 0.39],
+                    [0.60, 0.54, 0.45],
+                    [0.44, 0.42, 0.40],
+                ]
+            };
             let mortar = [base[0] * 0.34, base[1] * 0.34, base[2] * 0.38];
 
             // Cap.
@@ -2648,25 +2668,6 @@ pub fn render(
                     }
                 };
 
-            // Coping over the joints.
-            //
-            // Every tile stands on its own sample of the ground, so a
-            // run of wall is a staircase of cap heights that differ by a
-            // fraction of a tile. Where the far tile is the taller one
-            // that step is camera-facing, and all it had in it was the
-            // mortar behind the stones: a black line along the joint,
-            // one per tile, across the whole view. Facing the step with
-            // the cap's own stone makes a run read as one rampart. Where
-            // the neighbour is the taller one its cap covers this, so
-            // the band only ever shows inside a step.
-            const COPE: f32 = 0.10;
-            for fe in [true, false] {
-                if !if fe { solid(1, 0) } else { solid(0, 1) } {
-                    continue;
-                }
-                t.quad(face(fe, 0.0, 1.0, top - COPE, top, 0.0), cap_rgb);
-            }
-
             for (fe, dim) in [(true, 0.86f32), (false, 0.62f32)] {
                 let normal = if fe {
                     V3::new(1.0, 0.0, 0.0)
@@ -2674,12 +2675,41 @@ pub fn render(
                     V3::new(0.0, 0.0, 1.0)
                 };
                 let q = |a: f32, b: f32, y0: f32, y1: f32, out: f32| face(fe, a, b, y0, y1, out);
+                // A face buried in the next tile of the wall is capped
+                // over, not detailed.
+                //
+                // Every tile stands on its own sample of the ground, so
+                // a run of wall is a staircase of caps differing by a
+                // fraction of a tile, and the only part of a buried
+                // face ever on screen is the sliver where this tile
+                // stands taller than its neighbour. Detailing that
+                // sliver put the top course of stones in it, shaded
+                // away from the sun and so near black: one speck of it
+                // per tile, a dotted line down the middle of every
+                // rampart in the village. A coping band cannot win the
+                // argument either, because laying it proud of the
+                // stones to beat them on depth also slides it *down*
+                // the screen, out from under them. Facing the whole
+                // joint with the cap's own stone makes a run read as
+                // one rampart, and skips most of the geometry in a
+                // thick wall into the bargain.
+                if if fe { solid(1, 0) } else { solid(0, 1) } {
+                    t.quad(q(0.0, 1.0, gy, top, 0.0), cap_rgb);
+                    continue;
+                }
                 // Recessed mortar behind everything. Its top edge is
                 // the cap's own edge, which the neighbouring tile's cap
                 // starts from too, so it has to lose that depth tie.
                 t.quad_behind(q(0.0, 1.0, gy, top, 0.0), shade(normal, mortar, occ * 0.5));
 
                 let side = if fe { 11 } else { 0 };
+                // Does the wall carry on past each end of this face?
+                // The +x face runs along z, the +z face runs along x.
+                let (cont_lo, cont_hi) = if fe {
+                    (solid(0, -1), solid(0, 1))
+                } else {
+                    (solid(-1, 0), solid(1, 0))
+                };
                 for r in 0..lv.len().saturating_sub(1) {
                     let y1 = lv[r];
                     let y0 = lv[r + 1];
@@ -2688,7 +2718,11 @@ pub fn render(
                     }
                     // Whole-course inset wobble: the face is not a plane.
                     let course_out = 0.006 + 0.020 * hf(wx * 13 + r as i32, wy * 13 + side, 0x8803);
-                    let cols = 2 + (h2(wx * 5 + r as i32, wy * 5 + side, 0x8804) % 2) as i32;
+                    let cols = if dressed {
+                        1
+                    } else {
+                        2 + (h2(wx * 5 + r as i32, wy * 5 + side, 0x8804) % 2) as i32
+                    };
                     let offs = 0.5 / cols as f32 * (r % 2) as f32;
                     for cix in -1..=cols {
                         let a = (cix as f32 / cols as f32 + offs).clamp(0.0, 1.0);
@@ -2696,10 +2730,23 @@ pub fn render(
                         if b - a < 0.05 {
                             continue;
                         }
+                        // Carry the end stones over the tile edge
+                        // wherever the wall continues.
+                        //
+                        // Each tile used to lay its bond inside its own
+                        // 0..1 span with a mortar margin at both ends,
+                        // so a run of wall had one joint at exactly the
+                        // same place in every course, at every tile
+                        // boundary: a continuous black line down the
+                        // face per tile, which is the border the
+                        // village walls were drawn with. Inside a tile
+                        // the courses stagger and no such line forms.
+                        let m0 = if a <= 0.0 && cont_lo { -0.012 } else { 0.016 };
+                        let m1 = if b >= 1.0 && cont_hi { -0.012 } else { 0.016 };
                         let key = (wx * 29 + cix + side, wy * 29 + r as i32);
                         let roll = hf(key.0, key.1, 0x3C19);
                         // Erode the top course and chip a few elsewhere.
-                        let eroded = r == 0 && roll < 0.45;
+                        let eroded = !dressed && r == 0 && roll < 0.45;
                         if eroded && roll < 0.18 {
                             continue; // stone missing entirely
                         }
@@ -2717,7 +2764,7 @@ pub fn render(
                         };
                         let m = 0.016;
                         t.quad(
-                            q(a + m, b - m, y0 + m * 0.5, y1 - drop - m * 0.5, out),
+                            q(a + m0, b - m1, y0 + m * 0.5, y1 - drop - m * 0.5, out),
                             shade(normal, [c[0] * dim, c[1] * dim, c[2] * dim], occ * 0.6),
                         );
                         // Lit top lip of each stone, which is what makes
@@ -2725,7 +2772,7 @@ pub fn render(
                         // printed on a flat surface.
                         if !eroded {
                             t.quad(
-                                q(a + m, b - m, y1 - m * 0.5, y1 - m * 0.5, out),
+                                q(a + m0, b - m1, y1 - m * 0.5, y1 - m * 0.5, out),
                                 shade(up, [c[0] * 1.25, c[1] * 1.25, c[2] * 1.22], occ * 0.6),
                             );
                         }
