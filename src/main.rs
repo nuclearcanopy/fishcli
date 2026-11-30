@@ -113,12 +113,13 @@ fn handle_mouse(app: &mut App, m: MouseEvent) -> bool {
     );
     match m.kind {
         MouseEventKind::Moved | MouseEventKind::Drag(_) => app.set_hover(Some(tile)),
-        MouseEventKind::Down(MouseButton::Left) => {
+        // Right walks, left cancels.
+        MouseEventKind::Down(MouseButton::Right) => {
             app.set_hover(Some(tile));
             app.click_tile(tile);
             true
         }
-        MouseEventKind::Down(MouseButton::Right) => {
+        MouseEventKind::Down(MouseButton::Left) => {
             app.cancel_walk();
             true
         }

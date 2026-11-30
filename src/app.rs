@@ -2253,7 +2253,7 @@ impl App {
         }
         self.tutorial_step = target_step + 1;
         let hint = match target_step {
-            0 => "Tutorial: click a tile to walk there (right click cancels). Try the pier, south.",
+            0 => "Tutorial: right click a tile to walk there (left click cancels). Try the pier, south.",
             1 => "Tutorial: face water and press f to cast. Yank when the line tugs.",
             2 => "Tutorial: keep the fish inside the rectangle. j/k, w/s, or arrows move you.",
             3 => "Tutorial: press i to view your basket. Find a fishmonger to sell.",
@@ -10320,8 +10320,8 @@ fn render_help(frame: &mut Frame, topic: HelpTopic) {
         HelpTopic::Controls => (
             " controls (q/esc to close) ",
             vec![
-                ("left click ground", "walk there (diagonals included)"),
-                ("right click", "cancel the walk you're on"),
+                ("right click ground", "walk there (diagonals included)"),
+                ("left click", "cancel the walk you're on"),
                 ("hjkl / wasd / arrows", "move around a house interior"),
                 ("f", "interact with what you're facing (door, npc, water)"),
                 ("g", "pick up nearby flower / pebble"),
