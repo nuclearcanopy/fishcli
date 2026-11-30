@@ -1134,6 +1134,36 @@ fn is_boulder(t: Tile) -> bool {
     )
 }
 
+/// Masonry, doors and loose stone: everything the object pass builds as
+/// a thing *standing on* the ground rather than as a shape the ground
+/// itself takes.
+///
+/// Mountains, cave walls and stalagmites are deliberately not in here.
+/// They are landscape: they tile into continuous cliffs and the terrain
+/// mesh is what gives them their bulk.
+fn stands_on_ground(t: Tile) -> bool {
+    matches!(
+        t,
+        Tile::Wall
+            | Tile::LandmarkWall
+            | Tile::Roof
+            | Tile::DoorHouse
+            | Tile::DoorRod
+            | Tile::DoorSchool
+            | Tile::LandmarkDoor
+            | Tile::Rock
+            | Tile::MediumRock
+            | Tile::BigRock
+    )
+}
+
+/// Height the bare earth takes under anything that merely stands on it.
+///
+/// Within a few hundredths of grass, path and sand, so swapping a
+/// structure's height for this leaves no step for the terrain mesh to
+/// ramp across.
+const PLOT_H: f32 = 0.58;
+
 /// Which tree model an instance gets.
 ///
 /// Picked from the world hash and from what is around the tile, never
@@ -1171,15 +1201,33 @@ fn tree_kind(wx: i32, wy: i32, sandy: bool, cold: bool) -> Tree {
 /// Tile-scale ground height, the one value the camera, the picker and the
 /// height field all have to agree on. The mesh adds fine relief on top of
 /// this; nothing that needs to know "where is the ground here" does.
+///
+/// A wall is 1.55 tall and the grass beside it is 0.60, and the terrain
+/// mesh interpolates this field bilinearly: left to itself it ramps the
+/// earth up to meet every building and every boulder, so each one sits
+/// on its own conical anthill and nothing in the village has a sharp
+/// base. Anything the object pass draws standing on the ground is
+/// therefore flattened to `PLOT_H` here and gets its height back as
+/// geometry instead.
 #[inline]
 fn tile_h(tl: Tile, wx: i32, wy: i32) -> f32 {
     let (th, _, sf) = tile_look(tl);
+    let th = if stands_on_ground(tl) { PLOT_H } else { th };
     if sf == Surf::Water {
         th
     } else {
         // Broad undulation so open ground is never a flat plane.
         th + (r01(wx / 3, wy / 3, 0x51ED) - 0.5) * 0.10
     }
+}
+
+/// Top of whatever occupies the tile, ground plus anything standing on
+/// it. Only the shadow march wants this: a rampart still has to throw a
+/// rampart's shadow after `tile_h` stopped calling it terrain.
+#[inline]
+fn solid_h(tl: Tile, wx: i32, wy: i32) -> f32 {
+    let (th, _, _) = tile_look(tl);
+    tile_h(tl, wx, wy) + if stands_on_ground(tl) { th } else { 0.0 }
 }
 
 /// A cast in progress, as the renderer needs to see it. The game owns the
@@ -1408,6 +1456,10 @@ pub fn render(
             + (dx.clamp(-radius, radius) + radius) as usize
     };
     let mut hgt = vec![0.0f32; span * span];
+    // Second height field, terrain plus whatever stands on it. The
+    // shadow march reads this one so a rampart keeps casting a
+    // rampart's shadow even though the terrain under it is now flat.
+    let mut occh = vec![0.0f32; span * span];
     let mut col = vec![[0.0f32; 3]; span * span];
     let mut surf = vec![Surf::Plain; span * span];
     let mut tiles = vec![Tile::Grass; span * span];
@@ -1416,19 +1468,21 @@ pub fn render(
     // rather than the whole square's.
     (
         hgt.par_chunks_mut(span),
+        occh.par_chunks_mut(span),
         col.par_chunks_mut(span),
         surf.par_chunks_mut(span),
         tiles.par_chunks_mut(span),
     )
         .into_par_iter()
         .enumerate()
-        .for_each(|(j, (hgt, col, surf, tiles))| {
+        .for_each(|(j, (hgt, occh, col, surf, tiles))| {
             let wy = player.1 - radius + j as i32;
             for dx in 0..span {
                 let wx = player.0 - radius + dx as i32;
                 let tl = world.get_cached(wx, wy);
                 let (_, c, sf) = tile_look(tl);
                 hgt[dx] = tile_h(tl, wx, wy);
+                occh[dx] = solid_h(tl, wx, wy);
                 col[dx] = jit(c, wx, wy, 0xA11C, 0.09);
                 surf[dx] = sf;
                 tiles[dx] = tl;
@@ -1626,6 +1680,13 @@ pub fn render(
             if sx < -radius || sx > radius || sz < -radius || sz > radius {
                 break;
             }
+            // Never let a column shadow itself. The field now carries
+            // the top of the building standing on a tile, and the first
+            // couple of steps still round back onto the tile the ray
+            // left, which put every rampart inside its own shadow.
+            if sx == dx0 && sz == dy0 {
+                continue;
+            }
             let ray = top + slope * d;
             let blocker = hgt[at(sx, sz)];
             if blocker > ray {
@@ -1663,7 +1724,7 @@ pub fn render(
                 {
                     continue;
                 }
-                *o = shadowed(&hgt, &at, radius, dx, dy, hgt[at(dx, dy)], sun_dir);
+                *o = shadowed(&occh, &at, radius, dx, dy, hgt[at(dx, dy)], sun_dir);
             }
         });
         v
@@ -2478,9 +2539,20 @@ pub fn render(
             ground(x0 + 0.5, z0 + 0.5)
         };
         let p = |x: f32, y: f32, z: f32| cam.project(V3::new(x, y, z));
-        let occ = shadowed(&hgt, &at, radius, dx, dy, gy, sun_dir);
-        let detail = dx * dx + dy * dy < 15 * 15;
         let (th, base, sf) = tile_look(tl);
+        // Sampled near the top of the object rather than at its foot.
+        // The shadow field carries structures now, so testing at ground
+        // level puts every wall in the shade of the wall beside it.
+        let occ = shadowed(
+            &occh,
+            &at,
+            radius,
+            dx,
+            dy,
+            gy + if stands_on_ground(tl) { th * 0.8 } else { 0.0 },
+            sun_dir,
+        );
+        let detail = dx * dx + dy * dy < 15 * 15;
         let base = jit(base, wx, wy, 0xA11C, 0.07);
 
         if is_struct && !is_roof {
@@ -2770,7 +2842,7 @@ pub fn render(
             // Shadow must be sampled at the deck's own height. Testing
             // it at the water line put the whole pier in the bank's
             // shadow and rendered it almost black.
-            let occ = shadowed(&hgt, &at, radius, dx, dy, deck, sun_dir);
+            let occ = shadowed(&occh, &at, radius, dx, dy, deck, sun_dir);
             let board = jit([0.46, 0.32, 0.19], wx, wy, 0x7001, 0.14);
             const NB: i32 = 4;
             let bw = 1.0 / NB as f32;
@@ -2948,7 +3020,7 @@ pub fn render(
                     depth(cx - 1, cz - 1) + depth(cx, cz - 1) + depth(cx - 1, cz) + depth(cx, cz);
                 gy + 1.30 + d * 0.5 * 0.34
             };
-            let occ = shadowed(&hgt, &at, radius, dx, dy, gy + 1.6, sun_dir);
+            let occ = shadowed(&occh, &at, radius, dx, dy, gy + 1.6, sun_dir);
             let tile_c = jit([0.42, 0.22, 0.18], wx, wy, 0x7101, 0.13);
             let y00 = corner(0, 0);
             let y10 = corner(1, 0);
@@ -3324,7 +3396,7 @@ pub fn render(
             // leaves rendered at ambient only and the tree read as a bare
             // stump - except near the edge of the sampled window, where
             // the shadow ray marched out of bounds and gave up.
-            let occ_leaf = shadowed(&hgt, &at, radius, dx, dy, gy + tall * 0.85, sun_dir);
+            let occ_leaf = shadowed(&occh, &at, radius, dx, dy, gy + tall * 0.85, sun_dir);
             let bark = match kind {
                 Tree::Birch => jit([0.80, 0.75, 0.63], wx, wy, 0x6004, 0.07),
                 Tree::Dead => jit([0.37, 0.31, 0.25], wx, wy, 0x6004, 0.14),
