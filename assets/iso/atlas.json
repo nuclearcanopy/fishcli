@@ -1,0 +1,65 @@
+{
+  "tile_w": 64,
+  "tile_h": 32,
+  "elevation_deg": 35.264,
+  "yaw_deg": 45.0,
+  "projection": "orthographic",
+  "sprites": {
+    "grass": {
+      "file": "grass.png",
+      "w": 64,
+      "h": 32,
+      "tiles_tall": 1,
+      "anchor_x": 32,
+      "anchor_y": 16
+    },
+    "water": {
+      "file": "water.png",
+      "w": 64,
+      "h": 32,
+      "tiles_tall": 1,
+      "anchor_x": 32,
+      "anchor_y": 16
+    },
+    "sand": {
+      "file": "sand.png",
+      "w": 64,
+      "h": 32,
+      "tiles_tall": 1,
+      "anchor_x": 32,
+      "anchor_y": 16
+    },
+    "rock": {
+      "file": "rock.png",
+      "w": 64,
+      "h": 64,
+      "tiles_tall": 2,
+      "anchor_x": 32,
+      "anchor_y": 48
+    },
+    "pine": {
+      "file": "pine.png",
+      "w": 64,
+      "h": 128,
+      "tiles_tall": 4,
+      "anchor_x": 32,
+      "anchor_y": 112
+    },
+    "house": {
+      "file": "house.png",
+      "w": 64,
+      "h": 96,
+      "tiles_tall": 3,
+      "anchor_x": 32,
+      "anchor_y": 80
+    },
+    "player": {
+      "file": "player.png",
+      "w": 64,
+      "h": 96,
+      "tiles_tall": 3,
+      "anchor_x": 32,
+      "anchor_y": 80
+    }
+  }
+}

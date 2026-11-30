@@ -702,6 +702,22 @@ impl<'a> Widget for WorldView<'a> {
         if area.width == 0 || area.height == 0 {
             return;
         }
+        // Kitty surface mode: the world is drawn as a bitmap by the
+        // terminal, not as glyphs. Stamp the sentinel background so the
+        // post-frame scan can find this region once every panel that
+        // overlaps it has had its turn, and skip the per-cell work
+        // entirely.
+        if crate::kitty::enabled() {
+            crate::kitty::set_world_rect(area.x, area.y, area.width, area.height);
+            for y in area.top()..area.bottom() {
+                for x in area.left()..area.right() {
+                    buf[(x, y)]
+                        .set_char(' ')
+                        .set_style(Style::default().bg(crate::kitty::SENTINEL));
+                }
+            }
+            return;
+        }
         let half_w = (area.width as i32) / 2;
         let half_h = (area.height as i32) / 2;
         let player_style = Style::default()
@@ -765,7 +781,17 @@ impl<'a> Widget for WorldView<'a> {
                 if self.world.dim == Dimension::Surface
                     && !cell_visible_from(self.player.0, self.player.1, wx, wy)
                 {
-                    return (' ', Style::default());
+                    // Not pure black: a hard void punched a rectangular
+                    // hole in the middle of the view. A heavily darkened
+                    // ground tint keeps the terrain's shape faintly
+                    // present, so blocked sight reads as unlit rather
+                    // than as a rendering gap.
+                    let shroud = crate::theme::mix(
+                        ground_color(self.world, wx, wy),
+                        Color::Rgb(3, 4, 7),
+                        0.82,
+                    );
+                    return (' ', Style::default().bg(apply_light(shroud)));
                 }
                 // NPCs are per-dim now (atlantean citizens, crypt ghouls,
                 // infernal imps each live only in their own dim).
@@ -860,13 +886,29 @@ impl<'a> Widget for WorldView<'a> {
             })
             .collect();
 
-        // sequential write into the ratatui buffer
+        // Sequential write into the ratatui buffer, with a vignette
+        // applied on the way out. Falloff is only over the outermost few
+        // rows and columns, which is enough to settle the eye on the
+        // player without the edges reading as damage. It lives here
+        // rather than in the glyph cache because it depends on screen
+        // position, not world position.
+        let vw = (area.width as f32 * 0.22).clamp(3.0, 14.0);
+        let vh = (area.height as f32 * 0.22).clamp(2.0, 9.0);
         for (i, (g, s)) in computed.into_iter().enumerate() {
             let sx = (i % area_w) as u16;
             let sy = (i / area_w) as u16;
+            let dx = (sx as f32).min((area.width - 1 - sx.min(area.width - 1)) as f32);
+            let dy = (sy as f32).min((area.height - 1 - sy.min(area.height - 1)) as f32);
+            let fx = (dx / vw).clamp(0.0, 1.0);
+            let fy = (dy / vh).clamp(0.0, 1.0);
+            // smoothstep so there's no visible ring where the falloff ends
+            let e = (fx * fy).clamp(0.0, 1.0);
+            let k = e * e * (3.0 - 2.0 * e);
+            let f = 0.70 + 0.30 * k;
             let cx = area.x + sx;
             let cy = area.y + sy;
-            buf[(cx, cy)].set_char(g).set_style(s);
+            let st = if f >= 0.999 { s } else { dimmed(s, f) };
+            buf[(cx, cy)].set_char(g).set_style(st);
         }
     }
 }
@@ -994,6 +1036,14 @@ fn light_factors() -> (u64, u64, u64) {
     ((p >> 32) & 0xFFFF, (p >> 16) & 0xFFFF, p & 0xFFFF)
 }
 
+/// The world light as plain multipliers, for renderers that tint whole
+/// sprites rather than individual terminal cells.
+pub fn light_mul_f32() -> (f32, f32, f32) {
+    let (r, g, b) = light_factors();
+    let f = LIGHT_ONE as f32;
+    (r as f32 / f, g as f32 / f, b as f32 / f)
+}
+
 /// Apply the world light to one colour. Non-RGB colours pass through.
 pub fn apply_light(c: Color) -> Color {
     let (fr, fg, fb) = light_factors();
@@ -1017,6 +1067,28 @@ pub fn apply_light(c: Color) -> Color {
 /// ground is worth the small cheat.
 pub fn apply_light_soft(c: Color) -> Color {
     crate::theme::mix(apply_light(c), c, 0.42)
+}
+
+/// Scale both channels of a style's colours by `f`. Used for the
+/// viewport vignette, which is screen-relative and so cannot be baked
+/// into the world-position-keyed glyph cache.
+fn dimmed(s: Style, f: f32) -> Style {
+    let scale = |c: Color| match c {
+        Color::Rgb(r, g, b) => Color::Rgb(
+            (r as f32 * f) as u8,
+            (g as f32 * f) as u8,
+            (b as f32 * f) as u8,
+        ),
+        other => other,
+    };
+    let mut out = s;
+    if let Some(fg) = s.fg {
+        out = out.fg(scale(fg));
+    }
+    if let Some(bg) = s.bg {
+        out = out.bg(scale(bg));
+    }
+    out
 }
 
 fn lit_style(s: Style) -> Style {
@@ -1075,8 +1147,26 @@ pub fn ground_base(dim: Dimension, biome: Biome) -> (u8, u8, u8) {
     }
 }
 
-/// Ground tint for one cell, with a little per-cell grain so large flats
-/// (desert, cave floor) don't band into a single poster colour.
+/// Smooth value noise in 0..1, bilinear over a `cell`-sized lattice.
+/// Cheap enough to call per rendered cell on a cache miss.
+fn vnoise(x: i32, y: i32, cell: i32, salt: u32) -> f32 {
+    let c = cell.max(1);
+    let gx = x.div_euclid(c);
+    let gy = y.div_euclid(c);
+    let fx = (x - gx * c) as f32 / c as f32;
+    let fy = (y - gy * c) as f32 / c as f32;
+    let h = |a: i32, b: i32| hash2(a, b, salt) as f32 / u32::MAX as f32;
+    // smoothstep the interpolants so the lattice doesn't show as diamonds
+    let sx = fx * fx * (3.0 - 2.0 * fx);
+    let sy = fy * fy * (3.0 - 2.0 * fy);
+    let n0 = h(gx, gy) + (h(gx + 1, gy) - h(gx, gy)) * sx;
+    let n1 = h(gx, gy + 1) + (h(gx + 1, gy + 1) - h(gx, gy + 1)) * sx;
+    n0 + (n1 - n0) * sy
+}
+
+/// Ground tint for one cell: the biome base, modulated by soft
+/// large-scale patches so a field reads as uneven ground rather than flat
+/// paint, plus a little per-cell grain to break up the lattice.
 pub fn ground_color(world: &World, x: i32, y: i32) -> Color {
     let biome = if world.dim == Dimension::Surface {
         cached_biome_at(x, y, world.seed)
@@ -1084,12 +1174,14 @@ pub fn ground_color(world: &World, x: i32, y: i32) -> Color {
         Biome::Meadow
     };
     let (r, g, b) = ground_base(world.dim, biome);
-    let n = (hash2(x, y, 0x9E37_79B9) % 7) as i32 - 3;
-    Color::Rgb(
-        (r as i32 + n).clamp(0, 255) as u8,
-        (g as i32 + n).clamp(0, 255) as u8,
-        (b as i32 + n).clamp(0, 255) as u8,
-    )
+    // Two octaves: broad swells of lighter/darker soil, then a finer
+    // mottle on top. Range lands around 0.82..1.22 of the base.
+    let broad = vnoise(x, y, 11, world.seed ^ 0x51ED_2A17);
+    let fine = vnoise(x, y, 4, world.seed ^ 0x9E37_79B9);
+    let f = 0.82 + broad * 0.30 + fine * 0.10;
+    let grain = (hash2(x, y, 0x9E37_79B9) % 5) as i32 - 2;
+    let ch = |v: u8| ((v as f32 * f) as i32 + grain).clamp(0, 255) as u8;
+    Color::Rgb(ch(r), ch(g), ch(b))
 }
 
 /// Attach `ground_color` to any render output that didn't pick its own

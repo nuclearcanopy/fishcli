@@ -1,0 +1,298 @@
+//! Kitty graphics protocol surface for the overworld viewport.
+//!
+//! The idea: keep the whole game exactly as it is - every menu, panel,
+//! chip and the fishing minigame stay ratatui text - and replace only the
+//! rectangle that `WorldView` paints with a bitmap transmitted to the
+//! terminal.
+//!
+//! How the two layers are kept apart without duplicating any layout code:
+//!
+//! 1. In kitty mode `WorldView` does not draw glyphs. It fills its area
+//!    with blanks carrying a sentinel background colour and returns.
+//! 2. Everything else renders normally *on top* of those cells - the
+//!    almanac chip, the streak chip, the log, the purse, banners, popups.
+//!    Whatever they cover stops being sentinel.
+//! 3. After the frame is composed, the finished buffer is scanned for
+//!    cells that still carry the sentinel. Those - and only those - are
+//!    the game surface. They get covered with image placements.
+//!
+//! So the concave shape of the surface falls out of the existing render
+//! code for free. Add a panel tomorrow and the bitmap gets out of its way
+//! with no changes here.
+//!
+//! Images are placed at `z=-1`, which puts them under the terminal's text
+//! layer but over cell backgrounds. That is why the surface has to be
+//! carved around the panels rather than drawn as one rectangle behind
+//! everything: at `z=-1` a panel's opaque background would be hidden, and
+//! the depth that *is* under cell backgrounds (`z < -1073741824`) only
+//! shows through when the terminal background is transparent, which we
+//! cannot assume.
+
+use ratatui::buffer::Buffer;
+use ratatui::style::Color;
+use std::io::Write;
+use std::sync::OnceLock;
+
+/// Background colour marking "this cell is game surface". Picked to be a
+/// value no part of the real palette uses.
+pub const SENTINEL: Color = Color::Rgb(1, 2, 3);
+
+/// Image id we own. Arbitrary, just has to not collide with anything else
+/// the terminal is showing.
+const IMAGE_ID: u32 = 7731;
+
+/// True when the overworld should be drawn as a bitmap instead of glyphs.
+///
+/// Opt-in for now: this is a proof of concept, so it must not change what
+/// anyone sees by accident. Requires a kitty-ish terminal *and* the
+/// explicit switch.
+pub fn enabled() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let asked = std::env::var("FISHCLI_KITTY")
+            .map(|v| v != "0" && !v.is_empty())
+            .unwrap_or(false);
+        let in_kitty = std::env::var_os("KITTY_WINDOW_ID").is_some()
+            || std::env::var("TERM").map(|t| t.contains("kitty")).unwrap_or(false);
+        asked && in_kitty
+    })
+}
+
+fn b64(src: &[u8]) -> String {
+    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(src.len().div_ceil(3) * 4);
+    for c in src.chunks(3) {
+        let b = [c[0], *c.get(1).unwrap_or(&0), *c.get(2).unwrap_or(&0)];
+        let n = ((b[0] as u32) << 16) | ((b[1] as u32) << 8) | b[2] as u32;
+        out.push(T[(n >> 18) as usize & 63] as char);
+        out.push(T[(n >> 12) as usize & 63] as char);
+        out.push(if c.len() > 1 { T[(n >> 6) as usize & 63] as char } else { '=' });
+        out.push(if c.len() > 2 { T[n as usize & 63] as char } else { '=' });
+    }
+    out
+}
+
+/// A maximal run of surface cells: cell coordinates, width and height.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Span {
+    pub x: u16,
+    pub y: u16,
+    pub w: u16,
+    pub h: u16,
+}
+
+/// Find the game surface in a composed frame.
+///
+/// Walks each row for horizontal runs of sentinel cells, then merges a run
+/// into the one directly above it when they share a left edge and width.
+/// For a viewport with panels bitten out of the corners that collapses to
+/// a handful of rectangles, and the cost of placing them is flat anyway.
+pub fn scan_surface(buf: &Buffer) -> Vec<Span> {
+    let area = buf.area;
+    let mut open: Vec<Span> = Vec::new();
+    let mut done: Vec<Span> = Vec::new();
+
+    for y in area.top()..area.bottom() {
+        let mut row: Vec<Span> = Vec::new();
+        let mut run_start: Option<u16> = None;
+        for x in area.left()..area.right() {
+            let is_surface = buf[(x, y)].style().bg == Some(SENTINEL);
+            match (is_surface, run_start) {
+                (true, None) => run_start = Some(x),
+                (false, Some(s)) => {
+                    row.push(Span { x: s, y, w: x - s, h: 1 });
+                    run_start = None;
+                }
+                _ => {}
+            }
+        }
+        if let Some(s) = run_start {
+            row.push(Span { x: s, y, w: area.right() - s, h: 1 });
+        }
+
+        // Extend rectangles from the previous row where the run lines up.
+        let mut next_open: Vec<Span> = Vec::with_capacity(row.len());
+        for r in row {
+            match open.iter().position(|o| o.x == r.x && o.w == r.w) {
+                Some(i) => {
+                    let mut o = open.swap_remove(i);
+                    o.h += 1;
+                    next_open.push(o);
+                }
+                None => next_open.push(r),
+            }
+        }
+        // Anything not continued ends here.
+        done.append(&mut open);
+        open = next_open;
+    }
+    done.append(&mut open);
+    done
+}
+
+/// Paint one image per span.
+///
+/// Each span is sent as a self-contained `a=T` (transmit *and* display in
+/// a single escape) carrying its own tiny solid-colour bitmap, under its
+/// own image id.
+///
+/// The tidier-looking design - upload once with `a=t`, then issue cheap
+/// `a=p` placements - does not survive contact with kitty here: the
+/// deferred upload is gone by the time the placements reference it, and
+/// because errors have to be suppressed (`q=2`, or replies land in the
+/// game's stdin as keystrokes) the failure is silent. `a=T` has no such
+/// dependency, and the payload is negligible: the source bitmap is 8x8,
+/// scaled up by the `c`/`r` cell box, so a span costs a few hundred bytes
+/// regardless of how much screen it covers.
+pub fn paint(spans: &[Span]) {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static LAST: AtomicUsize = AtomicUsize::new(0);
+
+    // Source size matters: kitty filters on upscale, and the outermost
+    // half-texel samples past the image edge, so a small source blown up
+    // to a few hundred pixels fades out around its border. The soft edge
+    // is half a scaled texel wide, so a 64x64 source keeps it under a
+    // pixel or two at any realistic span size.
+    const SRC: usize = 64;
+    let px: Vec<u8> = std::iter::repeat([0xFFu8, 0x00, 0x00, 0xFF])
+        .take(SRC * SRC)
+        .flatten()
+        .collect();
+    let payload = b64(&px);
+
+    let mut out = String::with_capacity(spans.len() * (payload.len() + 80));
+    out.push_str("\x1b7");
+    let mut n = 0usize;
+    for s in spans.iter() {
+        if s.w == 0 || s.h == 0 {
+            continue;
+        }
+        let id = IMAGE_ID + n as u32;
+        n += 1;
+        // Terminal coordinates are 1-based.
+        out.push_str(&format!("\x1b[{};{}H", s.y + 1, s.x + 1));
+        out.push_str(&format!(
+            "\x1b_Ga=T,f=32,s={SRC},v={SRC},i={id},t=d,c={},r={},z=-1,C=1,q=2,m=0;{payload}\x1b\\",
+            s.w, s.h
+        ));
+    }
+    // Retire ids this frame no longer uses, freeing their data too.
+    let last = LAST.swap(n, Ordering::Relaxed);
+    for k in n..last {
+        out.push_str(&format!(
+            "\x1b_Ga=d,d=I,i={},q=2\x1b\\",
+            IMAGE_ID + k as u32
+        ));
+    }
+    out.push_str("\x1b8");
+
+    let mut stdout = std::io::stdout();
+    let _ = stdout.write_all(out.as_bytes());
+    let _ = stdout.flush();
+}
+
+/// The cell rect `WorldView` last drew into. Recorded by the renderer so
+/// the bitmap can be positioned without duplicating the layout maths.
+static WORLD_RECT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+pub fn set_world_rect(x: u16, y: u16, w: u16, h: u16) {
+    let v = ((x as u64) << 48) | ((y as u64) << 32) | ((w as u64) << 16) | h as u64;
+    WORLD_RECT.store(v, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn world_rect() -> (u16, u16, u16, u16) {
+    let v = WORLD_RECT.load(std::sync::atomic::Ordering::Relaxed);
+    (
+        (v >> 48) as u16,
+        (v >> 32) as u16,
+        (v >> 16) as u16,
+        v as u16,
+    )
+}
+
+/// Pixel size of one terminal cell, queried once from the tty.
+pub fn cell_px() -> (i32, i32) {
+    static C: OnceLock<(i32, i32)> = OnceLock::new();
+    *C.get_or_init(|| match crossterm::terminal::window_size() {
+        Ok(ws) if ws.width > 0 && ws.height > 0 && ws.columns > 0 && ws.rows > 0 => (
+            (ws.width / ws.columns) as i32,
+            (ws.height / ws.rows) as i32,
+        ),
+        // A terminal that will not answer still has to get something
+        // sane; 8x16 is the usual shape and only costs a little scaling.
+        _ => (8, 16),
+    })
+}
+
+/// Send one RGBA canvas covering the cell rect starting at
+/// `(ox, oy)`, with every pixel outside `spans` punched transparent.
+///
+/// Transparency is what lets a single image coexist with the panels: at
+/// `z=-1` the bitmap sits above the cell background but below text, so a
+/// hole over the log panel lets that panel's own background through while
+/// the surrounding surface still covers the terrain cells.
+pub fn paint_canvas(px: &mut [u8], w: i32, h: i32, ox: u16, oy: u16, spans: &[Span]) {
+    let (cw, ch) = cell_px();
+    if cw <= 0 || ch <= 0 {
+        return;
+    }
+    // Punch holes: a pixel survives only if its cell is part of the
+    // scanned surface.
+    for y in 0..h {
+        let cy = oy as i32 + y / ch;
+        for x in 0..w {
+            let cx = ox as i32 + x / cw;
+            let inside = spans.iter().any(|s| {
+                cx >= s.x as i32
+                    && cx < s.x as i32 + s.w as i32
+                    && cy >= s.y as i32
+                    && cy < s.y as i32 + s.h as i32
+            });
+            if !inside {
+                px[((y * w + x) * 4 + 3) as usize] = 0;
+            }
+        }
+    }
+
+    let cols = (w + cw - 1) / cw;
+    let rows = (h + ch - 1) / ch;
+
+    // Transmission medium. Inlining the pixels (t=d) means base64ing the
+    // whole framebuffer down the pty every frame - about 6.7 MB here,
+    // which is both far too slow and past the length kitty will accept in
+    // one escape. `t=f` instead hands over a *path*: the escape carries a
+    // few dozen bytes and the terminal reads the pixels out of RAM.
+    // /dev/shm is tmpfs, so this never touches a disk.
+    //
+    // The buffers alternate because kitty reads the file asynchronously -
+    // overwriting the one it is still reading produces tearing.
+    static FLIP: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = FLIP.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % 2;
+    let path = format!("/dev/shm/fishcli-frame-{n}.rgba");
+
+    let mut out = String::with_capacity(256);
+    if std::fs::write(&path, &px[..]).is_ok() {
+        out.push_str("\x1b7");
+        out.push_str(&format!("\x1b[{};{}H", oy + 1, ox + 1));
+        out.push_str(&format!(
+            "\x1b_Ga=T,f=32,s={w},v={h},i={IMAGE_ID},t=f,c={cols},r={rows},z=-1,C=1,q=2;{}\x1b\\",
+            b64(path.as_bytes())
+        ));
+        out.push_str("\x1b8");
+    }
+    let mut stdout = std::io::stdout();
+    let _ = stdout.write_all(out.as_bytes());
+    let _ = stdout.flush();
+}
+
+/// Drop every placement we own. Called on exit so the image does not
+/// outlive the game on the user's scrollback.
+pub fn clear() {
+    let mut out = String::new();
+    for k in 0..64u32 {
+        out.push_str(&format!("\x1b_Ga=d,d=I,i={},q=2\x1b\\", IMAGE_ID + k));
+    }
+    let mut stdout = std::io::stdout();
+    let _ = stdout.write_all(out.as_bytes());
+    let _ = stdout.flush();
+}
