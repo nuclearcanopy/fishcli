@@ -546,8 +546,8 @@ pub struct App {
     /// time when this session started (for play-time stat)
     pub session_start: std::time::Instant,
     /// instant of the last accepted step in Overworld/HouseInterior. Used
-    /// to cap movement rate so mashing arrows + WASD (or holding them under
-    /// keyboard autorepeat) doesn't let the player zip across the map
+    /// to cap movement rate so a clicked route, or interior keys held
+    /// under keyboard autorepeat, don't let the player zip across the map
     /// faster than intended.
     pub last_step_at: std::time::Instant,
     /// Tile the player stepped off on the last accepted step, and how
@@ -797,7 +797,7 @@ impl App {
         let mut narrator = Narrator::new();
         narrator.say("You arrive at the village.");
         narrator.say("Yellow D west = rod shop. Pink D east = fishing school. Dock is south.");
-        narrator.say("hjkl/wasd/arrows: move    f: interact    g: pick up    x: inspect    e: fishdex    esc: normal");
+        narrator.say("click the ground: walk    f: interact    g: pick up    x: inspect    e: fishdex    esc: normal");
         Self {
             world: World::new(0xDEAD_BEEF),
             player: Player::spawn(),
@@ -2222,7 +2222,7 @@ impl App {
         }
         self.tutorial_step = target_step + 1;
         let hint = match target_step {
-            0 => "Tutorial: move with hjkl, wasd, or arrows. Try walking south to the pier.",
+            0 => "Tutorial: click a tile to walk there (right click cancels). Try the pier, south.",
             1 => "Tutorial: face water and press f to cast. Yank when the line tugs.",
             2 => "Tutorial: keep the fish inside the rectangle. j/k, w/s, or arrows move you.",
             3 => "Tutorial: press i to view your basket. Find a fishmonger to sell.",
@@ -2707,7 +2707,11 @@ impl App {
                 Scene::Overworld | Scene::HouseInterior { .. } | Scene::Perf
             )
             && self.cast.is_none();
-        if movement_allowed {
+        // Held direction keys only drive house interiors. Dropping the
+        // hold anywhere else matters: a key still held while stepping out
+        // of a door must not keep walking the player across the overworld,
+        // which is click-driven.
+        if movement_allowed && matches!(self.scene, Scene::HouseInterior { .. }) {
             if let Some(dir) = self.held_dir {
                 if self.anim_tick > self.held_until_tick {
                     self.held_dir = None;
@@ -2856,7 +2860,11 @@ impl App {
                     _ => {}
                 }
             }
-            if matches!(self.scene, Scene::Overworld | Scene::HouseInterior { .. }) {
+            // The overworld is mouse-driven: clicking the ground is the
+            // only way to walk, so direction keys deliberately do nothing
+            // there. House interiors keep them, since clicking is not
+            // mapped inside one and the player would be stuck.
+            if matches!(self.scene, Scene::HouseInterior { .. }) {
                 if let Some(dir) = direction_for(key.code) {
                     self.handle_movement(dir, key.kind);
                     return;
@@ -2909,12 +2917,11 @@ impl App {
         }
     }
 
+    /// Directional keys inside a house interior. The overworld does not
+    /// route here · it walks on mouse clicks only.
     fn handle_movement(&mut self, dir: (i32, i32), kind: KeyEventKind) {
         match kind {
             KeyEventKind::Press => {
-                // Taking the keys back cancels a clicked walk: two things
-                // steering the same player fight each other.
-                self.cancel_walk();
                 // step immediately on a fresh press or direction change;
                 // os-repeat presses just extend the hold without re-stepping
                 let fresh = self.held_dir != Some(dir);
@@ -3078,8 +3085,7 @@ impl App {
         if self.walk_path.is_empty() {
             return;
         }
-        if !matches!(self.scene, Scene::Overworld) || self.cast.is_some() || self.held_dir.is_some()
-        {
+        if !matches!(self.scene, Scene::Overworld) || self.cast.is_some() {
             self.cancel_walk();
             return;
         }
@@ -5299,9 +5305,10 @@ impl App {
     }
 
     fn handle_overworld(&mut self, code: KeyCode) {
-        // Bare overworld keys are deliberately minimal: movement (wasd /
-        // hjkl / arrows handled elsewhere), `f` to interact, space to cast,
-        // and Esc to bail out of a cast. EVERYTHING else uses :commands.
+        // Bare overworld keys are deliberately minimal: `f` to interact,
+        // space to cast, and Esc to bail out of a cast. Walking is not
+        // here at all · the overworld moves on mouse clicks.
+        // EVERYTHING else uses :commands.
         match code {
             KeyCode::Char('f') => {
                 if self.cast.is_some() {
@@ -10266,7 +10273,9 @@ fn render_help(frame: &mut Frame, topic: HelpTopic) {
         HelpTopic::Controls => (
             " controls (q/esc to close) ",
             vec![
-                ("hjkl / wasd / arrows", "move (and turn to face)"),
+                ("left click ground", "walk there (diagonals included)"),
+                ("right click", "cancel the walk you're on"),
+                ("hjkl / wasd / arrows", "move around a house interior"),
                 ("f", "interact with what you're facing (door, npc, water)"),
                 ("g", "pick up nearby flower / pebble"),
                 ("x", "inspect the tile you're facing"),
@@ -12213,7 +12222,8 @@ pub fn format_valu(v: u64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{format_valu, path_bfs, App};
+    use super::{format_valu, path_bfs, App, Scene};
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
     /// Rows of `#` (blocked) and `.` (open), with row 0 at y = 0 and
     /// column 0 at x = 0. Anything off the grid is blocked, which keeps a
@@ -12312,5 +12322,60 @@ mod tests {
         assert_eq!(format_valu(2_500), "2.5k$V");
         assert_eq!(format_valu(29_000_000), "29M$V");
         assert_eq!(format_valu(1_200_000_000), "1.2B$V");
+    }
+
+    #[test]
+    fn overworld_ignores_direction_keys() {
+        let mut app = App::fresh();
+        let at = (app.player.x, app.player.y);
+        for code in [
+            KeyCode::Char('h'),
+            KeyCode::Char('j'),
+            KeyCode::Char('k'),
+            KeyCode::Char('l'),
+            KeyCode::Char('w'),
+            KeyCode::Char('a'),
+            KeyCode::Char('s'),
+            KeyCode::Char('d'),
+            KeyCode::Left,
+            KeyCode::Right,
+            KeyCode::Up,
+            KeyCode::Down,
+        ] {
+            app.handle_key(KeyEvent::new(code, KeyModifiers::NONE));
+        }
+        assert_eq!((app.player.x, app.player.y), at);
+        // And no key hold was recorded for the tick to act on later.
+        app.tick();
+        assert_eq!((app.player.x, app.player.y), at);
+    }
+
+    #[test]
+    fn house_interior_keeps_its_direction_keys() {
+        let mut app = App::fresh();
+        let seed = 0x5EED;
+        let (sx, sy) = (crate::house::EXIT_X, crate::house::EXIT_Y);
+        app.scene = Scene::HouseInterior {
+            px: sx,
+            py: sy,
+            return_xy: (app.player.x, app.player.y),
+            seed,
+        };
+        // Whichever way off the exit tile is furniture-free: an interior
+        // the player could not leave the doorway in would be a soft-lock.
+        let (dx, dy) = [(0, -1), (-1, 0), (1, 0)]
+            .into_iter()
+            .find(|(dx, dy)| crate::house::tile_at(sx + dx, sy + dy, seed).walkable())
+            .expect("doorway must have an open neighbour");
+        let code = match (dx, dy) {
+            (0, -1) => KeyCode::Char('k'),
+            (-1, 0) => KeyCode::Char('h'),
+            _ => KeyCode::Char('l'),
+        };
+        app.handle_key(KeyEvent::new(code, KeyModifiers::NONE));
+        let Scene::HouseInterior { px, py, .. } = app.scene else {
+            panic!("scene changed");
+        };
+        assert_eq!((px, py), (sx + dx, sy + dy));
     }
 }
