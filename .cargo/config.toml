@@ -5,12 +5,18 @@
 # linker block below. sccache (the rustc wrapper) is set up automatically
 # by the flake's shellHook — no config needed here.
 
-# [target.x86_64-unknown-linux-gnu]
-# linker = "clang"
-# rustflags = [
-#   "-C", "link-arg=-fuse-ld=mold",
-#   "-C", "target-cpu=native",
-# ]
+# target-cpu=native is on because the renderer is float-heavy scalar code
+# that the compiler can only vectorise once it is allowed to assume the
+# host's ISA. The cost is that the binary stops being portable: it may
+# fault with SIGILL on an older machine. Drop the rustflags block before
+# building anything you intend to hand to someone else, or build that
+# with an explicit --target.
+[target.x86_64-unknown-linux-gnu]
+rustflags = ["-C", "target-cpu=native"]
+
+# Add the mold linker by also setting `linker = "clang"` and
+# "-C", "link-arg=-fuse-ld=mold" here, once `nix develop` has put mold
+# and clang on PATH.
 #
 # [target.aarch64-unknown-linux-gnu]
 # linker = "clang"

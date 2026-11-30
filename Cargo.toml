@@ -18,12 +18,19 @@ rayon = "1.10"
 png = "0.17"
 
 [profile.release]
-# Iteration-friendly release builds. ~30-60s instead of ~2min. The binary
-# loses ~5-10% perf vs full LTO but is plenty fast for gameplay.
-lto = false
-codegen-units = 16
+# Tuned for the binary, not for the build. This used to run unoptimised
+# LTO to keep edit-test cycles near 30s, at a stated 5-10% cost in the
+# binary; the renderer is a software rasterizer, so that cost lands
+# directly on frame time and the tradeoff is the wrong way round here.
+# Builds take ~1 minute instead.
+#
+# codegen-units = 1 matters more than usual: iso.rs leans on small hash
+# and noise helpers (h2, vnoise, fbm) called on the order of a million
+# times a frame, and cross-unit inlining is what makes them disappear.
+lto = "fat"
+codegen-units = 1
 strip = true
-incremental = true
+incremental = false
 
 # Use `cargo build --profile ship` only for distributable binaries. Full
 # LTO + single codegen unit; slow but smallest/fastest output.
