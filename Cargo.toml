@@ -16,6 +16,7 @@ sha2 = "0.10"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 rayon = "1.10"
 png = "0.17"
+memmap2 = "0.9.12"
 
 [profile.release]
 # Tuned for the binary, not for the build. This used to run unoptimised
