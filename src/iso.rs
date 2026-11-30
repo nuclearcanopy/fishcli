@@ -1012,18 +1012,34 @@ pub fn render(
         (h + relief(lx, lz, wet), wet)
     };
 
+    // The same height with the swell taken out: mean sea level rather
+    // than the live surface.
+    //
+    // Anything driven into the bottom - pilings, and the deck they
+    // carry - is anchored to the seabed, not to the water. Reading
+    // `ground` for those made the pier inherit the wave and bob along
+    // with the sea beside it, which is the one thing a jetty visibly
+    // does not do. `wet` is still reported so callers can tell water
+    // from land.
+    let ground_still = |lx: f32, lz: f32| -> (f32, f32) {
+        let (h, _, _, _, wet) = sample(lx, lz);
+        (h + relief(lx, lz, 0.0) * (1.0 - wet), wet)
+    };
+
     // Height of the surface a character actually stands on. It differs
     // from the ground only on a jetty, where the walkable surface is an
     // object - the planks - rather than terrain. Without this the player
     // and their rod are drawn at the waterline, underneath the pier they
     // are standing on.
     let stand = |lx: f32, lz: f32, tx: i32, tz: i32| -> f32 {
-        ground(lx, lz).0
-            + if matches!(tiles[at(tx, tz)], Tile::Dock | Tile::Bench) {
-                0.62
-            } else {
-                0.0
-            }
+        if matches!(tiles[at(tx, tz)], Tile::Dock | Tile::Bench) {
+            // Anchored to the deck, so it has to use the deck's own
+            // still reference or the player rides a wave the planks
+            // under them are not riding.
+            ground_still(lx, lz).0 + 0.62
+        } else {
+            ground(lx, lz).0
+        }
     };
 
     // Terrain mesh. Vertices are shared by construction, so the surface
@@ -1410,7 +1426,13 @@ pub fn render(
         {
             continue;
         }
-        let (gy, _) = ground(x0 + 0.5, z0 + 0.5);
+        // Decks are built on pilings, so they sit on mean sea level and
+        // stay put while the water under them moves.
+        let (gy, _) = if is_deck {
+            ground_still(x0 + 0.5, z0 + 0.5)
+        } else {
+            ground(x0 + 0.5, z0 + 0.5)
+        };
         let p = |x: f32, y: f32, z: f32| cam.project(V3::new(x, y, z));
         let occ = shadowed(&hgt, &at, radius, dx, dy, gy, sun_dir);
         let detail = dx * dx + dy * dy < 15 * 15;
