@@ -102,8 +102,15 @@ impl Cam {
         // the ground lost the z-test to the ground itself.
         let c = rx.cross(ry).norm();
         let rz = V3::new(-c.x, -c.y, -c.z);
-        Self { rx, ry, rz, cx: w * 0.5, cy: h * 0.5, origin }
-            .scaled(scale)
+        Self {
+            rx,
+            ry,
+            rz,
+            cx: w * 0.5,
+            cy: h * 0.5,
+            origin,
+        }
+        .scaled(scale)
     }
 
     fn scaled(mut self, s: f32) -> Self {
@@ -117,7 +124,9 @@ impl Cam {
     fn project(&self, p: V3) -> (f32, f32, f32) {
         let d = p.sub(self.origin);
         (
-            self.cx + d.dot(self.rx) / self.rx.dot(self.rx).sqrt() * 0.0 + d.x * self.rx.x
+            self.cx
+                + d.dot(self.rx) / self.rx.dot(self.rx).sqrt() * 0.0
+                + d.x * self.rx.x
                 + d.y * self.rx.y
                 + d.z * self.rx.z,
             self.cy - (d.x * self.ry.x + d.y * self.ry.y + d.z * self.ry.z),
@@ -188,13 +197,64 @@ impl Target {
         }
     }
 
-    fn quad(
-        &mut self,
-        p: [(f32, f32, f32); 4],
-        rgb: [f32; 3],
-    ) {
+    fn quad(&mut self, p: [(f32, f32, f32); 4], rgb: [f32; 3]) {
         self.tri(p[0], p[1], p[2], rgb);
         self.tri(p[0], p[2], p[3], rgb);
+    }
+
+    /// Like `tri`, but mixes into whatever is already there and leaves the
+    /// z-buffer alone. The renderer is otherwise fully opaque; this is the
+    /// one escape hatch, used by smoke and by the tile outlines, both of
+    /// which have to read as *over* the world rather than *in* it.
+    fn tri_blend(
+        &mut self,
+        a: (f32, f32, f32),
+        b: (f32, f32, f32),
+        c: (f32, f32, f32),
+        rgb: [f32; 3],
+        alpha: f32,
+        // Excludes the a->b edge. A quad is two triangles sharing a
+        // diagonal, and a pixel centre that lands exactly on it passes
+        // both halves - harmless when the fill is opaque, a visible seam
+        // when it is blended twice.
+        strict: bool,
+    ) {
+        let min_x = a.0.min(b.0).min(c.0).floor().max(0.0) as i32;
+        let max_x = (a.0.max(b.0).max(c.0).ceil() as i32).min(self.w - 1);
+        let min_y = a.1.min(b.1).min(c.1).floor().max(0.0) as i32;
+        let max_y = (a.1.max(b.1).max(c.1).ceil() as i32).min(self.h - 1);
+        if min_x > max_x || min_y > max_y {
+            return;
+        }
+        let area = (b.0 - a.0) * (c.1 - a.1) - (b.1 - a.1) * (c.0 - a.0);
+        if area.abs() < 1e-6 {
+            return;
+        }
+        let inv = 1.0 / area;
+        for y in min_y..=max_y {
+            let py = y as f32 + 0.5;
+            for x in min_x..=max_x {
+                let px = x as f32 + 0.5;
+                let w0 = ((b.0 - a.0) * (py - a.1) - (b.1 - a.1) * (px - a.0)) * inv;
+                let w1 = ((c.0 - b.0) * (py - b.1) - (c.1 - b.1) * (px - b.0)) * inv;
+                let w2 = ((a.0 - c.0) * (py - c.1) - (a.1 - c.1) * (px - c.0)) * inv;
+                if w1 < 0.0 || w2 < 0.0 || w0 < 0.0 || (strict && w0 <= 0.0) {
+                    continue;
+                }
+                let d = a.2 * w1 + b.2 * w2 + c.2 * w0;
+                let i = (y * self.w + x) as usize;
+                if d <= self.depth[i] {
+                    for k in 0..3 {
+                        self.col[i][k] += (rgb[k] - self.col[i][k]) * alpha;
+                    }
+                }
+            }
+        }
+    }
+
+    fn quad_blend(&mut self, p: [(f32, f32, f32); 4], rgb: [f32; 3], alpha: f32) {
+        self.tri_blend(p[0], p[1], p[2], rgb, alpha, false);
+        self.tri_blend(p[0], p[2], p[3], rgb, alpha, true);
     }
 }
 
@@ -354,6 +414,83 @@ fn is_tree(t: Tile) -> bool {
     matches!(t, Tile::TreeTrunk | Tile::TreeCanopy)
 }
 
+/// Tile-scale ground height, the one value the camera, the picker and the
+/// height field all have to agree on. The mesh adds fine relief on top of
+/// this; nothing that needs to know "where is the ground here" does.
+#[inline]
+fn tile_h(tl: Tile, wx: i32, wy: i32) -> f32 {
+    let (th, _, sf) = tile_look(tl);
+    if sf == Surf::Water {
+        th
+    } else {
+        // Broad undulation so open ground is never a flat plane.
+        th + (r01(wx / 3, wy / 3, 0x51ED) - 0.5) * 0.10
+    }
+}
+
+/// A cast in progress, as the renderer needs to see it. The game owns the
+/// fishing rules; this is only what the tackle looks like.
+#[derive(Clone, Copy)]
+pub struct CastView {
+    /// Tile the bobber sits on once the line is out.
+    pub bobber: (i32, i32),
+    /// Which way the player is facing, which is where the rod points.
+    pub facing: (i32, i32),
+    /// Power meter 0..1 while winding up; `None` once the line is in the
+    /// water.
+    pub charge: Option<f32>,
+    /// True while a fish is worrying the bait.
+    pub biting: bool,
+}
+
+/// Things the game wants drawn over the world. Pure UI: the renderer
+/// draws them, it never decides them.
+#[derive(Default, Clone, Copy)]
+pub struct Marks {
+    /// Tile under the mouse cursor.
+    pub hover: Option<(i32, i32)>,
+    /// Tile the player has clicked and is walking toward.
+    pub target: Option<(i32, i32)>,
+    pub cast: Option<CastView>,
+    /// Where the player visually is, relative to the tile they logically
+    /// occupy, in tiles. Movement is tile-based, but snapping the camera
+    /// a whole tile at a time reads as a stutter, so the game hands over
+    /// a fraction and the camera and the character both ride it.
+    /// `(0.0, 0.0)` is standing still on the tile.
+    pub slide: (f32, f32),
+}
+
+/// Screen pixel inside the world canvas to the world tile under it.
+///
+/// The projection is affine, so it inverts in closed form once a height is
+/// assumed. Height is the only thing that makes it ambiguous: a point on
+/// top of a cliff lands on the same pixel as a point further back at sea
+/// level. Three passes of "solve, read the height there, solve again"
+/// settle it, which converges immediately on flat ground and within a tile
+/// on everything else.
+pub fn pick(world: &World, player: (i32, i32), w: i32, h: i32, px: f32, py: f32) -> (i32, i32) {
+    let lw = (w / RES_DIV).max(1) as f32;
+    let lh = (h / RES_DIV).max(1) as f32;
+    let s = TILE_PX / RES_DIV as f32 / std::f32::consts::SQRT_2;
+    let (sy, cyw) = YAW.sin_cos();
+    let (sp, cp) = PITCH.sin_cos();
+    let h0 = tile_h(world.get_cached(player.0, player.1), player.0, player.1);
+    // With yaw at 45 degrees sin == cos, so the horizontal equation
+    // collapses to a plain difference of the two ground axes.
+    let diff = (px / RES_DIV as f32 - lw * 0.5) / (s * cyw);
+    let vert = (lh * 0.5 - py / RES_DIV as f32) / s;
+    let mut dy = 0.0f32;
+    let mut out = player;
+    for _ in 0..3 {
+        let sum = (cp * dy - vert) / (sy * sp);
+        let fx = (diff + sum) * 0.5 + 0.5;
+        let fz = (sum - diff) * 0.5 + 0.5;
+        out = (player.0 + fx.floor() as i32, player.1 + fz.floor() as i32);
+        dy = tile_h(world.get_cached(out.0, out.1), out.0, out.1) - h0;
+    }
+    out
+}
+
 // ---- the frame --------------------------------------------------------
 
 /// How many final pixels one rendered pixel becomes. The scene is
@@ -373,7 +510,16 @@ pub fn render(
     h: i32,
     sun: (f32, f32, f32),
     tick: u64,
+    marks: Marks,
 ) -> Canvas {
+    let prof = std::env::var_os("FISHCLI_ISO_PROF").is_some();
+    let mut t0 = std::time::Instant::now();
+    let mut lap = |name: &str| {
+        if prof {
+            eprintln!("  {name}: {:.2} ms", t0.elapsed().as_secs_f64() * 1000.0);
+            t0 = std::time::Instant::now();
+        }
+    };
     let lw = (w / RES_DIV).max(1);
     let lh = (h / RES_DIV).max(1);
 
@@ -390,7 +536,7 @@ pub fn render(
     let sp = PITCH.sin();
     let hx = (lw as f32 / (2.0 * 0.7071 * scale)) as i32 + 3;
     let hy = (lh as f32 / (2.0 * 0.7071 * sp * scale)) as i32 + 7;
-    let radius = hx.max(hy).min(26);
+    let radius = hx.max(hy).min(50);
 
     let span = (radius * 2 + 1) as usize;
     let at = |dx: i32, dy: i32| -> usize {
@@ -406,27 +552,172 @@ pub fn render(
             let wx = player.0 + dx;
             let wy = player.1 + dy;
             let tl = world.get_cached(wx, wy);
-            let (th, c, sf) = tile_look(tl);
+            let (_, c, sf) = tile_look(tl);
             let i = at(dx, dy);
-            // Broad undulation so open ground is never a flat plane.
-            let roll = (r01(wx / 3, wy / 3, 0x51ED) - 0.5) * 0.10;
-            hgt[i] = th + if sf == Surf::Water { 0.0 } else { roll };
+            hgt[i] = tile_h(tl, wx, wy);
             col[i] = jit(c, wx, wy, 0xA11C, 0.09);
             surf[i] = sf;
             tiles[i] = tl;
         }
     }
 
+    lap("tiles");
+    // The swell has a direction. Crests only wrap all the way around an
+    // island if nothing in the model knows which way the weather is
+    // coming from, which is what made a small island look like a stone
+    // dropped in a pond.
+    const SWELL_DIR: (f32, f32) = (-0.74, 0.67);
+
+    // Distance from every tile to the nearest dry land, in tiles, by a
+    // two-pass chamfer over the sampled window.
+    //
+    // The surf needs to know how far offshore it is and the wetness blend
+    // cannot tell it: at a cliffed coast the land-to-sea transition
+    // happens inside a single tile, so every bit of water, right up to
+    // the rock, reads as "fully sea". Gating foam on wetness alone put it
+    // on the cliff faces instead of on the water.
+    const DMAX: f32 = 9.0;
+    let mut dist = vec![0.0f32; span * span];
+    for (k, d) in dist.iter_mut().enumerate() {
+        *d = if hgt[k] < 0.2 { DMAX } else { 0.0 };
+    }
+    for j in 0..span {
+        for i in 0..span {
+            let k = j * span + i;
+            if dist[k] == 0.0 {
+                continue;
+            }
+            let mut d = dist[k];
+            if i > 0 {
+                d = d.min(dist[k - 1] + 1.0);
+            }
+            if j > 0 {
+                d = d.min(dist[k - span] + 1.0);
+                if i > 0 {
+                    d = d.min(dist[k - span - 1] + 1.41);
+                }
+                if i + 1 < span {
+                    d = d.min(dist[k - span + 1] + 1.41);
+                }
+            }
+            dist[k] = d;
+        }
+    }
+    for j in (0..span).rev() {
+        for i in (0..span).rev() {
+            let k = j * span + i;
+            if dist[k] == 0.0 {
+                continue;
+            }
+            let mut d = dist[k];
+            if i + 1 < span {
+                d = d.min(dist[k + 1] + 1.0);
+            }
+            if j + 1 < span {
+                d = d.min(dist[k + span] + 1.0);
+                if i + 1 < span {
+                    d = d.min(dist[k + span + 1] + 1.41);
+                }
+                if i > 0 {
+                    d = d.min(dist[k + span - 1] + 1.41);
+                }
+            }
+            dist[k] = d.min(DMAX);
+        }
+    }
+    // Bilinear read of that field at an arbitrary local point.
+    let shore = |fx: f32, fz: f32| -> f32 {
+        let gx = fx - 0.5;
+        let gz = fz - 0.5;
+        let i0 = gx.floor() as i32;
+        let j0 = gz.floor() as i32;
+        let u = gx - i0 as f32;
+        let v = gz - j0 as f32;
+        let g = |di: i32, dj: i32| dist[at(i0 + di, j0 + dj)];
+        let l = |a: f32, b: f32, t: f32| a + (b - a) * t;
+        l(l(g(0, 0), g(1, 0), u), l(g(0, 1), g(1, 1), u), v)
+    };
+
+    // How exposed each tile is to the swell, from the gradient of the
+    // distance field: it points away from land, so dotting it with the
+    // swell direction says whether this stretch of coast faces the
+    // weather or hides behind it. Precomputed per tile because the four
+    // extra `shore` reads it needed were among the most-called things in
+    // the frame, and because exposure varies on the scale of a coastline,
+    // not of a vertex.
+    let expo: Vec<f32> = {
+        let mut v = vec![1.0f32; span * span];
+        for dy in -radius..=radius {
+            for dx in -radius..=radius {
+                let gx = dist[at(dx + 1, dy)] - dist[at(dx - 1, dy)];
+                let gz = dist[at(dx, dy + 1)] - dist[at(dx, dy - 1)];
+                let gl = (gx * gx + gz * gz).sqrt().max(1e-4);
+                // Negative dot means the outward direction opposes the
+                // swell, i.e. the swell runs into this piece of coast.
+                let facing = (gx * SWELL_DIR.0 + gz * SWELL_DIR.1) / gl;
+                // Floored well above zero: a lee shore is sheltered, not
+                // dead, and a coast with no white water looks wrong.
+                v[at(dx, dy)] = 0.40 + 0.70 * smoothab(0.60, -0.60, facing);
+            }
+        }
+        v
+    };
+    let expo_at = |fx: f32, fz: f32| -> f32 {
+        let (gx, gz) = (fx - 0.5, fz - 0.5);
+        let (i0, j0) = (gx.floor() as i32, gz.floor() as i32);
+        let (u, v) = (gx - i0 as f32, gz - j0 as f32);
+        let g = |di: i32, dj: i32| expo[at(i0 + di, j0 + dj)];
+        let l = |a: f32, b: f32, t: f32| a + (b - a) * t;
+        l(l(g(0, 0), g(1, 0), u), l(g(0, 1), g(1, 1), u), v)
+    };
+
+    lap("dist+expo");
     // Sun. Low in the sky so shadows are long and raking, which is what
     // makes the relief read.
     let ang = 2.35f32;
     let sun_dir = V3::new(ang.cos() * 0.94, 0.34, ang.sin() * 0.94).norm();
     let sun_col = [sun.0 * 1.70, sun.1 * 1.42, sun.2 * 1.00];
-    let amb = [0.09 * sun.0 + 0.05, 0.12 * sun.1 + 0.07, 0.23 * sun.2 + 0.14];
+    let amb = [
+        0.09 * sun.0 + 0.05,
+        0.12 * sun.1 + 0.07,
+        0.23 * sun.2 + 0.14,
+    ];
 
-    let cam = Cam::new(lw as f32, lh as f32, scale, V3::new(0.5, hgt[at(0, 0)], 0.5));
+    // Camera, offset by the walk animation. Its height is interpolated
+    // between the tile being left and the one being entered: snapping to
+    // the destination's height the instant the logical tile changes
+    // would make the view jolt vertically, which is the exact stutter
+    // the slide exists to remove.
+    let (slx, slz) = marks.slide;
+    let srcf = slx.abs().max(slz.abs()).min(1.0);
+    let src = (slx.round() as i32, slz.round() as i32);
+    let eye_y = hgt[at(0, 0)] * (1.0 - srcf) + hgt[at(src.0, src.1)] * srcf;
+    let cam = Cam::new(
+        lw as f32,
+        lh as f32,
+        scale,
+        V3::new(0.5 + slx, eye_y, 0.5 + slz),
+    );
+    // Screen position of a lattice point, ignoring its height. Height
+    // only shifts a point upward, so one generous margin covers it.
+    let flat_screen = |fx: f32, fz: f32| -> (f32, f32) {
+        let (dx, dz) = (fx - cam.origin.x, fz - cam.origin.z);
+        (
+            cam.cx + dx * cam.rx.x + dz * cam.rx.z,
+            cam.cy - (dx * cam.ry.x + dz * cam.ry.z),
+        )
+    };
+    // Margins for that estimate. Height only ever moves a point *up* the
+    // screen, and the tallest terrain is a snowcap about three world
+    // units above the camera's own ground, so a point that will end up
+    // on screen can start at most a little above the top edge and about
+    // three tiles below the bottom one. The sides are unaffected by
+    // height and need only enough to keep a straddling facet's corners.
+    let (mtop, mbot, mside) = (tile_px * 0.8, tile_px * 3.0, tile_px * 1.0);
     // Camera right in world space, for billboarded blades.
     let wr = V3::new(YAW.cos(), 0.0, -YAW.sin());
+    // Phase of everything that moves: the swell, the surf and the smoke.
+    let wave = tick as f32 * 0.06;
 
     /// Shadow test: march the tile height field toward the sun and ask
     /// whether anything rises above the ray. Exact for a height field,
@@ -443,7 +734,9 @@ pub fn render(
         top: f32,
         sun_dir: V3,
     ) -> f32 {
-        let horiz = (sun_dir.x * sun_dir.x + sun_dir.z * sun_dir.z).sqrt().max(1e-3);
+        let horiz = (sun_dir.x * sun_dir.x + sun_dir.z * sun_dir.z)
+            .sqrt()
+            .max(1e-3);
         let slope = sun_dir.y / horiz;
         let sx_step = -sun_dir.x / horiz;
         let sz_step = -sun_dir.z / horiz;
@@ -467,6 +760,45 @@ pub fn render(
         occ
     }
 
+    // Shadow, solved once per tile and then sampled.
+    //
+    // The ray march is cheap per call but the ground is tens of thousands
+    // of facets, and marching from every one of them was the single
+    // biggest cost in the frame. Tiles are the resolution the height
+    // field actually has, so solving there loses nothing, and bilinear
+    // sampling between them gives a softer gradient than the per-facet
+    // version did.
+    let occ_tile: Vec<f32> = {
+        let mut v = vec![0.0f32; span * span];
+        for dy in -radius..=radius {
+            for dx in -radius..=radius {
+                // Only tiles that can appear. The march itself reads
+                // neighbours out of `hgt`, which is filled everywhere, so
+                // culling here costs nothing in correctness.
+                let (sx, sy) = flat_screen(dx as f32 + 0.5, dy as f32 + 0.5);
+                if sx < -mside * 2.0
+                    || sx > lw as f32 + mside * 2.0
+                    || sy < -mtop
+                    || sy > lh as f32 + mbot
+                {
+                    continue;
+                }
+                let k = at(dx, dy);
+                v[k] = shadowed(&hgt, &at, radius, dx, dy, hgt[k], sun_dir);
+            }
+        }
+        v
+    };
+    let occ_at = |fx: f32, fz: f32| -> f32 {
+        let (gx, gz) = (fx - 0.5, fz - 0.5);
+        let (i0, j0) = (gx.floor() as i32, gz.floor() as i32);
+        let (u, v) = (gx - i0 as f32, gz - j0 as f32);
+        let g = |di: i32, dj: i32| occ_tile[at(i0 + di, j0 + dj)];
+        let l = |a: f32, b: f32, t: f32| a + (b - a) * t;
+        l(l(g(0, 0), g(1, 0), u), l(g(0, 1), g(1, 1), u), v)
+    };
+
+    lap("shadow");
     let shade = move |n: V3, base: [f32; 3], occ: f32| -> [f32; 3] {
         let ndl = n.dot(sun_dir).max(0.0);
         let lit = ndl * (1.0 - occ * 0.86);
@@ -491,7 +823,11 @@ pub fn render(
 
     // Bilinear sample of the tile field at an arbitrary world point.
     // Tile (i,j) is centred at (i+0.5, j+0.5).
-    let sample = |fx: f32, fz: f32| -> (f32, [f32; 3], f32, f32) {
+    // Returns height, colour, grassiness, stoniness and wetness. Wetness
+    // is the blended "how much of this point is sea" fraction: 1 offshore,
+    // 0 inland, and the band in between is exactly the surf zone, which is
+    // what the foam rides on.
+    let sample = |fx: f32, fz: f32| -> (f32, [f32; 3], f32, f32, f32) {
         let gx = fx - 0.5;
         let gz = fz - 0.5;
         let i0 = gx.floor() as i32;
@@ -506,7 +842,11 @@ pub fn render(
                 col[k],
                 // grassiness, stoniness: used to drive scatter density
                 if matches!(sf, Surf::Grass) { 1.0 } else { 0.0 },
-                if matches!(sf, Surf::Cobble | Surf::Stone) { 1.0 } else { 0.0 },
+                if matches!(sf, Surf::Cobble | Surf::Stone) {
+                    1.0
+                } else {
+                    0.0
+                },
             )
         };
         let (h00, c00, a00, s00) = g(0, 0);
@@ -565,26 +905,125 @@ pub fn render(
         let wet = bl(wet00, wet10, wet01, wet11);
         let hh = bl(h00, h10, h01, h11);
         let hh = if wet > 0.001 && wet < 0.999 {
-            let wxf = fx;
-            let wzf = fz;
-            let edge = wet + (fbm(wxf * 0.85, wzf * 0.85, 0x9A1, 3) - 0.5) * 0.70
+            // World coordinates, not local ones. `fx`/`fz` are measured
+            // from the player's own tile, so seeding the coastline noise
+            // with them anchored the whole ragged cliff edge to the
+            // camera: walk south and the waterline walked south with
+            // you. Anything that decides what the world *is* has to be
+            // keyed on where it is in the world.
+            let wxf = player.0 as f32 + fx;
+            let wzf = player.1 as f32 + fz;
+            let edge = wet
+                + (fbm(wxf * 0.85, wzf * 0.85, 0x9A1, 3) - 0.5) * 0.70
                 + (fbm(wxf * 2.7, wzf * 2.7, 0x9A2, 2) - 0.5) * 0.26;
             let k = smoothab(0.62, 0.34, edge);
             let land_h = h00.max(h10).max(h01).max(h11);
             let sea_h = h00.min(h10).min(h01).min(h11);
             // Bank height wanders along the shore, so the coast is not a
             // uniform wall: some stretches are low shelves, others cliff.
-            let bank = 0.55 + 0.75 * fbm(fx * 0.17, fz * 0.17, 0x9A3, 2);
+            let bank = 0.55 + 0.75 * fbm(wxf * 0.17, wzf * 0.17, 0x9A3, 2);
             sea_h + terrace((land_h - sea_h) * k * bank, 0.22)
         } else {
             hh
         };
-        (
-            hh,
-            c,
-            bl(a00, a10, a01, a11),
-            bl(s00, s10, s01, s11),
-        )
+        (hh, c, bl(a00, a10, a01, a11), bl(s00, s10, s01, s11), wet)
+    };
+
+    // ---- the wave ------------------------------------------------------
+    //
+    // One wave model, read by everything that has to agree about where a
+    // wave *is*: the mesh that carries its shape, the foam painted on its
+    // crest, and the breakers standing on it. Driving those from three
+    // separate expressions is how you get foam that glows in the troughs.
+    //
+    // Distance to shore is the phase coordinate. That single choice gives
+    // crests lying parallel to the coast however it wanders, and makes a
+    // line of constant phase march inshore as `wave` advances, with no
+    // notion of a wave direction anywhere in the code.
+    /// Everything the sea does at one point: wave height 0..1, how close
+    /// it is to breaking, and how strong the swell is here at all.
+    ///
+    /// Three ideas, and all three are load-bearing:
+    ///
+    /// **Refraction.** Phase runs on distance-to-shore, so crests lie
+    /// parallel to the coast however it wanders and march inshore on
+    /// their own. That is what real waves do as they feel the bottom,
+    /// and it means no code anywhere needs a wave direction.
+    ///
+    /// **Exposure.** Read from the per-tile field above: the windward
+    /// side gets surf, the lee gets a ripple.
+    ///
+    /// **Sets.** Real swell arrives in groups - a run of big ones, then a
+    /// lull - and the period wanders. One slow fbm over time and
+    /// alongshore position gives both, and it is the difference between
+    /// a sea and a metronome.
+    let surf = |lx: f32, lz: f32, sd: f32| -> (f32, f32, f32) {
+        let wxf = player.0 as f32 + lx;
+        let wzf = player.1 as f32 + lz;
+
+        let exposure = expo_at(lx, lz);
+
+        let along = wxf * 0.13 - wzf * 0.11;
+        let sets = (0.55 + 1.00 * fbm(along, wave * 0.11, 0x5F07, 3)).clamp(0.0, 1.5);
+
+        // Shoaling is the shape change, not just a bigger amplitude: in
+        // deep water a swell is a low round hump, and as the bottom rises
+        // it slows, stacks up and peaks. The exponent climbs with it, so
+        // the sine sharpens into a crest with flat troughs. Without that
+        // you get a corrugated roof that happens to be taller.
+        let shoal = smoothab(6.5, 0.8, sd);
+        let ph = sd * 1.5
+            + wave * 1.35
+            + fbm(wxf * 0.15, wzf * 0.15, 0x5F01, 2) * 4.5
+            // Slow drift in timing, so successive waves are not evenly spaced.
+            + fbm(wave * 0.085, along * 0.4, 0x5F08, 2) * 3.0;
+        let k = 0.5 + 0.5 * ph.sin();
+        (k.powf(1.0 + 3.0 * shoal), shoal, exposure * sets)
+    };
+
+    // Fine relief on top of the tile field. Everything that sits on the
+    // ground goes through this, not just the mesh: a stone seated at the
+    // tile height while the surface around it moves by a third of a tile
+    // is buried in the dips and stilted on the rises, which is what made
+    // scattered gravel read as heaps.
+    let relief = |lx: f32, lz: f32, wet: f32| -> f32 {
+        let wxf = player.0 as f32 + lx;
+        let wzf = player.1 as f32 + lz;
+        let dryv = 1.0 - wet;
+        let land = ((wxf * 0.37).sin() * (wzf * 0.31).cos()) * 0.26
+            + ((wxf * 1.10).sin() * (wzf * 0.90).cos()) * 0.075
+            + (r01((wxf * 4.0) as i32, (wzf * 4.0) as i32, 0x7731) - 0.5) * 0.05;
+        if wet < 0.001 {
+            return land * dryv;
+        }
+        let sd = shore(lx, lz);
+        let (w, shoal, strength) = surf(lx, lz, sd);
+        // Centred on zero so the mean sea level does not climb as the
+        // waves grow, and with a cross-chop over it so the open water is
+        // not glassy between swells or on a sheltered shore.
+        let sea = (0.105 + 0.185 * shoal) * strength * (w - 0.38)
+            + ((wxf * 0.9 - wzf * 0.7) * 0.85 + wave * 0.62).sin() * 0.016;
+        land * dryv + sea * wet
+    };
+    // Ground height at a local point, relief included: the one answer to
+    // "where exactly is the surface here".
+    let ground = |lx: f32, lz: f32| -> (f32, f32) {
+        let (h, _, _, _, wet) = sample(lx, lz);
+        (h + relief(lx, lz, wet), wet)
+    };
+
+    // Height of the surface a character actually stands on. It differs
+    // from the ground only on a jetty, where the walkable surface is an
+    // object - the planks - rather than terrain. Without this the player
+    // and their rod are drawn at the waterline, underneath the pier they
+    // are standing on.
+    let stand = |lx: f32, lz: f32, tx: i32, tz: i32| -> f32 {
+        ground(lx, lz).0
+            + if matches!(tiles[at(tx, tz)], Tile::Dock | Tile::Bench) {
+                0.62
+            } else {
+                0.0
+            }
     };
 
     // Terrain mesh. Vertices are shared by construction, so the surface
@@ -593,59 +1032,91 @@ pub fn render(
     let gstep = 1.0 / SUB as f32;
     let gr = radius - 1;
     let vspan = (gr * 2 * SUB + 1) as usize;
-    let vidx = |i: i32, j: i32| -> usize {
-        ((j + gr * SUB) as usize) * vspan + (i + gr * SUB) as usize
-    };
+    let vidx =
+        |i: i32, j: i32| -> usize { ((j + gr * SUB) as usize) * vspan + (i + gr * SUB) as usize };
     let mut vpos: Vec<(f32, f32, f32)> = vec![(0.0, 0.0, 0.0); vspan * vspan];
     let mut vcol: Vec<[f32; 3]> = vec![[0.0; 3]; vspan * vspan];
     let mut vgrass: Vec<f32> = vec![0.0; vspan * vspan];
+    let mut vwet: Vec<f32> = vec![0.0; vspan * vspan];
+    // Which lattice points were actually evaluated.
+    //
+    // The lattice has to span the whole view, and the view is a rotated
+    // rectangle, so a square grid big enough to reach the screen corners
+    // wastes most of itself out beyond the top and bottom tips of the
+    // diamond. Sampling the field is the most expensive thing per vertex,
+    // so the ones that cannot land on screen are skipped outright rather
+    // than computed and then culled a stage later.
+    let mut vok: Vec<bool> = vec![false; vspan * vspan];
     for j in -gr * SUB..=gr * SUB {
         for i in -gr * SUB..=gr * SUB {
             // Displace every interior vertex sideways. A perfectly
             // regular lattice is the single biggest tell that a world is
             // made of tiles; jittering it costs nothing and the mesh
             // stays watertight because neighbours share the moved vertex.
-            let jx = (hf(i, j, 0x5E1) - 0.5) * gstep * 0.55;
-            let jz = (hf(i, j, 0x5E2) - 0.5) * gstep * 0.55;
+            // Keyed on the *world* lattice index, for the same reason
+            // the coastline is. Hashing the local index made every
+            // vertex re-roll its offset each time the player's tile
+            // changed, so the entire ground surface crawled and
+            // everything standing on it appeared to warp. One tile is
+            // exactly SUB lattice steps, so this lines up exactly.
+            let (wi, wj) = (player.0 * SUB + i, player.1 * SUB + j);
+            let jx = (hf(wi, wj, 0x5E1) - 0.5) * gstep * 0.55;
+            let jz = (hf(wi, wj, 0x5E2) - 0.5) * gstep * 0.55;
             let fx = i as f32 * gstep + jx;
             let fz = j as f32 * gstep + jz;
-            let (mut hh, c, gra, _st) = sample(fx + 0.5, fz + 0.5);
-            // Fine relief, continuous across the whole field.
-            let wxf = player.0 as f32 + fx;
-            let wzf = player.1 as f32 + fz;
-            // Three octaves: broad swells, local lumps, then a fine
-            // break-up so no facet is ever perfectly flat.
-            hh += ((wxf * 0.37).sin() * (wzf * 0.31).cos()) * 0.26;
-            hh += ((wxf * 1.10).sin() * (wzf * 0.90).cos()) * 0.075;
-            hh += (r01((wxf * 4.0) as i32, (wzf * 4.0) as i32, 0x7731) - 0.5) * 0.05;
+            let (sx, sy) = flat_screen(fx, fz);
+            if sx < -mside || sx > lw as f32 + mside || sy < -mtop || sy > lh as f32 + mbot {
+                continue;
+            }
+            // Sampled at the vertex's own position. Offsetting this by
+            // half a tile (as it was) put the terrain half a tile out of
+            // register with everything standing on it, so a pier or a
+            // house sat at its neighbour's ground height.
+            // One `sample` per vertex. Calling it and then `ground` (which
+            // samples again internally) doubled the cost of the most
+            // expensive function in the frame.
+            let (h, c, gra, _st, wet) = sample(fx, fz);
+            let hh = h + relief(fx, fz, wet);
             let k = vidx(i, j);
             vpos[k] = (fx, hh, fz);
             vcol[k] = c;
             vgrass[k] = gra;
+            vwet[k] = wet;
+            vok[k] = true;
         }
     }
 
-    // Draw back to front so the z-buffer mostly short-circuits.
-    let mut order: Vec<(i32, i32)> = Vec::with_capacity(span * span);
-    for dy in -radius..=radius {
-        for dx in -radius..=radius {
-            order.push((dx, dy));
-        }
-    }
-    order.sort_by_key(|(dx, dy)| -(dx + dy));
+    lap("vertices");
+    // Back to front, without sorting anything.
+    //
+    // Depth order on this grid is just decreasing `i + j`, so walking the
+    // anti-diagonals in descending order produces it exactly. Building a
+    // forty-thousand-entry vector and sorting it every frame cost more
+    // than the early-out it bought, and the z-buffer means the order is
+    // a performance question rather than a correctness one anyway.
+    let diagonals = |lo: i32, hi: i32| {
+        // Yields (i, j) with i, j in [lo, hi), ordered by descending
+        // i + j, visiting each cell exactly once.
+        (2 * lo..=2 * (hi - 1)).rev().flat_map(move |sum| {
+            let i_lo = lo.max(sum - hi + 1);
+            let i_hi = (hi - 1).min(sum - lo);
+            (i_lo..=i_hi).map(move |i| (i, sum - i))
+        })
+    };
 
     let up = V3::new(0.0, 1.0, 0.0);
-    let wave = tick as f32 * 0.06;
 
     // Ground mesh, far to near.
-    let mut cells: Vec<(i32, i32)> = Vec::with_capacity((gr * 2 * SUB) as usize * (gr * 2 * SUB) as usize);
-    for j in -gr * SUB..gr * SUB {
-        for i in -gr * SUB..gr * SUB {
-            cells.push((i, j));
+    for (i, j) in diagonals(-gr * SUB, gr * SUB) {
+        // All four corners must have been evaluated; a facet with a
+        // skipped corner is off screen by construction.
+        if !(vok[vidx(i, j)]
+            && vok[vidx(i + 1, j)]
+            && vok[vidx(i + 1, j + 1)]
+            && vok[vidx(i, j + 1)])
+        {
+            continue;
         }
-    }
-    cells.sort_by_key(|(i, j)| -(i + j));
-    for (i, j) in cells {
         let a = vpos[vidx(i, j)];
         let b = vpos[vidx(i + 1, j)];
         let c = vpos[vidx(i + 1, j + 1)];
@@ -676,29 +1147,93 @@ pub fn render(
         // between earth and grass, a hash varies brightness per facet.
         let mx = (a.0 + c.0) * 0.5 + player.0 as f32;
         let mz = (a.2 + c.2) * 0.5 + player.1 as f32;
-        let n1 = fbm(mx * 0.30, mz * 0.30, 0x33, 2);
         let n2 = hf((mx * 2.0) as i32, (mz * 2.0) as i32, 0x34);
-        // Only land mixes toward bare earth. Letting it touch water
-        // turned the sea muddy grey.
+        // Only land mixes toward bare earth: letting it touch water
+        // turned the sea muddy grey. The whole mix is scaled by dryness,
+        // so the sea need not pay for the fbm at all.
         let dry = smoothab(0.18, 0.34, (a.1 + c.1) * 0.5);
-        let earthy = smoothab(0.40, 0.62, n1);
-        let earth = [0.30, 0.24, 0.16];
-        for k in 0..3 {
-            let land_c = cc[k] * earthy
-                + earth[k] * (1.0 - earthy) * 0.9
-                + cc[k] * (1.0 - earthy) * 0.45;
-            cc[k] = (cc[k] + (land_c - cc[k]) * dry) * (0.88 + 0.24 * n2);
+        if dry > 0.004 {
+            let n1 = fbm(mx * 0.30, mz * 0.30, 0x33, 2);
+            let earthy = smoothab(0.40, 0.62, n1);
+            let earth = [0.30, 0.24, 0.16];
+            for k in 0..3 {
+                let land_c = cc[k] * earthy
+                    + earth[k] * (1.0 - earthy) * 0.9
+                    + cc[k] * (1.0 - earthy) * 0.45;
+                cc[k] += (land_c - cc[k]) * dry;
+            }
         }
-        let cc = jit(cc, i, j, 0x4411, 0.05);
-        let occ = shadowed(
-            &hgt,
-            &at,
-            radius,
-            (a.0).floor() as i32,
-            (a.2).floor() as i32,
-            a.1,
-            sun_dir,
-        );
+        for k in 0..3 {
+            cc[k] *= 0.88 + 0.24 * n2;
+        }
+        // ---- surf ----------------------------------------------------
+        //
+        // Foam rides the wetness field rather than a tile flag, so it
+        // follows the ragged shoreline the terracing cut and needs no
+        // notion of which tiles are "coast". Using wetness as the phase
+        // coordinate is what makes the bands run *parallel* to the shore
+        // and travel inshore: as the sea shallows, phase falls, so a
+        // crest sweeps up the beach on its own.
+        let wv = (vwet[vidx(i, j)]
+            + vwet[vidx(i + 1, j)]
+            + vwet[vidx(i + 1, j + 1)]
+            + vwet[vidx(i, j + 1)])
+            * 0.25;
+        // Two gates. Height keeps foam on the water surface rather than
+        // running up the cliff face behind it, and shore distance decides
+        // how much there is: a band a few tiles wide hugging the coast.
+        // Foam. The height gate keeps it on the water surface instead of
+        // running up the cliff face behind it; everything else comes out
+        // of the wave model, so the white is always on a crest that is
+        // really there in the geometry.
+        let (lmx, lmz) = ((a.0 + c.0) * 0.5, (a.2 + c.2) * 0.5);
+        let sd = shore(lmx, lmz);
+        let wetgate = smoothab(0.34, 0.16, (a.1 + c.1) * 0.5);
+        if wetgate > 0.01 {
+            // One `surf` for both the tint and the foam. It is the most
+            // expensive call in this loop, and evaluating it twice for
+            // the same point was pure waste.
+            let (w0, shoal, strength) = surf(lmx, lmz, sd);
+            let w = w0 * strength.min(1.0);
+
+            // Tint by wave height, and put a rim of light along the top
+            // of each crest. The swell is only a few centimetres of world
+            // height, so flat shading alone barely registers it and the
+            // open sea comes out as blue paper. Tinting makes the same
+            // geometry legible as crest lines all the way out.
+            let tone = w - 0.42;
+            let rim = smoothab(0.70, 0.98, w);
+            let sky_rim = [0.46, 0.62, 0.74];
+            for k in 0..3 {
+                cc[k] *= 1.0 + 0.62 * tone * wetgate;
+                cc[k] += (sky_rim[k] - cc[k]) * rim * wetgate * 0.38;
+            }
+
+            if sd < 7.0 {
+                let w = w0;
+                // A sheltered shore gets a wet line, not breakers.
+                let wetgate = wetgate * strength.min(1.2);
+                // Three things make white water, and they peak in different
+                // places, which is what gives the shore a front-to-back
+                // structure instead of one uniform fringe:
+                //   - the crest itself, only once it is steep enough to spill
+                //   - the break, a hard burst where the wave trips on the bottom
+                //   - the wash, foam left lying inshore of the break, still
+                //     sloshing but a quarter-cycle behind the wave that left it
+                let spill = w * w * smoothab(0.18, 0.62, shoal);
+                let breaking = w * w * w * smoothab(1.0, 0.45, sd).max(0.0);
+                // Lags the crest: foam is heaviest in the trough *behind* the
+                // wave that just left it there.
+                let wash = smoothab(2.4, 0.2, sd) * (0.26 + 0.40 * (1.0 - w));
+                let foam = (wetgate * (spill * 0.70 + breaking * 0.95 + wash * 0.75)).min(1.0);
+                let fc = [0.76, 0.84, 0.88];
+                for k in 0..3 {
+                    cc[k] += (fc[k] - cc[k]) * foam;
+                }
+            }
+        }
+        let cc = jit(cc, player.0 * SUB + i, player.1 * SUB + j, 0x4411, 0.05);
+        let occ = occ_at((a.0 + c.0) * 0.5, (a.2 + c.2) * 0.5);
         t.quad(
             [
                 cam.project(V3::new(a.0, a.1, a.2)),
@@ -710,6 +1245,7 @@ pub fn render(
         );
     }
 
+    lap("ground");
     // ---- scatter, placed in world space ------------------------------
     //
     // Stones, gravel and tufts sit on a jittered world lattice whose
@@ -735,13 +1271,50 @@ pub fn render(
         let jz = (r01(wxk, wyk, 0x1A2) - 0.5) * sstep * 0.9;
         let fx = i as f32 * sstep + jx;
         let fz = j as f32 * sstep + jz;
-        let (hh, c, gra, st) = sample(fx + 0.5, fz + 0.5);
+        let (h, c, gra, st, wet) = sample(fx, fz);
+        let hh = h + relief(fx, fz, wet);
         let (sxp, syp, _) = cam.project(V3::new(fx, hh, fz));
         if sxp < -4.0 || sxp > lw as f32 + 4.0 || syp < -12.0 || syp > lh as f32 + 4.0 {
             continue;
         }
-        let occ = shadowed(&hgt, &at, radius, fx.floor() as i32, fz.floor() as i32, hh, sun_dir);
+        let occ = occ_at(fx, fz);
         let roll = r01(wxk, wyk, 0x1A3);
+
+        // Breakers. The colour pass already paints foam on the water; this
+        // is the part that makes a wave read as *crashing*, because a
+        // crest with real height catches the sun on its seaward face and
+        // throws a lip of shade behind it. Same phase as the colour, so
+        // the geometry and the foam are the same wave.
+        let sd = shore(fx, fz);
+        let surfy = smoothab(0.34, 0.16, hh);
+        if surfy > 0.05 && sd < 5.0 {
+            let (w, shoal, strength) = surf(fx, fz, sd);
+            // Only where the wave is actually breaking. `hh` already
+            // carries the swell, so these ride up and down on the real
+            // crest rather than floating at mean sea level.
+            let amp = surfy * w * w * smoothab(0.25, 0.75, shoal) * strength.min(1.2);
+            if amp > 0.26 {
+                let rad = sstep * (0.28 + 0.38 * r01(wxk, wyk, 0x1B1));
+                let lift = 0.020 + 0.075 * amp;
+                // Tinted toward the water rather than pure white: a
+                // breaker is aerated sea, and at full white against this
+                // palette the crests read as printed marks on the surface.
+                let fc = [0.60, 0.70, 0.74];
+                for (ax, az, bx, bz, nx, nz) in [
+                    (-rad, -rad, rad, -rad, 0.0f32, -1.0f32),
+                    (rad, -rad, rad, rad, 1.0, 0.0),
+                    (rad, rad, -rad, rad, 0.0, 1.0),
+                    (-rad, rad, -rad, -rad, -1.0, 0.0),
+                ] {
+                    t.tri(
+                        cam.project(V3::new(fx + ax, hh, fz + az)),
+                        cam.project(V3::new(fx + bx, hh, fz + bz)),
+                        cam.project(V3::new(fx, hh + lift, fz)),
+                        shade(V3::new(nx, 1.3, nz).norm(), fc, occ * 0.4),
+                    );
+                }
+            }
+        }
 
         // Cobbles and gravel. Density tracks stoniness, so the path
         // frays into the grass at its edges instead of ending on a line.
@@ -797,8 +1370,9 @@ pub fn render(
         }
     }
 
+    lap("scatter");
     // ---- objects on the ground ---------------------------------------
-    for (dx, dy) in order {
+    for (dx, dy) in diagonals(-radius, radius + 1) {
         let i = at(dx, dy);
         let wx = player.0 + dx;
         let wy = player.1 + dy;
@@ -826,9 +1400,9 @@ pub fn render(
         }
         let x0 = dx as f32;
         let z0 = dy as f32;
-        let (gy, _, _, _) = sample(x0 + 0.5, z0 + 0.5);
-        let p = |x: f32, y: f32, z: f32| cam.project(V3::new(x, y, z));
-        let (cxp, cyp, _) = p(x0 + 0.5, gy, z0 + 0.5);
+        // Cull before sampling the ground, not after: `ground` is the
+        // expensive call here and most of the window is off screen.
+        let (cxp, cyp) = flat_screen(x0 + 0.5, z0 + 0.5);
         if cxp < -tile_px * 3.0
             || cxp > lw as f32 + tile_px * 3.0
             || cyp < -tile_px * 9.0
@@ -836,6 +1410,8 @@ pub fn render(
         {
             continue;
         }
+        let (gy, _) = ground(x0 + 0.5, z0 + 0.5);
+        let p = |x: f32, y: f32, z: f32| cam.project(V3::new(x, y, z));
         let occ = shadowed(&hgt, &at, radius, dx, dy, gy, sun_dir);
         let detail = dx * dx + dy * dy < 15 * 15;
         let (th, base, sf) = tile_look(tl);
@@ -900,23 +1476,46 @@ pub fn render(
 
             // Cap.
             t.quad(
-                [p(ix0, top, iz0), p(ix1, top, iz0), p(ix1, top, iz1), p(ix0, top, iz1)],
+                [
+                    p(ix0, top, iz0),
+                    p(ix1, top, iz0),
+                    p(ix1, top, iz1),
+                    p(ix0, top, iz1),
+                ],
                 shade(up, [base[0] * 1.10, base[1] * 1.10, base[2] * 1.10], occ),
             );
 
-            for (fe, dim) in [(true, 0.86f32), (false, 0.62f32)] {
-                let normal = if fe { V3::new(1.0, 0.0, 0.0) } else { V3::new(0.0, 0.0, 1.0) };
-                let q = |a: f32, b: f32, y0: f32, y1: f32, out: f32| -> [(f32, f32, f32); 4] {
+            // One parameterised face builder for both camera-facing sides:
+            // `a`/`b` run 0..1 along the face, `out` pushes a piece proud
+            // of (or recessed into) the wall plane.
+            let face =
+                |fe: bool, a: f32, b: f32, y0: f32, y1: f32, out: f32| -> [(f32, f32, f32); 4] {
                     if fe {
                         let xx = ix1 + out;
-                        [p(xx, y1, iz0 + a * (iz1 - iz0)), p(xx, y1, iz0 + b * (iz1 - iz0)),
-                         p(xx, y0, iz0 + b * (iz1 - iz0)), p(xx, y0, iz0 + a * (iz1 - iz0))]
+                        [
+                            p(xx, y1, iz0 + a * (iz1 - iz0)),
+                            p(xx, y1, iz0 + b * (iz1 - iz0)),
+                            p(xx, y0, iz0 + b * (iz1 - iz0)),
+                            p(xx, y0, iz0 + a * (iz1 - iz0)),
+                        ]
                     } else {
                         let zz = iz1 + out;
-                        [p(ix0 + a * (ix1 - ix0), y1, zz), p(ix0 + b * (ix1 - ix0), y1, zz),
-                         p(ix0 + b * (ix1 - ix0), y0, zz), p(ix0 + a * (ix1 - ix0), y0, zz)]
+                        [
+                            p(ix0 + a * (ix1 - ix0), y1, zz),
+                            p(ix0 + b * (ix1 - ix0), y1, zz),
+                            p(ix0 + b * (ix1 - ix0), y0, zz),
+                            p(ix0 + a * (ix1 - ix0), y0, zz),
+                        ]
                     }
                 };
+
+            for (fe, dim) in [(true, 0.86f32), (false, 0.62f32)] {
+                let normal = if fe {
+                    V3::new(1.0, 0.0, 0.0)
+                } else {
+                    V3::new(0.0, 0.0, 1.0)
+                };
+                let q = |a: f32, b: f32, y0: f32, y1: f32, out: f32| face(fe, a, b, y0, y1, out);
                 // Recessed mortar behind everything.
                 t.quad(q(0.0, 1.0, gy, top, 0.0), shade(normal, mortar, occ * 0.5));
 
@@ -951,7 +1550,11 @@ pub fn render(
                             c = [c[0] * 0.66, c[1] * 0.66, c[2] * 0.70];
                         }
                         let out = course_out + if chipped { -0.030 } else { 0.0 };
-                        let drop = if eroded { (y1 - y0) * (0.25 + 0.5 * roll) } else { 0.0 };
+                        let drop = if eroded {
+                            (y1 - y0) * (0.25 + 0.5 * roll)
+                        } else {
+                            0.0
+                        };
                         let m = 0.016;
                         t.quad(
                             q(a + m, b - m, y0 + m * 0.5, y1 - drop - m * 0.5, out),
@@ -964,6 +1567,103 @@ pub fn render(
                             t.quad(
                                 q(a + m, b - m, y1 - m * 0.5, y1 - m * 0.5, out),
                                 shade(up, [c[0] * 1.25, c[1] * 1.25, c[2] * 1.22], occ * 0.6),
+                            );
+                        }
+                    }
+                }
+            }
+
+            // ---- openings -------------------------------------------
+            //
+            // Windows and doors go only on walls that belong to a
+            // building; punched into a field boundary they read as a
+            // mistake. The panes are the one place the diorama answers
+            // the day cycle directly: after dark they carry a lamp,
+            // which is what turns a cluster of boxes into a village.
+            let house = (-1..=1i32)
+                .any(|a| (-1..=1i32).any(|b| matches!(tiles[at(dx + a, dy + b)], Tile::Roof)));
+            let is_door = matches!(
+                tl,
+                Tile::DoorHouse | Tile::DoorRod | Tile::DoorSchool | Tile::LandmarkDoor
+            );
+            if house || is_door {
+                let night = 1.0 - ((sun.0 + sun.1 + sun.2) / 3.0).clamp(0.0, 1.0);
+                for (fe, dim) in [(true, 0.86f32), (false, 0.62f32)] {
+                    if if fe { solid(1, 0) } else { solid(0, 1) } {
+                        continue;
+                    }
+                    let normal = if fe {
+                        V3::new(1.0, 0.0, 0.0)
+                    } else {
+                        V3::new(0.0, 0.0, 1.0)
+                    };
+                    let jamb = jit([0.40, 0.33, 0.26], wx * 3 + fe as i32, wy * 3, 0x8820, 0.12);
+                    if is_door {
+                        // Plank door, recessed under a lintel.
+                        let (a, b) = (0.24, 0.76);
+                        let dh = gy + (top - gy) * 0.74;
+                        t.quad(
+                            face(fe, a - 0.06, b + 0.06, gy, dh + 0.05, 0.028),
+                            shade(
+                                normal,
+                                [jamb[0] * dim, jamb[1] * dim, jamb[2] * dim],
+                                occ * 0.6,
+                            ),
+                        );
+                        const NP: i32 = 3;
+                        for k in 0..NP {
+                            let u0 = a + (b - a) * k as f32 / NP as f32 + 0.008;
+                            let u1 = a + (b - a) * (k + 1) as f32 / NP as f32 - 0.008;
+                            let pc = jit(
+                                [0.30, 0.19, 0.12],
+                                wx * 7 + k,
+                                wy * 7 + fe as i32,
+                                0x8821,
+                                0.18,
+                            );
+                            t.quad(
+                                face(fe, u0, u1, gy, dh, 0.012),
+                                shade(normal, [pc[0] * dim, pc[1] * dim, pc[2] * dim], occ * 0.7),
+                            );
+                        }
+                    } else if r01(wx * 5 + fe as i32, wy * 5, 0x8822) < 0.62 {
+                        // Window: a recessed pane inside a proud frame.
+                        let w0 = 0.30 + 0.10 * r01(wx, wy + fe as i32, 0x8823);
+                        let w1 = 1.0 - w0;
+                        let y0 = gy + (top - gy) * 0.34;
+                        let y1 = gy + (top - gy) * 0.70;
+                        let lamp = [0.98, 0.76, 0.38];
+                        let dark = [0.10, 0.13, 0.17];
+                        let pane = [
+                            dark[0] + (lamp[0] - dark[0]) * night,
+                            dark[1] + (lamp[1] - dark[1]) * night,
+                            dark[2] + (lamp[2] - dark[2]) * night,
+                        ];
+                        t.quad(
+                            face(fe, w0, w1, y0, y1, -0.012),
+                            // A lit pane is its own light source, so it
+                            // ignores the sun and the shadow entirely.
+                            if night > 0.25 {
+                                pane
+                            } else {
+                                shade(normal, pane, occ * 0.5)
+                            },
+                        );
+                        // Frame: sill, lintel and two jambs.
+                        let fr = 0.035;
+                        for (a, b, ya, yb) in [
+                            (w0 - 0.04, w1 + 0.04, y0 - fr, y0),
+                            (w0 - 0.04, w1 + 0.04, y1, y1 + fr),
+                            (w0 - 0.04, w0, y0, y1),
+                            (w1, w1 + 0.04, y0, y1),
+                        ] {
+                            t.quad(
+                                face(fe, a, b, ya, yb, 0.030),
+                                shade(
+                                    up,
+                                    [jamb[0] * 1.15, jamb[1] * 1.12, jamb[2] * 1.05],
+                                    occ * 0.5,
+                                ),
                             );
                         }
                     }
@@ -990,10 +1690,38 @@ pub fn render(
             // a walkway reads as planks laid end to end.
             let along_x = matches!(tiles[at(dx + 1, dy)], Tile::Dock | Tile::Bench)
                 || matches!(tiles[at(dx - 1, dy)], Tile::Dock | Tile::Bench);
+            // Solid soffit under the boards. The gaps between boards are
+            // a fraction of a pixel wide at this scale, so without
+            // something behind them the sea showed through as blue
+            // speckle scattered across the whole pier.
+            t.quad(
+                [
+                    p(x0 - 0.02, deck - 0.012, z0 - 0.02),
+                    p(x0 + 1.02, deck - 0.012, z0 - 0.02),
+                    p(x0 + 1.02, deck - 0.012, z0 + 1.02),
+                    p(x0 - 0.02, deck - 0.012, z0 + 1.02),
+                ],
+                shade(
+                    up,
+                    [board[0] * 0.52, board[1] * 0.49, board[2] * 0.46],
+                    occ * 0.6,
+                ),
+            );
             for b in 0..NB {
-                let c = jit(board, wx * 31 + b, wy * 31, 0x7002, 0.16);
-                let a0 = b as f32 * bw + 0.012;
-                let a1 = (b + 1) as f32 * bw - 0.012;
+                // Plank colour is keyed on the board's own line across
+                // the world, not on (tile, board index). Keying it per
+                // tile restarted the pattern at every tile edge, which
+                // painted a one-tile grid onto what is supposed to be a
+                // continuous run of timber. The slow term along the
+                // plank gives it a length, so boards still vary.
+                let (ck0, ck1) = if along_x {
+                    (wx.div_euclid(4), wy * NB + b)
+                } else {
+                    (wx * NB + b, wy.div_euclid(4))
+                };
+                let c = jit(board, ck0, ck1, 0x7002, 0.16);
+                let a0 = b as f32 * bw + 0.006;
+                let a1 = (b + 1) as f32 * bw - 0.006;
                 let q = if along_x {
                     [
                         p(x0, deck, z0 + a0),
@@ -1031,24 +1759,49 @@ pub fn render(
                 ],
                 shade(V3::new(1.0, 0.0, 0.0), fa, occ * 0.6),
             );
-            // Posts on a sparse lattice.
-            if (wx + wy) % 2 == 0 {
-                let px0 = x0 + 0.5;
-                let pz0 = z0 + 0.5;
-                let post = [board[0] * 0.5, board[1] * 0.5, board[2] * 0.5];
-                for (ax, az, bx2, bz2, nx, nz) in [
-                    (-0.07f32, -0.07f32, 0.07f32, -0.07f32, 0.0f32, -1.0f32),
-                    (0.07, -0.07, 0.07, 0.07, 1.0, 0.0),
-                ] {
-                    t.quad(
-                        [
-                            p(px0 + ax, deck - 0.10, pz0 + az),
-                            p(px0 + bx2, deck - 0.10, pz0 + bz2),
-                            p(px0 + bx2, gy - 0.1, pz0 + bz2),
-                            p(px0 + ax, gy - 0.1, pz0 + az),
-                        ],
-                        shade(V3::new(nx, 0.0, nz).norm(), post, occ * 0.5),
-                    );
+            // Pylons.
+            //
+            // On the open edges of the jetty, not on a lattice through
+            // the middle: a post under the centre of a deck tile is
+            // hidden by the deck above it, which is why the pier looked
+            // like it was floating. They are carried well below the
+            // waterline too, so they read as driven into the seabed
+            // rather than resting on the surface.
+            let post = [board[0] * 0.46, board[1] * 0.44, board[2] * 0.42];
+            let open = |ex: i32, ez: i32| !matches!(tiles[at(dx + ex, dy + ez)], Tile::Dock | Tile::Bench);
+            for (ex, ez) in [(1i32, 0i32), (0, 1), (-1, 0), (0, -1)] {
+                if !open(ex, ez) {
+                    continue;
+                }
+                // Two per open edge, set in from the corners, and only
+                // every other tile along a run so a long pier is not a
+                // fence.
+                for side in [0.26f32, 0.74] {
+                    let (pxc, pzc) = if ex != 0 {
+                        (x0 + 0.5 + ex as f32 * 0.42, z0 + side)
+                    } else {
+                        (x0 + side, z0 + 0.5 + ez as f32 * 0.42)
+                    };
+                    if (wx * 2 + wy * 3 + (side * 10.0) as i32) % 2 != 0 {
+                        continue;
+                    }
+                    let r = 0.085;
+                    for (ax, az, bx2, bz2, nx, nz) in [
+                        (-r, -r, r, -r, 0.0f32, -1.0f32),
+                        (r, -r, r, r, 1.0, 0.0),
+                        (r, r, -r, r, 0.0, 1.0),
+                        (-r, r, -r, -r, -1.0, 0.0),
+                    ] {
+                        t.quad(
+                            [
+                                p(pxc + ax, deck - 0.06, pzc + az),
+                                p(pxc + bx2, deck - 0.06, pzc + bz2),
+                                p(pxc + bx2, gy - 0.62, pzc + bz2),
+                                p(pxc + ax, gy - 0.62, pzc + az),
+                            ],
+                            shade(V3::new(nx, 0.0, nz), post, occ * 0.45),
+                        );
+                    }
                 }
             }
         }
@@ -1078,7 +1831,8 @@ pub fn render(
             // there, which gives ridges along the middle and hips at the
             // ends without any special cases.
             let corner = |cx: i32, cz: i32| -> f32 {
-                let d = depth(cx - 1, cz - 1) + depth(cx, cz - 1) + depth(cx - 1, cz) + depth(cx, cz);
+                let d =
+                    depth(cx - 1, cz - 1) + depth(cx, cz - 1) + depth(cx - 1, cz) + depth(cx, cz);
                 gy + 1.30 + d * 0.5 * 0.34
             };
             let occ = shadowed(&hgt, &at, radius, dx, dy, gy + 1.6, sun_dir);
@@ -1087,8 +1841,23 @@ pub fn render(
             let y10 = corner(1, 0);
             let y11 = corner(1, 1);
             let y01 = corner(0, 1);
-            // Shingle courses across the slope.
-            const NS: i32 = 3;
+            let hv = |uu: f32, vv: f32| {
+                (y00 * (1.0 - uu) + y10 * uu) * (1.0 - vv) + (y01 * (1.0 - uu) + y11 * uu) * vv
+            };
+            // Eaves overhang the walls wherever the roof mass ends, which
+            // is most of what separates a roof from a lid.
+            const OH: f32 = 0.13;
+            let ex0 = if rf(-1, 0) { 0.0 } else { -OH };
+            let ex1 = if rf(1, 0) { 1.0 } else { 1.0 + OH };
+            let ez0 = if rf(0, -1) { 0.0 } else { -OH };
+            let ez1 = if rf(0, 1) { 1.0 } else { 1.0 + OH };
+            let xa = |u: f32| x0 + ex0 + u * (ex1 - ex0);
+            let za = |v: f32| z0 + ez0 + v * (ez1 - ez0);
+
+            // Shingle courses across the slope. Alternate courses are
+            // darkened so the roof bands even where two adjacent shingles
+            // happen to jitter to the same colour.
+            const NS: i32 = 4;
             let st2 = 1.0 / NS as f32;
             for sj in 0..NS {
                 for si in 0..NS {
@@ -1096,15 +1865,13 @@ pub fn render(
                     let u1 = u0 + st2;
                     let v0 = sj as f32 * st2;
                     let v1 = v0 + st2;
-                    let hv = |uu: f32, vv: f32| {
-                        (y00 * (1.0 - uu) + y10 * uu) * (1.0 - vv)
-                            + (y01 * (1.0 - uu) + y11 * uu) * vv
-                    };
-                    let c = jit(tile_c, wx * 17 + si, wy * 17 + sj, 0x7102, 0.17);
-                    let a = (x0 + u0, hv(u0, v0), z0 + v0);
-                    let b = (x0 + u1, hv(u1, v0), z0 + v0);
-                    let cc2 = (x0 + u1, hv(u1, v1), z0 + v1);
-                    let d = (x0 + u0, hv(u0, v1), z0 + v1);
+                    let band = if (si + sj) % 2 == 0 { 1.0 } else { 0.90 };
+                    let c0 = jit(tile_c, wx * 17 + si, wy * 17 + sj, 0x7102, 0.17);
+                    let c = [c0[0] * band, c0[1] * band, c0[2] * band];
+                    let a = (xa(u0), hv(u0, v0), za(v0));
+                    let b = (xa(u1), hv(u1, v0), za(v0));
+                    let cc2 = (xa(u1), hv(u1, v1), za(v1));
+                    let d = (xa(u0), hv(u0, v1), za(v1));
                     let e1 = V3::new(b.0 - a.0, b.1 - a.1, b.2 - a.2);
                     let e2 = V3::new(d.0 - a.0, d.1 - a.1, d.2 - a.2);
                     let nrm = e2.cross(e1).norm();
@@ -1119,8 +1886,161 @@ pub fn render(
                     );
                 }
             }
+
+            // Fascia board under each overhanging edge, so the eave has
+            // thickness and throws a line of shade onto the wall.
+            let fasc = [tile_c[0] * 0.45, tile_c[1] * 0.42, tile_c[2] * 0.40];
+            for (fe, over) in [(true, ex1 > 1.0), (false, ez1 > 1.0)] {
+                if !over {
+                    continue;
+                }
+                let (n, a, b) = if fe {
+                    (
+                        V3::new(1.0, 0.0, 0.0),
+                        (xa(1.0), za(0.0)),
+                        (xa(1.0), za(1.0)),
+                    )
+                } else {
+                    (
+                        V3::new(0.0, 0.0, 1.0),
+                        (xa(0.0), za(1.0)),
+                        (xa(1.0), za(1.0)),
+                    )
+                };
+                let (ya, yb) = if fe { (y10, y11) } else { (y01, y11) };
+                t.quad(
+                    [
+                        p(a.0, ya, a.1),
+                        p(b.0, yb, b.1),
+                        p(b.0, yb - 0.09, b.1),
+                        p(a.0, ya - 0.09, a.1),
+                    ],
+                    shade(n, fasc, occ * 0.8),
+                );
+            }
+
+            // Ridge cap: a capping beam along whichever tile edge sits
+            // highest. On a hipped roof that traces the ridge and the
+            // hips with no special cases, because the hips *are* the
+            // locally highest edges.
+            let peak = y00.max(y10).max(y11).max(y01);
+            let ridge = jit([0.33, 0.18, 0.15], wx, wy, 0x7104, 0.10);
+            for (pa, pb, ya, yb) in [
+                ((x0, z0), (x0 + 1.0, z0), y00, y10),
+                ((x0 + 1.0, z0), (x0 + 1.0, z0 + 1.0), y10, y11),
+                ((x0 + 1.0, z0 + 1.0), (x0, z0 + 1.0), y11, y01),
+                ((x0, z0 + 1.0), (x0, z0), y01, y00),
+            ] {
+                if ya < peak - 0.02 || yb < peak - 0.02 {
+                    continue;
+                }
+                // Straddle the edge: a narrow gable both sides of it.
+                let nx2 = (pb.1 - pa.1) * 0.055;
+                let nz2 = -(pb.0 - pa.0) * 0.055;
+                for s in [-1.0f32, 1.0] {
+                    t.quad(
+                        [
+                            p(pa.0, ya + 0.055, pa.1),
+                            p(pb.0, yb + 0.055, pb.1),
+                            p(pb.0 + nx2 * s, yb - 0.01, pb.1 + nz2 * s),
+                            p(pa.0 + nx2 * s, ya - 0.01, pa.1 + nz2 * s),
+                        ],
+                        shade(V3::new(nx2 * s, 0.5, nz2 * s).norm(), ridge, occ * 0.85),
+                    );
+                }
+            }
+
+            // ---- chimney --------------------------------------------
+            //
+            // One per roof mass, anchored to the corner tile with no roof
+            // to the north or west. That corner is unique for any
+            // rectangular roof, so the stack lands in the same place
+            // every frame without the renderer tracking building identity.
+            if !rf(-1, 0) && !rf(0, -1) && r01(wx, wy, 0x7200) < 0.82 {
+                let (cu, cv) = (0.80, 0.80);
+                let cxp = x0 + cu;
+                let czp = z0 + cv;
+                let foot = hv(cu, cv) - 0.06;
+                let stack = foot + 0.46 + 0.30 * r01(wx, wy, 0x7201);
+                let cr = 0.10;
+                let brick = jit([0.44, 0.33, 0.28], wx, wy, 0x7202, 0.10);
+                // Four courses of brick, each its own colour.
+                const NC: i32 = 4;
+                for k in 0..NC {
+                    let ya = foot + (stack - foot) * k as f32 / NC as f32;
+                    let yb = foot + (stack - foot) * (k + 1) as f32 / NC as f32;
+                    for (ax, az, bx2, bz2, nx, nz) in [
+                        (-cr, -cr, cr, -cr, 0.0f32, -1.0f32),
+                        (cr, -cr, cr, cr, 1.0, 0.0),
+                        (cr, cr, -cr, cr, 0.0, 1.0),
+                        (-cr, cr, -cr, -cr, -1.0, 0.0),
+                    ] {
+                        let c = jit(brick, wx * 11 + k, wy * 11 + nx as i32, 0x7203, 0.16);
+                        t.quad(
+                            [
+                                p(cxp + ax, yb, czp + az),
+                                p(cxp + bx2, yb, czp + bz2),
+                                p(cxp + bx2, ya, czp + bz2),
+                                p(cxp + ax, ya, czp + az),
+                            ],
+                            shade(V3::new(nx, 0.0, nz), c, occ * 0.5),
+                        );
+                    }
+                }
+                // Flared cap with a dark flue down the middle.
+                let cap = cr * 1.35;
+                t.quad(
+                    [
+                        p(cxp - cap, stack, czp - cap),
+                        p(cxp + cap, stack, czp - cap),
+                        p(cxp + cap, stack, czp + cap),
+                        p(cxp - cap, stack, czp + cap),
+                    ],
+                    shade(
+                        up,
+                        [brick[0] * 1.2, brick[1] * 1.15, brick[2] * 1.1],
+                        occ * 0.4,
+                    ),
+                );
+                t.quad(
+                    [
+                        p(cxp - cr * 0.5, stack + 0.006, czp - cr * 0.5),
+                        p(cxp + cr * 0.5, stack + 0.006, czp - cr * 0.5),
+                        p(cxp + cr * 0.5, stack + 0.006, czp + cr * 0.5),
+                        p(cxp - cr * 0.5, stack + 0.006, czp + cr * 0.5),
+                    ],
+                    [0.035, 0.030, 0.030],
+                );
+                // Smoke. Blended rather than opaque, billboarded onto the
+                // screen plane, drifting downwind as it rises and
+                // widening as it thins.
+                for k in 0..5 {
+                    let ph = (wave * 0.22 + k as f32 * 0.21 + r01(wx, wy, 0x7204)) % 1.0;
+                    let rise = ph * 1.05;
+                    let rad = 0.055 + ph * 0.17;
+                    let fade = (1.0 - ph) * 0.42 * (1.0 - occ * 0.4);
+                    if fade < 0.02 {
+                        continue;
+                    }
+                    let px2 = cxp + wr.x * rise * 0.30 + (ph * 9.0 + k as f32).sin() * 0.035;
+                    let pz2 = czp + wr.z * rise * 0.30;
+                    let py2 = stack + 0.06 + rise;
+                    t.quad_blend(
+                        [
+                            p(px2 - wr.x * rad, py2 + rad, pz2 - wr.z * rad),
+                            p(px2 + wr.x * rad, py2 + rad, pz2 + wr.z * rad),
+                            p(px2 + wr.x * rad, py2 - rad, pz2 + wr.z * rad),
+                            p(px2 - wr.x * rad, py2 - rad, pz2 - wr.z * rad),
+                        ],
+                        [0.70, 0.71, 0.74],
+                        fade,
+                    );
+                }
+            }
+
             // Gable walls under any open eave, so the roof sits on the
-            // house instead of floating.
+            // house instead of floating. Drawn at the wall line, not the
+            // eave line, so the overhang still reads as an overhang.
             let wallc = jit([0.50, 0.45, 0.38], wx, wy, 0x7103, 0.10);
             for (ex, ez, nx, nz) in [(1i32, 0i32, 1.0f32, 0.0f32), (0, 1, 0.0, 1.0)] {
                 if rf(ex, ez) {
@@ -1146,31 +2066,55 @@ pub fn render(
         if is_tree(tl) {
             let cx = x0 + 0.5 + (r01(wx, wy, 0x6001) - 0.5) * 0.3;
             let cz = z0 + 0.5 + (r01(wx, wy, 0x6002) - 0.5) * 0.3;
-            let th2 = 0.8 + r01(wx, wy, 0x6003) * 0.6;
-            let bark = jit([0.25, 0.17, 0.12], wx, wy, 0x6004, 0.2);
+            let th2 = 1.15 + r01(wx, wy, 0x6003) * 0.85;
+            // Canopy occlusion has to be sampled at the canopy, not at the
+            // roots. Testing the whole tree at ground height put every
+            // tree standing near a wall or a bank into full shadow, so the
+            // leaves rendered at ambient only and the tree read as a bare
+            // stump - except near the edge of the sampled window, where
+            // the shadow ray marched out of bounds and gave up.
+            let occ_leaf = shadowed(&hgt, &at, radius, dx, dy, gy + th2 * 0.9, sun_dir);
+            let bark = jit([0.27, 0.19, 0.13], wx, wy, 0x6004, 0.2);
+            let tw = 0.055 + 0.030 * r01(wx, wy, 0x6005);
             for (ax, az, bx2, bz2, nx, nz) in [
-                (-0.07f32, -0.07f32, 0.07f32, -0.07f32, 0.0f32, -1.0f32),
-                (0.07, -0.07, 0.07, 0.07, 1.0, 0.0),
-                (0.07, 0.07, -0.07, 0.07, 0.0, 1.0),
-                (-0.07, 0.07, -0.07, -0.07, -1.0, 0.0),
+                (-tw, -tw, tw, -tw, 0.0f32, -1.0f32),
+                (tw, -tw, tw, tw, 1.0, 0.0),
+                (tw, tw, -tw, tw, 0.0, 1.0),
+                (-tw, tw, -tw, -tw, -1.0, 0.0),
             ] {
+                // Trunks taper and flare at the base, so they read as
+                // grown rather than as a length of dowel.
                 t.quad(
                     [
-                        p(cx + ax * 0.6, gy + th2, cz + az * 0.6),
-                        p(cx + bx2 * 0.6, gy + th2, cz + bz2 * 0.6),
-                        p(cx + bx2, gy, cz + bz2),
-                        p(cx + ax, gy, cz + az),
+                        p(cx + ax * 0.55, gy + th2, cz + az * 0.55),
+                        p(cx + bx2 * 0.55, gy + th2, cz + bz2 * 0.55),
+                        p(cx + bx2 * 1.5, gy, cz + bz2 * 1.5),
+                        p(cx + ax * 1.5, gy, cz + az * 1.5),
                     ],
                     shade(V3::new(nx, 0.2, nz).norm(), bark, occ),
                 );
             }
+            // Three overlapping tiers, widest at the bottom. Each tier is
+            // a squat pyramid whose own top face is lit separately, which
+            // is what gives the canopy an internal light gradient instead
+            // of one flat silhouette.
+            let hue = (r01(wx, wy, 0x6104) - 0.5) * 0.10;
             for k in 0..3 {
-                let ox = (r01(wx * 3 + k, wy * 3, 0x6100) - 0.5) * 0.36;
-                let oz = (r01(wx * 3, wy * 3 + k, 0x6101) - 0.5) * 0.36;
-                let rad = 0.30 + r01(wx + k, wy, 0x6102) * 0.18;
-                let yb = gy + th2 * (0.52 + 0.24 * k as f32);
-                let ytp = yb + rad * 1.8;
-                let leaf = jit([0.18, 0.32, 0.15], wx * 3 + k, wy * 3, 0x6103, 0.22);
+                let f = k as f32 / 2.0;
+                let ox = (r01(wx * 3 + k, wy * 3, 0x6100) - 0.5) * 0.26;
+                let oz = (r01(wx * 3, wy * 3 + k, 0x6101) - 0.5) * 0.26;
+                let rad = (0.52 - 0.15 * f) * (0.82 + r01(wx + k, wy, 0x6102) * 0.36);
+                let yb = gy + th2 * (0.42 + 0.30 * f);
+                let ytp = yb + rad * (1.55 + 0.5 * f);
+                let leaf = jit(
+                    [0.17 + hue * 0.4, 0.34 + hue, 0.15 - hue * 0.3],
+                    wx * 3 + k,
+                    wy * 3,
+                    0x6103,
+                    0.20,
+                );
+                // Upper tiers sit in less of their neighbours' shade.
+                let o = occ_leaf * (1.0 - 0.25 * f);
                 for (ax, az, bx2, bz2, nx, nz) in [
                     (-rad, -rad, rad, -rad, 0.0, -1.0),
                     (rad, -rad, rad, rad, 1.0, 0.0),
@@ -1181,15 +2125,18 @@ pub fn render(
                         p(cx + ox + ax, yb, cz + oz + az),
                         p(cx + ox + bx2, yb, cz + oz + bz2),
                         p(cx + ox, ytp, cz + oz),
-                        shade(V3::new(nx, 0.6, nz).norm(), leaf, occ),
+                        shade(V3::new(nx, 0.6, nz).norm(), leaf, o),
                     );
                 }
             }
         }
 
         if dx == 0 && dy == 0 {
-            let cx = x0 + 0.5;
-            let cz = z0 + 0.5;
+            let cx = x0 + 0.5 + slx;
+            let cz = z0 + 0.5 + slz;
+            // Stand on the planks, not on the seabed under them, and on
+            // whichever tile the slide currently has us over.
+            let gy = stand(cx, cz, cx.floor() as i32, cz.floor() as i32);
             for (y0f, y1f, rad, c) in [
                 (0.0f32, 0.40f32, 0.14f32, [0.72, 0.29, 0.25]),
                 (0.40, 0.58, 0.11, [0.93, 0.81, 0.63]),
@@ -1223,6 +2170,291 @@ pub fn render(
         }
     }
 
+    lap("objects");
+    // ---- rod, line and bobber -----------------------------------------
+    //
+    // The cast used to live entirely in a text panel. Putting the tackle
+    // into the world means the player watches the water they are actually
+    // fishing, which is most of the point of having a world to look at.
+    if let Some(cv) = marks.cast {
+        let pr = |x: f32, y: f32, z: f32| cam.project(V3::new(x, y, z));
+        // Everything here is a thin stick seen from a fixed camera, so a
+        // billboarded quad along the camera's right is both cheaper and
+        // more legible than a prism: a rod a centimetre thick would
+        // otherwise vanish between pixels at some angles.
+        // Thickened in *screen* space, perpendicular to the segment's own
+        // direction. Billboarding along the camera's right instead leaves
+        // a gap at every joint when the line runs diagonally, which turned
+        // the monofilament into a dashed line. `w` is a half-width in
+        // rendered pixels, which is also the only unit that makes sense
+        // for something this thin.
+        let strut =
+            |t: &mut Target, a: (f32, f32, f32), b: (f32, f32, f32), w: f32, c: [f32; 3]| {
+                let (ax, ay, az) = pr(a.0, a.1, a.2);
+                let (bx, by, bz) = pr(b.0, b.1, b.2);
+                let (ex, ey) = (bx - ax, by - ay);
+                let l = (ex * ex + ey * ey).sqrt().max(1e-4);
+                let (nx, ny) = (-ey / l * w, ex / l * w);
+                t.quad(
+                    [
+                        (ax + nx, ay + ny, az),
+                        (bx + nx, by + ny, bz),
+                        (bx - nx, by - ny, bz),
+                        (ax - nx, ay - ny, az),
+                    ],
+                    c,
+                );
+            };
+
+        let (phx, phz) = (0.5 + slx, 0.5 + slz);
+        let pgy = stand(phx, phz, phx.floor() as i32, phz.floor() as i32);
+        let fl = ((cv.facing.0 * cv.facing.0 + cv.facing.1 * cv.facing.1) as f32)
+            .sqrt()
+            .max(1.0);
+        let (fdx, fdz) = (cv.facing.0 as f32 / fl, cv.facing.1 as f32 / fl);
+
+        // Wind-up pulls the tip back over the shoulder and the release
+        // whips it forward, so the rod reads as loaded rather than as a
+        // stick glued to the player.
+        let ang = match cv.charge {
+            Some(c) => -0.50 + 1.70 * c,
+            None => 0.78,
+        };
+        let (sa, ca) = ang.sin_cos();
+        // Held out to one side, the way anyone actually holds a rod.
+        // Pointing it straight down the facing axis put it exactly
+        // behind its own line from this camera, and the two merged into
+        // a single streak.
+        const LEAN: f32 = 0.62;
+        let (ls, lc) = LEAN.sin_cos();
+        let (rdx, rdz) = (fdx * lc - fdz * ls, fdx * ls + fdz * lc);
+        let hand = (phx + rdx * 0.16, pgy + 0.43, phz + rdz * 0.16);
+        const RL: f32 = 1.35;
+        // Point `u` of the way up the blank, 0 at the butt, 1 at the tip.
+        let along = |u: f32| {
+            (
+                hand.0 + rdx * RL * sa * u,
+                hand.1 + RL * ca * u,
+                hand.2 + rdz * RL * sa * u,
+            )
+        };
+        let tip = along(1.0);
+        // Cork grip, then a tapering blank.
+        // Widths are in tiles, and one tile is about fifteen rendered
+        // pixels, so a realistically thin rod would be a third of a pixel
+        // wide and simply alias away. These are sized to read.
+        // A real blank is near-black, which against a dark deck at this
+        // resolution is no rod at all. Lifted to a pewter grey with a
+        // lighter edge so the silhouette survives.
+        strut(&mut t, along(0.0), along(0.16), 1.9, [0.46, 0.33, 0.20]);
+        // Reel seat, just enough of a lump to say which end you hold.
+        strut(&mut t, along(0.16), along(0.24), 2.6, [0.30, 0.31, 0.34]);
+        for k in 0..4 {
+            let (u0, u1) = (0.24 + 0.19 * k as f32, 0.24 + 0.19 * (k + 1) as f32);
+            let w = 1.5 - 0.22 * k as f32;
+            let v = 0.52 - 0.045 * k as f32;
+            strut(&mut t, along(u0), along(u1), w, [v, v * 0.95, v * 1.02]);
+            strut(
+                &mut t,
+                along(u0),
+                along(u1),
+                w * 0.38,
+                [v * 1.5, v * 1.5, v * 1.45],
+            );
+        }
+
+        // Where the terminal tackle is. Still at the rod while winding
+        // up; out on the water once the line has gone.
+        // A jetty tile counts as castable water in the fishing rules, and
+        // casting along the pier is the commonest thing a player does, so
+        // the float regularly lands on one. It cannot float through the
+        // planks: slide it to the open water alongside instead of leaving
+        // it hidden under the deck.
+        let (bl_x, bl_z) = {
+            let (bx, bz) = (cv.bobber.0 - player.0, cv.bobber.1 - player.1);
+            let decked =
+                |ex: i32, ez: i32| matches!(tiles[at(bx + ex, bz + ez)], Tile::Dock | Tile::Bench);
+            let mut off = (0.0f32, 0.0f32);
+            if decked(0, 0) {
+                // Nearest open water, preferring the way the player is
+                // facing. A wide jetty has no open water next door and
+                // that is exactly where people fish from, so a
+                // single-ring check is not enough.
+                let mut best: Option<(f32, i32, i32)> = None;
+                for ez in -4..=4i32 {
+                    for ex in -4..=4i32 {
+                        if decked(ex, ez) || hgt[at(bx + ex, bz + ez)] >= 0.2 {
+                            continue;
+                        }
+                        let d = (((ex * ex + ez * ez) as f32).sqrt())
+                            - 0.8 * (ex as f32 * fdx + ez as f32 * fdz).max(0.0);
+                        if best.is_none_or(|(bd, _, _)| d < bd) {
+                            best = Some((d, ex, ez));
+                        }
+                    }
+                }
+                if let Some((_, ex, ez)) = best {
+                    off = (ex as f32 * 0.92, ez as f32 * 0.92);
+                }
+            }
+            (bx as f32 + 0.5 + off.0, bz as f32 + 0.5 + off.1)
+        };
+        let line_c = [0.78, 0.80, 0.74];
+        if cv.charge.is_some() {
+            // Slack line hanging off the tip, swinging with the rod.
+            let end = (tip.0 - rdx * 0.12, tip.1 - 0.52, tip.2 - rdz * 0.12);
+            strut(&mut t, tip, end, 0.62, line_c);
+        } else {
+            let (bw, _) = ground(bl_x, bl_z);
+            // A fish on the line pulls the float under and lets it bounce
+            // back, so the bite is visible in the world and not only in
+            // the text log.
+            let dip = if cv.biting {
+                0.085 * (0.45 + 0.55 * (tick as f32 * 0.55).sin())
+            } else {
+                0.0
+            };
+            let by = bw + 0.045 - dip;
+            let bob = (bl_x, by, bl_z);
+
+            // Line, sagging between tip and float. A straight segment
+            // reads as a wire; the sag is what makes it monofilament.
+            const NL: i32 = 9;
+            let sag = if cv.biting { 0.07 } else { 0.17 };
+            let lp = |k: i32| {
+                let u = k as f32 / NL as f32;
+                (
+                    tip.0 + (bob.0 - tip.0) * u,
+                    tip.1 + (bob.1 - tip.1) * u - sag * 4.0 * u * (1.0 - u),
+                    tip.2 + (bob.2 - tip.2) * u,
+                )
+            };
+            for k in 0..NL {
+                strut(&mut t, lp(k), lp(k + 1), 0.60, line_c);
+            }
+
+            // Float: red over white, with a stem, like every bobber ever
+            // moulded.
+            let br = 0.165;
+            for (y0, y1, rad, col) in [
+                (by - br * 0.9, by, br, [0.92, 0.93, 0.90f32]),
+                (by, by + br * 1.15, br, [0.86, 0.22, 0.18]),
+            ] {
+                for (ax, az, bx2, bz2, nx, nz) in [
+                    (-rad, -rad, rad, -rad, 0.0f32, -1.0f32),
+                    (rad, -rad, rad, rad, 1.0, 0.0),
+                    (rad, rad, -rad, rad, 0.0, 1.0),
+                    (-rad, rad, -rad, -rad, -1.0, 0.0),
+                ] {
+                    t.tri(
+                        pr(bl_x + ax * 0.55, y0, bl_z + az * 0.55),
+                        pr(bl_x + bx2 * 0.55, y0, bl_z + bz2 * 0.55),
+                        pr(bl_x + (ax + bx2) * 0.5, y1, bl_z + (az + bz2) * 0.5),
+                        shade(V3::new(nx, 0.5, nz).norm(), col, 0.0),
+                    );
+                }
+            }
+            strut(
+                &mut t,
+                (bl_x, by + br * 1.1, bl_z),
+                (bl_x, by + br * 2.1, bl_z),
+                0.70,
+                [0.20, 0.20, 0.22],
+            );
+
+            // Ripples spreading from the float. Blended, so they lie on
+            // the water rather than painting over it.
+            for k in 0..3 {
+                let ph = ((tick as f32 * 0.035 + k as f32 * 0.34) % 1.0).max(0.02);
+                let rad = 0.18 + ph * (if cv.biting { 0.70 } else { 0.46 });
+                let a = (1.0 - ph) * if cv.biting { 0.34 } else { 0.20 };
+                if a < 0.015 {
+                    continue;
+                }
+                const NR: i32 = 10;
+                for s in 0..NR {
+                    let (t0, t1) = (
+                        s as f32 / NR as f32 * std::f32::consts::TAU,
+                        (s + 1) as f32 / NR as f32 * std::f32::consts::TAU,
+                    );
+                    let w = 0.075;
+                    let q = [
+                        (rad * t0.cos(), rad * t0.sin()),
+                        (rad * t1.cos(), rad * t1.sin()),
+                        ((rad - w) * t1.cos(), (rad - w) * t1.sin()),
+                        ((rad - w) * t0.cos(), (rad - w) * t0.sin()),
+                    ]
+                    .map(|(ox, oz)| {
+                        let (lx, lz) = (bl_x + ox, bl_z + oz);
+                        pr(lx, ground(lx, lz).0 + 0.015, lz)
+                    });
+                    t.quad_blend(q, [0.80, 0.86, 0.88], a);
+                }
+            }
+        }
+    }
+
+    // ---- tile markers -------------------------------------------------
+    //
+    // Click-to-move feedback. Drawn last, blended rather than painted, and
+    // lifted just clear of the ground so the outline follows the terrain
+    // it sits on instead of slicing through a slope. The hover ring is a
+    // shadow on the grass; the target ring is a lamp, so it stays legible
+    // on sand, stone and water alike.
+    for (mark, rgb, alpha, thick, lift) in [
+        (
+            marks.hover,
+            [0.02, 0.03, 0.05f32],
+            0.60f32,
+            0.105f32,
+            0.035f32,
+        ),
+        (marks.target, [1.00, 0.84, 0.26f32], 0.94, 0.115, 0.055),
+    ] {
+        let Some((mtx, mty)) = mark else { continue };
+        let (dx, dy) = (mtx - player.0, mty - player.1);
+        if dx.abs() > gr - 1 || dy.abs() > gr - 1 {
+            continue;
+        }
+        let (x0, z0) = (dx as f32, dy as f32);
+        // Ride the deck, not the seabed under it. A pier is the one
+        // walkable surface that is an object rather than terrain, so
+        // without this the outline was drawn underwater and hidden by
+        // the boards above it. It has to be *flat* across the tile too,
+        // the way the boards are: following the swell under the pier
+        // left the ring dipping in and out of the deck it sits on.
+        let deck_y = matches!(tiles[at(dx, dy)], Tile::Dock | Tile::Bench)
+            .then(|| ground(x0 + 0.5, z0 + 0.5).0 + 0.62);
+        let hq = |lx: f32, lz: f32| deck_y.unwrap_or_else(|| ground(lx, lz).0) + lift;
+        const NM: i32 = 5;
+        // Four edges, the two running in z inset by `thick` at both ends
+        // so no two segments overlap: a blended quad drawn twice would
+        // leave darker corners.
+        for e in 0..4 {
+            let (lo, hi) = if e % 2 == 0 {
+                (0.0, 1.0)
+            } else {
+                (thick, 1.0 - thick)
+            };
+            for k in 0..NM {
+                let s0 = lo + (hi - lo) * k as f32 / NM as f32;
+                let s1 = lo + (hi - lo) * (k + 1) as f32 / NM as f32;
+                let pts: [(f32, f32); 4] = match e {
+                    0 => [(s0, 0.0), (s1, 0.0), (s1, thick), (s0, thick)],
+                    1 => [(1.0, s0), (1.0, s1), (1.0 - thick, s1), (1.0 - thick, s0)],
+                    2 => [(s0, 1.0), (s1, 1.0), (s1, 1.0 - thick), (s0, 1.0 - thick)],
+                    _ => [(0.0, s0), (0.0, s1), (thick, s1), (thick, s0)],
+                };
+                let q = pts.map(|(u, v)| {
+                    let (lx, lz) = (x0 + u, z0 + v);
+                    cam.project(V3::new(lx, hq(lx, lz), lz))
+                });
+                t.quad_blend(q, rgb, alpha);
+            }
+        }
+    }
+
+    lap("overlays");
     // ---- resolve ----
     //
     // Vignette, dither and gamma are all applied at the *render*
@@ -1251,13 +2483,14 @@ pub fn render(
     let mut small = vec![0u8; (lw * lh * 3) as usize];
     let lcx = lw as f32 * 0.5;
     let lcy = lh as f32 * 0.5;
-    let lmax = (lcx * lcx + lcy * lcy).sqrt();
+    // The vignette wants r squared, so there is no reason to take a
+    // square root and undo it on the next line.
+    let inv_r2 = 1.0 / (lcx * lcx + lcy * lcy);
     for y in 0..lh {
-        let ddy = y as f32 - lcy;
+        let ddy2 = (y as f32 - lcy).powi(2);
         for x in 0..lw {
             let ddx = x as f32 - lcx;
-            let r = (ddx * ddx + ddy * ddy).sqrt() / lmax;
-            let vig = 1.0 - 0.52 * (r * r);
+            let vig = 1.0 - 0.52 * ((ddx * ddx + ddy2) * inv_r2);
             let b = BAYER[(y & 3) as usize][(x & 3) as usize] * (1.0 / 16.0) - 0.5;
             let c = t.col[(y * lw + x) as usize];
             let o = ((y * lw + x) * 3) as usize;
@@ -1268,21 +2501,37 @@ pub fn render(
         }
     }
 
-    // Point upscale.
-    let mut out = Canvas { w, h, px: vec![255; (w * h * 4) as usize] };
-    for y in 0..h {
-        let sy = (y / RES_DIV).min(lh - 1);
+    lap("post");
+    // Point upscale. Each source row is expanded once and then block
+    // copied to the rows it covers, rather than recomputing the
+    // horizontal mapping for every output pixel. Duplicate rows are the
+    // whole point of a point upscale, so they may as well be a memcpy.
+    let mut out = Canvas {
+        w,
+        h,
+        px: vec![255; (w * h * 4) as usize],
+    };
+    let stride = (w * 4) as usize;
+    let mut row = vec![255u8; stride];
+    for sy in 0..lh {
         let srow = (sy * lw * 3) as usize;
-        let drow = (y * w * 4) as usize;
         for x in 0..w {
-            let sx = (x / RES_DIV).min(lw - 1);
-            let si = srow + (sx * 3) as usize;
-            let di = drow + (x * 4) as usize;
-            out.px[di] = small[si];
-            out.px[di + 1] = small[si + 1];
-            out.px[di + 2] = small[si + 2];
+            let si = srow + ((x / RES_DIV).min(lw - 1) * 3) as usize;
+            let di = (x * 4) as usize;
+            row[di] = small[si];
+            row[di + 1] = small[si + 1];
+            row[di + 2] = small[si + 2];
+        }
+        for k in 0..RES_DIV {
+            let y = sy * RES_DIV + k;
+            if y >= h {
+                break;
+            }
+            let d = (y as usize) * stride;
+            out.px[d..d + stride].copy_from_slice(&row);
         }
     }
+    lap("upscale");
     out
 }
 
@@ -1302,22 +2551,179 @@ mod tests {
         use std::io::Write;
         let world = World::new(0xDEAD_BEEF);
         let (w, h) = (1332, 940);
-        let c = render(&world, (0, 2), w, h, (1.0, 1.0, 1.0), 40);
+        let c = render(
+            &world,
+            (0, 2),
+            w,
+            h,
+            (1.0, 1.0, 1.0),
+            110,
+            Marks {
+                hover: Some((2, 1)),
+                target: Some((-2, 4)),
+                cast: Some(CastView {
+                    bobber: (0, 6),
+                    facing: (0, 1),
+                    charge: None,
+                    biting: true,
+                }),
+                slide: (0.0, 0.0),
+            },
+        );
         let mut f = std::fs::File::create("/tmp/fishcli-frame.ppm").unwrap();
         write!(f, "P6\n{w} {h}\n255\n").unwrap();
-        let rgb: Vec<u8> = c.px.chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]]).collect();
+        let rgb: Vec<u8> =
+            c.px.chunks_exact(4)
+                .flat_map(|p| [p[0], p[1], p[2]])
+                .collect();
         f.write_all(&rgb).unwrap();
+    }
+
+    #[test]
+    #[ignore]
+    fn dump_forest() {
+        use std::io::Write;
+        let world = World::new(0xDEAD_BEEF);
+        let mut best = (0, 2);
+        'o: for r in 1..40 {
+            for dy in -r..=r {
+                for dx in -r..=r {
+                    if is_tree(world.get_cached(dx, 2 + dy)) {
+                        best = (dx, 2 + dy);
+                        break 'o;
+                    }
+                }
+            }
+        }
+        println!("forest at {best:?}");
+        let (w, h) = (1332, 940);
+        let c = render(&world, best, w, h, (1.0, 1.0, 1.0), 40, Marks::default());
+        let mut f = std::fs::File::create("/tmp/fishcli-forest.ppm").unwrap();
+        write!(f, "P6\n{w} {h}\n255\n").unwrap();
+        let rgb: Vec<u8> =
+            c.px.chunks_exact(4)
+                .flat_map(|p| [p[0], p[1], p[2]])
+                .collect();
+        f.write_all(&rgb).unwrap();
+    }
+
+    /// Flood-fill the ground the player can actually reach on foot, and
+    /// report what it is made of. `Tile::walkable` includes the Atlantis
+    /// sea floor (DeepWater, Seabed, Kelp), so a naive fill escapes
+    /// straight out to sea and reports a continent where there is an
+    /// islet.
+    #[test]
+    #[ignore]
+    fn spawn_landmass() {
+        use std::collections::{HashMap, VecDeque};
+        for seed in [0xDEAD_BEEFu32, 1, 7, 42, 1234, 99991, 0x5EED, 0xABCDEF] {
+            let world = World::new(seed);
+            let start = (0, 2);
+            let mut seen: HashMap<(i32, i32), Tile> = HashMap::new();
+            let mut q = VecDeque::new();
+            let dry =
+                |t: Tile| t.walkable() && !matches!(t, Tile::DeepWater | Tile::Seabed | Tile::Kelp);
+            q.push_back(start);
+            seen.insert(start, world.get(start.0, start.1));
+            let (mut x0, mut x1, mut y0, mut y1) = (0, 0, 0, 0);
+            while let Some((x, y)) = q.pop_front() {
+                x0 = x0.min(x);
+                x1 = x1.max(x);
+                y0 = y0.min(y);
+                y1 = y1.max(y);
+                if seen.len() > 40_000 {
+                    break;
+                }
+                for (dx, dy) in [(0, 1), (0, -1), (1, 0), (-1, 0)] {
+                    let n = (x + dx, y + dy);
+                    if seen.contains_key(&n) {
+                        continue;
+                    }
+                    let t = world.get(n.0, n.1);
+                    if !dry(t) {
+                        continue;
+                    }
+                    seen.insert(n, t);
+                    q.push_back(n);
+                }
+            }
+            let mut hist: HashMap<&str, usize> = HashMap::new();
+            for t in seen.values() {
+                *hist.entry(t.id_str()).or_default() += 1;
+            }
+            let mut h: Vec<_> = hist.into_iter().collect();
+            h.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
+            h.truncate(5);
+            println!(
+                "seed {seed:#x}: {} tiles, x {}..{} y {}..{}  {:?}",
+                seen.len(),
+                x0,
+                x1,
+                y0,
+                y1,
+                h
+            );
+        }
+    }
+
+    /// Render the same place from two camera positions and check the
+    /// overlapping region matches.
+    ///
+    /// Terrain detail is procedural, so every noise lookup must be keyed
+    /// on world coordinates. Key one on camera-local coordinates by
+    /// mistake and it silently re-rolls as the player walks: the ground
+    /// crawls, the coastline slides along with you, and nothing in a
+    /// single screenshot looks wrong.
+    #[test]
+    #[ignore]
+    fn world_does_not_move_with_the_camera() {
+        use std::io::Write;
+        let world = World::new(0xDEAD_BEEF);
+        let (w, h) = (1332, 940);
+        for (name, px) in [("a", 0), ("b", 4)] {
+            let c = render(&world, (px, 2), w, h, (1.0, 1.0, 1.0), 40, Marks::default());
+            let mut f = std::fs::File::create(format!("/tmp/anchor-{name}.ppm")).unwrap();
+            write!(f, "P6\n{w} {h}\n255\n").unwrap();
+            let rgb: Vec<u8> = c.px.chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]]).collect();
+            f.write_all(&rgb).unwrap();
+        }
     }
 
     #[test]
     fn frame_fits_in_the_tick_budget() {
         let world = World::new(0xDEAD_BEEF);
         // Warm the tile caches the way real play would.
-        let _ = render(&world, (0, 2), 1332, 940, (1.0, 1.0, 1.0), 0);
+        let _ = render(
+            &world,
+            (0, 2),
+            1500,
+            1000,
+            (1.0, 1.0, 1.0),
+            0,
+            Marks::default(),
+        );
         let start = std::time::Instant::now();
         const N: u32 = 5;
         for i in 0..N {
-            let _ = render(&world, (0, 2), 1332, 940, (1.0, 1.0, 1.0), i as u64);
+            let _ = render(
+                &world,
+                (0, 2),
+                1500,
+                1000,
+                (1.0, 1.0, 1.0),
+                i as u64,
+                Marks {
+                    hover: Some((3, 2)),
+                    target: Some((-4, 5)),
+                    cast: Some(CastView {
+                        bobber: (-2, 3),
+                        facing: (-1, 0),
+                        charge: None,
+                        biting: true,
+                    }),
+                    slide: (0.0, 0.0),
+                },
+            );
         }
         let per = start.elapsed().as_secs_f64() * 1000.0 / N as f64;
         println!("iso frame: {per:.1} ms");

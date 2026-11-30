@@ -1,7 +1,8 @@
 use anyhow::Result;
 use crossterm::{
     event::{
-        self, Event, KeyboardEnhancementFlags, PopKeyboardEnhancementFlags,
+        self, DisableMouseCapture, EnableMouseCapture, Event, KeyboardEnhancementFlags,
+        MouseButton, MouseEvent, MouseEventKind, PopKeyboardEnhancementFlags,
         PushKeyboardEnhancementFlags,
     },
     execute,
@@ -54,6 +55,9 @@ mod world;
 use app::App;
 
 const TICK_RATE: Duration = Duration::from_millis(50);
+/// Redraw clock for the walk animation. Faster than the simulation tick
+/// so a step between two tiles is drawn as motion rather than as a jump.
+const FRAME_RATE: Duration = Duration::from_millis(22);
 
 fn main() -> Result<()> {
     let mut terminal = ratatui::init();
@@ -62,7 +66,14 @@ fn main() -> Result<()> {
         PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::REPORT_EVENT_TYPES)
     )
     .is_ok();
+    // Mouse reporting only in the isometric renderer: it is the one mode
+    // that can map a cell back onto a world tile, and capturing the mouse
+    // costs the user their terminal's own text selection.
+    let mouse = kitty::enabled() && execute!(stdout(), EnableMouseCapture).is_ok();
     let result = run(&mut terminal);
+    if mouse {
+        let _ = execute!(stdout(), DisableMouseCapture);
+    }
     if enhanced {
         let _ = execute!(stdout(), PopKeyboardEnhancementFlags);
     }
@@ -73,9 +84,54 @@ fn main() -> Result<()> {
     result
 }
 
+/// Map a terminal mouse position onto a world tile and hand it to the app.
+/// Returns whether the frame needs redrawing.
+///
+/// The world rectangle is whatever the last frame's panels left over, and
+/// `scan_surface` already told us where it is, so a cursor over the HUD
+/// simply falls outside it and clears the hover.
+fn handle_mouse(app: &mut App, m: MouseEvent) -> bool {
+    if !kitty::enabled() {
+        return false;
+    }
+    let (ox, oy, cw, ch) = kitty::world_rect();
+    if cw == 0 || ch == 0 || m.column < ox || m.row < oy || m.column >= ox + cw || m.row >= oy + ch
+    {
+        return app.set_hover(None);
+    }
+    let (cpw, cph) = kitty::cell_px();
+    // Aim at the centre of the cell: a cell is several pixels wide and
+    // its top-left corner can sit in the neighbouring tile.
+    let px = (m.column - ox) as f32 * cpw as f32 + cpw as f32 * 0.5;
+    let py = (m.row - oy) as f32 * cph as f32 + cph as f32 * 0.5;
+    let tile = iso::pick(
+        &app.world,
+        (app.player.x, app.player.y),
+        cw as i32 * cpw,
+        ch as i32 * cph,
+        px,
+        py,
+    );
+    match m.kind {
+        MouseEventKind::Moved | MouseEventKind::Drag(_) => app.set_hover(Some(tile)),
+        MouseEventKind::Down(MouseButton::Left) => {
+            app.set_hover(Some(tile));
+            app.click_tile(tile);
+            true
+        }
+        MouseEventKind::Down(MouseButton::Right) => {
+            app.cancel_walk();
+            true
+        }
+        _ => false,
+    }
+}
+
 fn run(terminal: &mut ratatui::DefaultTerminal) -> Result<()> {
     let mut app = App::new();
     let mut last_tick = Instant::now();
+    let mut last_frame = Instant::now();
+    let mut was_sliding = false;
     let mut dirty = true; // render at least once on startup
     // Scene fingerprint of the last frame pushed to the terminal.
     let mut last_scene = u64::MAX;
@@ -113,12 +169,40 @@ fn run(terminal: &mut ratatui::DefaultTerminal) -> Result<()> {
                     // so the surface is only rebuilt when something it
                     // depends on actually moved. Ambient motion (water)
                     // gets its own slow clock rather than the full tick.
+                    let marks = app.marks();
+                    // The outlines are part of the picture, so moving the
+                    // cursor has to count as the scene changing or the
+                    // hover would only appear when something else did.
+                    let mark_key = |m: Option<(i32, i32)>| match m {
+                        Some((x, y)) => {
+                            (x as u64 & 0xFFFF) << 16 | (y as u64 & 0xFFFF) | 1 << 32
+                        }
+                        None => 0,
+                    };
                     let scene_key = (app.player.x as u64 & 0xFFFF)
                         | ((app.player.y as u64 & 0xFFFF) << 16)
                         | ((cw as u64 & 0xFF) << 32)
                         | ((chh as u64 & 0xFF) << 40)
                         | ((crate::world::light_tag() & 0xFF) << 48)
-                        | (((app.anim_tick / 7) & 0xFF) << 56);
+                        // A cast is the one moment the player is watching
+                        // the water closely, so the ambient clock speeds
+                        // up for the rod, the float and its ripples.
+                        | (((app.anim_tick / if marks.cast.is_some() { 2 } else { 7 }) & 0xFF)
+                            << 56)
+                        ^ mark_key(marks.hover).wrapping_mul(0x9E37_79B9)
+                        ^ mark_key(marks.target).wrapping_mul(0x85EB_CA6B)
+                        // Quantised: the canvas only needs rebuilding
+                        // when the camera has moved enough to change a
+                        // pixel, and a full-precision float would
+                        // rebuild it on every loop iteration.
+                        ^ (((marks.slide.0 * 24.0) as i64 as u64 & 0xFFFF) << 8)
+                            .wrapping_mul(0x27D4_EB2D)
+                        ^ (((marks.slide.1 * 24.0) as i64 as u64 & 0xFFFF) << 24)
+                            .wrapping_mul(0x1656_67B1)
+                        ^ marks
+                            .cast
+                            .map_or(0, |c| mark_key(Some(c.bobber)) ^ (c.biting as u64) << 40)
+                            .wrapping_mul(0xC2B2_AE35);
                     if scene_key != last_scene && pw > 0 && ph > 0 {
                         last_scene = scene_key;
                         let tint = crate::world::light_mul_f32();
@@ -129,6 +213,7 @@ fn run(terminal: &mut ratatui::DefaultTerminal) -> Result<()> {
                             ph,
                             tint,
                             app.anim_tick,
+                            marks,
                         );
                         if std::env::var_os("FISHCLI_KITTY_DEBUG").is_some() {
                             use std::io::Write as _;
@@ -156,19 +241,46 @@ fn run(terminal: &mut ratatui::DefaultTerminal) -> Result<()> {
             dirty = false;
         }
 
+        // Simulation and presentation run on separate clocks. The world
+        // ticks at a fixed 20Hz because the game's rules are written in
+        // ticks, but a walk animation sliding between tiles needs frames
+        // in between, so redraws are driven by their own faster clock
+        // whenever something is actually moving.
+        let now = Instant::now();
         let timeout = TICK_RATE
-            .checked_sub(last_tick.elapsed())
-            .unwrap_or(Duration::ZERO);
+            .checked_sub(now - last_tick)
+            .unwrap_or(Duration::ZERO)
+            .min(
+                FRAME_RATE
+                    .checked_sub(now - last_frame)
+                    .unwrap_or(Duration::ZERO),
+            );
         if event::poll(timeout)? {
-            if let Event::Key(key) = event::read()? {
-                app.handle_key(key);
-                dirty = true;
+            match event::read()? {
+                Event::Key(key) => {
+                    app.handle_key(key);
+                    dirty = true;
+                }
+                Event::Mouse(m) => dirty |= handle_mouse(&mut app, m),
+                _ => {}
             }
         }
         if last_tick.elapsed() >= TICK_RATE {
             app.tick();
             last_tick = Instant::now();
             dirty = true;
+        }
+        if last_frame.elapsed() >= FRAME_RATE {
+            last_frame = Instant::now();
+            // Only while a slide is actually in flight. Redrawing on the
+            // frame clock when nothing moves would burn the CPU for an
+            // identical picture, and the scene fingerprint would reject
+            // the canvas anyway.
+            let slide = app.view_slide();
+            if slide != (0.0, 0.0) || was_sliding {
+                dirty = true;
+            }
+            was_sliding = slide != (0.0, 0.0);
         }
     }
     Ok(())

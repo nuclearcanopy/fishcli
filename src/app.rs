@@ -550,6 +550,29 @@ pub struct App {
     /// keyboard autorepeat) doesn't let the player zip across the map
     /// faster than intended.
     pub last_step_at: std::time::Instant,
+    /// Tile the player stepped off on the last accepted step, and how
+    /// long that step's animation runs for. Movement is tile-based, but
+    /// teleporting a whole cell at a time makes the camera stutter, so
+    /// the view slides from `step_from` to the current tile over
+    /// `step_dur` - which is the movement cooldown, so the slide always
+    /// finishes exactly as the next step becomes legal.
+    pub step_from: Option<(i32, i32)>,
+    pub step_dur: std::time::Duration,
+    /// Overworld tile under the mouse cursor, for the hover outline. Only
+    /// ever set in the isometric renderer, which is the only mode that
+    /// knows how to map a pixel back onto a tile.
+    pub hover_tile: Option<(i32, i32)>,
+    /// Tile the player clicked and is walking toward, and the remaining
+    /// route to it. The route is consumed one tile per tick by `tick`;
+    /// `step_dispatch`'s own cooldown sets the pace, so a clicked walk
+    /// moves at exactly the speed a held key would.
+    pub walk_to: Option<(i32, i32)>,
+    pub walk_path: std::collections::VecDeque<(i32, i32)>,
+    /// Ticks spent failing to make progress along `walk_path`. Something
+    /// can move into the route after it is planned (an NPC, the tide), so
+    /// a walk that stops getting anywhere is abandoned rather than
+    /// retried forever.
+    pub walk_stall: u32,
     /// play time loaded from save (excluding this session)
     pub saved_play_secs: u64,
     /// id of the quest currently pinned to the top-left tracker
@@ -821,6 +844,12 @@ impl App {
             lifetime_valu: 0,
             session_start: std::time::Instant::now(),
             last_step_at: std::time::Instant::now() - std::time::Duration::from_secs(1),
+            step_from: None,
+            step_dur: std::time::Duration::from_millis(80),
+            hover_tile: None,
+            walk_to: None,
+            walk_path: std::collections::VecDeque::new(),
+            walk_stall: 0,
             saved_play_secs: 0,
             pinned_quest: None,
             seen_cells: std::collections::HashMap::new(),
@@ -2704,6 +2733,11 @@ impl App {
         } else {
             self.held_dir = None;
         }
+        if movement_allowed {
+            self.tick_walk();
+        } else {
+            self.cancel_walk();
+        }
 
         if let Scene::Fishing(g) = &mut self.scene {
             g.tick();
@@ -2878,6 +2912,9 @@ impl App {
     fn handle_movement(&mut self, dir: (i32, i32), kind: KeyEventKind) {
         match kind {
             KeyEventKind::Press => {
+                // Taking the keys back cancels a clicked walk: two things
+                // steering the same player fight each other.
+                self.cancel_walk();
                 // step immediately on a fresh press or direction change;
                 // os-repeat presses just extend the hold without re-stepping
                 let fresh = self.held_dir != Some(dir);
@@ -2927,12 +2964,198 @@ impl App {
         if self.last_step_at.elapsed() < cd {
             return;
         }
+        let before = (self.player.x, self.player.y);
         match &self.scene {
             Scene::Overworld => self.step(dx, dy),
             Scene::HouseInterior { .. } => self.step_house(dx, dy),
             _ => return,
         }
+        // Only start a slide if we actually moved: a step into a wall
+        // must not drag the camera anywhere.
+        let after = (self.player.x, self.player.y);
+        self.step_from = (after != before).then_some(before);
+        self.step_dur = cd;
         self.last_step_at = std::time::Instant::now();
+    }
+
+    // ---- click to move ------------------------------------------------
+
+    /// Where the player visually is, relative to the tile they logically
+    /// occupy. Drives both the camera and the character model, so the
+    /// two can never disagree.
+    pub fn view_slide(&self) -> (f32, f32) {
+        let Some(from) = self.step_from else {
+            return (0.0, 0.0);
+        };
+        let (dx, dy) = (from.0 - self.player.x, from.1 - self.player.y);
+        // Anything further than one tile is a teleport, not a step: a
+        // boat dumping the player at the pier, or a change of dimension.
+        // Sliding the camera across it would be a long smear.
+        if dx.abs() > 1 || dy.abs() > 1 {
+            return (0.0, 0.0);
+        }
+        let total = self.step_dur.as_secs_f32().max(0.001);
+        let t = (self.last_step_at.elapsed().as_secs_f32() / total).clamp(0.0, 1.0);
+        if t >= 1.0 {
+            return (0.0, 0.0);
+        }
+        // Ease out, so the slide settles into the tile instead of
+        // stopping dead on arrival.
+        let k = 1.0 - t * t * (3.0 - 2.0 * t);
+        (dx as f32 * k, dy as f32 * k)
+    }
+
+    /// Tiles the isometric renderer should outline this frame.
+    pub fn marks(&self) -> crate::iso::Marks {
+        if !matches!(self.scene, Scene::Overworld) {
+            return crate::iso::Marks::default();
+        }
+        crate::iso::Marks {
+            hover: self.hover_tile,
+            target: self.walk_to,
+            cast: self.cast.as_ref().map(|c| crate::iso::CastView {
+                bobber: c.bobber,
+                facing: self.player.facing,
+                charge: matches!(c.phase, CastPhase::Casting)
+                    .then(|| c.cast_pos.clamp(0.0, 1.0)),
+                biting: matches!(c.phase, CastPhase::Biting),
+            }),
+            slide: self.view_slide(),
+        }
+    }
+
+    /// Returns true if the hover changed, i.e. if the frame needs redrawing.
+    pub fn set_hover(&mut self, tile: Option<(i32, i32)>) -> bool {
+        let tile = if matches!(self.scene, Scene::Overworld) { tile } else { None };
+        let changed = self.hover_tile != tile;
+        self.hover_tile = tile;
+        changed
+    }
+
+    /// Plan a walk to the clicked tile. A click with no route (water, a
+    /// wall, somewhere off the searched window) just cancels the current
+    /// walk rather than reporting an error: the cursor is already showing
+    /// the player what they picked.
+    pub fn click_tile(&mut self, tile: (i32, i32)) {
+        if !matches!(self.scene, Scene::Overworld) || self.cast.is_some() {
+            return;
+        }
+        self.walk_path.clear();
+        self.walk_stall = 0;
+        match self.path_to(tile) {
+            Some(path) if !path.is_empty() => {
+                self.walk_to = Some(tile);
+                self.walk_path = path.into();
+            }
+            _ => self.walk_to = None,
+        }
+    }
+
+    pub fn cancel_walk(&mut self) {
+        self.walk_path.clear();
+        self.walk_to = None;
+        self.walk_stall = 0;
+    }
+
+    /// Breadth-first route from the player to `goal` over walkable tiles.
+    ///
+    /// Bounded to a window around the player because the world is infinite
+    /// and generated on demand: an unbounded search after a click on an
+    /// unreachable islet would generate terrain until it ran out of
+    /// memory. Four-connected, so the route never cuts a diagonal between
+    /// two blocked tiles.
+    fn path_to(&self, goal: (i32, i32)) -> Option<Vec<(i32, i32)>> {
+        const R: i32 = 24;
+        let start = (self.player.x, self.player.y);
+        if goal == start {
+            return None;
+        }
+        if (goal.0 - start.0).abs() > R || (goal.1 - start.1).abs() > R {
+            return None;
+        }
+        let passable = |x: i32, y: i32| -> bool {
+            let t = self.world.get_cached(x, y);
+            (t.walkable() || (self.player.on_boat && is_boatable(t)))
+                && !self.faceless.iter().any(|&(fx, fy)| fx == x && fy == y)
+                && npc::npc_at_dim(x, y, self.world.dim, self.world.seed).is_none()
+        };
+        if !passable(goal.0, goal.1) {
+            return None;
+        }
+        let span = (R * 2 + 1) as usize;
+        let idx = |x: i32, y: i32| ((y - start.1 + R) as usize) * span + (x - start.0 + R) as usize;
+        // u32::MAX is "unvisited"; the root gets its own marker so the
+        // unwind knows where to stop.
+        const UNVISITED: u32 = u32::MAX;
+        const ROOT: u32 = u32::MAX - 1;
+        let mut prev = vec![UNVISITED; span * span];
+        prev[idx(start.0, start.1)] = ROOT;
+        let mut q = std::collections::VecDeque::new();
+        q.push_back(start);
+        while let Some((x, y)) = q.pop_front() {
+            for (dx, dy) in [(0, -1), (0, 1), (-1, 0), (1, 0)] {
+                let (nx, ny) = (x + dx, y + dy);
+                if (nx - start.0).abs() > R || (ny - start.1).abs() > R {
+                    continue;
+                }
+                let k = idx(nx, ny);
+                if prev[k] != UNVISITED || !passable(nx, ny) {
+                    continue;
+                }
+                prev[k] = idx(x, y) as u32;
+                if (nx, ny) == goal {
+                    let mut out = vec![(nx, ny)];
+                    let mut cur = k;
+                    while prev[cur] != ROOT {
+                        cur = prev[cur] as usize;
+                        out.push((
+                            start.0 - R + (cur % span) as i32,
+                            start.1 - R + (cur / span) as i32,
+                        ));
+                    }
+                    out.pop(); // drop the start tile; we are already on it
+                    out.reverse();
+                    return Some(out);
+                }
+                q.push_back((nx, ny));
+            }
+        }
+        None
+    }
+
+    /// Consume one tile of the planned route. Called once per tick.
+    fn tick_walk(&mut self) {
+        if self.walk_path.is_empty() {
+            return;
+        }
+        if !matches!(self.scene, Scene::Overworld) || self.cast.is_some() || self.held_dir.is_some()
+        {
+            self.cancel_walk();
+            return;
+        }
+        let next = self.walk_path[0];
+        let before = (self.player.x, self.player.y);
+        let (dx, dy) = ((next.0 - before.0).signum(), (next.1 - before.1).signum());
+        self.step_dispatch(dx, dy);
+        let now = (self.player.x, self.player.y);
+        if now == next {
+            self.walk_path.pop_front();
+            self.walk_stall = 0;
+            if self.walk_path.is_empty() {
+                self.walk_to = None;
+            }
+        } else if now != before {
+            // Landed somewhere the route did not expect (a boat dismount,
+            // a teleport); the rest of the route is meaningless.
+            self.cancel_walk();
+        } else {
+            // No movement. Usually just the step cooldown, so give it a
+            // couple of seconds before deciding the way is blocked.
+            self.walk_stall += 1;
+            if self.walk_stall > 40 {
+                self.cancel_walk();
+            }
+        }
     }
 
     fn step_house(&mut self, dx: i32, dy: i32) {
