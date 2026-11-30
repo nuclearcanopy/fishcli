@@ -842,22 +842,69 @@ pub fn render(
         let base = jit(base, wx, wy, 0xA11C, 0.07);
 
         if is_struct && !is_roof {
-            // A block of masonry, coursed and chipped, standing on the
-            // terrain rather than being part of it.
-            let top = gy + th;
-            let rows = if detail { ((th / 0.20).ceil() as i32).clamp(1, 9) } else { 1 };
-            let ch = th / rows as f32;
-            let cols = if detail { 3 } else { 1 };
-            let mortar = [base[0] * 0.40, base[1] * 0.40, base[2] * 0.44];
-            let inset = 0.03;
-            let (ix0, ix1) = (x0 + inset, x0 + 1.0 - inset);
-            let (iz0, iz1) = (z0 + inset, z0 + 1.0 - inset);
-            // Top.
+            // Rugged masonry. The previous version was a perfect grid of
+            // identical bricks, which read as a conveyor belt. Three
+            // things break that up, all borrowed from Cinderwatch's
+            // strata walls: course heights wobble instead of dividing
+            // evenly, each course is inset by its own amount so the face
+            // is not a plane, and stones come from a small palette with
+            // per-stone jitter. The top course is eroded so the wall has
+            // a ruined lip rather than a machined edge.
+            let hvar = 0.88 + 0.26 * fbm(wx as f32 * 0.17, wy as f32 * 0.17, 0x8801, 2);
+            let top = gy + th * hvar;
+            // Inset only where the wall actually ends. Insetting every
+            // side left a gap between neighbouring wall tiles, so a run
+            // of them read as a row of separate teeth rather than one
+            // continuous rampart.
+            let solid = |ex: i32, ez: i32| {
+                matches!(
+                    tiles[at(dx + ex, dy + ez)],
+                    Tile::Wall
+                        | Tile::LandmarkWall
+                        | Tile::Roof
+                        | Tile::DoorHouse
+                        | Tile::DoorRod
+                        | Tile::DoorSchool
+                        | Tile::LandmarkDoor
+                )
+            };
+            let i0 = 0.035;
+            let ix0 = x0 + if solid(-1, 0) { 0.0 } else { i0 };
+            let ix1 = x0 + 1.0 - if solid(1, 0) { 0.0 } else { i0 };
+            let iz0 = z0 + if solid(0, -1) { 0.0 } else { i0 };
+            let iz1 = z0 + 1.0 - if solid(0, 1) { 0.0 } else { i0 };
+
+            // Course boundaries, thinner near the top like settled stone.
+            let mut lv: Vec<f32> = vec![top];
+            {
+                let mut y = top;
+                let mut k = 0;
+                while y > gy && lv.len() < 10 {
+                    let thick = 0.16 + 0.17 * hf(wx * 7 + k, wy * 7, 0x8802);
+                    y -= thick;
+                    lv.push(y.max(gy));
+                    k += 1;
+                }
+                if *lv.last().unwrap() > gy {
+                    lv.push(gy);
+                }
+            }
+
+            let palette = [
+                [0.56, 0.51, 0.43],
+                [0.49, 0.45, 0.39],
+                [0.60, 0.54, 0.45],
+                [0.44, 0.42, 0.40],
+            ];
+            let mortar = [base[0] * 0.34, base[1] * 0.34, base[2] * 0.38];
+
+            // Cap.
             t.quad(
                 [p(ix0, top, iz0), p(ix1, top, iz0), p(ix1, top, iz1), p(ix0, top, iz1)],
-                shade(up, [base[0] * 1.06, base[1] * 1.06, base[2] * 1.06], occ),
+                shade(up, [base[0] * 1.10, base[1] * 1.10, base[2] * 1.10], occ),
             );
-            for (fe, dim) in [(true, 0.84f32), (false, 0.64f32)] {
+
+            for (fe, dim) in [(true, 0.86f32), (false, 0.62f32)] {
                 let normal = if fe { V3::new(1.0, 0.0, 0.0) } else { V3::new(0.0, 0.0, 1.0) };
                 let q = |a: f32, b: f32, y0: f32, y1: f32, out: f32| -> [(f32, f32, f32); 4] {
                     if fe {
@@ -870,30 +917,55 @@ pub fn render(
                          p(ix0 + b * (ix1 - ix0), y0, zz), p(ix0 + a * (ix1 - ix0), y0, zz)]
                     }
                 };
-                t.quad(q(0.0, 1.0, gy, top, 0.0), shade(normal, mortar, occ * 0.55));
-                for r in 0..rows {
-                    let y1 = top - r as f32 * ch;
-                    let y0 = y1 - ch;
-                    let offs = if r % 2 == 0 { 0.0 } else { 0.5 / cols as f32 };
+                // Recessed mortar behind everything.
+                t.quad(q(0.0, 1.0, gy, top, 0.0), shade(normal, mortar, occ * 0.5));
+
+                let side = if fe { 11 } else { 0 };
+                for r in 0..lv.len().saturating_sub(1) {
+                    let y1 = lv[r];
+                    let y0 = lv[r + 1];
+                    if y1 - y0 < 0.015 {
+                        continue;
+                    }
+                    // Whole-course inset wobble: the face is not a plane.
+                    let course_out = 0.006 + 0.020 * hf(wx * 13 + r as i32, wy * 13 + side, 0x8803);
+                    let cols = 2 + (h2(wx * 5 + r as i32, wy * 5 + side, 0x8804) % 2) as i32;
+                    let offs = 0.5 / cols as f32 * (r % 2) as f32;
                     for cix in -1..=cols {
                         let a = (cix as f32 / cols as f32 + offs).clamp(0.0, 1.0);
                         let b = ((cix + 1) as f32 / cols as f32 + offs).clamp(0.0, 1.0);
-                        if b - a < 0.03 {
+                        if b - a < 0.05 {
                             continue;
                         }
-                        let key = (wx * 29 + cix + if fe { 11 } else { 0 }, wy * 29 + r);
-                        let roll = r01(key.0, key.1, 0x3C19);
-                        let chipped = roll < 0.10;
-                        let out = if chipped { -0.022 } else { 0.016 };
-                        let mut c = jit(base, key.0, key.1, 0x3C19, 0.20);
-                        if chipped {
-                            c = [c[0] * 0.60, c[1] * 0.60, c[2] * 0.66];
+                        let key = (wx * 29 + cix + side, wy * 29 + r as i32);
+                        let roll = hf(key.0, key.1, 0x3C19);
+                        // Erode the top course and chip a few elsewhere.
+                        let eroded = r == 0 && roll < 0.45;
+                        if eroded && roll < 0.18 {
+                            continue; // stone missing entirely
                         }
-                        let m = 0.014;
+                        let chipped = roll > 0.88;
+                        let mut c = palette[(h2(key.0, key.1, 0x8805) % 4) as usize];
+                        c = jit(c, key.0, key.1, 0x3C19, 0.16);
+                        if chipped {
+                            c = [c[0] * 0.66, c[1] * 0.66, c[2] * 0.70];
+                        }
+                        let out = course_out + if chipped { -0.030 } else { 0.0 };
+                        let drop = if eroded { (y1 - y0) * (0.25 + 0.5 * roll) } else { 0.0 };
+                        let m = 0.016;
                         t.quad(
-                            q(a + m, b - m, y0 + m * 0.6, y1 - m * 0.6, out),
+                            q(a + m, b - m, y0 + m * 0.5, y1 - drop - m * 0.5, out),
                             shade(normal, [c[0] * dim, c[1] * dim, c[2] * dim], occ * 0.6),
                         );
+                        // Lit top lip of each stone, which is what makes
+                        // a coursed wall read as stacked rather than
+                        // printed on a flat surface.
+                        if !eroded {
+                            t.quad(
+                                q(a + m, b - m, y1 - m * 0.5, y1 - m * 0.5, out),
+                                shade(up, [c[0] * 1.25, c[1] * 1.25, c[2] * 1.22], occ * 0.6),
+                            );
+                        }
                     }
                 }
             }
