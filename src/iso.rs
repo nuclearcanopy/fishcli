@@ -164,6 +164,26 @@ impl Target {
     /// bounding box; at these triangle counts it beats anything fancier
     /// and keeps the rules for fill and depth in one place.
     fn tri(&mut self, a: (f32, f32, f32), b: (f32, f32, f32), c: (f32, f32, f32), rgb: [f32; 3]) {
+        self.tri_bias(a, b, c, rgb, 0.0);
+    }
+
+    /// `tri` with the depth it writes and tests pushed away from the
+    /// camera, in world units.
+    ///
+    /// A backing plane (the wall's mortar, a deck's fascia) meets the
+    /// surface in front of it along a shared edge, where the two depths
+    /// are equal in exact arithmetic. They are not equal after
+    /// interpolation in f32, so without a tie-break the backing takes
+    /// about every other pixel along that edge and stipples a dark
+    /// seam. A bias settles it without moving any geometry.
+    fn tri_bias(
+        &mut self,
+        a: (f32, f32, f32),
+        b: (f32, f32, f32),
+        c: (f32, f32, f32),
+        rgb: [f32; 3],
+        bias: f32,
+    ) {
         let min_x = a.0.min(b.0).min(c.0).floor().max(0.0) as i32;
         let max_x = (a.0.max(b.0).max(c.0).ceil() as i32).min(self.w - 1);
         let min_y = a.1.min(b.1).min(c.1).floor().max(0.0) as i32;
@@ -187,7 +207,7 @@ impl Target {
                     continue;
                 }
                 // Barycentric depth. w1 belongs to a, w2 to b, w0 to c.
-                let d = a.2 * w1 + b.2 * w2 + c.2 * w0;
+                let d = a.2 * w1 + b.2 * w2 + c.2 * w0 + bias;
                 let i = (y * self.w + x) as usize;
                 if d < self.depth[i] {
                     self.depth[i] = d;
@@ -200,6 +220,16 @@ impl Target {
     fn quad(&mut self, p: [(f32, f32, f32); 4], rgb: [f32; 3]) {
         self.tri(p[0], p[1], p[2], rgb);
         self.tri(p[0], p[2], p[3], rgb);
+    }
+
+    /// A quad that must lose every depth tie: see `tri_bias`.
+    fn quad_behind(&mut self, p: [(f32, f32, f32); 4], rgb: [f32; 3]) {
+        // One hundredth of a tile. Far above the f32 interpolation
+        // error that causes the tie and far below the thickness of
+        // anything it could wrongly sink into.
+        const BIAS: f32 = 0.01;
+        self.tri_bias(p[0], p[1], p[2], rgb, BIAS);
+        self.tri_bias(p[0], p[2], p[3], rgb, BIAS);
     }
 
     /// Like `tri`, but mixes into whatever is already there and leaves the
@@ -2099,6 +2129,7 @@ pub fn render(
             let mortar = [base[0] * 0.34, base[1] * 0.34, base[2] * 0.38];
 
             // Cap.
+            let cap_rgb = shade(up, [base[0] * 1.10, base[1] * 1.10, base[2] * 1.10], occ);
             t.quad(
                 [
                     p(ix0, top, iz0),
@@ -2106,7 +2137,7 @@ pub fn render(
                     p(ix1, top, iz1),
                     p(ix0, top, iz1),
                 ],
-                shade(up, [base[0] * 1.10, base[1] * 1.10, base[2] * 1.10], occ),
+                cap_rgb,
             );
 
             // One parameterised face builder for both camera-facing sides:
@@ -2133,6 +2164,25 @@ pub fn render(
                     }
                 };
 
+            // Coping over the joints.
+            //
+            // Every tile stands on its own sample of the ground, so a
+            // run of wall is a staircase of cap heights that differ by a
+            // fraction of a tile. Where the far tile is the taller one
+            // that step is camera-facing, and all it had in it was the
+            // mortar behind the stones: a black line along the joint,
+            // one per tile, across the whole view. Facing the step with
+            // the cap's own stone makes a run read as one rampart. Where
+            // the neighbour is the taller one its cap covers this, so
+            // the band only ever shows inside a step.
+            const COPE: f32 = 0.10;
+            for fe in [true, false] {
+                if !if fe { solid(1, 0) } else { solid(0, 1) } {
+                    continue;
+                }
+                t.quad(face(fe, 0.0, 1.0, top - COPE, top, 0.0), cap_rgb);
+            }
+
             for (fe, dim) in [(true, 0.86f32), (false, 0.62f32)] {
                 let normal = if fe {
                     V3::new(1.0, 0.0, 0.0)
@@ -2140,8 +2190,10 @@ pub fn render(
                     V3::new(0.0, 0.0, 1.0)
                 };
                 let q = |a: f32, b: f32, y0: f32, y1: f32, out: f32| face(fe, a, b, y0, y1, out);
-                // Recessed mortar behind everything.
-                t.quad(q(0.0, 1.0, gy, top, 0.0), shade(normal, mortar, occ * 0.5));
+                // Recessed mortar behind everything. Its top edge is
+                // the cap's own edge, which the neighbouring tile's cap
+                // starts from too, so it has to lose that depth tie.
+                t.quad_behind(q(0.0, 1.0, gy, top, 0.0), shade(normal, mortar, occ * 0.5));
 
                 let side = if fe { 11 } else { 0 };
                 for r in 0..lv.len().saturating_sub(1) {
@@ -2314,6 +2366,8 @@ pub fn render(
             // a walkway reads as planks laid end to end.
             let along_x = matches!(tiles[at(dx + 1, dy)], Tile::Dock | Tile::Bench)
                 || matches!(tiles[at(dx - 1, dy)], Tile::Dock | Tile::Bench);
+            let open =
+                |ex: i32, ez: i32| !matches!(tiles[at(dx + ex, dy + ez)], Tile::Dock | Tile::Bench);
             // Solid soffit under the boards. The gaps between boards are
             // a fraction of a pixel wide at this scale, so without
             // something behind them the sea showed through as blue
@@ -2363,9 +2417,11 @@ pub fn render(
                 };
                 t.quad(q, shade(up, c, occ * 0.6));
             }
-            // Edge fascia, so the deck has thickness.
+            // Edge fascia, so the deck has thickness. Behind the
+            // boards: it starts on the deck plane the next tile's
+            // boards start on, so it has to lose that depth tie.
             let fa = [board[0] * 0.62, board[1] * 0.62, board[2] * 0.62];
-            t.quad(
+            t.quad_behind(
                 [
                     p(x0, deck, z0 + 1.0),
                     p(x0 + 1.0, deck, z0 + 1.0),
@@ -2374,7 +2430,7 @@ pub fn render(
                 ],
                 shade(V3::new(0.0, 0.0, 1.0), fa, occ * 0.6),
             );
-            t.quad(
+            t.quad_behind(
                 [
                     p(x0 + 1.0, deck, z0),
                     p(x0 + 1.0, deck, z0 + 1.0),
@@ -2383,6 +2439,28 @@ pub fn render(
                 ],
                 shade(V3::new(1.0, 0.0, 0.0), fa, occ * 0.6),
             );
+            // Joint coping, for the same reason the wall cap has one:
+            // each tile reads the seabed under its own centre, so two
+            // boards meeting at a tile edge are a hair apart in height
+            // and the fascia in that step drew a dark line across the
+            // pier at every joint. Facing it with the boards' own colour
+            // carries the deck over the step instead.
+            for (ex, ez) in [(1i32, 0i32), (0, 1)] {
+                if open(ex, ez) {
+                    continue;
+                }
+                let (ax, az) = (x0 + ex as f32, z0 + ez as f32);
+                let (bx, bz) = (x0 + 1.0, z0 + 1.0);
+                t.quad(
+                    [
+                        p(ax, deck, az),
+                        p(bx, deck, bz),
+                        p(bx, deck - 0.06, bz),
+                        p(ax, deck - 0.06, az),
+                    ],
+                    shade(up, board, occ * 0.6),
+                );
+            }
             // Pylons.
             //
             // On the open edges of the jetty, not on a lattice through
@@ -2392,8 +2470,6 @@ pub fn render(
             // waterline too, so they read as driven into the seabed
             // rather than resting on the surface.
             let post = [board[0] * 0.46, board[1] * 0.44, board[2] * 0.42];
-            let open =
-                |ex: i32, ez: i32| !matches!(tiles[at(dx + ex, dy + ez)], Tile::Dock | Tile::Bench);
             for (ex, ez) in [(1i32, 0i32), (0, 1), (-1, 0), (0, -1)] {
                 if !open(ex, ez) {
                     continue;
@@ -3669,6 +3745,14 @@ pub fn render(
             let d = (y as usize) * stride;
             out.px[d..d + stride].copy_from_slice(&row);
         }
+    }
+    // `h` is rarely a multiple of RES_DIV, and the rows past the last
+    // source row never got written: they kept the buffer's own fill,
+    // which drew a white strip along the bottom of the viewport. Repeat
+    // the last row into them.
+    for y in lh * RES_DIV..h {
+        let d = (y as usize) * stride;
+        out.px[d..d + stride].copy_from_slice(&row);
     }
     lap("upscale");
     out
