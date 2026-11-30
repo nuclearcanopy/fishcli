@@ -546,8 +546,8 @@ pub struct App {
     /// time when this session started (for play-time stat)
     pub session_start: std::time::Instant,
     /// instant of the last accepted step in Overworld/HouseInterior. Used
-    /// to cap movement rate so mashing arrows + WASD (or holding them under
-    /// keyboard autorepeat) doesn't let the player zip across the map
+    /// to cap movement rate so a clicked route, or interior keys held
+    /// under keyboard autorepeat, don't let the player zip across the map
     /// faster than intended.
     pub last_step_at: std::time::Instant,
     /// Tile the player stepped off on the last accepted step, and how
@@ -797,7 +797,7 @@ impl App {
         let mut narrator = Narrator::new();
         narrator.say("You arrive at the village.");
         narrator.say("Yellow D west = rod shop. Pink D east = fishing school. Dock is south.");
-        narrator.say("hjkl/wasd/arrows: move    f: interact    g: pick up    x: inspect    e: fishdex    esc: normal");
+        narrator.say("click the ground: walk    f: interact    g: pick up    x: inspect    e: fishdex    esc: normal");
         Self {
             world: World::new(0xDEAD_BEEF),
             player: Player::spawn(),
@@ -2222,7 +2222,7 @@ impl App {
         }
         self.tutorial_step = target_step + 1;
         let hint = match target_step {
-            0 => "Tutorial: move with hjkl, wasd, or arrows. Try walking south to the pier.",
+            0 => "Tutorial: click a tile to walk there (right click cancels). Try the pier, south.",
             1 => "Tutorial: face water and press f to cast. Yank when the line tugs.",
             2 => "Tutorial: keep the fish inside the rectangle. j/k, w/s, or arrows move you.",
             3 => "Tutorial: press i to view your basket. Find a fishmonger to sell.",
@@ -2707,7 +2707,11 @@ impl App {
                 Scene::Overworld | Scene::HouseInterior { .. } | Scene::Perf
             )
             && self.cast.is_none();
-        if movement_allowed {
+        // Held direction keys only drive house interiors. Dropping the
+        // hold anywhere else matters: a key still held while stepping out
+        // of a door must not keep walking the player across the overworld,
+        // which is click-driven.
+        if movement_allowed && matches!(self.scene, Scene::HouseInterior { .. }) {
             if let Some(dir) = self.held_dir {
                 if self.anim_tick > self.held_until_tick {
                     self.held_dir = None;
@@ -2856,7 +2860,11 @@ impl App {
                     _ => {}
                 }
             }
-            if matches!(self.scene, Scene::Overworld | Scene::HouseInterior { .. }) {
+            // The overworld is mouse-driven: clicking the ground is the
+            // only way to walk, so direction keys deliberately do nothing
+            // there. House interiors keep them, since clicking is not
+            // mapped inside one and the player would be stuck.
+            if matches!(self.scene, Scene::HouseInterior { .. }) {
                 if let Some(dir) = direction_for(key.code) {
                     self.handle_movement(dir, key.kind);
                     return;
@@ -2909,12 +2917,11 @@ impl App {
         }
     }
 
+    /// Directional keys inside a house interior. The overworld does not
+    /// route here · it walks on mouse clicks only.
     fn handle_movement(&mut self, dir: (i32, i32), kind: KeyEventKind) {
         match kind {
             KeyEventKind::Press => {
-                // Taking the keys back cancels a clicked walk: two things
-                // steering the same player fight each other.
-                self.cancel_walk();
                 // step immediately on a fresh press or direction change;
                 // os-repeat presses just extend the hold without re-stepping
                 let fresh = self.held_dir != Some(dir);
@@ -2937,15 +2944,18 @@ impl App {
         }
     }
 
-    /// Single entry point for "the player wants to step one cell in (dx, dy)".
-    /// Routes to the overworld step or to the house-interior step depending
-    /// on the current scene. Throttled: keyboard autorepeat + mashing two
-    /// axes simultaneously (e.g. Down + Right + S + D) would otherwise let
-    /// the player blur across the map at 30+ cells/sec. The cooldown is
-    /// axis-aware to match the 2:1 cell aspect (vertical cells are twice
-    /// as tall as horizontal cells are wide, so a vertical step covers ~2x
-    /// the visual distance and needs ~2x the cooldown to feel even) and is
-    /// scaled by boot perks via move_speed_mult.
+    /// Single entry point for "the player wants to step one cell in (dx, dy)",
+    /// diagonals included. Routes to the overworld step or to the
+    /// house-interior step depending on the current scene. Throttled: the
+    /// tick clock is faster than a step, and interior keys under autorepeat
+    /// would otherwise blur the player across the map at 30+ cells/sec. The
+    /// cooldown is axis-aware to match the 2:1 cell aspect (vertical cells
+    /// are twice as tall as horizontal cells are wide, so a vertical step
+    /// covers ~2x the visual distance and needs ~2x the cooldown to feel
+    /// even) and is scaled by boot perks via move_speed_mult. A diagonal
+    /// pays the vertical cooldown and no more, so it covers both axes in
+    /// the time a plain vertical step takes · deliberately, that is the
+    /// point of clicking a diagonal.
     fn step_dispatch(&mut self, dx: i32, dy: i32) {
         // Lines and feet stay where you cast them: no walking while a cast
         // is live (waiting for bite or hooked).
@@ -3057,70 +3067,17 @@ impl App {
         self.walk_stall = 0;
     }
 
-    /// Breadth-first route from the player to `goal` over walkable tiles.
-    ///
-    /// Bounded to a window around the player because the world is infinite
-    /// and generated on demand: an unbounded search after a click on an
-    /// unreachable islet would generate terrain until it ran out of
-    /// memory. Four-connected, so the route never cuts a diagonal between
-    /// two blocked tiles.
+    /// Route from the player to `goal` over walkable tiles. See
+    /// `path_bfs`: the search itself is scene-independent, this only
+    /// supplies "can the player stand here".
     fn path_to(&self, goal: (i32, i32)) -> Option<Vec<(i32, i32)>> {
-        const R: i32 = 24;
         let start = (self.player.x, self.player.y);
-        if goal == start {
-            return None;
-        }
-        if (goal.0 - start.0).abs() > R || (goal.1 - start.1).abs() > R {
-            return None;
-        }
-        let passable = |x: i32, y: i32| -> bool {
+        path_bfs(start, goal, PATH_RADIUS, |x, y| {
             let t = self.world.get_cached(x, y);
             (t.walkable() || (self.player.on_boat && is_boatable(t)))
                 && !self.faceless.iter().any(|&(fx, fy)| fx == x && fy == y)
                 && npc::npc_at_dim(x, y, self.world.dim, self.world.seed).is_none()
-        };
-        if !passable(goal.0, goal.1) {
-            return None;
-        }
-        let span = (R * 2 + 1) as usize;
-        let idx = |x: i32, y: i32| ((y - start.1 + R) as usize) * span + (x - start.0 + R) as usize;
-        // u32::MAX is "unvisited"; the root gets its own marker so the
-        // unwind knows where to stop.
-        const UNVISITED: u32 = u32::MAX;
-        const ROOT: u32 = u32::MAX - 1;
-        let mut prev = vec![UNVISITED; span * span];
-        prev[idx(start.0, start.1)] = ROOT;
-        let mut q = std::collections::VecDeque::new();
-        q.push_back(start);
-        while let Some((x, y)) = q.pop_front() {
-            for (dx, dy) in [(0, -1), (0, 1), (-1, 0), (1, 0)] {
-                let (nx, ny) = (x + dx, y + dy);
-                if (nx - start.0).abs() > R || (ny - start.1).abs() > R {
-                    continue;
-                }
-                let k = idx(nx, ny);
-                if prev[k] != UNVISITED || !passable(nx, ny) {
-                    continue;
-                }
-                prev[k] = idx(x, y) as u32;
-                if (nx, ny) == goal {
-                    let mut out = vec![(nx, ny)];
-                    let mut cur = k;
-                    while prev[cur] != ROOT {
-                        cur = prev[cur] as usize;
-                        out.push((
-                            start.0 - R + (cur % span) as i32,
-                            start.1 - R + (cur / span) as i32,
-                        ));
-                    }
-                    out.pop(); // drop the start tile; we are already on it
-                    out.reverse();
-                    return Some(out);
-                }
-                q.push_back((nx, ny));
-            }
-        }
-        None
+        })
     }
 
     /// Consume one tile of the planned route. Called once per tick.
@@ -3128,8 +3085,7 @@ impl App {
         if self.walk_path.is_empty() {
             return;
         }
-        if !matches!(self.scene, Scene::Overworld) || self.cast.is_some() || self.held_dir.is_some()
-        {
+        if !matches!(self.scene, Scene::Overworld) || self.cast.is_some() {
             self.cancel_walk();
             return;
         }
@@ -5349,9 +5305,10 @@ impl App {
     }
 
     fn handle_overworld(&mut self, code: KeyCode) {
-        // Bare overworld keys are deliberately minimal: movement (wasd /
-        // hjkl / arrows handled elsewhere), `f` to interact, space to cast,
-        // and Esc to bail out of a cast. EVERYTHING else uses :commands.
+        // Bare overworld keys are deliberately minimal: `f` to interact,
+        // space to cast, and Esc to bail out of a cast. Walking is not
+        // here at all · the overworld moves on mouse clicks.
+        // EVERYTHING else uses :commands.
         match code {
             KeyCode::Char('f') => {
                 if self.cast.is_some() {
@@ -5416,9 +5373,20 @@ impl App {
             return; // blocked by NPC; press f to interact
         }
         let t = self.world.get(nx, ny);
-        let walkable = t.walkable() || (self.player.on_boat && is_boatable(t));
-        if !walkable {
+        let open = |t: Tile| t.walkable() || (self.player.on_boat && is_boatable(t));
+        if !open(t) {
             return;
+        }
+        // No cutting corners on a diagonal: both of the orthogonal tiles
+        // the step passes between have to be open too. `path_bfs` already
+        // refuses such a step, but a route is planned once and the world
+        // keeps moving under it (tide, a felled tree, a placed sign).
+        if dx != 0 && dy != 0 {
+            let side_x = self.world.get(nx, self.player.y);
+            let side_y = self.world.get(self.player.x, ny);
+            if !open(side_x) || !open(side_y) {
+                return;
+            }
         }
         // Hull-tier depth gate: the boat won't push past the depth your
         // hull is rated for. Each tier opens deeper water; tier 6 reaches
@@ -9867,6 +9835,113 @@ fn direction_for(code: KeyCode) -> Option<(i32, i32)> {
     }
 }
 
+/// How far from the player a click can be routed. The world is infinite
+/// and generated on demand, so an unbounded search after a click on an
+/// unreachable islet would generate terrain until it ran out of memory.
+const PATH_RADIUS: i32 = 24;
+
+/// Eight-connected breadth-first route from `start` to `goal`, confined to
+/// a `r`-tile window around `start`, over tiles `passable` accepts. The
+/// returned route excludes `start` and ends on `goal`.
+///
+/// Diagonals are first-class: `tick_walk` spends one tick per route tile
+/// whether that tile is orthogonal or diagonal, so every edge really does
+/// cost the same and plain BFS already yields a minimum-time route. That
+/// makes diagonal travel geometrically faster, which is what was asked
+/// for.
+///
+/// A diagonal step additionally requires both of the orthogonal tiles it
+/// passes between: otherwise a route would squeeze through the touching
+/// corners of two buildings, or between two rocks, which reads as walking
+/// through a wall.
+fn path_bfs(
+    start: (i32, i32),
+    goal: (i32, i32),
+    r: i32,
+    passable: impl Fn(i32, i32) -> bool,
+) -> Option<Vec<(i32, i32)>> {
+    if goal == start {
+        return None;
+    }
+    if (goal.0 - start.0).abs() > r || (goal.1 - start.1).abs() > r {
+        return None;
+    }
+    let span = (r * 2 + 1) as usize;
+    let idx = |x: i32, y: i32| ((y - start.1 + r) as usize) * span + (x - start.0 + r) as usize;
+    // Memoised: the corner rule re-probes tiles the expansion already
+    // asked about, and `passable` is a terrain lookup plus two entity
+    // scans, so each tile in the window is resolved at most once.
+    let mut cache: Vec<Option<bool>> = vec![None; span * span];
+    let open = |cache: &mut [Option<bool>], x: i32, y: i32| -> bool {
+        let k = idx(x, y);
+        match cache[k] {
+            Some(v) => v,
+            None => {
+                let v = passable(x, y);
+                cache[k] = Some(v);
+                v
+            }
+        }
+    };
+    if !open(&mut cache, goal.0, goal.1) {
+        return None;
+    }
+    // u32::MAX is "unvisited"; the root gets its own marker so the
+    // unwind knows where to stop.
+    const UNVISITED: u32 = u32::MAX;
+    const ROOT: u32 = u32::MAX - 1;
+    let mut prev = vec![UNVISITED; span * span];
+    prev[idx(start.0, start.1)] = ROOT;
+    let mut q = std::collections::VecDeque::new();
+    q.push_back(start);
+    while let Some((x, y)) = q.pop_front() {
+        // Orthogonals first, so a tie between two equally long routes
+        // resolves to the one that sets off straight.
+        for (dx, dy) in [
+            (0, -1),
+            (0, 1),
+            (-1, 0),
+            (1, 0),
+            (-1, -1),
+            (1, -1),
+            (-1, 1),
+            (1, 1),
+        ] {
+            let (nx, ny) = (x + dx, y + dy);
+            if (nx - start.0).abs() > r || (ny - start.1).abs() > r {
+                continue;
+            }
+            let k = idx(nx, ny);
+            if prev[k] != UNVISITED || !open(&mut cache, nx, ny) {
+                continue;
+            }
+            // No corner-cutting. Both probes are inside the window:
+            // (nx, y) and (x, ny) each pair an in-window coordinate with
+            // an in-window one.
+            if dx != 0 && dy != 0 && (!open(&mut cache, nx, y) || !open(&mut cache, x, ny)) {
+                continue;
+            }
+            prev[k] = idx(x, y) as u32;
+            if (nx, ny) == goal {
+                let mut out = vec![(nx, ny)];
+                let mut cur = k;
+                while prev[cur] != ROOT {
+                    cur = prev[cur] as usize;
+                    out.push((
+                        start.0 - r + (cur % span) as i32,
+                        start.1 - r + (cur / span) as i32,
+                    ));
+                }
+                out.pop(); // drop the start tile; we are already on it
+                out.reverse();
+                return Some(out);
+            }
+            q.push_back((nx, ny));
+        }
+    }
+    None
+}
+
 #[allow(clippy::too_many_arguments)]
 fn render_stats(
     frame: &mut Frame,
@@ -10198,7 +10273,9 @@ fn render_help(frame: &mut Frame, topic: HelpTopic) {
         HelpTopic::Controls => (
             " controls (q/esc to close) ",
             vec![
-                ("hjkl / wasd / arrows", "move (and turn to face)"),
+                ("left click ground", "walk there (diagonals included)"),
+                ("right click", "cancel the walk you're on"),
+                ("hjkl / wasd / arrows", "move around a house interior"),
                 ("f", "interact with what you're facing (door, npc, water)"),
                 ("g", "pick up nearby flower / pebble"),
                 ("x", "inspect the tile you're facing"),
@@ -12145,7 +12222,98 @@ pub fn format_valu(v: u64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::format_valu;
+    use super::{format_valu, path_bfs, App, Scene};
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+    /// Rows of `#` (blocked) and `.` (open), with row 0 at y = 0 and
+    /// column 0 at x = 0. Anything off the grid is blocked, which keeps a
+    /// test's world exactly as big as it looks.
+    fn grid(rows: &'static [&'static str]) -> impl Fn(i32, i32) -> bool {
+        move |x: i32, y: i32| {
+            rows.get(y as usize)
+                .and_then(|r| r.as_bytes().get(x as usize))
+                .is_some_and(|&c| c == b'.')
+        }
+    }
+
+    #[test]
+    fn walks_diagonally_in_single_steps() {
+        let open = grid(&["....", "....", "....", "...."]);
+        // One route tile per tick, so a 3x3 diagonal is three ticks, not six.
+        assert_eq!(
+            path_bfs((0, 0), (3, 3), 8, open),
+            Some(vec![(1, 1), (2, 2), (3, 3)])
+        );
+    }
+
+    #[test]
+    fn straight_runs_stay_straight() {
+        let open = grid(&["....", "....", "....", "...."]);
+        assert_eq!(
+            path_bfs((0, 0), (3, 0), 8, open),
+            Some(vec![(1, 0), (2, 0), (3, 0)])
+        );
+    }
+
+    #[test]
+    fn refuses_to_cut_a_corner() {
+        // The only way to (1, 1) is between the corners of two blockers.
+        let boxed_in = grid(&[".#.", "#..", "..."]);
+        assert_eq!(path_bfs((0, 0), (1, 1), 8, boxed_in), None);
+    }
+
+    #[test]
+    fn walks_around_a_corner_it_cannot_cut() {
+        // (1, 0) is open but (0, 1) is not, so the diagonal is still
+        // refused · both orthogonal neighbours are required · and the
+        // route goes the long way instead.
+        let one_side = grid(&["..", "#."]);
+        assert_eq!(
+            path_bfs((0, 0), (1, 1), 8, one_side),
+            Some(vec![(1, 0), (1, 1)])
+        );
+    }
+
+    #[test]
+    fn diagonal_through_an_open_gap_is_allowed() {
+        // Mirror of the corner case: both orthogonals open, so the
+        // diagonal is a legal single step.
+        let open = grid(&["..", ".."]);
+        assert_eq!(path_bfs((0, 0), (1, 1), 8, open), Some(vec![(1, 1)]));
+    }
+
+    #[test]
+    fn rejects_goals_outside_the_window() {
+        let open = grid(&["....", "....", "....", "...."]);
+        assert_eq!(path_bfs((0, 0), (3, 0), 2, open), None);
+    }
+
+    #[test]
+    fn a_clicked_diagonal_walk_arrives() {
+        let mut app = App::fresh();
+        let goal = (app.player.x + 2, app.player.y + 2);
+        app.click_tile(goal);
+        // Open dock south-east of the spawn, so the route is two diagonal
+        // steps · not the four an orthogonal-only search would need.
+        assert_eq!(app.walk_path.len(), 2, "route: {:?}", app.walk_path);
+        let mut from = (app.player.x, app.player.y);
+        for tile in app.walk_path.clone() {
+            assert_eq!(
+                ((tile.0 - from.0).abs(), (tile.1 - from.1).abs()),
+                (1, 1),
+                "step {tile:?} is not diagonal"
+            );
+            from = tile;
+        }
+        // Walking is paced in real time by `step_dispatch`, so the ticks
+        // have to be spaced the way the game loop spaces them.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while app.walk_to.is_some() && std::time::Instant::now() < deadline {
+            app.tick();
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        assert_eq!((app.player.x, app.player.y), goal);
+    }
 
     #[test]
     fn formats_smartly() {
@@ -12154,5 +12322,60 @@ mod tests {
         assert_eq!(format_valu(2_500), "2.5k$V");
         assert_eq!(format_valu(29_000_000), "29M$V");
         assert_eq!(format_valu(1_200_000_000), "1.2B$V");
+    }
+
+    #[test]
+    fn overworld_ignores_direction_keys() {
+        let mut app = App::fresh();
+        let at = (app.player.x, app.player.y);
+        for code in [
+            KeyCode::Char('h'),
+            KeyCode::Char('j'),
+            KeyCode::Char('k'),
+            KeyCode::Char('l'),
+            KeyCode::Char('w'),
+            KeyCode::Char('a'),
+            KeyCode::Char('s'),
+            KeyCode::Char('d'),
+            KeyCode::Left,
+            KeyCode::Right,
+            KeyCode::Up,
+            KeyCode::Down,
+        ] {
+            app.handle_key(KeyEvent::new(code, KeyModifiers::NONE));
+        }
+        assert_eq!((app.player.x, app.player.y), at);
+        // And no key hold was recorded for the tick to act on later.
+        app.tick();
+        assert_eq!((app.player.x, app.player.y), at);
+    }
+
+    #[test]
+    fn house_interior_keeps_its_direction_keys() {
+        let mut app = App::fresh();
+        let seed = 0x5EED;
+        let (sx, sy) = (crate::house::EXIT_X, crate::house::EXIT_Y);
+        app.scene = Scene::HouseInterior {
+            px: sx,
+            py: sy,
+            return_xy: (app.player.x, app.player.y),
+            seed,
+        };
+        // Whichever way off the exit tile is furniture-free: an interior
+        // the player could not leave the doorway in would be a soft-lock.
+        let (dx, dy) = [(0, -1), (-1, 0), (1, 0)]
+            .into_iter()
+            .find(|(dx, dy)| crate::house::tile_at(sx + dx, sy + dy, seed).walkable())
+            .expect("doorway must have an open neighbour");
+        let code = match (dx, dy) {
+            (0, -1) => KeyCode::Char('k'),
+            (-1, 0) => KeyCode::Char('h'),
+            _ => KeyCode::Char('l'),
+        };
+        app.handle_key(KeyEvent::new(code, KeyModifiers::NONE));
+        let Scene::HouseInterior { px, py, .. } = app.scene else {
+            panic!("scene changed");
+        };
+        assert_eq!((px, py), (sx + dx, sy + dy));
     }
 }
