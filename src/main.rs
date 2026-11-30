@@ -54,10 +54,9 @@ mod world;
 
 use app::App;
 
+/// The simulation clock. Fixed, and not negotiable: the game's rules are
+/// written in ticks, so changing it changes the game.
 const TICK_RATE: Duration = Duration::from_millis(50);
-/// Redraw clock for the walk animation. Faster than the simulation tick
-/// so a step between two tiles is drawn as motion rather than as a jump.
-const FRAME_RATE: Duration = Duration::from_millis(22);
 
 fn main() -> Result<()> {
     let mut terminal = ratatui::init();
@@ -135,6 +134,15 @@ fn run(terminal: &mut ratatui::DefaultTerminal) -> Result<()> {
     let mut dirty = true; // render at least once on startup
     // Scene fingerprint of the last frame pushed to the terminal.
     let mut last_scene = u64::MAX;
+    // Counts redraws the presentation clock has asked for. The ambient
+    // animation advances continuously now, so this is what tells the
+    // fingerprint that the picture has moved even though nothing in the
+    // simulation has.
+    let mut anim_frame: u64 = 0;
+    // Whether the world bitmap was actually on screen last frame. A
+    // full-screen menu covers it, and animating a surface nobody can see
+    // is the one thing a 60Hz redraw must not do.
+    let mut surface_live = false;
     while app.running {
         // Render only when something changed or the tick fired. Without
         // this we drew every event-loop iteration · i.e. once per key
@@ -155,6 +163,7 @@ fn run(terminal: &mut ratatui::DefaultTerminal) -> Result<()> {
                 }
             };
             if crate::kitty::enabled() {
+                surface_live = !spans.is_empty();
                 if spans.is_empty() {
                     crate::kitty::clear();
                     last_scene = u64::MAX;
@@ -164,11 +173,12 @@ fn run(terminal: &mut ratatui::DefaultTerminal) -> Result<()> {
                     let pw = cw as i32 * cpw;
                     let ph = chh as i32 * cph;
                     // A frame is five megabytes of texture for the GPU to
-                    // swallow. Pushing one every tick saturates the
-                    // compositor even though the render itself is cheap,
-                    // so the surface is only rebuilt when something it
-                    // depends on actually moved. Ambient motion (water)
-                    // gets its own slow clock rather than the full tick.
+                    // swallow, so the surface is only rebuilt when
+                    // something it depends on actually moved. One of
+                    // those things is now the animation clock itself:
+                    // `anim_frame` ticks once per redraw the presentation
+                    // clock asks for, which is what lets the swell move
+                    // at the refresh rate instead of at the simulation's.
                     let marks = app.marks();
                     // The outlines are part of the picture, so moving the
                     // cursor has to count as the scene changing or the
@@ -184,11 +194,7 @@ fn run(terminal: &mut ratatui::DefaultTerminal) -> Result<()> {
                         | ((cw as u64 & 0xFF) << 32)
                         | ((chh as u64 & 0xFF) << 40)
                         | ((crate::world::light_tag() & 0xFF) << 48)
-                        // A cast is the one moment the player is watching
-                        // the water closely, so the ambient clock speeds
-                        // up for the rod, the float and its ripples.
-                        | (((app.anim_tick / if marks.cast.is_some() { 2 } else { 7 }) & 0xFF)
-                            << 56)
+                        | ((anim_frame & 0xFF) << 56)
                         ^ mark_key(marks.hover).wrapping_mul(0x9E37_79B9)
                         ^ mark_key(marks.target).wrapping_mul(0x85EB_CA6B)
                         // Quantised: the canvas only needs rebuilding
@@ -206,13 +212,22 @@ fn run(terminal: &mut ratatui::DefaultTerminal) -> Result<()> {
                     if scene_key != last_scene && pw > 0 && ph > 0 {
                         last_scene = scene_key;
                         let tint = crate::world::light_mul_f32();
+                        // Animation time, in ticks but continuous: the
+                        // tick we are on plus how far through it we are.
+                        // Taken from the simulation clock rather than from
+                        // the wall, so the motion stays locked to game
+                        // time and the swell neither drifts nor jumps when
+                        // the refresh rate changes.
+                        let phase = app.anim_tick as f64
+                            + (last_tick.elapsed().as_secs_f64() / TICK_RATE.as_secs_f64())
+                                .clamp(0.0, 1.0);
                         let mut canvas = crate::iso::render(
                             &app.world,
                             (app.player.x, app.player.y),
                             pw,
                             ph,
                             tint,
-                            app.anim_tick,
+                            phase,
                             marks,
                         );
                         if std::env::var_os("FISHCLI_KITTY_DEBUG").is_some() {
@@ -253,15 +268,18 @@ fn run(terminal: &mut ratatui::DefaultTerminal) -> Result<()> {
 
         // Simulation and presentation run on separate clocks. The world
         // ticks at a fixed 20Hz because the game's rules are written in
-        // ticks, but a walk animation sliding between tiles needs frames
-        // in between, so redraws are driven by their own faster clock
-        // whenever something is actually moving.
+        // ticks; the picture is redrawn at whatever rate the player asked
+        // for, which is the only one of the two that is a preference.
+        //
+        // Read fresh every pass, so changing the setting takes effect on
+        // the next frame rather than on the next launch.
+        let frame_rate = app.settings.frame_interval();
         let now = Instant::now();
         let timeout = TICK_RATE
             .checked_sub(now - last_tick)
             .unwrap_or(Duration::ZERO)
             .min(
-                FRAME_RATE
+                frame_rate
                     .checked_sub(now - last_frame)
                     .unwrap_or(Duration::ZERO),
             );
@@ -299,15 +317,23 @@ fn run(terminal: &mut ratatui::DefaultTerminal) -> Result<()> {
             last_tick = Instant::now();
             dirty = true;
         }
-        if last_frame.elapsed() >= FRAME_RATE {
+        if last_frame.elapsed() >= frame_rate {
             last_frame = Instant::now();
-            // Only while a slide is actually in flight. Redrawing on the
-            // frame clock when nothing moves would burn the CPU for an
-            // identical picture, and the scene fingerprint would reject
-            // the canvas anyway.
             let slide = app.view_slide();
-            if slide != (0.0, 0.0) || was_sliding {
+            // The overworld is never still: the swell, the surf and the
+            // chimney smoke all move, so the presentation clock drives a
+            // redraw whether or not the player is doing anything. It is
+            // gated on the bitmap actually being on screen, because a
+            // full-screen menu hides it and there is nothing else in the
+            // game that animates between ticks.
+            //
+            // In glyph mode the ambient animation is quantised to the
+            // tick by the glyph cache, so there the clock still only
+            // follows a walk in progress.
+            let animating = crate::kitty::enabled() && surface_live;
+            if animating || slide != (0.0, 0.0) || was_sliding {
                 dirty = true;
+                anim_frame = anim_frame.wrapping_add(1);
             }
             was_sliding = slide != (0.0, 0.0);
         }

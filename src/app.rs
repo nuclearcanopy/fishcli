@@ -751,11 +751,21 @@ pub fn seed_from_name(name: &str) -> u32 {
 }
 
 /// User-tweakable preferences. Persisted in the save.
-#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+///
+/// `#[serde(default)]` is on the container, not the fields: a save
+/// written before any one of these existed simply takes it from
+/// `Default`, and the same holds for whatever is added next.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct Settings {
     pub autosave_interval_secs: u32,
     pub log_lines: u16,
     pub high_contrast: bool,
+    /// Redraw rate for the overworld, in Hz. Zero means uncapped: redraw
+    /// as fast as the frame can be built. This is presentation only - the
+    /// simulation stays on its own fixed tick, because the game's rules
+    /// are written in ticks.
+    pub refresh_hz: u16,
 }
 
 impl Default for Settings {
@@ -764,6 +774,27 @@ impl Default for Settings {
             autosave_interval_secs: 5,
             log_lines: 10,
             high_contrast: false,
+            refresh_hz: 60,
+        }
+    }
+}
+
+/// Offered refresh rates, slowest first. Zero is uncapped.
+pub const REFRESH_RATES: [u16; 5] = [30, 45, 60, 120, 0];
+
+impl Settings {
+    /// Minimum wall time between redraws.
+    pub fn frame_interval(&self) -> std::time::Duration {
+        match self.refresh_hz {
+            0 => std::time::Duration::ZERO,
+            hz => std::time::Duration::from_secs_f64(1.0 / hz as f64),
+        }
+    }
+
+    pub fn refresh_label(&self) -> String {
+        match self.refresh_hz {
+            0 => "max".to_string(),
+            hz => format!("{hz}"),
         }
     }
 }
@@ -2322,6 +2353,17 @@ impl App {
             2 => {
                 self.settings.high_contrast = !self.settings.high_contrast;
             }
+            3 => {
+                // Steps through the offered rates rather than counting in
+                // Hz: the useful values are not evenly spaced and
+                // "uncapped" is not a number at all.
+                let at = REFRESH_RATES
+                    .iter()
+                    .position(|&hz| hz == self.settings.refresh_hz)
+                    .unwrap_or(2) as i32;
+                let n = REFRESH_RATES.len() as i32;
+                self.settings.refresh_hz = REFRESH_RATES[(at + delta).clamp(0, n - 1) as usize];
+            }
             _ => {}
         }
     }
@@ -3405,7 +3447,7 @@ impl App {
             Scene::Settings => match code {
                 KeyCode::Esc | KeyCode::Char('q') => self.scene = Scene::Overworld,
                 KeyCode::Char('j') | KeyCode::Down => {
-                    self.settings_cursor = (self.settings_cursor + 1).min(2);
+                    self.settings_cursor = (self.settings_cursor + 1).min(3);
                 }
                 KeyCode::Char('k') | KeyCode::Up => {
                     self.settings_cursor = self.settings_cursor.saturating_sub(1);
@@ -10212,7 +10254,7 @@ fn render_settings(frame: &mut Frame, cursor: usize, s: &Settings) {
     // of three lines marooned in an empty frame.
     let area = viewport(frame);
     theme::dim_area(frame.buffer_mut(), area, 0.55);
-    let rows: [(&str, String, &str); 3] = [
+    let rows: [(&str, String, &str); 4] = [
         (
             "autosave",
             format!("{}s", s.autosave_interval_secs),
@@ -10228,8 +10270,13 @@ fn render_settings(frame: &mut Frame, cursor: usize, s: &Settings) {
             if s.high_contrast { "on" } else { "off" }.to_string(),
             "brighter glyphs, flatter backgrounds",
         ),
+        (
+            "refresh rate",
+            s.refresh_label(),
+            "overworld redraws per second (max = uncapped)",
+        ),
     ];
-    let card = theme::centered(area, 62.min(area.width), 13.min(area.height));
+    let card = theme::centered(area, 62.min(area.width), 15.min(area.height));
     let block = theme::panel_hint("settings", "j/k move  ·  h/l adjust  ·  q close")
         .border_style(Style::default().fg(theme::BORDER_HI))
         .padding(ratatui::widgets::Padding::new(2, 2, 1, 1));

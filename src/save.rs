@@ -509,3 +509,50 @@ fn decrypt_opaque(bytes: &[u8]) -> Option<SaveData> {
     let pt = cipher.decrypt(nonce, ct).ok()?;
     serde_json::from_slice(&pt).ok()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The forward-compat rule at the top of this file, enforced for the
+    /// setting added most recently. A save written by a build that did
+    /// not have the field must still load, and must come up at the
+    /// current default rather than at zero.
+    ///
+    /// Built by serialising a real `SaveData` and deleting the key, so
+    /// the fixture cannot drift out of date as other fields are added.
+    #[test]
+    fn a_save_predating_the_refresh_setting_still_loads() {
+        let mut v = serde_json::to_value(SaveData::default()).unwrap();
+        v["settings"].as_object_mut().unwrap().remove("refresh_hz");
+        v["settings"]["autosave_interval_secs"] = serde_json::json!(12);
+        v["settings"]["high_contrast"] = serde_json::json!(true);
+        let json = v.to_string();
+        assert!(!json.contains("refresh_hz"));
+
+        let back: SaveData = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.settings.autosave_interval_secs, 12);
+        assert!(back.settings.high_contrast);
+        assert_eq!(back.settings.refresh_hz, 60);
+    }
+
+    /// And one from before there were settings at all.
+    #[test]
+    fn a_save_predating_settings_entirely_still_loads() {
+        let mut v = serde_json::to_value(SaveData::default()).unwrap();
+        v.as_object_mut().unwrap().remove("settings");
+        let back: SaveData = serde_json::from_str(&v.to_string()).unwrap();
+        assert_eq!(back.settings, crate::app::Settings::default());
+    }
+
+    /// The setting survives a serde round trip, which is all the on-disk
+    /// format does to it: the bytes either side of serde are AES over
+    /// exactly this JSON.
+    #[test]
+    fn the_refresh_setting_round_trips() {
+        let mut data = SaveData::default();
+        data.settings.refresh_hz = 120;
+        let back: SaveData = serde_json::from_slice(&serde_json::to_vec(&data).unwrap()).unwrap();
+        assert_eq!(back.settings.refresh_hz, 120);
+    }
+}
