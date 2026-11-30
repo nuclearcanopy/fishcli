@@ -30,6 +30,7 @@
 //!    that large flat-shaded faces produce under a gradient light.
 
 use crate::world::{Tile, World};
+use rayon::prelude::*;
 
 // ---- camera -----------------------------------------------------------
 
@@ -150,6 +151,25 @@ struct Target {
     depth: Vec<f32>,
 }
 
+/// A horizontal slice of the framebuffer, and the thing the rasteriser
+/// actually writes to.
+///
+/// Filling is the dominant cost of a frame - more than building the
+/// geometry - and it is the one part that cannot be divided by splitting
+/// the *work*, because two triangles can land on the same pixel. Splitting
+/// the *framebuffer* instead works: a band owns a disjoint run of rows, so
+/// bands never contend, and order inside a band is untouched, which is
+/// what keeps the blended primitives compositing exactly as a serial fill
+/// would.
+struct Band<'a> {
+    w: i32,
+    /// First row this band owns, in framebuffer coordinates.
+    y0: i32,
+    h: i32,
+    col: &'a mut [[f32; 3]],
+    depth: &'a mut [f32],
+}
+
 impl Target {
     fn new(w: i32, h: i32, sky: [f32; 3]) -> Self {
         Self {
@@ -160,14 +180,100 @@ impl Target {
         }
     }
 
-    /// Flat-shaded, z-buffered triangle. Half-space edge walk over the
-    /// bounding box; at these triangle counts it beats anything fancier
-    /// and keeps the rules for fill and depth in one place.
+    /// The whole framebuffer as one band, for the serial callers.
+    fn whole(&mut self) -> Band<'_> {
+        Band {
+            w: self.w,
+            y0: 0,
+            h: self.h,
+            col: &mut self.col,
+            depth: &mut self.depth,
+        }
+    }
+
+    fn tri(&mut self, a: (f32, f32, f32), b: (f32, f32, f32), c: (f32, f32, f32), rgb: [f32; 3]) {
+        self.whole().tri(a, b, c, rgb);
+    }
+
+    fn quad(&mut self, p: [(f32, f32, f32); 4], rgb: [f32; 3]) {
+        self.whole().quad(p, rgb);
+    }
+
+    fn quad_blend(&mut self, p: [(f32, f32, f32); 4], rgb: [f32; 3], alpha: f32) {
+        self.whole().quad_blend(p, rgb, alpha);
+    }
+
+    /// Fill an ordered primitive list across the pool, by band.
+    ///
+    /// Primitives are binned by row range first. Letting every band scan
+    /// the whole list instead costs bands times primitives comparisons,
+    /// which at forty thousand primitives and forty bands is more than
+    /// the fill the split is meant to pay for.
+    fn fill(&mut self, prims: &[Prim]) {
+        if self.h <= 0 {
+            return;
+        }
+        // Several bands per worker, so the pool can steal: the geometry is
+        // not spread evenly down the screen - a stand of trees or a wall
+        // puts most of a frame's triangles in a few rows - and one band
+        // per worker leaves most of them waiting on it.
+        let want = rayon::current_num_threads().max(1) * 8;
+        let rows = (self.h as usize).div_ceil(want).max(1);
+        let nb = (self.h as usize).div_ceil(rows);
+        let mut bins: Vec<Vec<u32>> = vec![Vec::new(); nb];
+        for (k, p) in prims.iter().enumerate() {
+            let top = p.a.1.min(p.b.1).min(p.c.1).floor().max(0.0) as usize / rows;
+            if top >= nb {
+                continue;
+            }
+            let bot = (p.a.1.max(p.b.1).max(p.c.1).ceil().max(0.0) as usize / rows).min(nb - 1);
+            for bin in bins[top..=bot].iter_mut() {
+                bin.push(k as u32);
+            }
+        }
+        let w = self.w;
+        let chunk = rows * w as usize;
+        self.col
+            .par_chunks_mut(chunk)
+            .zip(self.depth.par_chunks_mut(chunk))
+            .zip(bins.par_iter())
+            .enumerate()
+            .for_each(|(bi, ((col, depth), bin))| {
+                let mut band = Band {
+                    w,
+                    y0: (bi * rows) as i32,
+                    h: (col.len() / w as usize) as i32,
+                    col,
+                    depth,
+                };
+                for &k in bin {
+                    let p = &prims[k as usize];
+                    if p.alpha < 0.0 {
+                        band.tri(p.a, p.b, p.c, p.rgb);
+                    } else {
+                        band.tri_blend(p.a, p.b, p.c, p.rgb, p.alpha, p.strict);
+                    }
+                }
+            });
+    }
+}
+
+impl Band<'_> {
+    /// Flat-shaded, z-buffered triangle.
+    ///
+    /// Half-space edge walk, but incremental: the three edge functions and
+    /// the interpolated depth are all affine in the pixel centre, so they
+    /// are stepped by a constant instead of re-derived from the vertices
+    /// at every candidate pixel. They are also monotone in x, which makes
+    /// the accepted run on a row a single interval, so the row is entered
+    /// at its left edge rather than walked in from the bounding box. On a
+    /// diamond facet the bounding box is twice the triangle, and this was
+    /// the single most expensive loop in the frame.
     fn tri(&mut self, a: (f32, f32, f32), b: (f32, f32, f32), c: (f32, f32, f32), rgb: [f32; 3]) {
         let min_x = a.0.min(b.0).min(c.0).floor().max(0.0) as i32;
         let max_x = (a.0.max(b.0).max(c.0).ceil() as i32).min(self.w - 1);
-        let min_y = a.1.min(b.1).min(c.1).floor().max(0.0) as i32;
-        let max_y = (a.1.max(b.1).max(c.1).ceil() as i32).min(self.h - 1);
+        let min_y = (a.1.min(b.1).min(c.1).floor() as i32).max(self.y0);
+        let max_y = (a.1.max(b.1).max(c.1).ceil() as i32).min(self.y0 + self.h - 1);
         if min_x > max_x || min_y > max_y {
             return;
         }
@@ -176,24 +282,66 @@ impl Target {
             return;
         }
         let inv = 1.0 / area;
+        // Edge i as (dx, dy, ox, oy): w_i = (dx*(py-oy) - dy*(px-ox))*inv.
+        let ed = [
+            (b.0 - a.0, b.1 - a.1, a.0, a.1),
+            (c.0 - b.0, c.1 - b.1, b.0, b.1),
+            (a.0 - c.0, a.1 - c.1, c.0, c.1),
+        ];
+        let gx = [-ed[0].1 * inv, -ed[1].1 * inv, -ed[2].1 * inv];
+        let gy = [ed[0].0 * inv, ed[1].0 * inv, ed[2].0 * inv];
+        let px0 = min_x as f32 + 0.5;
+        let py0 = min_y as f32 + 0.5;
+        let mut w_row = [0.0f32; 3];
+        for k in 0..3 {
+            w_row[k] = (ed[k].0 * (py0 - ed[k].3) - ed[k].1 * (px0 - ed[k].2)) * inv;
+        }
+        // Barycentric depth. w1 belongs to a, w2 to b, w0 to c.
+        let dgx = a.2 * gx[1] + b.2 * gx[2] + c.2 * gx[0];
+        let dgy = a.2 * gy[1] + b.2 * gy[2] + c.2 * gy[0];
+        let mut d_row = a.2 * w_row[1] + b.2 * w_row[2] + c.2 * w_row[0];
         for y in min_y..=max_y {
-            let py = y as f32 + 0.5;
-            for x in min_x..=max_x {
-                let px = x as f32 + 0.5;
-                let w0 = ((b.0 - a.0) * (py - a.1) - (b.1 - a.1) * (px - a.0)) * inv;
-                let w1 = ((c.0 - b.0) * (py - b.1) - (c.1 - b.1) * (px - b.0)) * inv;
-                let w2 = ((a.0 - c.0) * (py - c.1) - (a.1 - c.1) * (px - c.0)) * inv;
-                if w0 < 0.0 || w1 < 0.0 || w2 < 0.0 {
-                    continue;
-                }
-                // Barycentric depth. w1 belongs to a, w2 to b, w0 to c.
-                let d = a.2 * w1 + b.2 * w2 + c.2 * w0;
-                let i = (y * self.w + x) as usize;
-                if d < self.depth[i] {
-                    self.depth[i] = d;
-                    self.col[i] = rgb;
+            // Clip the row to where all three edges are inside. One pixel
+            // of slack on each side so the per-pixel test below, not this
+            // division, decides the boundary.
+            let mut lo = min_x;
+            let mut hi = max_x;
+            for k in 0..3 {
+                if gx[k] > 1e-9 {
+                    lo = lo.max(min_x + (-w_row[k] / gx[k]).floor() as i32 - 1);
+                } else if gx[k] < -1e-9 {
+                    hi = hi.min(min_x + (-w_row[k] / gx[k]).ceil() as i32 + 1);
+                } else if w_row[k] < 0.0 {
+                    lo = max_x + 1; // the whole row is outside this edge
                 }
             }
+            if lo <= hi {
+                let skip = (lo - min_x) as f32;
+                let mut w = [
+                    w_row[0] + gx[0] * skip,
+                    w_row[1] + gx[1] * skip,
+                    w_row[2] + gx[2] * skip,
+                ];
+                let mut d = d_row + dgx * skip;
+                let row = ((y - self.y0) * self.w) as usize;
+                for x in lo..=hi {
+                    if w[0] >= 0.0 && w[1] >= 0.0 && w[2] >= 0.0 {
+                        let i = row + x as usize;
+                        if d < self.depth[i] {
+                            self.depth[i] = d;
+                            self.col[i] = rgb;
+                        }
+                    }
+                    for k in 0..3 {
+                        w[k] += gx[k];
+                    }
+                    d += dgx;
+                }
+            }
+            for k in 0..3 {
+                w_row[k] += gy[k];
+            }
+            d_row += dgy;
         }
     }
 
@@ -221,8 +369,8 @@ impl Target {
     ) {
         let min_x = a.0.min(b.0).min(c.0).floor().max(0.0) as i32;
         let max_x = (a.0.max(b.0).max(c.0).ceil() as i32).min(self.w - 1);
-        let min_y = a.1.min(b.1).min(c.1).floor().max(0.0) as i32;
-        let max_y = (a.1.max(b.1).max(c.1).ceil() as i32).min(self.h - 1);
+        let min_y = (a.1.min(b.1).min(c.1).floor() as i32).max(self.y0);
+        let max_y = (a.1.max(b.1).max(c.1).ceil() as i32).min(self.y0 + self.h - 1);
         if min_x > max_x || min_y > max_y {
             return;
         }
@@ -233,6 +381,7 @@ impl Target {
         let inv = 1.0 / area;
         for y in min_y..=max_y {
             let py = y as f32 + 0.5;
+            let row = ((y - self.y0) * self.w) as usize;
             for x in min_x..=max_x {
                 let px = x as f32 + 0.5;
                 let w0 = ((b.0 - a.0) * (py - a.1) - (b.1 - a.1) * (px - a.0)) * inv;
@@ -242,7 +391,7 @@ impl Target {
                     continue;
                 }
                 let d = a.2 * w1 + b.2 * w2 + c.2 * w0;
-                let i = (y * self.w + x) as usize;
+                let i = row + x as usize;
                 if d <= self.depth[i] {
                     for k in 0..3 {
                         self.col[i][k] += (rgb[k] - self.col[i][k]) * alpha;
@@ -257,6 +406,133 @@ impl Target {
         self.tri_blend(p[0], p[2], p[3], rgb, alpha, true);
     }
 }
+
+// ---- deferred geometry ------------------------------------------------
+//
+// Building a primitive - sampling the height field, the wave, the noise
+// and the lighting - costs several times more than filling it, and it is
+// pure: a tile's triangles depend only on the world and on the frame's
+// animation phase. So the build runs on rayon workers into these buffers
+// and only the z-buffered fill stays serial, in the original
+// back-to-front order, which is what keeps the blended passes
+// compositing exactly as they did.
+
+#[derive(Clone, Copy)]
+struct Prim {
+    a: (f32, f32, f32),
+    b: (f32, f32, f32),
+    c: (f32, f32, f32),
+    rgb: [f32; 3],
+    /// Negative is an opaque, depth-writing fill. Anything else is the
+    /// blend weight for `tri_blend`.
+    alpha: f32,
+    strict: bool,
+}
+
+/// One terrain lattice point. Array-of-structs because the ground pass
+/// reads all of a vertex at once, and because one rayon task per lattice
+/// row then owns one contiguous slice of it.
+#[derive(Clone, Copy, Default)]
+struct Vert {
+    pos: (f32, f32, f32),
+    col: [f32; 3],
+    wet: f32,
+    /// False when the point cannot land on screen and was never sampled.
+    ok: bool,
+}
+
+/// A build buffer with the same surface as `Target`, so the geometry code
+/// reads the same whether it draws straight into the framebuffer or into
+/// a worker's mesh.
+#[derive(Default)]
+struct Mesh {
+    v: Vec<Prim>,
+}
+
+impl Mesh {
+    fn tri(&mut self, a: (f32, f32, f32), b: (f32, f32, f32), c: (f32, f32, f32), rgb: [f32; 3]) {
+        self.v.push(Prim {
+            a,
+            b,
+            c,
+            rgb,
+            alpha: -1.0,
+            strict: false,
+        });
+    }
+
+    fn quad(&mut self, p: [(f32, f32, f32); 4], rgb: [f32; 3]) {
+        self.tri(p[0], p[1], p[2], rgb);
+        self.tri(p[0], p[2], p[3], rgb);
+    }
+
+    fn tri_blend(
+        &mut self,
+        a: (f32, f32, f32),
+        b: (f32, f32, f32),
+        c: (f32, f32, f32),
+        rgb: [f32; 3],
+        alpha: f32,
+        strict: bool,
+    ) {
+        self.v.push(Prim {
+            a,
+            b,
+            c,
+            rgb,
+            alpha,
+            strict,
+        });
+    }
+
+    fn quad_blend(&mut self, p: [(f32, f32, f32); 4], rgb: [f32; 3], alpha: f32) {
+        self.tri_blend(p[0], p[1], p[2], rgb, alpha, false);
+        self.tri_blend(p[0], p[2], p[3], rgb, alpha, true);
+    }
+}
+
+/// Flatten per-worker meshes back into one ordered primitive list.
+fn concat(meshes: &[Mesh]) -> Vec<Prim> {
+    let mut out = Vec::with_capacity(meshes.iter().map(|m| m.v.len()).sum());
+    for m in meshes {
+        out.extend_from_slice(&m.v);
+    }
+    out
+}
+
+/// How many lattice cells one worker task covers. Small enough that the
+/// pool can still balance a frame whose geometry is bunched into a few
+/// rows, large enough that the per-task buffer is not an allocation per
+/// tile.
+const BLOCK: usize = 48;
+
+type Order = std::sync::Arc<Vec<(i32, i32)>>;
+
+/// Prebaked traversal orders, keyed on the view radius.
+///
+/// The ground and object walks and the scatter lattice depend on nothing
+/// but the radius, which changes only when the terminal is resized, yet
+/// they were rebuilt every frame - and the scatter's six thousand points
+/// re-sorted every frame. At 20fps that was invisible; at 60 it is not.
+fn baked(
+    slot: &std::sync::Mutex<Option<(i32, Order)>>,
+    key: i32,
+    build: impl FnOnce() -> Vec<(i32, i32)>,
+) -> Order {
+    let mut g = slot.lock().unwrap();
+    if let Some((k, v)) = g.as_ref() {
+        if *k == key {
+            return v.clone();
+        }
+    }
+    let v: Order = std::sync::Arc::new(build());
+    *g = Some((key, v.clone()));
+    v
+}
+
+static GROUND_ORDER: std::sync::Mutex<Option<(i32, Order)>> = std::sync::Mutex::new(None);
+static OBJECT_ORDER: std::sync::Mutex<Option<(i32, Order)>> = std::sync::Mutex::new(None);
+static SCATTER_SPOTS: std::sync::Mutex<Option<(i32, Order)>> = std::sync::Mutex::new(None);
 
 // ---- surface detail ---------------------------------------------------
 //
@@ -547,19 +823,29 @@ pub fn render(
     let mut col = vec![[0.0f32; 3]; span * span];
     let mut surf = vec![Surf::Plain; span * span];
     let mut tiles = vec![Tile::Grass; span * span];
-    for dy in -radius..=radius {
-        for dx in -radius..=radius {
-            let wx = player.0 + dx;
-            let wy = player.1 + dy;
-            let tl = world.get_cached(wx, wy);
-            let (_, c, sf) = tile_look(tl);
-            let i = at(dx, dy);
-            hgt[i] = tile_h(tl, wx, wy);
-            col[i] = jit(c, wx, wy, 0xA11C, 0.09);
-            surf[i] = sf;
-            tiles[i] = tl;
-        }
-    }
+    // One rayon task per row. The tile caches are read lock-free from
+    // every worker by design, so the window costs one row's latency
+    // rather than the whole square's.
+    (
+        hgt.par_chunks_mut(span),
+        col.par_chunks_mut(span),
+        surf.par_chunks_mut(span),
+        tiles.par_chunks_mut(span),
+    )
+        .into_par_iter()
+        .enumerate()
+        .for_each(|(j, (hgt, col, surf, tiles))| {
+            let wy = player.1 - radius + j as i32;
+            for dx in 0..span {
+                let wx = player.0 - radius + dx as i32;
+                let tl = world.get_cached(wx, wy);
+                let (_, c, sf) = tile_look(tl);
+                hgt[dx] = tile_h(tl, wx, wy);
+                col[dx] = jit(c, wx, wy, 0xA11C, 0.09);
+                surf[dx] = sf;
+                tiles[dx] = tl;
+            }
+        });
 
     lap("tiles");
     // The swell has a direction. Crests only wrap all the way around an
@@ -725,9 +1011,9 @@ pub fn render(
     /// climbs by the sun's real slope, so a wall's shadow is as long as
     /// the sun is low - which is where almost all of the relief in the
     /// picture comes from.
-    fn shadowed(
+    fn shadowed<F: Fn(i32, i32) -> usize>(
         hgt: &[f32],
-        at: &dyn Fn(i32, i32) -> usize,
+        at: &F,
         radius: i32,
         dx0: i32,
         dy0: i32,
@@ -770,8 +1056,10 @@ pub fn render(
     // version did.
     let occ_tile: Vec<f32> = {
         let mut v = vec![0.0f32; span * span];
-        for dy in -radius..=radius {
-            for dx in -radius..=radius {
+        v.par_chunks_mut(span).enumerate().for_each(|(j, row)| {
+            let dy = j as i32 - radius;
+            for (i, o) in row.iter_mut().enumerate() {
+                let dx = i as i32 - radius;
                 // Only tiles that can appear. The march itself reads
                 // neighbours out of `hgt`, which is filled everywhere, so
                 // culling here costs nothing in correctness.
@@ -783,10 +1071,9 @@ pub fn render(
                 {
                     continue;
                 }
-                let k = at(dx, dy);
-                v[k] = shadowed(&hgt, &at, radius, dx, dy, hgt[k], sun_dir);
+                *o = shadowed(&hgt, &at, radius, dx, dy, hgt[at(dx, dy)], sun_dir);
             }
-        }
+        });
         v
     };
     let occ_at = |fx: f32, fz: f32| -> f32 {
@@ -1050,11 +1337,7 @@ pub fn render(
     let vspan = (gr * 2 * SUB + 1) as usize;
     let vidx =
         |i: i32, j: i32| -> usize { ((j + gr * SUB) as usize) * vspan + (i + gr * SUB) as usize };
-    let mut vpos: Vec<(f32, f32, f32)> = vec![(0.0, 0.0, 0.0); vspan * vspan];
-    let mut vcol: Vec<[f32; 3]> = vec![[0.0; 3]; vspan * vspan];
-    let mut vgrass: Vec<f32> = vec![0.0; vspan * vspan];
-    let mut vwet: Vec<f32> = vec![0.0; vspan * vspan];
-    // Which lattice points were actually evaluated.
+    // `Vert::ok` records which lattice points were actually evaluated.
     //
     // The lattice has to span the whole view, and the view is a rotated
     // rectangle, so a square grid big enough to reach the screen corners
@@ -1062,9 +1345,15 @@ pub fn render(
     // diamond. Sampling the field is the most expensive thing per vertex,
     // so the ones that cannot land on screen are skipped outright rather
     // than computed and then culled a stage later.
-    let mut vok: Vec<bool> = vec![false; vspan * vspan];
-    for j in -gr * SUB..=gr * SUB {
-        for i in -gr * SUB..=gr * SUB {
+    //
+    // One rayon task per lattice row. Every input is shared read-only and
+    // each task writes only its own row, so this is the cheapest large
+    // win in the frame: the field sampling is pure arithmetic over noise.
+    let mut vtx: Vec<Vert> = vec![Vert::default(); vspan * vspan];
+    vtx.par_chunks_mut(vspan).enumerate().for_each(|(jj, row)| {
+        let j = jj as i32 - gr * SUB;
+        for (ii, vert) in row.iter_mut().enumerate() {
+            let i = ii as i32 - gr * SUB;
             // Displace every interior vertex sideways. A perfectly
             // regular lattice is the single biggest tell that a world is
             // made of tiles; jittering it costs nothing and the mesh
@@ -1091,16 +1380,16 @@ pub fn render(
             // One `sample` per vertex. Calling it and then `ground` (which
             // samples again internally) doubled the cost of the most
             // expensive function in the frame.
-            let (h, c, gra, _st, wet) = sample(fx, fz);
+            let (h, c, _gra, _st, wet) = sample(fx, fz);
             let hh = h + relief(fx, fz, wet);
-            let k = vidx(i, j);
-            vpos[k] = (fx, hh, fz);
-            vcol[k] = c;
-            vgrass[k] = gra;
-            vwet[k] = wet;
-            vok[k] = true;
+            *vert = Vert {
+                pos: (fx, hh, fz),
+                col: c,
+                wet,
+                ok: true,
+            };
         }
-    }
+    });
 
     lap("vertices");
     // Back to front, without sorting anything.
@@ -1123,27 +1412,34 @@ pub fn render(
     let up = V3::new(0.0, 1.0, 0.0);
 
     // Ground mesh, far to near.
-    for (i, j) in diagonals(-gr * SUB, gr * SUB) {
+    //
+    // A facet's colour costs two fbm octaves plus a wave evaluation and
+    // never looks at the framebuffer, so the whole mesh is shaded on the
+    // worker pool first and filled afterwards in the same far-to-near
+    // order. The order is what the comment above is about and it is
+    // preserved exactly: `diagonals` is collected, not reordered.
+    let gorder = baked(&GROUND_ORDER, gr, || diagonals(-gr * SUB, gr * SUB).collect());
+    let facet = |t: &mut Mesh, i: i32, j: i32| {
         // All four corners must have been evaluated; a facet with a
         // skipped corner is off screen by construction.
-        if !(vok[vidx(i, j)]
-            && vok[vidx(i + 1, j)]
-            && vok[vidx(i + 1, j + 1)]
-            && vok[vidx(i, j + 1)])
+        if !(vtx[vidx(i, j)].ok
+            && vtx[vidx(i + 1, j)].ok
+            && vtx[vidx(i + 1, j + 1)].ok
+            && vtx[vidx(i, j + 1)].ok)
         {
-            continue;
+            return;
         }
-        let a = vpos[vidx(i, j)];
-        let b = vpos[vidx(i + 1, j)];
-        let c = vpos[vidx(i + 1, j + 1)];
-        let d = vpos[vidx(i, j + 1)];
+        let a = vtx[vidx(i, j)].pos;
+        let b = vtx[vidx(i + 1, j)].pos;
+        let c = vtx[vidx(i + 1, j + 1)].pos;
+        let d = vtx[vidx(i, j + 1)].pos;
         let (sxp, syp, _) = cam.project(V3::new(a.0, a.1, a.2));
         if sxp < -tile_px * 2.0
             || sxp > lw as f32 + tile_px * 2.0
             || syp < -tile_px * 4.0
             || syp > lh as f32 + tile_px * 3.0
         {
-            continue;
+            return;
         }
         // Flat shade from the facet's own corners; the mesh is smooth but
         // the shading is faceted, which is the low-poly read.
@@ -1152,10 +1448,10 @@ pub fn render(
         let nrm = e2.cross(e1).norm();
         let mut cc = [0.0f32; 3];
         for k in 0..3 {
-            cc[k] = (vcol[vidx(i, j)][k]
-                + vcol[vidx(i + 1, j)][k]
-                + vcol[vidx(i + 1, j + 1)][k]
-                + vcol[vidx(i, j + 1)][k])
+            cc[k] = (vtx[vidx(i, j)].col[k]
+                + vtx[vidx(i + 1, j)].col[k]
+                + vtx[vidx(i + 1, j + 1)].col[k]
+                + vtx[vidx(i, j + 1)].col[k])
                 * 0.25;
         }
         // Break the blended tile colour with two octaves of noise and a
@@ -1190,11 +1486,6 @@ pub fn render(
         // coordinate is what makes the bands run *parallel* to the shore
         // and travel inshore: as the sea shallows, phase falls, so a
         // crest sweeps up the beach on its own.
-        let wv = (vwet[vidx(i, j)]
-            + vwet[vidx(i + 1, j)]
-            + vwet[vidx(i + 1, j + 1)]
-            + vwet[vidx(i, j + 1)])
-            * 0.25;
         // Two gates. Height keeps foam on the water surface rather than
         // running up the cliff face behind it, and shore distance decides
         // how much there is: a band a few tiles wide hugging the coast.
@@ -1259,7 +1550,19 @@ pub fn render(
             ],
             shade(nrm, cc, occ),
         );
-    }
+    };
+    let gmeshes: Vec<Mesh> = gorder
+        .par_chunks(BLOCK)
+        .map(|blk| {
+            let mut m = Mesh::default();
+            for &(i, j) in blk {
+                facet(&mut m, i, j);
+            }
+            m
+        })
+        .collect();
+    lap("gbuild");
+    t.fill(&concat(&gmeshes));
 
     lap("ground");
     // ---- scatter, placed in world space ------------------------------
@@ -1273,14 +1576,19 @@ pub fn render(
     let sstep = 1.0 / SCAT as f32;
     let wr2 = V3::new(YAW.cos(), 0.0, -YAW.sin());
     let srad = (gr - 2).min(13);
-    let mut spots: Vec<(i32, i32)> = Vec::new();
-    for j in -srad * SCAT..srad * SCAT {
-        for i in -srad * SCAT..srad * SCAT {
-            spots.push((i, j));
+    let spots = baked(&SCATTER_SPOTS, srad, || {
+        let mut s: Vec<(i32, i32)> = Vec::new();
+        for j in -srad * SCAT..srad * SCAT {
+            for i in -srad * SCAT..srad * SCAT {
+                s.push((i, j));
+            }
         }
-    }
-    spots.sort_by_key(|(i, j)| -(i + j));
-    for (i, j) in spots {
+        s.sort_by_key(|(i, j)| -(i + j));
+        s
+    });
+    // Same split as the ground: build on the pool, fill in order. Each
+    // spot costs a field sample plus, on water, a wave evaluation.
+    let spot = |t: &mut Mesh, i: i32, j: i32| {
         let wxk = player.0 * SCAT + i;
         let wyk = player.1 * SCAT + j;
         let jx = (r01(wxk, wyk, 0x1A1) - 0.5) * sstep * 0.9;
@@ -1291,7 +1599,7 @@ pub fn render(
         let hh = h + relief(fx, fz, wet);
         let (sxp, syp, _) = cam.project(V3::new(fx, hh, fz));
         if sxp < -4.0 || sxp > lw as f32 + 4.0 || syp < -12.0 || syp > lh as f32 + 4.0 {
-            continue;
+            return;
         }
         let occ = occ_at(fx, fz);
         let roll = r01(wxk, wyk, 0x1A3);
@@ -1384,11 +1692,28 @@ pub fn render(
                 );
             }
         }
-    }
+    };
+    let smeshes: Vec<Mesh> = spots
+        .par_chunks(BLOCK)
+        .map(|blk| {
+            let mut m = Mesh::default();
+            for &(i, j) in blk {
+                spot(&mut m, i, j);
+            }
+            m
+        })
+        .collect();
+    t.fill(&concat(&smeshes));
 
     lap("scatter");
     // ---- objects on the ground ---------------------------------------
-    for (dx, dy) in diagonals(-radius, radius + 1) {
+    //
+    // Per tile and independent, so the same build-then-fill split
+    // applies. Trees and masonry are the heaviest geometry in the frame.
+    let oorder = baked(&OBJECT_ORDER, radius, || {
+        diagonals(-radius, radius + 1).collect()
+    });
+    let object = |t: &mut Mesh, dx: i32, dy: i32| {
         let i = at(dx, dy);
         let wx = player.0 + dx;
         let wy = player.1 + dy;
@@ -1412,7 +1737,7 @@ pub fn render(
                 | Tile::LandmarkDoor
         );
         if !is_struct && !is_deck && !is_tree(tl) && !(dx == 0 && dy == 0) {
-            continue;
+            return;
         }
         let x0 = dx as f32;
         let z0 = dy as f32;
@@ -1424,7 +1749,7 @@ pub fn render(
             || cyp < -tile_px * 9.0
             || cyp > lh as f32 + tile_px * 5.0
         {
-            continue;
+            return;
         }
         // Decks are built on pilings, so they sit on mean sea level and
         // stay put while the water under them moves.
@@ -2190,7 +2515,19 @@ pub fn render(
                 shade(up, [0.93, 0.81, 0.63], occ * 0.4),
             );
         }
-    }
+    };
+    let omeshes: Vec<Mesh> = oorder
+        .par_chunks(BLOCK)
+        .map(|blk| {
+            let mut m = Mesh::default();
+            for &(dx, dy) in blk {
+                object(&mut m, dx, dy);
+            }
+            m
+        })
+        .collect();
+    lap("obuild");
+    t.fill(&concat(&omeshes));
 
     lap("objects");
     // ---- rod, line and bobber -----------------------------------------
@@ -2508,51 +2845,77 @@ pub fn render(
     // The vignette wants r squared, so there is no reason to take a
     // square root and undo it on the next line.
     let inv_r2 = 1.0 / (lcx * lcx + lcy * lcy);
-    for y in 0..lh {
-        let ddy2 = (y as f32 - lcy).powi(2);
-        for x in 0..lw {
+    // Prebaked per column: the vignette's horizontal term depends only on
+    // x, and recomputing it on every row is a multiply per pixel for an
+    // answer that is the same all the way down the column.
+    let vigx: Vec<f32> = (0..lw)
+        .map(|x| {
             let ddx = x as f32 - lcx;
-            let vig = 1.0 - 0.52 * ((ddx * ddx + ddy2) * inv_r2);
-            let b = BAYER[(y & 3) as usize][(x & 3) as usize] * (1.0 / 16.0) - 0.5;
-            let c = t.col[(y * lw + x) as usize];
-            let o = ((y * lw + x) * 3) as usize;
-            for k in 0..3 {
-                let v = (c[k] * vig + b * 0.022).clamp(0.0, 1.0);
-                small[o + k] = gamma[(v * 1023.0) as usize];
+            ddx * ddx
+        })
+        .collect();
+    // One task per row: pure per-pixel arithmetic over a read-only
+    // framebuffer, which is the ideal shape for the pool.
+    small
+        .par_chunks_mut((lw * 3) as usize)
+        .enumerate()
+        .for_each(|(y, out)| {
+            let ddy2 = (y as f32 - lcy).powi(2);
+            let bay = &BAYER[y & 3];
+            let crow = &t.col[y * lw as usize..][..lw as usize];
+            for x in 0..lw as usize {
+                let vig = 1.0 - 0.52 * ((vigx[x] + ddy2) * inv_r2);
+                let b = bay[x & 3] * (1.0 / 16.0) - 0.5;
+                let c = crow[x];
+                for k in 0..3 {
+                    let v = (c[k] * vig + b * 0.022).clamp(0.0, 1.0);
+                    out[x * 3 + k] = gamma[(v * 1023.0) as usize];
+                }
             }
-        }
-    }
+        });
 
     lap("post");
     // Point upscale. Each source row is expanded once and then block
     // copied to the rows it covers, rather than recomputing the
     // horizontal mapping for every output pixel. Duplicate rows are the
     // whole point of a point upscale, so they may as well be a memcpy.
+    // Allocated zeroed, not filled with 255. `vec![0; n]` is a zero page
+    // request the kernel satisfies lazily, so the canvas costs no memory
+    // traffic until the workers touch it; prefilling it meant a serial
+    // memset of the whole frame before the parallel pass could start, and
+    // that memset was most of this stage. Alpha is written below instead.
     let mut out = Canvas {
         w,
         h,
-        px: vec![255; (w * h * 4) as usize],
+        px: vec![0u8; (w * h * 4) as usize],
     };
     let stride = (w * 4) as usize;
-    let mut row = vec![255u8; stride];
-    for sy in 0..lh {
-        let srow = (sy * lw * 3) as usize;
-        for x in 0..w {
-            let si = srow + ((x / RES_DIV).min(lw - 1) * 3) as usize;
-            let di = (x * 4) as usize;
-            row[di] = small[si];
-            row[di + 1] = small[si + 1];
-            row[di + 2] = small[si + 2];
-        }
-        for k in 0..RES_DIV {
-            let y = sy * RES_DIV + k;
-            if y >= h {
-                break;
+    // One task per *source* row, so each owns the whole block of output
+    // rows that row expands into and the memcpy stays inside the chunk.
+    out.px
+        .par_chunks_mut(stride * RES_DIV as usize)
+        .enumerate()
+        .for_each(|(sy, dst)| {
+            // A height that is not a whole number of blocks leaves a
+            // strip of up to RES_DIV-1 rows at the bottom. It used to be
+            // left at the buffer's fill colour, which drew an opaque
+            // white line across the foot of the view; repeating the last
+            // source row costs nothing and looks like the terrain.
+            let srow = sy.min(lh as usize - 1) * (lw * 3) as usize;
+            let (first, rest) = dst.split_at_mut(stride.min(dst.len()));
+            for x in 0..w as usize {
+                let si = srow + (x / RES_DIV as usize).min(lw as usize - 1) * 3;
+                let di = x * 4;
+                first[di] = small[si];
+                first[di + 1] = small[si + 1];
+                first[di + 2] = small[si + 2];
+                first[di + 3] = 255;
             }
-            let d = (y as usize) * stride;
-            out.px[d..d + stride].copy_from_slice(&row);
-        }
-    }
+            for d in rest.chunks_mut(stride) {
+                let n = d.len();
+                d.copy_from_slice(&first[..n]);
+            }
+        });
     lap("upscale");
     out
 }
