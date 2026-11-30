@@ -2630,6 +2630,14 @@ pub fn render(
             out.px[d..d + stride].copy_from_slice(&row);
         }
     }
+    // `h` is rarely a multiple of RES_DIV, and the rows past the last
+    // source row never got written: they kept the buffer's own fill,
+    // which drew a white strip along the bottom of the viewport. Repeat
+    // the last row into them.
+    for y in lh * RES_DIV..h {
+        let d = (y as usize) * stride;
+        out.px[d..d + stride].copy_from_slice(&row);
+    }
     lap("upscale");
     out
 }
