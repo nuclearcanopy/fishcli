@@ -4262,7 +4262,7 @@ mod tests {
             v.x, v.z, v.r, v.spin
         );
         let (w, h) = (1332, 940);
-        for (n, tick) in [(0u32, 0u64), (1, 13), (2, 26), (3, 39)] {
+        for (n, tick) in [(0u32, 0.0f64), (1, 13.0), (2, 26.0), (3, 39.0)] {
             let c = render(&world, p, w, h, (1.0, 1.0, 1.0), tick, Marks::default());
             let mut f = std::fs::File::create(format!("/tmp/fishcli-vortex-{n}.ppm")).unwrap();
             write!(f, "P6\n{w} {h}\n255\n").unwrap();
@@ -4336,7 +4336,7 @@ mod tests {
         }
         println!("props at {:?} score {}", best.0, best.1);
         let (w, h) = (1332, 940);
-        let c = render(&world, best.0, w, h, (1.0, 1.0, 1.0), 40, Marks::default());
+        let c = render(&world, best.0, w, h, (1.0, 1.0, 1.0), 40.0, Marks::default());
         let mut f = std::fs::File::create("/tmp/fishcli-props-sheet.ppm").unwrap();
         write!(f, "P6\n{w} {h}\n255\n").unwrap();
         let rgb: Vec<u8> =
