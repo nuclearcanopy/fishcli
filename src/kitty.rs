@@ -265,11 +265,24 @@ pub fn paint_canvas(px: &mut [u8], w: i32, h: i32, ox: u16, oy: u16, spans: &[Sp
             }
         }
     }
-    for y in 0..h {
-        let row = (y / ch) * cols;
-        for x in 0..w {
-            if !mask[(row + x / cw) as usize] {
-                px[((y * w + x) * 4 + 3) as usize] = 0;
+    // Only the holes are touched, not every pixel.
+    //
+    // The surface is nearly all surface: the holes are the few panels
+    // sitting over it. Sweeping the whole canvas to ask "is this pixel
+    // still covered" is work proportional to the window, repeated at the
+    // refresh rate, to clear a few thousand pixels. Walking the cells
+    // that are *not* covered and clearing those blocks instead is work
+    // proportional to the panels.
+    for cy in 0..rows {
+        for cx in 0..cols {
+            if mask[(cy * cols + cx) as usize] {
+                continue;
+            }
+            for y in cy * ch..((cy + 1) * ch).min(h) {
+                let row = y * w;
+                for x in cx * cw..((cx + 1) * cw).min(w) {
+                    px[((row + x) * 4 + 3) as usize] = 0;
+                }
             }
         }
     }
@@ -283,67 +296,51 @@ pub fn paint_canvas(px: &mut [u8], w: i32, h: i32, ox: u16, oy: u16, spans: &[Sp
     //
     // The buffers alternate because kitty reads the file asynchronously -
     // overwriting the one it is still reading produces tearing.
+    //
+    // The two files are opened once and written in place. `fs::write`
+    // truncates, which hands every page of a multi-megabyte tmpfs file
+    // back to the kernel and then faults it in again on the next frame;
+    // at 60fps that was a measurable part of the frame spent allocating
+    // and freeing the same few megabytes.
     static FLIP: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-    let n = FLIP.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % 2;
-    let path = format!("/dev/shm/fishcli-frame-{n}.rgba");
-
+    static FILES: OnceLock<Vec<(String, std::fs::File)>> = OnceLock::new();
+    let files = FILES.get_or_init(|| {
+        (0..2)
+            .filter_map(|n| {
+                let path = format!("/dev/shm/fishcli-frame-{n}.rgba");
+                std::fs::OpenOptions::new()
+                    .read(true)
+                    .write(true)
+                    .create(true)
+                    .truncate(true)
+                    .open(&path)
+                    .ok()
+                    .map(|f| (path, f))
+            })
+            .collect()
+    });
     let mut out = String::with_capacity(256);
-    if write_frame(n, &path, px) {
-        out.push_str("\x1b7");
-        out.push_str(&format!("\x1b[{};{}H", oy + 1, ox + 1));
-        out.push_str(&format!(
-            "\x1b_Ga=T,f=32,s={w},v={h},i={IMAGE_ID},t=f,c={cols},r={rows},z=-1,C=1,q=2;{}\x1b\\",
-            b64(path.as_bytes())
-        ));
-        out.push_str("\x1b8");
+    if !files.is_empty() {
+        use std::os::unix::fs::FileExt;
+        let (path, file) = &files
+            [FLIP.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % files.len()];
+        // A resize changes the frame size, so the file has to shrink with
+        // it or kitty reads the tail of the previous, larger frame.
+        let sized = file.metadata().is_ok_and(|m| m.len() == px.len() as u64)
+            || file.set_len(px.len() as u64).is_ok();
+        if sized && file.write_all_at(px, 0).is_ok() {
+            out.push_str("\x1b7");
+            out.push_str(&format!("\x1b[{};{}H", oy + 1, ox + 1));
+            out.push_str(&format!(
+                "\x1b_Ga=T,f=32,s={w},v={h},i={IMAGE_ID},t=f,c={cols},r={rows},z=-1,C=1,q=2;{}\x1b\\",
+                b64(path.as_bytes())
+            ));
+            out.push_str("\x1b8");
+        }
     }
     let mut stdout = std::io::stdout();
     let _ = stdout.write_all(out.as_bytes());
     let _ = stdout.flush();
-}
-
-/// Write one frame into its tmpfs buffer, reusing the file.
-///
-/// The obvious `std::fs::write` truncates before writing, so tmpfs
-/// released and re-zeroed every page of a multi-megabyte buffer on every
-/// single frame. Benchmarked against a real kitty window at a 9.22 MB
-/// canvas, which is a realistic full-screen size: truncating cost 4.77 ms
-/// per frame, positional writes into a pre-sized file 1.59 ms. The first
-/// number is over half of a 120 Hz budget spent purely handing bytes to
-/// the terminal, before the renderer has done anything.
-///
-/// The file is kept open and only re-sized when the window changes, so
-/// the steady state is one `pwrite` and no allocator work at all. An
-/// `mmap` measured faster still (0.57 ms) but needs a crate; this does
-/// not.
-fn write_frame(n: usize, path: &str, px: &[u8]) -> bool {
-    use std::os::unix::fs::FileExt;
-
-    type Slot = Option<(std::fs::File, usize)>;
-    static FILES: std::sync::OnceLock<std::sync::Mutex<[Slot; 2]>> = std::sync::OnceLock::new();
-
-    let cell = FILES.get_or_init(|| std::sync::Mutex::new([None, None]));
-    let Ok(mut slots) = cell.lock() else {
-        return false;
-    };
-    let slot = &mut slots[n & 1];
-
-    // Reopen only when the canvas size changes, which is a resize.
-    if slot.as_ref().is_none_or(|(_, len)| *len != px.len()) {
-        *slot = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(path)
-            .ok()
-            .and_then(|f| f.set_len(px.len() as u64).ok().map(|()| (f, px.len())));
-    }
-
-    match slot {
-        Some((f, _)) => f.write_all_at(px, 0).is_ok(),
-        None => false,
-    }
 }
 
 /// Drop every placement we own. Called on exit so the image does not
