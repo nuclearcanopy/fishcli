@@ -1266,9 +1266,121 @@ const RES_DIV: i32 = 3;
 const SWELL_DIR: (f32, f32) = (-0.3420, -0.9397);
 /// The crest line, at right angles to it.
 const CREST_DIR: (f32, f32) = (-0.9397, 0.3420);
-/// Secondary train, about 22 degrees off the main one. Same weather,
-/// slightly different fetch.
-const SWELL2_DIR: (f32, f32) = (-0.6691, -0.7431);
+/// The swell's spectrum: one row per train, as (angle off `SWELL_DIR` in
+/// radians, wavenumber relative to the main train, amplitude).
+///
+/// Five of them, because the number of components is the whole difference
+/// between a sea and a plot of a sine. One sine is a metronome; two still
+/// beat with an audible period, which is what the model used to be and
+/// what read as "clear sine waves". Five with incommensurate wavenumbers
+/// never come back into step.
+///
+/// The ratios are deliberately not harmonic: harmonics phase-lock into one
+/// repeating steep shape instead of wandering. The third row sits a long
+/// way off the first, as if it had arrived from a different storm, and
+/// where the two cross they stack into the short peaky lumps a real sea is
+/// full of. Amplitudes fall away faster than the wavenumbers climb, which
+/// is what a saturated wind sea does: the short trains contribute chop and
+/// steepness rather than height.
+///
+/// Nothing shorter than this belongs in the table. The terrain lattice is
+/// half a tile, so a train with a wavelength under about one and a third
+/// tiles cannot be carried by the mesh, and painting it into the colour
+/// alone would put foam where there is no crest.
+const SWELL_SPEC: [(f32, f32, f32); 5] = [
+    (0.00, 1.00, 1.00),
+    (0.26, 1.63, 0.44),
+    (-0.85, 2.10, 0.32),
+    (0.58, 2.95, 0.22),
+    (-0.40, 4.40, 0.13),
+];
+
+/// Wavenumber and angular frequency of the main train. Everything in
+/// `SWELL_SPEC` is relative to these.
+const SWELL_K: f32 = 1.15;
+const SWELL_W: f32 = 1.55;
+
+/// Scale from the raw spectrum sum to the -1..1 the crest profile wants,
+/// and the mean of that profile at each end of its range.
+///
+/// The scale is *not* one over the sum of the amplitudes. That is the
+/// theoretical maximum of the sum and it is almost never reached: five
+/// trains with independent phases add up to something very nearly
+/// Gaussian, which is what the elevation of a real sea is, so normalising
+/// by the maximum leaves the whole surface hovering around mid height
+/// with no crests in it at all. It is normalised by the standard
+/// deviation instead, at a width that puts a few percent of the surface
+/// against the rails - and against the top rail is exactly where a crest
+/// is.
+///
+/// The two means are what `relief` subtracts to stop mean sea level from
+/// climbing as the swell grows. They are measured rather than derived
+/// because of that clipping, which has no closed form; measured once,
+/// over a fixed sweep of hashed phases, so the answer is one number that
+/// is the same in every frame and every run and that follows the table
+/// above if the table is ever retuned.
+fn crest_norm() -> (f32, f32, f32) {
+    static M: std::sync::OnceLock<(f32, f32, f32)> = std::sync::OnceLock::new();
+    *M.get_or_init(|| {
+        let a2: f32 = SWELL_SPEC.iter().map(|t| t.2 * t.2).sum();
+        let norm = 1.0 / (1.70 * (a2 * 0.5).sqrt());
+        const N: i32 = 4096;
+        let (mut s1, mut s4) = (0.0f64, 0.0f64);
+        for i in 0..N {
+            let mut e = 0.0f32;
+            for (n, t) in SWELL_SPEC.iter().enumerate() {
+                e += t.2 * (hf(i, n as i32, 0x5EED) * std::f32::consts::TAU).sin();
+            }
+            let u = (0.5 + 0.5 * e * norm).clamp(0.0, 1.0);
+            s1 += u as f64;
+            s4 += (u * u * u * u) as f64;
+        }
+        (norm, (s1 / N as f64) as f32, (s4 / N as f64) as f32)
+    })
+}
+
+/// Is the tile at the centre of a coarse fetch cell water? Remembered
+/// across frames.
+///
+/// The fetch field has to see a long way outside the view, and a tile
+/// lookup out there is a cold one: the world's own tile cache gets filled
+/// with what is on screen, these points are not, and so they re-ran the
+/// generator every single frame. Measured, that one line cost more than
+/// everything else in the field put together and about as much as the
+/// whole ground mesh.
+///
+/// A direct-mapped table of packed (tag, answer), read and written with
+/// relaxed atomics and no lock, because a collision only costs one
+/// recomputation of a value that cannot differ. Keyed on the dimension as
+/// well as the cell, because the dimensions are different maps.
+///
+/// Never invalidated. The only tile changes the game makes are a chest
+/// becoming sand and a chopped tree becoming whatever was under it, and
+/// the second of those can uncover water at a lake's very edge: so the
+/// answer for one cell in a few thousand can go stale, and all that does
+/// is leave the fetch at that cell four tiles out of date on a quantity
+/// that is a soft switch between a pond and an ocean.
+fn cell_is_wet(world: &World, ci: i32, cj: i32, wx: i32, wz: i32) -> bool {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    const BITS: usize = 15;
+    static CELLS: std::sync::OnceLock<Vec<AtomicU64>> = std::sync::OnceLock::new();
+    let t = CELLS.get_or_init(|| (0..1usize << BITS).map(|_| AtomicU64::new(0)).collect());
+    let key = ((ci as u32 as u64) | ((cj as u32 as u64) << 32)) ^ ((world.dim as u64) << 60);
+    let mut h = key;
+    h ^= h >> 33;
+    h = h.wrapping_mul(0xff51_afd7_ed55_8ccd);
+    h ^= h >> 33;
+    let idx = (h as usize) & ((1usize << BITS) - 1);
+    // Tag above, a valid bit and the answer in the bottom two.
+    let tag = (h >> 16) << 2;
+    let slot = t[idx].load(Ordering::Relaxed);
+    if slot & !3 == tag && slot & 2 != 0 {
+        return slot & 1 != 0;
+    }
+    let wet = tile_h(world.get_cached(wx, wz), wx, wz) < 0.2;
+    t[idx].store(tag | 2 | wet as u64, Ordering::Relaxed);
+    wet
+}
 
 /// What the sea is doing at one point. One struct because the mesh, the
 /// foam and the breakers all have to be reading the same answer.
@@ -1278,6 +1390,11 @@ struct Sea {
     h: f32,
     /// How far the wave has shoaled: 0 in deep water, 1 at the break.
     shoal: f32,
+    /// Mean of `h` over a whole wave here, which is what the height field
+    /// subtracts to keep mean sea level from climbing as the swell grows.
+    /// It lives in the struct because it depends on the crest shape, and
+    /// the crest shape varies from place to place.
+    mid: f32,
     /// How much swell reaches here at all: exposure times the set.
     strength: f32,
     /// How deep inside a whirlpool, 0..1. Drives the eye's depression and
@@ -1549,7 +1666,180 @@ pub fn render(
         l(l(g(0, 0), g(1, 0), u), l(g(0, 1), g(1, 1), u), v)
     };
 
-    lap("dist+expo");
+    // ---- fetch: how much open water feeds a point --------------------
+    //
+    // A pond is not a sea, and nothing a single tile knows can tell them
+    // apart. A point ten tiles off a beach and a point in the middle of a
+    // twenty-tile lake both read "water, ten tiles from the nearest dry
+    // land", so both used to get the same ocean swell and every puddle in
+    // the world was as rough as the coast.
+    //
+    // What separates them is fetch: the run of open water the weather has
+    // had to work on, which is the quantity that decides how big a wave
+    // can be in the first place. Measured here as the widest land-free
+    // stretch anywhere near the point - a distance transform to dry land,
+    // then a max filter over it - looked for a little to windward.
+    //
+    // The max filter is the part that matters. Without it the measure
+    // would be distance to land, which falls to nothing at the beach, and
+    // the surf zone is the last place the swell should die. With it a lake
+    // reads one low value over the whole of itself including its middle,
+    // and the sea reads one high value over the whole of itself including
+    // right up against the sand.
+    //
+    // Deliberately *not* a connected component: a lagoon joined to the sea
+    // by a channel stays calm, because a swell cannot get through a
+    // channel either.
+    //
+    // On a coarse lattice anchored to the world, for two reasons. Fetch
+    // varies on the scale of a coastline rather than of a vertex, and it
+    // has to see much further than the view does: measured over only what
+    // is on screen, walking toward a lake would make it grow waves.
+    /// Tiles per coarse fetch cell. Coarse on purpose: the field only has
+    /// to tell a pond from a bay from an ocean, and every cell outside the
+    /// tile window costs a world lookup, which is the single most
+    /// expensive thing here.
+    const FSTEP: i32 = 4;
+    /// Open water past this is just "the sea"; no point measuring further.
+    const FCAP: f32 = 30.0;
+    /// Radius of the max filter, in coarse cells.
+    const FBLUR: i32 = 4;
+    let fr = radius / FSTEP + FBLUR + (FCAP as i32) / FSTEP + 2;
+    let fspan = (fr * 2 + 1) as usize;
+    let fat = |ci: i32, cj: i32| -> usize {
+        ((cj.clamp(-fr, fr) + fr) as usize) * fspan + (ci.clamp(-fr, fr) + fr) as usize
+    };
+    // A cell is a fixed block of the world, not an offset from the player,
+    // so the field does not slide half a cell under the camera as the
+    // player walks and the sea does not change its mind about how rough it
+    // is while you watch.
+    let (fc0, fc1) = (player.0.div_euclid(FSTEP), player.1.div_euclid(FSTEP));
+    // Nothing wet in the window means nothing will ever read this, and
+    // most frames inland are exactly that. The field is the only stage
+    // that reaches outside the tile window, so skipping it is the
+    // difference between a dry frame paying for the sea and not.
+    let any_water = hgt.iter().any(|&h| h < 0.2);
+    let mut fet = vec![0.0f32; fspan * fspan];
+    // Serial: the grid is a few hundred cells and handing it to the pool
+    // cost more in wake-up latency than the work itself.
+    if any_water {
+        for (jj, row) in fet.chunks_mut(fspan).enumerate() {
+            let cj = jj as i32 - fr;
+            let wz = (fc1 + cj) * FSTEP + FSTEP / 2;
+            for (ii, d) in row.iter_mut().enumerate() {
+                let ci = ii as i32 - fr;
+                let wx = (fc0 + ci) * FSTEP + FSTEP / 2;
+                let (dx, dz) = (wx - player.0, wz - player.1);
+                // The tile window is already in memory for the middle of
+                // the field; only the skirt beyond it asks the world.
+                let wet = if dx.abs() <= radius && dz.abs() <= radius {
+                    hgt[at(dx, dz)] < 0.2
+                } else {
+                    cell_is_wet(world, ci, cj, wx, wz)
+                };
+                *d = if wet { FCAP } else { 0.0 };
+            }
+        }
+    }
+    // Two-pass chamfer, in tiles, same shape as the shore distance above.
+    let (fo, fd) = (FSTEP as f32, FSTEP as f32 * 1.41);
+    for j in 0..fspan {
+        for i in 0..fspan {
+            let k = j * fspan + i;
+            if fet[k] == 0.0 {
+                continue;
+            }
+            let mut d = fet[k];
+            if i > 0 {
+                d = d.min(fet[k - 1] + fo);
+            }
+            if j > 0 {
+                d = d.min(fet[k - fspan] + fo);
+                if i > 0 {
+                    d = d.min(fet[k - fspan - 1] + fd);
+                }
+                if i + 1 < fspan {
+                    d = d.min(fet[k - fspan + 1] + fd);
+                }
+            }
+            fet[k] = d;
+        }
+    }
+    for j in (0..fspan).rev() {
+        for i in (0..fspan).rev() {
+            let k = j * fspan + i;
+            if fet[k] == 0.0 {
+                continue;
+            }
+            let mut d = fet[k];
+            if i + 1 < fspan {
+                d = d.min(fet[k + 1] + fo);
+            }
+            if j + 1 < fspan {
+                d = d.min(fet[k + fspan] + fo);
+                if i + 1 < fspan {
+                    d = d.min(fet[k + fspan + 1] + fd);
+                }
+                if i > 0 {
+                    d = d.min(fet[k + fspan - 1] + fd);
+                }
+            }
+            fet[k] = d.min(FCAP);
+        }
+    }
+    // Max filter, separable, so it costs two sweeps rather than a disc.
+    // Written as whole-row passes over slices rather than as a gather
+    // through the clamping index helper: the helper is fine where it is
+    // called a few times per sample and ruinous in a loop that runs the
+    // radius of the filter times over every cell of the field.
+    {
+        let b = FBLUR as usize;
+        let mut tmp = vec![0.0f32; fspan * fspan];
+        for j in 0..fspan {
+            let src = &fet[j * fspan..(j + 1) * fspan];
+            let out = &mut tmp[j * fspan..(j + 1) * fspan];
+            out.copy_from_slice(src);
+            for k in 1..=b {
+                for i in 0..fspan {
+                    out[i] = out[i].max(src[i.saturating_sub(k)]);
+                    out[i] = out[i].max(src[(i + k).min(fspan - 1)]);
+                }
+            }
+        }
+        for j in 0..fspan {
+            let out = &mut fet[j * fspan..(j + 1) * fspan];
+            out.fill(0.0);
+            for k in 0..=2 * b {
+                let jj = (j + k).saturating_sub(b).min(fspan - 1);
+                let src = &tmp[jj * fspan..(jj + 1) * fspan];
+                for i in 0..fspan {
+                    out[i] = out[i].max(src[i]);
+                }
+            }
+        }
+    }
+    // How much open water a point has: 0 on a pond or in a river, 1 on
+    // the open sea. `up` looks that many tiles to windward, which is the
+    // water the swell actually crossed on its way in; it is also what
+    // quietens the back of a bay without any extra machinery.
+    //
+    // The band is wide on purpose. A village pond and a river are flat
+    // calm, a tarn ruffles, and only a body with real sea room ahead of
+    // it gets the whole swell.
+    let fetch = |lx: f32, lz: f32, up: f32| -> f32 {
+        let wx = player.0 as f32 + lx - SWELL_DIR.0 * up;
+        let wz = player.1 as f32 + lz - SWELL_DIR.1 * up;
+        let cx = (wx - (FSTEP / 2) as f32) / FSTEP as f32 - fc0 as f32;
+        let cz = (wz - (FSTEP / 2) as f32) / FSTEP as f32 - fc1 as f32;
+        let (i0, j0) = (cx.floor() as i32, cz.floor() as i32);
+        let (u, v) = (cx - i0 as f32, cz - j0 as f32);
+        let g = |di: i32, dj: i32| fet[fat(i0 + di, j0 + dj)];
+        let l = |a: f32, b: f32, t: f32| a + (b - a) * t;
+        let open = l(l(g(0, 0), g(1, 0), u), l(g(0, 1), g(1, 1), u), v);
+        smoothab(10.0, 26.0, open)
+    };
+
+    lap("dist+expo+fetch");
     // Sun. Low in the sky so shadows are long and raking, which is what
     // makes the relief read.
     let ang = 2.35f32;
@@ -1700,6 +1990,49 @@ pub fn render(
     // them crisp while the terrain stays soft.
     let smooth = |x: f32| x * x * (3.0 - 2.0 * x);
 
+    // How much of a point is water, from the four tile corners around it.
+    // The same blend `sample` does inline, split out so the mesh snap can
+    // ask where the shore is without paying for a whole field sample.
+    let wetmix = |fx: f32, fz: f32| -> f32 {
+        let (gx, gz) = (fx - 0.5, fz - 0.5);
+        let (i0, j0) = (gx.floor() as i32, gz.floor() as i32);
+        let (u, v) = (smooth(gx - i0 as f32), smooth(gz - j0 as f32));
+        let g = |di: i32, dj: i32| {
+            if hgt[at(i0 + di, j0 + dj)] < 0.2 {
+                1.0
+            } else {
+                0.0
+            }
+        };
+        let l = |a: f32, b: f32, t: f32| a + (b - a) * t;
+        l(l(g(0, 0), g(1, 0), u), l(g(0, 1), g(1, 1), u), v)
+    };
+
+    /// Value of the shoreline field at the waterline itself.
+    const WLINE: f32 = 0.48;
+
+    // Where the waterline is, as a field: the tile-blended wetness
+    // perturbed by noise so the coast is ragged rather than a diamond
+    // border. Water above `WLINE`, land below it.
+    //
+    // Split out of `sample` because the height field and the lattice snap
+    // in the mesh have to read the *same* line to the last digit. Snap the
+    // lattice onto one waterline and cut the bank at another and the bank
+    // comes out doubled: a step at the lattice and a second one half a
+    // tile away.
+    //
+    // World coordinates, not local ones. `fx`/`fz` are measured from the
+    // player's own tile, so seeding the coastline noise with them anchored
+    // the whole ragged cliff edge to the camera: walk south and the
+    // waterline walked south with you. Anything that decides what the
+    // world *is* has to be keyed on where it is in the world.
+    let edge_at = |fx: f32, fz: f32, wet: f32| -> f32 {
+        let wxf = player.0 as f32 + fx;
+        let wzf = player.1 as f32 + fz;
+        wet + (fbm(wxf * 0.85, wzf * 0.85, 0x9A1, 3) - 0.5) * 0.70
+            + (fbm(wxf * 2.7, wzf * 2.7, 0x9A2, 2) - 0.5) * 0.26
+    };
+
     // Bilinear sample of the tile field at an arbitrary world point.
     // Tile (i,j) is centred at (i+0.5, j+0.5).
     // Returns height, colour, grassiness, stoniness and wetness. Wetness
@@ -1784,24 +2117,37 @@ pub fn render(
         let wet = bl(wet00, wet10, wet01, wet11);
         let hh = bl(h00, h10, h01, h11);
         let hh = if wet > 0.001 && wet < 0.999 {
-            // World coordinates, not local ones. `fx`/`fz` are measured
-            // from the player's own tile, so seeding the coastline noise
-            // with them anchored the whole ragged cliff edge to the
-            // camera: walk south and the waterline walked south with
-            // you. Anything that decides what the world *is* has to be
-            // keyed on where it is in the world.
             let wxf = player.0 as f32 + fx;
             let wzf = player.1 as f32 + fz;
-            let edge = wet
-                + (fbm(wxf * 0.85, wzf * 0.85, 0x9A1, 3) - 0.5) * 0.70
-                + (fbm(wxf * 2.7, wzf * 2.7, 0x9A2, 2) - 0.5) * 0.26;
-            let k = smoothab(0.62, 0.34, edge);
+            let edge = edge_at(fx, fz, wet);
+            // What shape the bank takes depends on whether anything ever
+            // breaks on it.
+            //
+            // Surf grades a shore: it works material up and down the slope
+            // until the coast is a ramp of sand or a stepped shelf of
+            // rock, and that profile is what the exposed coast gets.
+            // Sheltered water has no surf to do any of it, so its bank is
+            // still whatever the ground was when the water filled it -
+            // full height right up to the lip, then a clean drop to the
+            // surface. That squared-off basin is what a lake actually
+            // reads as, and the lattice snap in the mesh below is what
+            // lets the mesh draw it instead of a ramp.
+            let open = fetch(fx, fz, 0.0);
+            // Half-width of the drop, in units of `edge`. The field's
+            // gradient runs around two per tile, so the sheltered figure
+            // is a couple of hundredths of a tile across: a wall.
+            let half = 0.025 + 0.115 * open;
+            let k = smoothab(WLINE + half, WLINE - half, edge);
             let land_h = h00.max(h10).max(h01).max(h11);
             let sea_h = h00.min(h10).min(h01).min(h11);
-            // Bank height wanders along the shore, so the coast is not a
-            // uniform wall: some stretches are low shelves, others cliff.
-            let bank = 0.55 + 0.75 * fbm(wxf * 0.17, wzf * 0.17, 0x9A3, 2);
-            sea_h + terrace((land_h - sea_h) * k * bank, 0.22)
+            // Bank height wanders along an exposed shore, so the coast is
+            // not a uniform wall: some stretches are low shelves, others
+            // cliff. A still bank has no such profile, because nothing
+            // cut it down: it is the ground, at its own height, with the
+            // water standing against it. Terracing goes the same way, for
+            // the same reason.
+            let bank = 1.0 - open * (0.45 - 0.75 * fbm(wxf * 0.17, wzf * 0.17, 0x9A3, 2));
+            sea_h + terrace((land_h - sea_h) * k * bank, 0.22 * open)
         } else {
             hh
         };
@@ -1823,36 +2169,66 @@ pub fn render(
     // gives it away: around an isolated rock the distance field is radial,
     // so the rock sat in a bullseye of expanding rings like a dropped
     // stone. Depth now only shapes the wave, never times it.
+
+    // `SWELL_SPEC` resolved against that direction, once per frame: each
+    // train's direction premultiplied by its wavenumber, so the inner loop
+    // is a dot product and a sine, and its angular frequency from the
+    // deep-water relation - omega goes as the square root of the
+    // wavenumber, so a short wave is a *slow* wave. That is the detail
+    // that keeps the trains drifting out of step with each other forever
+    // instead of settling into one repeating profile.
+    let spec: [(f32, f32, f32, f32); SWELL_SPEC.len()] = std::array::from_fn(|n| {
+        let (ang, km, am) = SWELL_SPEC[n];
+        let (sa, ca) = ang.sin_cos();
+        (
+            (SWELL_DIR.0 * ca - SWELL_DIR.1 * sa) * km * SWELL_K,
+            (SWELL_DIR.0 * sa + SWELL_DIR.1 * ca) * km * SWELL_K,
+            SWELL_W * km.sqrt(),
+            am,
+        )
+    });
+    let (spec_norm, u1_mean, u4_mean) = crest_norm();
+
     /// Everything the sea does at one point.
     ///
-    /// Four ideas, and all four are load-bearing:
+    /// Five ideas, and all five are load-bearing:
     ///
     /// **Direction.** Phase runs on `dot(world_pos, SWELL_DIR)` minus
     /// time, so every crest in the world is a line at right angles to the
     /// swell, marching the same way. Nothing local can turn a crest
     /// around.
     ///
+    /// **Spectrum.** Not one sine but `SWELL_SPEC`: five trains fanned
+    /// about that direction, each with its own wavelength and its own
+    /// speed. The surface is their sum, which is irregular without any
+    /// noise in it at all, because that is what makes a sea irregular.
+    ///
     /// **Shoaling.** Depth (via distance-to-shore) is an amplitude and
     /// steepness term, not a phase term: in deep water a swell is a low
     /// round hump, and as the bottom rises it stacks up and peaks. The
-    /// exponent climbs with it, so the sine sharpens into a crest with
-    /// flat troughs. Without that you get a corrugated roof that happens
-    /// to be taller.
+    /// crest profile sharpens with it, so the sum grows narrow crests and
+    /// broad flat troughs. Without that you get a corrugated roof that
+    /// happens to be taller.
     ///
-    /// **Exposure.** Read from the per-tile field above: the windward
-    /// side gets surf, the lee gets a ripple.
+    /// **Reach.** Exposure says which way this piece of coast faces;
+    /// fetch says whether there is enough open water to windward to have
+    /// built a swell in the first place. A pond fails the second however
+    /// it faces, which is the whole reason inland water is calm.
     ///
     /// **Sets.** Real swell arrives in groups - a run of big ones, then a
     /// lull - and the period wanders. One slow fbm over time and position
-    /// along the crest gives both, and it is the difference between a sea
-    /// and a metronome.
+    /// along the crest gives both, and it also wanders the crest shape, so
+    /// neighbouring waves are not all the same wave.
     ///
     /// Whirlpools ride on top of all of it: see `vortices`.
     let surf = |lx: f32, lz: f32, sd: f32| -> Sea {
         let wxf = player.0 as f32 + lx;
         let wzf = player.1 as f32 + lz;
 
-        let exposure = expo_at(lx, lz);
+        // Exposure is which way the coast faces; fetch is whether there is
+        // any sea room to windward. Multiplied, because a swell needs
+        // both: the most exposed bank of a farm pond still gets nothing.
+        let exposure = expo_at(lx, lz) * fetch(lx, lz, 9.0);
 
         // Distance along the crest line. Sets and crest wander are keyed
         // on it so they vary *along* a wave rather than across it, which
@@ -1898,23 +2274,42 @@ pub fn render(
 
         let shoal = smoothab(6.5, 0.8, sd);
         let run = px * SWELL_DIR.0 + pz * SWELL_DIR.1;
-        let ph = wave * 1.55 - run * 1.15
-            // Crests are not drawing-board straight. The wander is keyed
-            // mostly on position along the crest and only weakly on the
-            // run, so a crest bows and frays over its length instead of
-            // dissolving into a field of lumps.
-            + fbm(along * 0.085, run * 0.03, 0x5F01, 2) * 1.5
-            // Slow drift in timing, so successive waves are not evenly spaced.
-            + fbm(wave * 0.085, along * 0.05, 0x5F08, 2) * 1.9;
-        let k = 0.5 + 0.5 * ph.sin();
-        let k = k.powf(1.0 + 3.0 * shoal);
-        // A second, shorter train a few degrees off the first. One sine
-        // is a corrugated roof; two that beat against each other give the
-        // long-crest / short-crest alternation a real sea has, without
-        // either of them disagreeing about which way the sea runs.
-        let run2 = px * SWELL2_DIR.0 + pz * SWELL2_DIR.1;
-        let k2 = 0.5 + 0.5 * (wave * 2.15 - run2 * 1.95).sin();
-        let k = k * 0.80 + k2 * 0.20;
+
+        // Crests are not drawing-board straight. One slow warp of the
+        // sample position bends every train the same way, so a crest bows
+        // and frays over its length; warping each train on its own would
+        // break the sea into unrelated lumps instead. Keyed mostly on
+        // position along the crest and only weakly across it, for the same
+        // reason.
+        let wob = (fbm(along * 0.085, run * 0.03, 0x5F01, 2) - 0.5) * 1.00;
+        let (qx, qz) = (px + SWELL_DIR.0 * wob, pz + SWELL_DIR.1 * wob);
+        // And they do not arrive on the beat. Warping the clock rather
+        // than the phase keeps the trains consistent with each other while
+        // the interval between waves still wanders.
+        let tw = wave + (fbm(wave * 0.085, along * 0.05, 0x5F08, 2) - 0.5) * 1.6;
+
+        // The sea itself: the sum of the spectrum, in -1..1.
+        let mut e = 0.0f32;
+        for &(kx, kz, om, am) in &spec {
+            e += am * (om * tw - (qx * kx + qz * kz)).sin();
+        }
+        let u = (0.5 + 0.5 * e * spec_norm).clamp(0.0, 1.0);
+
+        // Crest profile. A real wave has a narrow crest over a broad flat
+        // trough, and the harder it is standing the more so, which is why
+        // the term climbs with shoaling and wanders with the set: the
+        // waves in one stretch of water are not all the same shape.
+        //
+        // Done as a blend of two profiles rather than as a power, because
+        // the mean of a blend is the blend of the means. That is what lets
+        // the height field subtract an exact mean and hold mean sea level
+        // at zero whatever shape the wave is in; a power needs a fudge
+        // constant that goes stale the moment the shape is retuned.
+        let peak = (0.22 + 0.78 * shoal + 0.34 * (sets - 0.75)).clamp(0.0, 1.0);
+        let u2 = u * u;
+        let k = u * (1.0 - peak) + u2 * u2 * peak;
+        let mid = u1_mean * (1.0 - peak) + u4_mean * peak;
+
         // Inside a whirlpool the ordinary swell is torn up and replaced
         // by the arms, so the eye is not a patch of normal sea with a
         // dent in it. Mean is held near the swell's own so the throat
@@ -1923,6 +2318,7 @@ pub fn render(
         Sea {
             h,
             shoal,
+            mid,
             strength: exposure * sets,
             swirl,
         }
@@ -1946,16 +2342,24 @@ pub fn render(
         let sd = shore(lx, lz);
         let s = surf(lx, lz, sd);
         // Centred on zero so the mean sea level does not climb as the
-        // waves grow, and with a cross-chop over it so the open water is
-        // not glassy between swells or on a sheltered shore.
+        // waves grow. The wave model reports its own mean because the
+        // crest shape varies; subtracting a constant instead would float
+        // the whole surface up and down as the shape changed.
         //
-        // The whirlpool term is the one deliberate exception, and it is
-        // a hole rather than a lift: the eye of a vortex is a funnel in
-        // the water, so it gets real geometry instead of a painted ring.
-        // It is local, so away from a vortex `swirl` is zero and the sea
-        // term is exactly as it was.
-        let sea = (0.105 + 0.185 * s.shoal) * s.strength * (s.h - 0.38)
-            + ((wxf * 0.9 - wzf * 0.7) * 0.85 + wave * 0.62).sin() * 0.016
+        // Over it a cross-chop, so open water is not glassy between
+        // swells. It is scaled by the swell's strength, because a stretch
+        // of water with no fetch has no chop either: a lake wants to be
+        // almost a mirror, and only almost.
+        //
+        // The whirlpool term is the one deliberate exception to the
+        // centring, and it is a hole rather than a lift: the eye of a
+        // vortex is a funnel in the water, so it gets real geometry
+        // instead of a painted ring. It is local, so away from a vortex
+        // `swirl` is zero and the sea term is exactly as it was.
+        let sea = (0.105 + 0.185 * s.shoal) * s.strength * (s.h - s.mid)
+            + ((wxf * 0.9 - wzf * 0.7) * 0.85 + wave * 0.62).sin()
+                * 0.016
+                * (0.30 + 0.70 * s.strength.min(1.0))
             - (0.34 * s.swirl * s.swirl + 1.15 * s.swirl.powi(6));
         land * dryv + sea * wet
     };
@@ -2032,10 +2436,116 @@ pub fn render(
             // everything standing on it appeared to warp. One tile is
             // exactly SUB lattice steps, so this lines up exactly.
             let (wi, wj) = (player.0 * SUB + i, player.1 * SUB + j);
-            let jx = (hf(wi, wj, 0x5E1) - 0.5) * gstep * 0.55;
-            let jz = (hf(wi, wj, 0x5E2) - 0.5) * gstep * 0.55;
-            let fx = i as f32 * gstep + jx;
-            let fz = j as f32 * gstep + jz;
+            let mut jx = (hf(wi, wj, 0x5E1) - 0.5) * gstep * 0.55;
+            let mut jz = (hf(wi, wj, 0x5E2) - 0.5) * gstep * 0.55;
+            let (bx, bz) = (i as f32 * gstep, j as f32 * gstep);
+
+            // Snap the lattice onto the waterline.
+            //
+            // The bank the height field describes is a step a few
+            // hundredths of a tile wide and the lattice is half a tile
+            // coarse, so left alone the only thing that can carry that
+            // step is a single facet spanning one vertex on the bank and
+            // one in the water. That comes out as a 45 degree ramp,
+            // whatever the field says, and a 45 degree ramp a tile wide is
+            // exactly the shore "smoothed into the land". The mesh simply
+            // cannot represent a cliff at its own resolution.
+            //
+            // So move the resolution to where the cliff is. Pulling the
+            // two vertices either side of the waterline onto it leaves
+            // them a hair apart in plan with the whole bank height between
+            // them, and the quad they share becomes a vertical ribbon: the
+            // `|_|` the water actually sits in.
+            //
+            // Watertight, because a vertex is shared - moving it moves it
+            // for every facet that uses it, exactly like the jitter above.
+            // Fold-proof for the reason spelled out below: a vertex only
+            // ever walks toward a point that lies on one of its own
+            // lattice edges, so it cannot reach, let alone pass, the
+            // neighbour at the far end of that edge.
+            //
+            // This is a narrow fix for the waterline only. The same
+            // mechanism would sharpen any discontinuity the tile field
+            // has, a wall footing or a boulder as much as a lake bank, but
+            // those are somebody else's tiles.
+            let mut sx = 0.0f32;
+            let mut sz = 0.0f32;
+            // Within reach of a coast? Asked of the tiles rather than of
+            // the blended wetness, because the blend is only fractional
+            // inside the one tile the waterline crosses, and the vertex
+            // that most needs pulling is the one a lattice step *outside*
+            // that tile - it is the far end of the ramp. Gating on the
+            // blend left it where it was and the ramp survived.
+            let near_shore = {
+                let (ci, cj) = ((bx - 0.5).round() as i32, (bz - 0.5).round() as i32);
+                let (mut w, mut d) = (false, false);
+                for dj in -1..=1 {
+                    for di in -1..=1 {
+                        if hgt[at(ci + di, cj + dj)] < 0.2 {
+                            w = true;
+                        } else {
+                            d = true;
+                        }
+                    }
+                }
+                w && d
+            };
+            if near_shore {
+                // Where does the waterline cross the lattice edges that
+                // leave this vertex?
+                //
+                // Asked in exactly those terms, and not as "which way is
+                // the line and how far", because `edge` is a value field
+                // and not a distance: its slope is whatever the coastline
+                // noise happens to be doing locally, so a gradient read
+                // more than a few hundredths of a tile from the line
+                // points nowhere useful and the distance it implies is
+                // nonsense. The lattice edge is the thing that matters
+                // anyway, because the step is drawn by the facet between
+                // two vertices.
+                //
+                // Both ends of a crossed edge solve the same linear
+                // crossing and both walk to it, so they meet, and the
+                // facet between them collapses into the wall. They also
+                // cannot pass each other doing it, however far they walk,
+                // because the point they are walking to lies between
+                // them: that is what makes this safe to run at full
+                // lattice step where a gradient could not be.
+                let se = edge_at(bx, bz, wetmix(bx, bz)) - WLINE;
+                let mut best = f32::MAX;
+                let mut dir = (0.0f32, 0.0f32);
+                for (ax, az) in [(1.0f32, 0.0f32), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)] {
+                    let (nx, nz) = (bx + ax * gstep, bz + az * gstep);
+                    let ne = edge_at(nx, nz, wetmix(nx, nz)) - WLINE;
+                    if (ne >= 0.0) == (se >= 0.0) {
+                        continue;
+                    }
+                    let t = (se / (se - ne)).clamp(0.0, 1.0) * gstep;
+                    if t < best {
+                        best = t;
+                        dir = (ax, az);
+                    }
+                }
+                if best < f32::MAX {
+                    // Stop a hair short of the line rather than on it. A
+                    // vertex sitting exactly on the waterline has an
+                    // ambiguous height, because the field is mid-step
+                    // there, and a pair of them would average the bank
+                    // away instead of standing it up. Two of these back to
+                    // back is the width of the wall.
+                    let travel = (best - 0.035).clamp(0.0, gstep * 0.98);
+                    sx = dir.0 * travel;
+                    sz = dir.1 * travel;
+                    // Jitter off entirely on a snapped vertex rather than
+                    // scaled down: the no-crossing proof above says
+                    // nothing about a random offset on top, and the
+                    // waterline is ragged enough without it.
+                    jx = 0.0;
+                    jz = 0.0;
+                }
+            }
+            let fx = bx + jx + sx;
+            let fz = bz + jz + sz;
             let (sx, sy) = flat_screen(fx, fz);
             if sx < -mside || sx > lw as f32 + mside || sy < -mtop || sy > lh as f32 + mbot {
                 continue;
@@ -2113,13 +2623,45 @@ pub fn render(
         let e1 = V3::new(b.0 - a.0, b.1 - a.1, b.2 - a.2);
         let e2 = V3::new(d.0 - a.0, d.1 - a.1, d.2 - a.2);
         let nrm = e2.cross(e1).norm();
+        // Flat facets take the mean of their corners. A steep one takes
+        // the colour of its top corners instead.
+        //
+        // That is the bank face, the near-vertical ribbon the waterline
+        // snap leaves behind, and it belongs to the land: it is the cut
+        // edge of the ground, not a piece of the water. Averaging in the
+        // two corners standing in the water put a grey-blue fringe along
+        // every lip, which reads as the shore fading into the lake - the
+        // exact thing the snap exists to remove. The same applies to a
+        // rock face at a cliffed coast, which should be rock.
+        let hlo = a.1.min(b.1).min(c.1).min(d.1);
+        let hhi = a.1.max(b.1).max(c.1).max(d.1);
         let mut cc = [0.0f32; 3];
-        for k in 0..3 {
-            cc[k] = (vtx[vidx(i, j)].col[k]
-                + vtx[vidx(i + 1, j)].col[k]
-                + vtx[vidx(i + 1, j + 1)].col[k]
-                + vtx[vidx(i, j + 1)].col[k])
-                * 0.25;
+        if hhi - hlo > 0.22 {
+            let mut tot = 0.0f32;
+            for v in [
+                vtx[vidx(i, j)],
+                vtx[vidx(i + 1, j)],
+                vtx[vidx(i + 1, j + 1)],
+                vtx[vidx(i, j + 1)],
+            ] {
+                let t = (v.pos.1 - hlo) / (hhi - hlo);
+                let w = 0.02 + t * t;
+                tot += w;
+                for k in 0..3 {
+                    cc[k] += v.col[k] * w;
+                }
+            }
+            for k in 0..3 {
+                cc[k] /= tot;
+            }
+        } else {
+            for k in 0..3 {
+                cc[k] = (vtx[vidx(i, j)].col[k]
+                    + vtx[vidx(i + 1, j)].col[k]
+                    + vtx[vidx(i + 1, j + 1)].col[k]
+                    + vtx[vidx(i, j + 1)].col[k])
+                    * 0.25;
+            }
         }
         // Break the blended tile colour with two octaves of noise and a
         // per-facet hash, the way the reference does: one fbm chooses
@@ -2172,11 +2714,15 @@ pub fn render(
             // height, so flat shading alone barely registers it and the
             // open sea comes out as blue paper. Tinting makes the same
             // geometry legible as crest lines all the way out.
-            let tone = w - 0.42;
-            let rim = smoothab(0.70, 0.98, w);
+            // Measured against the profile's own mean, not a constant:
+            // the crest shape varies, so where "mid height" sits varies
+            // with it, and a fixed figure would wash a whole stretch of
+            // sea pale or dark as the shape drifted.
+            let tone = w - s.mid;
+            let rim = smoothab(0.62, 0.96, w);
             let sky_rim = [0.46, 0.62, 0.74];
             for k in 0..3 {
-                cc[k] *= 1.0 + 0.62 * tone * wetgate;
+                cc[k] *= 1.0 + 0.80 * tone * wetgate;
                 cc[k] += (sky_rim[k] - cc[k]) * rim * wetgate * 0.38;
             }
 
@@ -2212,7 +2758,11 @@ pub fn render(
                 // Lags the crest: foam is heaviest in the trough *behind* the
                 // wave that just left it there.
                 let wash = smoothab(2.4, 0.2, sd) * (0.26 + 0.40 * (1.0 - w));
-                let foam = (wetgate * (spill * 0.70 + breaking * 0.95 + wash * 0.75)).min(1.0);
+                // Turned up from where it was for the one-sine model. The
+                // bank is a wall now rather than a ramp, so there is no
+                // longer a tile of shallow slope for the wash to lie on
+                // and be seen; all of it has to fit on the water itself.
+                let foam = (wetgate * (spill * 0.95 + breaking * 1.25 + wash * 0.90)).min(1.0);
                 let fc = [0.76, 0.84, 0.88];
                 for k in 0..3 {
                     cc[k] += (fc[k] - cc[k]) * foam;
@@ -4428,6 +4978,140 @@ mod tests {
                     .flat_map(|p| [p[0], p[1], p[2]])
                     .collect();
             f.write_all(&rgb).unwrap();
+        }
+    }
+
+    /// Write a canvas out as a PPM. Shared by the dumps below.
+    fn ppm(name: &str, c: &Canvas, w: i32, h: i32) {
+        use std::io::Write;
+        let mut f = std::fs::File::create(format!("/tmp/fishcli-{name}.ppm")).unwrap();
+        write!(f, "P6\n{w} {h}\n255\n").unwrap();
+        let rgb: Vec<u8> =
+            c.px.chunks_exact(4)
+                .flat_map(|p| [p[0], p[1], p[2]])
+                .collect();
+        f.write_all(&rgb).unwrap();
+    }
+
+    /// Every kind of water at once, three ticks apart each so you can see
+    /// whether the swell travels.
+    ///
+    /// One scene tells you nothing here, because every parameter that
+    /// makes the open sea look better makes a pond look worse. A pond and
+    /// a river have to be mirror-flat inside a cut bank; a lake has to be
+    /// nearly so; a beach has to keep its sand and its breakers; and the
+    /// open sea has to be rough and irregular. The scenes are searched for
+    /// rather than written down so they stay real places if the world
+    /// generator ever moves them.
+    #[test]
+    #[ignore]
+    fn dump_water() {
+        let world = World::new(0xDEAD_BEEF);
+        let (w, h) = (1184, 752);
+        // The lake shore: the nearest place inside the big inland body at
+        // (140, -110) where water meets dry land, which is what the bank
+        // has to be judged on.
+        let wet = |t: Tile| tile_look(t).2 == Surf::Water;
+        let mut bank = (140, -110);
+        'f: for r in 0..30 {
+            for dz in -r..=r {
+                for dx in -r..=r {
+                    let (x, z) = (140 + dx, -110 + dz);
+                    if wet(world.get_cached(x, z))
+                        && [(1, 0), (-1, 0), (0, 1), (0, -1)]
+                            .iter()
+                            .any(|(a, b)| !wet(world.get_cached(x + a, z + b)))
+                    {
+                        bank = (x, z);
+                        break 'f;
+                    }
+                }
+            }
+        }
+        // And a pond: water whose whole neighbourhood is narrow, which is
+        // the case the swell has to vanish on entirely.
+        let room = |x: i32, z: i32| {
+            let mut r = 0;
+            'g: for rr in 1..12 {
+                for d in -rr..=rr {
+                    for (px, pz) in [
+                        (x + d, z - rr),
+                        (x + d, z + rr),
+                        (x - rr, z + d),
+                        (x + rr, z + d),
+                    ] {
+                        if !wet(world.get_cached(px, pz)) {
+                            break 'g;
+                        }
+                    }
+                }
+                r = rr;
+            }
+            r
+        };
+        let mut pond = None;
+        'p: for cz in (-200..0).step_by(3) {
+            for cx in (-200..200).step_by(3) {
+                if room(cx, cz) < 2 {
+                    continue;
+                }
+                let mut big = false;
+                for dz in (-24..=24).step_by(4) {
+                    for dx in (-24..=24).step_by(4) {
+                        if room(cx + dx, cz + dz) > 4 {
+                            big = true;
+                        }
+                    }
+                }
+                if !big {
+                    pond = Some((cx, cz));
+                    break 'p;
+                }
+            }
+        }
+        let pond = pond.expect("no pond");
+        // An open-coast beach, away from the home village's masonry
+        // seawall: sand against the sea is where the exposed bank profile
+        // has to go on looking like a beach.
+        let mut beach = (0, 7);
+        'b: for x in 20..400 {
+            for z in 3..10 {
+                if matches!(world.get_cached(x, z), Tile::Sand)
+                    && wet(world.get_cached(x, z + 2))
+                    && (-2..=2).all(|d| !matches!(world.get_cached(x + d, z), Tile::Wall))
+                {
+                    beach = (x, z + 3);
+                    break 'b;
+                }
+            }
+        }
+        println!("bank {bank:?}  pond {pond:?}  beach {beach:?}");
+        for (name, p) in [
+            ("lake", (140, -110)),
+            ("bank", bank),
+            ("pond", pond),
+            ("beach", beach),
+            ("ocean", (0, 13)),
+        ] {
+            for (n, tick) in [(0u32, 0.0f64), (1, 17.0), (2, 34.0)] {
+                let c = render(&world, p, w, h, (1.0, 1.0, 1.0), tick, Marks::default());
+                ppm(&format!("water-{name}-{n}"), &c, w, h);
+            }
+        }
+    }
+
+    /// Per-stage cost at the size a real terminal gives: 8x16 cells in a
+    /// 150x50 viewport. Run with FISHCLI_ISO_PROF=1 and take the median,
+    /// discarding the first frame at each position - that one pays for
+    /// every cold cache in the world and is not what a frame costs.
+    #[test]
+    #[ignore]
+    fn stage_cost() {
+        let world = World::new(0xDEAD_BEEF);
+        for p in [(0, 13), (140, -110)] {
+            for i in 0..12 {
+                let _ = render(&world, p, 1184, 752, (1.0, 1.0, 1.0), i as f64, Marks::default());
+            }
         }
     }
 
