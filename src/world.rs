@@ -289,74 +289,32 @@ struct BiomeParams {
 fn biome_params(b: Biome) -> BiomeParams {
     match b {
         Biome::Meadow => BiomeParams {
-            tree: 0.025,
-            big_rock: 0.0,
-            medium_rock: 0.0,
-            rock: 0.0015,
-            pebble: 0.040,
-            flower: 0.012,
-            cactus: 0.0,
-            puddle_bonus: 0.0,
+            tree: 0.025, big_rock: 0.0, medium_rock: 0.0, rock: 0.0015,
+            pebble: 0.040, flower: 0.012, cactus: 0.0, puddle_bonus: 0.0,
         },
         Biome::Forest => BiomeParams {
-            tree: 0.090,
-            big_rock: 0.0,
-            medium_rock: 0.0,
-            rock: 0.0010,
-            pebble: 0.020,
-            flower: 0.003,
-            cactus: 0.0,
-            puddle_bonus: 0.0,
+            tree: 0.090, big_rock: 0.0, medium_rock: 0.0, rock: 0.0010,
+            pebble: 0.020, flower: 0.003, cactus: 0.0, puddle_bonus: 0.0,
         },
         Biome::Rocky => BiomeParams {
-            tree: 0.008,
-            big_rock: 0.0,
-            medium_rock: 0.0,
-            rock: 0.022,
-            pebble: 0.120,
-            flower: 0.001,
-            cactus: 0.0,
-            puddle_bonus: 0.0,
+            tree: 0.008, big_rock: 0.0, medium_rock: 0.0, rock: 0.022,
+            pebble: 0.120, flower: 0.001, cactus: 0.0, puddle_bonus: 0.0,
         },
         Biome::Scrub => BiomeParams {
-            tree: 0.005,
-            big_rock: 0.0,
-            medium_rock: 0.0,
-            rock: 0.0010,
-            pebble: 0.020,
-            flower: 0.002,
-            cactus: 0.0,
-            puddle_bonus: 0.0,
+            tree: 0.005, big_rock: 0.0, medium_rock: 0.0, rock: 0.0010,
+            pebble: 0.020, flower: 0.002, cactus: 0.0, puddle_bonus: 0.0,
         },
         Biome::Desert => BiomeParams {
-            tree: 0.0,
-            big_rock: 0.0,
-            medium_rock: 0.0,
-            rock: 0.0070,
-            pebble: 0.110,
-            flower: 0.0,
-            cactus: 0.012,
-            puddle_bonus: 0.0,
+            tree: 0.0, big_rock: 0.0, medium_rock: 0.0, rock: 0.0070,
+            pebble: 0.110, flower: 0.0, cactus: 0.012, puddle_bonus: 0.0,
         },
         Biome::Tundra => BiomeParams {
-            tree: 0.012,
-            big_rock: 0.0,
-            medium_rock: 0.0,
-            rock: 0.0070,
-            pebble: 0.080,
-            flower: 0.001,
-            cactus: 0.0,
-            puddle_bonus: 0.0,
+            tree: 0.012, big_rock: 0.0, medium_rock: 0.0, rock: 0.0070,
+            pebble: 0.080, flower: 0.001, cactus: 0.0, puddle_bonus: 0.0,
         },
         Biome::Swamp => BiomeParams {
-            tree: 0.050,
-            big_rock: 0.0,
-            medium_rock: 0.0,
-            rock: 0.0005,
-            pebble: 0.015,
-            flower: 0.006,
-            cactus: 0.0,
-            puddle_bonus: 0.18,
+            tree: 0.050, big_rock: 0.0, medium_rock: 0.0, rock: 0.0005,
+            pebble: 0.015, flower: 0.006, cactus: 0.0, puddle_bonus: 0.18,
         },
     }
 }
@@ -702,27 +660,9 @@ impl<'a> Widget for WorldView<'a> {
         if area.width == 0 || area.height == 0 {
             return;
         }
-        // Kitty surface mode: the world is drawn as a bitmap by the
-        // terminal, not as glyphs. Stamp the sentinel background so the
-        // post-frame scan can find this region once every panel that
-        // overlaps it has had its turn, and skip the per-cell work
-        // entirely.
-        if crate::kitty::enabled() {
-            crate::kitty::set_world_rect(area.x, area.y, area.width, area.height);
-            for y in area.top()..area.bottom() {
-                for x in area.left()..area.right() {
-                    buf[(x, y)]
-                        .set_char(' ')
-                        .set_style(Style::default().bg(crate::kitty::SENTINEL));
-                }
-            }
-            return;
-        }
         let half_w = (area.width as i32) / 2;
         let half_h = (area.height as i32) / 2;
-        let player_style = Style::default()
-            .fg(Color::White)
-            .add_modifier(Modifier::BOLD);
+        let player_style = Style::default().fg(Color::White).add_modifier(Modifier::BOLD);
         let area_w = area.width as usize;
         let n = area_w * area.height as usize;
 
@@ -754,24 +694,15 @@ impl<'a> Widget for WorldView<'a> {
                     // arrow blends with what's around it instead of
                     // sticking out as a white smear.
                     let here_tile = self.world.get_cached(self.player.0, self.player.1);
-                    let under = overlay_bg(self.world, self.player.0, self.player.1, self.tick);
                     if matches!(here_tile, Tile::TreeCanopy) {
                         let (_, tile_style) =
-                            self.world
-                                .render_tile(self.player.0, self.player.1, self.tick);
-                        let mut blended = Style::default()
+                            self.world.render_tile(self.player.0, self.player.1, self.tick);
+                        let blended = Style::default()
                             .fg(tile_style.fg.unwrap_or(Color::White))
                             .add_modifier(Modifier::BOLD);
-                        if let Some(bg) = under {
-                            blended = blended.bg(bg);
-                        }
                         return (g, blended);
                     }
-                    let mut st = player_style;
-                    if let Some(bg) = under {
-                        st = st.bg(bg);
-                    }
-                    return (g, st);
+                    return (g, player_style);
                 }
                 let wx = self.player.0 - half_w + sx;
                 let wy = self.player.1 - half_h + sy;
@@ -781,42 +712,28 @@ impl<'a> Widget for WorldView<'a> {
                 if self.world.dim == Dimension::Surface
                     && !cell_visible_from(self.player.0, self.player.1, wx, wy)
                 {
-                    // Not pure black: a hard void punched a rectangular
-                    // hole in the middle of the view. A heavily darkened
-                    // ground tint keeps the terrain's shape faintly
-                    // present, so blocked sight reads as unlit rather
-                    // than as a rendering gap.
-                    let shroud = crate::theme::mix(
-                        ground_color(self.world, wx, wy),
-                        Color::Rgb(3, 4, 7),
-                        0.82,
-                    );
-                    return (' ', Style::default().bg(apply_light(shroud)));
+                    return (' ', Style::default());
                 }
                 // NPCs are per-dim now (atlantean citizens, crypt ghouls,
                 // infernal imps each live only in their own dim).
                 {
                     let _s = crate::perf::AddScope::new(&crate::perf::WORLD_NPC_NS);
-                    if let Some(npc) =
-                        crate::npc::npc_at_dim(wx, wy, self.world.dim, self.world.seed)
-                    {
-                        let mut st = Style::default()
-                            .fg(apply_light_soft(npc.render_color()))
-                            .add_modifier(Modifier::BOLD);
-                        if let Some(bg) = overlay_bg(self.world, wx, wy, self.tick) {
-                            st = st.bg(bg);
-                        }
-                        return (npc.render_char(), st);
+                    if let Some(npc) = crate::npc::npc_at_dim(wx, wy, self.world.dim, self.world.seed) {
+                        return (
+                            npc.render_char(),
+                            Style::default()
+                                .fg(npc.render_color())
+                                .add_modifier(Modifier::BOLD),
+                        );
                     }
                 }
                 if self.faceless.iter().any(|&(fx, fy)| fx == wx && fy == wy) {
-                    let mut st = Style::default()
-                        .fg(apply_light_soft(Color::Rgb(70, 60, 60)))
-                        .add_modifier(Modifier::BOLD);
-                    if let Some(bg) = overlay_bg(self.world, wx, wy, self.tick) {
-                        st = st.bg(bg);
-                    }
-                    return ('o', st);
+                    return (
+                        'o',
+                        Style::default()
+                            .fg(Color::Rgb(70, 60, 60))
+                            .add_modifier(Modifier::BOLD),
+                    );
                 }
                 let tile = {
                     let _s = crate::perf::AddScope::new(&crate::perf::WORLD_TILE_GET_NS);
@@ -841,10 +758,7 @@ impl<'a> Widget for WorldView<'a> {
                 });
                 if !tree_adjacent
                     && crate::bugs::tile_hosts_bugs(tile)
-                    && !self
-                        .bugs_picked
-                        .iter()
-                        .any(|&(px, py)| px == wx && py == wy)
+                    && !self.bugs_picked.iter().any(|&(px, py)| px == wx && py == wy)
                 {
                     let _s = crate::perf::AddScope::new(&crate::perf::WORLD_BUG_NS);
                     let biome = self.world.biome(wx, wy);
@@ -857,13 +771,12 @@ impl<'a> Widget for WorldView<'a> {
                         self.day_id,
                         self.world.seed,
                     ) {
-                        let mut st = Style::default()
-                            .fg(apply_light_soft(bug.render_color()))
-                            .add_modifier(Modifier::BOLD);
-                        if let Some(bg) = overlay_bg(self.world, wx, wy, self.tick) {
-                            st = st.bg(bg);
-                        }
-                        return (bug.render_char(), st);
+                        return (
+                            bug.render_char(),
+                            Style::default()
+                                .fg(bug.render_color())
+                                .add_modifier(Modifier::BOLD),
+                        );
                     }
                 }
                 if crate::bugs::tile_hosts_soil(tile)
@@ -872,13 +785,12 @@ impl<'a> Widget for WorldView<'a> {
                     let _s = crate::perf::AddScope::new(&crate::perf::WORLD_SOIL_NS);
                     let biome = self.world.biome(wx, wy);
                     if crate::bugs::soil_at(wx, wy, self.world.dim, biome, self.world.seed) {
-                        let mut st = Style::default()
-                            .fg(apply_light_soft(Color::Rgb(120, 80, 50)))
-                            .add_modifier(Modifier::BOLD);
-                        if let Some(bg) = overlay_bg(self.world, wx, wy, self.tick) {
-                            st = st.bg(bg);
-                        }
-                        return (':', st);
+                        return (
+                            ':',
+                            Style::default()
+                                .fg(Color::Rgb(120, 80, 50))
+                                .add_modifier(Modifier::BOLD),
+                        );
                     }
                 }
                 let _s = crate::perf::AddScope::new(&crate::perf::WORLD_RENDER_TILE_NS);
@@ -886,32 +798,17 @@ impl<'a> Widget for WorldView<'a> {
             })
             .collect();
 
-        // Sequential write into the ratatui buffer, with a vignette
-        // applied on the way out. Falloff is only over the outermost few
-        // rows and columns, which is enough to settle the eye on the
-        // player without the edges reading as damage. It lives here
-        // rather than in the glyph cache because it depends on screen
-        // position, not world position.
-        let vw = (area.width as f32 * 0.22).clamp(3.0, 14.0);
-        let vh = (area.height as f32 * 0.22).clamp(2.0, 9.0);
+        // sequential write into the ratatui buffer
         for (i, (g, s)) in computed.into_iter().enumerate() {
             let sx = (i % area_w) as u16;
             let sy = (i / area_w) as u16;
-            let dx = (sx as f32).min((area.width - 1 - sx.min(area.width - 1)) as f32);
-            let dy = (sy as f32).min((area.height - 1 - sy.min(area.height - 1)) as f32);
-            let fx = (dx / vw).clamp(0.0, 1.0);
-            let fy = (dy / vh).clamp(0.0, 1.0);
-            // smoothstep so there's no visible ring where the falloff ends
-            let e = (fx * fy).clamp(0.0, 1.0);
-            let k = e * e * (3.0 - 2.0 * e);
-            let f = 0.70 + 0.30 * k;
             let cx = area.x + sx;
             let cy = area.y + sy;
-            let st = if f >= 0.999 { s } else { dimmed(s, f) };
-            buf[(cx, cy)].set_char(g).set_style(st);
+            buf[(cx, cy)].set_char(g).set_style(s);
         }
     }
 }
+
 
 // Global direct-mapped cache for World::get results. Shared across all
 // rayon workers and the pregen thread so a warmed cell is hot for every
@@ -955,257 +852,6 @@ pub fn bump_world_get_gen() {
     GET_GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 }
 
-// ---- global light -----------------------------------------------------
-//
-// One coloured light multiplies every terrain colour in the world. Dawn
-// is rose, noon is neutral, dusk is amber, night is a dim blue. Without
-// it midnight and midday rendered identically, which is the main reason
-// the overworld read as flat.
-//
-// The light is a multiply, which is how a coloured light actually behaves:
-// a blue night light can never make a cell brighter, only drag it toward
-// blue-black. Factors live in one atomic as 3x16-bit fixed point so the
-// renderer can read them lock-free from every rayon worker, and the same
-// word is folded into the glyph-cache key so changing the light
-// invalidates exactly the cells that need it.
-
-static LIGHT_MUL: std::sync::atomic::AtomicU64 =
-    std::sync::atomic::AtomicU64::new((4096 << 32) | (4096 << 16) | 4096);
-
-const LIGHT_ONE: u64 = 4096;
-
-/// Set the world light. `tint` is the colour of the light source,
-/// `amount` how saturated it is (0 = white light, 1 = fully tinted) and
-/// `gain` an overall brightness multiplier (1.0 = noon).
-pub fn set_light(tint: (u8, u8, u8), amount: f32, gain: f32) {
-    let a = amount.clamp(0.0, 1.0);
-    let g = gain.clamp(0.05, 2.0);
-    let chan = |c: u8| -> u64 {
-        // White blended toward the tint by `amount`, scaled by gain.
-        let t = 255.0 + (c as f32 - 255.0) * a;
-        let f = (t / 255.0) * g;
-        let raw = ((f * LIGHT_ONE as f32) as u64).min(0xFFFF);
-        // Quantise hard. The sun moves every tick, and an unquantised
-        // light would mint a fresh glyph-cache generation on every frame,
-        // which costs more than the whole renderer. 64 steps per channel
-        // is finer than the eye can follow at these brightnesses.
-        (raw / 64) * 64
-    };
-    let packed = (chan(tint.0) << 32) | (chan(tint.1) << 16) | chan(tint.2);
-    LIGHT_MUL.store(packed, std::sync::atomic::Ordering::Relaxed);
-}
-
-/// Short tag identifying the current light, folded into the glyph-cache
-/// key. Changing the light therefore shadows the stale entries instead of
-/// invalidating the (much more expensive) tile-lookup cache alongside it.
-#[inline]
-pub fn light_tag() -> u64 {
-    let p = LIGHT_MUL.load(std::sync::atomic::Ordering::Relaxed);
-    (p ^ (p >> 24)) & 0x3FF
-}
-
-/// Fixed light for dimensions that have no sky. `None` means "use the
-/// surface sun". These double as the dim's signature: the Inferno is lit
-/// by its own lava, the Mines by a lamp, Atlantis by filtered water.
-pub fn dim_light(dim: Dimension) -> Option<((u8, u8, u8), f32, f32)> {
-    let l = match dim {
-        Dimension::Surface => return None,
-        Dimension::Mines => ((255, 186, 116), 0.40, 0.64),
-        Dimension::Inferno => ((255, 116, 72), 0.52, 0.78),
-        Dimension::Atlantis => ((124, 198, 255), 0.44, 0.70),
-        Dimension::Sewer => ((176, 204, 150), 0.34, 0.56),
-        Dimension::HotSpring => ((214, 236, 240), 0.26, 0.76),
-        Dimension::Pyramid => ((255, 206, 128), 0.40, 0.66),
-        Dimension::SwampCave => ((140, 190, 150), 0.38, 0.54),
-        Dimension::BogCathedral => ((158, 150, 220), 0.42, 0.52),
-        Dimension::MirrorLake => ((198, 220, 255), 0.30, 0.82),
-        Dimension::Iceshelf => ((214, 236, 255), 0.26, 0.98),
-        Dimension::Wreckage => ((130, 170, 200), 0.42, 0.56),
-        Dimension::Crater => ((190, 160, 240), 0.38, 0.62),
-        Dimension::Colosseum => ((255, 232, 190), 0.20, 0.90),
-        Dimension::AllBlue => ((90, 150, 255), 0.50, 0.72),
-        Dimension::Lakebed => ((120, 180, 210), 0.46, 0.50),
-        Dimension::MountainCave => ((190, 214, 240), 0.34, 0.64),
-    };
-    Some(l)
-}
-
-#[inline]
-fn light_factors() -> (u64, u64, u64) {
-    let p = LIGHT_MUL.load(std::sync::atomic::Ordering::Relaxed);
-    ((p >> 32) & 0xFFFF, (p >> 16) & 0xFFFF, p & 0xFFFF)
-}
-
-/// The world light as plain multipliers, for renderers that tint whole
-/// sprites rather than individual terminal cells.
-pub fn light_mul_f32() -> (f32, f32, f32) {
-    let (r, g, b) = light_factors();
-    let f = LIGHT_ONE as f32;
-    (r as f32 / f, g as f32 / f, b as f32 / f)
-}
-
-/// Apply the world light to one colour. Non-RGB colours pass through.
-pub fn apply_light(c: Color) -> Color {
-    let (fr, fg, fb) = light_factors();
-    if fr == LIGHT_ONE && fg == LIGHT_ONE && fb == LIGHT_ONE {
-        return c;
-    }
-    match c {
-        Color::Rgb(r, g, b) => Color::Rgb(
-            ((r as u64 * fr) / LIGHT_ONE).min(255) as u8,
-            ((g as u64 * fg) / LIGHT_ONE).min(255) as u8,
-            ((b as u64 * fb) / LIGHT_ONE).min(255) as u8,
-        ),
-        other => other,
-    }
-}
-
-/// Light applied at reduced strength. Backgrounds take the full multiply
-/// because that is what sells the time of day; foregrounds only take part
-/// of it, because a physically-correct night turns every glyph into an
-/// unreadable smudge. Keeping the glyphs legible against a properly dark
-/// ground is worth the small cheat.
-pub fn apply_light_soft(c: Color) -> Color {
-    crate::theme::mix(apply_light(c), c, 0.42)
-}
-
-/// Scale both channels of a style's colours by `f`. Used for the
-/// viewport vignette, which is screen-relative and so cannot be baked
-/// into the world-position-keyed glyph cache.
-fn dimmed(s: Style, f: f32) -> Style {
-    let scale = |c: Color| match c {
-        Color::Rgb(r, g, b) => Color::Rgb(
-            (r as f32 * f) as u8,
-            (g as f32 * f) as u8,
-            (b as f32 * f) as u8,
-        ),
-        other => other,
-    };
-    let mut out = s;
-    if let Some(fg) = s.fg {
-        out = out.fg(scale(fg));
-    }
-    if let Some(bg) = s.bg {
-        out = out.bg(scale(bg));
-    }
-    out
-}
-
-fn lit_style(s: Style) -> Style {
-    let mut out = s;
-    if let Some(fg) = s.fg {
-        out = out.fg(apply_light_soft(fg));
-    }
-    if let Some(bg) = s.bg {
-        out = out.bg(apply_light(bg));
-    }
-    out
-}
-
-// ---- ground tint ------------------------------------------------------
-//
-// Most terrain glyph functions only set a foreground, which used to leave
-// land sitting on the raw terminal background: a black void with coloured
-// specks, next to water that *did* carry a depth-shaded blue. The world
-// read as "glyphs floating in space" rather than ground.
-//
-// `ground_backed` paints the missing background in one place, after the
-// per-tile render and before the glyph cache stores the result, so the
-// cost is one blend per cache miss. Tiles that set their own background
-// (water, wells, doors) keep it; the pitch-black "you can't see inside
-// this wall mass" sentinel stays pitch black.
-
-/// Base ground tint per dimension / biome. Deliberately low-luma so bright
-/// glyphs keep their contrast · this is soil, not paint.
-pub fn ground_base(dim: Dimension, biome: Biome) -> (u8, u8, u8) {
-    match dim {
-        Dimension::Surface => match biome {
-            Biome::Meadow => (31, 48, 33),
-            Biome::Forest => (22, 40, 28),
-            Biome::Rocky => (45, 45, 42),
-            Biome::Scrub => (48, 45, 31),
-            Biome::Desert => (62, 48, 28),
-            Biome::Tundra => (45, 53, 60),
-            Biome::Swamp => (28, 39, 29),
-        },
-        Dimension::Mines => (36, 26, 20),
-        Dimension::Atlantis => (12, 33, 54),
-        Dimension::Inferno => (48, 19, 14),
-        Dimension::Sewer => (29, 33, 26),
-        Dimension::HotSpring => (29, 39, 42),
-        Dimension::Pyramid => (54, 43, 23),
-        Dimension::SwampCave => (23, 33, 26),
-        Dimension::BogCathedral => (26, 25, 39),
-        Dimension::MirrorLake => (26, 36, 48),
-        Dimension::Iceshelf => (42, 51, 64),
-        Dimension::Wreckage => (23, 28, 36),
-        Dimension::Crater => (36, 29, 42),
-        Dimension::Colosseum => (45, 42, 36),
-        Dimension::AllBlue => (11, 23, 48),
-        Dimension::Lakebed => (20, 33, 39),
-        Dimension::MountainCave => (37, 43, 51),
-    }
-}
-
-/// Smooth value noise in 0..1, bilinear over a `cell`-sized lattice.
-/// Cheap enough to call per rendered cell on a cache miss.
-fn vnoise(x: i32, y: i32, cell: i32, salt: u32) -> f32 {
-    let c = cell.max(1);
-    let gx = x.div_euclid(c);
-    let gy = y.div_euclid(c);
-    let fx = (x - gx * c) as f32 / c as f32;
-    let fy = (y - gy * c) as f32 / c as f32;
-    let h = |a: i32, b: i32| hash2(a, b, salt) as f32 / u32::MAX as f32;
-    // smoothstep the interpolants so the lattice doesn't show as diamonds
-    let sx = fx * fx * (3.0 - 2.0 * fx);
-    let sy = fy * fy * (3.0 - 2.0 * fy);
-    let n0 = h(gx, gy) + (h(gx + 1, gy) - h(gx, gy)) * sx;
-    let n1 = h(gx, gy + 1) + (h(gx + 1, gy + 1) - h(gx, gy + 1)) * sx;
-    n0 + (n1 - n0) * sy
-}
-
-/// Ground tint for one cell: the biome base, modulated by soft
-/// large-scale patches so a field reads as uneven ground rather than flat
-/// paint, plus a little per-cell grain to break up the lattice.
-pub fn ground_color(world: &World, x: i32, y: i32) -> Color {
-    let biome = if world.dim == Dimension::Surface {
-        cached_biome_at(x, y, world.seed)
-    } else {
-        Biome::Meadow
-    };
-    let (r, g, b) = ground_base(world.dim, biome);
-    // Two octaves: broad swells of lighter/darker soil, then a finer
-    // mottle on top. Range lands around 0.82..1.22 of the base.
-    let broad = vnoise(x, y, 11, world.seed ^ 0x51ED_2A17);
-    let fine = vnoise(x, y, 4, world.seed ^ 0x9E37_79B9);
-    let f = 0.82 + broad * 0.30 + fine * 0.10;
-    let grain = (hash2(x, y, 0x9E37_79B9) % 5) as i32 - 2;
-    let ch = |v: u8| ((v as f32 * f) as i32 + grain).clamp(0, 255) as u8;
-    Color::Rgb(ch(r), ch(g), ch(b))
-}
-
-/// Attach `ground_color` to any render output that didn't pick its own
-/// background. The `(' ', no-fg)` pair is the buried-wall sentinel and is
-/// left alone so solid rock stays solid.
-fn ground_backed(world: &World, x: i32, y: i32, out: (char, Style)) -> (char, Style) {
-    let (glyph, style) = out;
-    if style.bg.is_some() || (glyph == ' ' && style.fg.is_none()) {
-        return (glyph, style);
-    }
-    (glyph, style.bg(ground_color(world, x, y)))
-}
-
-/// Background an overlay glyph (NPC, bug, soil, the player) should sit on
-/// so it doesn't punch a black hole through the ground. Mirrors whatever
-/// the tile underneath would have painted.
-pub fn overlay_bg(world: &World, x: i32, y: i32, tick: u64) -> Option<Color> {
-    let (glyph, style) = render_tile_cached(world, x, y, tick);
-    if glyph == ' ' && style.fg.is_none() {
-        return None;
-    }
-    style.bg
-}
-
 /// How many animation ticks share a single cached glyph. Higher = more
 /// cache hits on water/grass at the cost of choppier animation. 8 ≈
 /// 2.5 effective fps at 20fps tick · water is calm enough that this
@@ -1226,12 +872,13 @@ fn render_tile_cached(world: &World, x: i32, y: i32, tick: u64) -> (char, Style)
     } else {
         0
     };
-    let key_full = get_full_key(x, y, world.dim) ^ (bucket << 40) ^ (light_tag() << 50);
+    let key_full = get_full_key(x, y, world.dim) ^ (bucket << 40);
     // GLYPH_CACHE is sized at CACHE_SIZE (1<<17). get_cache_index masks to
     // GET_CACHE_SIZE (1<<22) · use cache_index instead, which masks to
     // CACHE_SIZE. Both functions mix the key the same way.
     let idx = cache_index(key_full);
-    let gen_now = (GET_GEN.load(std::sync::atomic::Ordering::Relaxed) & 0xFFFF_FFFF) as u32;
+    let gen_now =
+        (GET_GEN.load(std::sync::atomic::Ordering::Relaxed) & 0xFFFF_FFFF) as u32;
     let cached: Option<(char, Style)> = GLYPH_CACHE.with(|c| {
         let c = c.borrow();
         let slot = &c[idx];
@@ -1244,8 +891,7 @@ fn render_tile_cached(world: &World, x: i32, y: i32, tick: u64) -> (char, Style)
     if let Some(g) = cached {
         return g;
     }
-    let (glyph, raw) = ground_backed(world, x, y, world.render_tile(x, y, tick));
-    let style = lit_style(raw);
+    let (glyph, style) = world.render_tile(x, y, tick);
     GLYPH_CACHE.with(|c| {
         c.borrow_mut()[idx] = GlyphSlot {
             key: key_full,
@@ -1756,10 +1402,7 @@ impl World {
                 // flips foggy past FOG_DEPTH for the endgame "Fog Sea".
                 // Specialty water dims still use their themed tint.
                 let bg = if matches!(self.dim, Dimension::Surface) {
-                    // Depth sets the base tone; the swell lifts it toward
-                    // a crest colour so the ocean has visible form.
-                    let depth = ocean_depth_color(ocean_depth_at(self, x, y));
-                    water_surface_bg(depth, x, y, tick, water_field(x, y, tick))
+                    ocean_depth_color(ocean_depth_at(self, x, y))
                 } else {
                     water_bg_for(self.dim)
                 };
@@ -1781,10 +1424,7 @@ impl World {
                                 1 => '.',
                                 _ => '`',
                             };
-                            (
-                                g,
-                                Style::default().fg(shade((198, 182, 132), x, y, 0x5A1D_5A1D, 14)),
-                            )
+                            (g, Style::default().fg(shade((198, 182, 132), x, y, 0x5A1D_5A1D, 14)))
                         }
                     }
                 }
@@ -1800,7 +1440,9 @@ impl World {
                 // tree glyph's bg with the matching water color so a tree
                 // standing in the lake doesn't punch a dirt-coloured hole
                 // through the shoreline.
-                if matches!(self.dim, Dimension::Surface) && cached_water_body_at(x, y, self.seed) {
+                if matches!(self.dim, Dimension::Surface)
+                    && cached_water_body_at(x, y, self.seed)
+                {
                     let bg = ocean_depth_color(ocean_depth_at(self, x, y));
                     (base.0, base.1.bg(bg))
                 } else {
@@ -1820,19 +1462,21 @@ impl World {
                     .bg(Color::Rgb(10, 10, 14))
                     .add_modifier(Modifier::BOLD),
             ),
-            Tile::Path => match self.dim {
-                Dimension::Colosseum => roman_floor_glyph(x, y),
-                Dimension::Sewer => sewer_walk_glyph(x, y),
-                Dimension::BogCathedral => cathedral_floor_glyph(x, y),
-                _ => {
-                    let g = match hash2(x, y, 0xDADA_BABE) % 3 {
-                        0 => '.',
-                        1 => ',',
-                        _ => '.',
-                    };
-                    (g, Style::default().fg(Color::Rgb(150, 135, 105)))
+            Tile::Path => {
+                match self.dim {
+                    Dimension::Colosseum => roman_floor_glyph(x, y),
+                    Dimension::Sewer => sewer_walk_glyph(x, y),
+                    Dimension::BogCathedral => cathedral_floor_glyph(x, y),
+                    _ => {
+                        let g = match hash2(x, y, 0xDADA_BABE) % 3 {
+                            0 => '.',
+                            1 => ',',
+                            _ => '.',
+                        };
+                        (g, Style::default().fg(Color::Rgb(150, 135, 105)))
+                    }
                 }
-            },
+            }
             Tile::Lamppost => (
                 'i',
                 Style::default()
@@ -1901,10 +1545,7 @@ impl World {
                     _ => 'y',
                 };
                 let shade = 140 + (h % 50) as u8;
-                (
-                    g,
-                    Style::default().fg(Color::Rgb(shade, shade - 10, shade - 25)),
-                )
+                (g, Style::default().fg(Color::Rgb(shade, shade - 10, shade - 25)))
             }
             Tile::Stalagmite => {
                 let h = hash2(x, y, 0x57A6_A177);
@@ -1914,10 +1555,7 @@ impl World {
                     _ => 'T',
                 };
                 let shade = 145 + (h % 45) as u8;
-                (
-                    g,
-                    Style::default().fg(Color::Rgb(shade - 5, shade - 15, shade - 30)),
-                )
+                (g, Style::default().fg(Color::Rgb(shade - 5, shade - 15, shade - 30)))
             }
             Tile::OreRock => ore_rock_glyph(x, y, self.dim, self.seed),
             Tile::MineralWater => with_fishable_bg(
@@ -1934,7 +1572,10 @@ impl World {
             Tile::CoralTrunk => coral_trunk_glyph(x, y),
             Tile::CoralCanopy => coral_canopy_glyph(x, y),
             Tile::Kelp => kelp_glyph(x, y, tick),
-            Tile::DeepWater => with_fishable_bg(deep_water_glyph(x, y, tick), Color::Rgb(4, 6, 16)),
+            Tile::DeepWater => with_fishable_bg(
+                deep_water_glyph(x, y, tick),
+                Color::Rgb(4, 6, 16),
+            ),
             Tile::Anemone => {
                 let h = hash2(x, y, 0xA1E_A0AE);
                 let g = match h % 3 {
@@ -1948,12 +1589,7 @@ impl World {
                     2 => (180, 90, 220),
                     _ => (255, 200, 110),
                 };
-                (
-                    g,
-                    Style::default()
-                        .fg(Color::Rgb(r, gc, b))
-                        .add_modifier(Modifier::BOLD),
-                )
+                (g, Style::default().fg(Color::Rgb(r, gc, b)).add_modifier(Modifier::BOLD))
             }
             Tile::InfernoWall => {
                 if is_buried_wall(self, x, y, self.seed.wrapping_add(0x1AFE_5A00)) {
@@ -1963,7 +1599,10 @@ impl World {
                 }
             }
             Tile::InfernoFloor => inferno_floor_glyph(x, y),
-            Tile::Lava => with_fishable_bg(lava_glyph(x, y, tick), Color::Rgb(18, 4, 4)),
+            Tile::Lava => with_fishable_bg(
+                lava_glyph(x, y, tick),
+                Color::Rgb(18, 4, 4),
+            ),
             Tile::LandmarkWall => landmark_wall_glyph(x, y, self.dim),
             Tile::LandmarkDoor => landmark_door_glyph(self.dim),
             // Curio: distinct glyph + tinted bg so it stands out against
@@ -2029,17 +1668,13 @@ impl World {
                     1 => '|',
                     _ => '+',
                 };
-                (
-                    g,
-                    Style::default()
-                        .fg(Color::Rgb(170, 170, 180))
-                        .add_modifier(Modifier::BOLD),
-                )
+                (g, Style::default().fg(Color::Rgb(170, 170, 180)).add_modifier(Modifier::BOLD))
             }
             Tile::DimPortal => {
                 // Glyph + tint hints at the destination dim so portals
                 // are distinguishable across biomes.
-                let dest = dim_portal_for(x, y, self.seed).unwrap_or(Dimension::Surface);
+                let dest = dim_portal_for(x, y, self.seed)
+                    .unwrap_or(Dimension::Surface);
                 let (g, c) = match dest {
                     Dimension::Pyramid => ('Δ', Color::Rgb(230, 200, 120)),
                     Dimension::HotSpring => ('§', Color::Rgb(220, 180, 200)),
@@ -2157,81 +1792,25 @@ fn mineral_water_glyph_with(x: i32, y: i32, tick: u64, pal: MineralPalette) -> (
     let w2 = (fx * 0.28 - fy * 0.51 + t * 0.7).sin();
     let w3 = (fx * 0.17 + fy * 0.34 - t * 0.5).sin() * 0.7;
     let h = w1 + w2 + w3;
-    let ramps_cyan = [
-        (160, 210, 225),
-        (110, 170, 200),
-        (85, 145, 180),
-        (65, 115, 160),
-        (50, 95, 140),
-        (40, 80, 120),
-        (30, 65, 100),
-    ];
-    let ramps_hot = [
-        (255, 210, 180),
-        (250, 160, 120),
-        (230, 110, 75),
-        (190, 75, 55),
-        (150, 45, 40),
-        (115, 30, 30),
-        (85, 20, 25),
-    ];
-    let ramps_crater = [
-        (220, 180, 255),
-        (190, 135, 235),
-        (160, 95, 215),
-        (125, 65, 190),
-        (95, 45, 160),
-        (70, 30, 130),
-        (50, 20, 100),
-    ];
-    let ramps_mirror = [
-        (225, 235, 245),
-        (190, 210, 225),
-        (160, 185, 210),
-        (135, 160, 190),
-        (110, 135, 170),
-        (90, 115, 150),
-        (70, 95, 130),
-    ];
+    let ramps_cyan = [(160,210,225),(110,170,200),(85,145,180),(65,115,160),(50,95,140),(40,80,120),(30,65,100)];
+    let ramps_hot  = [(255,210,180),(250,160,120),(230,110,75),(190,75,55),(150,45,40),(115,30,30),(85,20,25)];
+    let ramps_crater = [(220,180,255),(190,135,235),(160,95,215),(125,65,190),(95,45,160),(70,30,130),(50,20,100)];
+    let ramps_mirror = [(225,235,245),(190,210,225),(160,185,210),(135,160,190),(110,135,170),(90,115,150),(70,95,130)];
     let ramp = match pal {
         MineralPalette::Cyan => &ramps_cyan,
         MineralPalette::HotSpring => &ramps_hot,
         MineralPalette::Crater => &ramps_crater,
         MineralPalette::MirrorLake => &ramps_mirror,
     };
-    let idx = if h > 2.0 {
-        0
-    } else if h > 1.1 {
-        1
-    } else if h > 0.3 {
-        2
-    } else if h > -0.4 {
-        3
-    } else if h > -1.1 {
-        4
-    } else if h > -1.9 {
-        5
-    } else {
-        6
-    };
-    let glyph = match idx {
-        0 | 1 | 2 => '~',
-        3 => '-',
-        4 => '_',
-        5 => '.',
-        _ => ',',
-    };
+    let idx = if h > 2.0 { 0 } else if h > 1.1 { 1 } else if h > 0.3 { 2 }
+              else if h > -0.4 { 3 } else if h > -1.1 { 4 } else if h > -1.9 { 5 } else { 6 };
+    let glyph = match idx { 0 | 1 | 2 => '~', 3 => '-', 4 => '_', 5 => '.', _ => ',' };
     let base = ramp[idx];
     // Occasional bright sparkle so the surface twinkles.
     let sparkle = hash2(x, y, 0x9A7E_5A1E).wrapping_add((tick / 5) as u32) % 90 == 0;
     if sparkle && h > 0.5 {
         let (br, bg, bb) = ramp[0];
-        return (
-            '*',
-            Style::default()
-                .fg(Color::Rgb(br, bg, bb))
-                .add_modifier(Modifier::BOLD),
-        );
+        return ('*', Style::default().fg(Color::Rgb(br, bg, bb)).add_modifier(Modifier::BOLD));
     }
     let mut style = Style::default().fg(shade(base, x, y, 0x9A7E_5A1E, 4));
     if h > 1.1 {
@@ -2283,9 +1862,7 @@ fn coral_trunk_glyph(x: i32, y: i32) -> (char, Style) {
     };
     (
         g,
-        Style::default()
-            .fg(Color::Rgb(r, gc, b))
-            .add_modifier(Modifier::BOLD),
+        Style::default().fg(Color::Rgb(r, gc, b)).add_modifier(Modifier::BOLD),
     )
 }
 
@@ -2310,9 +1887,7 @@ fn coral_canopy_glyph(x: i32, y: i32) -> (char, Style) {
     };
     (
         g,
-        Style::default()
-            .fg(Color::Rgb(r, gc, b))
-            .add_modifier(Modifier::BOLD),
+        Style::default().fg(Color::Rgb(r, gc, b)).add_modifier(Modifier::BOLD),
     )
 }
 
@@ -2326,7 +1901,10 @@ fn kelp_glyph(x: i32, y: i32, tick: u64) -> (char, Style) {
     };
     let h = hash2(x, y, 0xCE7_C001);
     let shade = 160 + (h % 60) as u8;
-    (g, Style::default().fg(Color::Rgb(40, shade, 90)))
+    (
+        g,
+        Style::default().fg(Color::Rgb(40, shade, 90)),
+    )
 }
 
 /// Caustic underwater light: shimmering bright bands that drift over the
@@ -2347,12 +1925,7 @@ fn deep_water_glyph(x: i32, y: i32, tick: u64) -> (char, Style) {
             1 => '+',
             _ => '`',
         };
-        return (
-            g,
-            Style::default()
-                .fg(Color::Rgb(220, 240, 255))
-                .add_modifier(Modifier::BOLD),
-        );
+        return (g, Style::default().fg(Color::Rgb(220, 240, 255)).add_modifier(Modifier::BOLD));
     }
     if intensity > 0.95 {
         let g = match (x * 3 + y).rem_euclid(4) {
@@ -2364,11 +1937,7 @@ fn deep_water_glyph(x: i32, y: i32, tick: u64) -> (char, Style) {
         return (g, Style::default().fg(Color::Rgb(150, 200, 240)));
     }
     if intensity > 0.2 {
-        let g = if (x + y * 2).rem_euclid(7) == 0 {
-            '~'
-        } else {
-            ' '
-        };
+        let g = if (x + y * 2).rem_euclid(7) == 0 { '~' } else { ' ' };
         return (g, Style::default().fg(Color::Rgb(80, 140, 210)));
     }
     // dark deep: scattered tiny particulates
@@ -2408,7 +1977,9 @@ fn atlantis_castle_at(x: i32, y: i32) -> Option<Tile> {
     // Outlying citizen cottages around the castle. Each is a 4x3 hut with
     // a south-facing door. Positions are hand-placed so the city has
     // an actual shape.
-    const ATLANTIS_HUTS: &[(i32, i32)] = &[(-13, 4), (-13, 8), (10, 4), (10, 8), (-6, 8), (5, 8)];
+    const ATLANTIS_HUTS: &[(i32, i32)] = &[
+        (-13, 4), (-13, 8), (10, 4), (10, 8), (-6, 8), (5, 8),
+    ];
     for &(cx, cy) in ATLANTIS_HUTS {
         if let Some(t) = small_hut_at(x, y, cx, cy) {
             return Some(t);
@@ -2446,69 +2017,33 @@ fn atlantis_satellite_city(x: i32, y: i32) -> Option<Tile> {
     const CITIES: &[City] = &[
         // North-east · "the Crested Reef" city
         City {
-            cx: 60,
-            cy: -45,
-            thw: 5,
-            thh: 3,
-            huts: &[
-                (-12, 4),
-                (-7, 6),
-                (0, 7),
-                (7, 6),
-                (12, 4),
-                (-8, -6),
-                (8, -6),
-                (-3, -8),
-                (3, -8),
-            ],
+            cx: 60, cy: -45, thw: 5, thh: 3,
+            huts: &[(-12, 4), (-7, 6), (0, 7), (7, 6), (12, 4),
+                    (-8, -6), (8, -6), (-3, -8), (3, -8)],
         },
         // South-west · "the Trench" city, tighter layout
         City {
-            cx: -70,
-            cy: 35,
-            thw: 6,
-            thh: 3,
-            huts: &[
-                (-13, 5),
-                (-6, 6),
-                (0, 7),
-                (6, 6),
-                (13, 5),
-                (-10, -5),
-                (10, -5),
-            ],
+            cx: -70, cy: 35, thw: 6, thh: 3,
+            huts: &[(-13, 5), (-6, 6), (0, 7), (6, 6), (13, 5),
+                    (-10, -5), (10, -5)],
         },
         // South-east · "the Open Pearl" city, larger temple
         City {
-            cx: 85,
-            cy: 55,
-            thw: 7,
-            thh: 4,
-            huts: &[
-                (-14, 6),
-                (-7, 7),
-                (7, 7),
-                (14, 6),
-                (-9, -7),
-                (0, -8),
-                (9, -7),
-            ],
+            cx: 85, cy: 55, thw: 7, thh: 4,
+            huts: &[(-14, 6), (-7, 7), (7, 7), (14, 6),
+                    (-9, -7), (0, -8), (9, -7)],
         },
         // North-west · "the Cold Bell" city
         City {
-            cx: -55,
-            cy: -55,
-            thw: 4,
-            thh: 3,
-            huts: &[(-9, 5), (-3, 6), (3, 6), (9, 5), (-7, -5), (7, -5)],
+            cx: -55, cy: -55, thw: 4, thh: 3,
+            huts: &[(-9, 5), (-3, 6), (3, 6), (9, 5),
+                    (-7, -5), (7, -5)],
         },
         // Far-east outpost · "the Long Drift", just a handful of huts
         City {
-            cx: 130,
-            cy: 0,
-            thw: 4,
-            thh: 2,
-            huts: &[(-8, 4), (-3, 5), (3, 5), (8, 4), (-6, -4), (6, -4)],
+            cx: 130, cy: 0, thw: 4, thh: 2,
+            huts: &[(-8, 4), (-3, 5), (3, 5), (8, 4),
+                    (-6, -4), (6, -4)],
         },
     ];
     for city in CITIES {
@@ -2597,7 +2132,9 @@ fn inferno_castle_at(x: i32, y: i32) -> Option<Tile> {
         }
         return Some(Tile::InfernoFloor);
     }
-    const INFERNO_HOVELS: &[(i32, i32)] = &[(-11, 4), (8, 4), (-5, 8), (5, 8)];
+    const INFERNO_HOVELS: &[(i32, i32)] = &[
+        (-11, 4), (8, 4), (-5, 8), (5, 8),
+    ];
     for &(cx, cy) in INFERNO_HOVELS {
         if let Some(t) = small_hut_at(x, y, cx, cy) {
             return Some(t);
@@ -3623,7 +3160,7 @@ fn tree_at(x: i32, y: i32, seed: u32, density: f32) -> Option<Tile> {
         for dx in -2..=1i32 {
             let ax = x + dx;
             let ay = y + dy;
-            // dx=-2 only matters for BigOak / TallPine outer cells
+            // dx=-2 only matters for BigOak / TallPine outer cells 
             // skip it on the cheap path so we don't double-pay.
             if dx == -2 {
                 let sp = tree_species(ax, ay, seed);
@@ -3793,7 +3330,13 @@ pub fn village_name(h: u32) -> String {
 
 /// All village anchors whose footprints touch the rectangle defined by
 /// (cx_min..=cx_max, cy_min..=cy_max) of world coordinates.
-pub fn villages_in_rect(x0: i32, y0: i32, x1: i32, y1: i32, seed: u32) -> Vec<PVillage> {
+pub fn villages_in_rect(
+    x0: i32,
+    y0: i32,
+    x1: i32,
+    y1: i32,
+    seed: u32,
+) -> Vec<PVillage> {
     let cx_min = x0.div_euclid(PV_CELL_W) - 1;
     let cx_max = x1.div_euclid(PV_CELL_W) + 1;
     let cy_min = y0.div_euclid(PV_CELL_H) - 1;
@@ -3820,12 +3363,7 @@ pub fn villages_in_rect(x0: i32, y0: i32, x1: i32, y1: i32, seed: u32) -> Vec<PV
                 5..=7 => VillageKind::Town,
                 _ => VillageKind::Floating,
             };
-            out.push(PVillage {
-                ax,
-                ay,
-                kind,
-                hash: h,
-            });
+            out.push(PVillage { ax, ay, kind, hash: h });
         }
     }
     out
@@ -3848,135 +3386,135 @@ type CurioEntry = (&'static str, &'static str, (u8, u8, u8));
 const MAX_CURIO_WIDTH: i32 = 5;
 
 const CURIOS_SURFACE: &[CurioEntry] = &[
-    ("driftwood", "~/~", (160, 130, 90)),
-    ("seaglass", "<*>", (140, 210, 200)),
-    ("rusted-reel", "[O]", (140, 80, 50)),
-    ("cairn", "/A\\", (170, 165, 150)),
-    ("broken-buoy", "(o)", (220, 150, 80)),
-    ("memorial-stone", "[+]", (180, 175, 165)),
-    ("crow-feather", "v", (60, 55, 70)),
-    ("salt-crust", ".:.", (220, 220, 230)),
+    ("driftwood",      "~/~",  (160, 130, 90)),
+    ("seaglass",       "<*>",  (140, 210, 200)),
+    ("rusted-reel",    "[O]",  (140, 80, 50)),
+    ("cairn",          "/A\\", (170, 165, 150)),
+    ("broken-buoy",    "(o)",  (220, 150, 80)),
+    ("memorial-stone", "[+]",  (180, 175, 165)),
+    ("crow-feather",   "v",    (60, 55, 70)),
+    ("salt-crust",     ".:.",  (220, 220, 230)),
 ];
 
 const CURIOS_MINES: &[CurioEntry] = &[
-    ("rust-helmet", "(h)", (110, 80, 55)),
-    ("broken-pick", "/=,", (140, 130, 110)),
-    ("coal-heap", ":.:", (40, 35, 40)),
-    ("buried-lantern", "(*)", (220, 190, 90)),
-    ("skeleton-bits", "x:x", (220, 215, 200)),
-    ("tally-marks", "||/", (150, 145, 130)),
-    ("mineshaft-sign", "[T]", (180, 140, 90)),
+    ("rust-helmet",    "(h)",  (110, 80, 55)),
+    ("broken-pick",    "/=,",  (140, 130, 110)),
+    ("coal-heap",      ":.:",  (40, 35, 40)),
+    ("buried-lantern", "(*)",  (220, 190, 90)),
+    ("skeleton-bits",  "x:x",  (220, 215, 200)),
+    ("tally-marks",    "||/",  (150, 145, 130)),
+    ("mineshaft-sign", "[T]",  (180, 140, 90)),
 ];
 
 const CURIOS_ATLANTIS: &[CurioEntry] = &[
-    ("sunken-statue", "(@)", (180, 200, 215)),
-    ("ancient-amphora", "[=]", (190, 165, 110)),
-    ("pearl-bed", "oOo", (240, 235, 215)),
-    ("whale-bone", "<_>", (230, 225, 210)),
-    ("coral-skull", "@^@", (240, 180, 175)),
-    ("sea-shrine", "/^\\", (170, 200, 210)),
-    ("ship-anchor", "+|+", (130, 140, 150)),
+    ("sunken-statue",   "(@)",  (180, 200, 215)),
+    ("ancient-amphora", "[=]",  (190, 165, 110)),
+    ("pearl-bed",       "oOo",  (240, 235, 215)),
+    ("whale-bone",      "<_>",  (230, 225, 210)),
+    ("coral-skull",     "@^@",  (240, 180, 175)),
+    ("sea-shrine",      "/^\\", (170, 200, 210)),
+    ("ship-anchor",     "+|+",  (130, 140, 150)),
 ];
 
 const CURIOS_INFERNO: &[CurioEntry] = &[
-    ("obsidian-shard", "<*>", (40, 35, 45)),
-    ("bone-pile", "x:x", (220, 200, 170)),
-    ("brimstone-vent", "(*)", (240, 200, 90)),
-    ("charred-banner", "|=|", (180, 90, 50)),
-    ("lava-glass", "*o*", (255, 130, 60)),
-    ("rusted-chain", "===", (150, 90, 55)),
+    ("obsidian-shard", "<*>",  (40, 35, 45)),
+    ("bone-pile",      "x:x",  (220, 200, 170)),
+    ("brimstone-vent", "(*)",  (240, 200, 90)),
+    ("charred-banner", "|=|",  (180, 90, 50)),
+    ("lava-glass",     "*o*",  (255, 130, 60)),
+    ("rusted-chain",   "===",  (150, 90, 55)),
 ];
 
 const CURIOS_SEWER: &[CurioEntry] = &[
-    ("broken-crate", "[=]", (140, 110, 75)),
-    ("rat-skull", "<x>", (200, 195, 180)),
-    ("pipe-fragment", "(o)", (110, 100, 90)),
-    ("coin-pile", "$$$", (220, 200, 120)),
-    ("graffiti-slab", "#%#", (130, 150, 110)),
-    ("soggy-paper", ":._:", (160, 150, 130)),
+    ("broken-crate",   "[=]",  (140, 110, 75)),
+    ("rat-skull",      "<x>",  (200, 195, 180)),
+    ("pipe-fragment",  "(o)",  (110, 100, 90)),
+    ("coin-pile",      "$$$",  (220, 200, 120)),
+    ("graffiti-slab",  "#%#",  (130, 150, 110)),
+    ("soggy-paper",    ":._:", (160, 150, 130)),
 ];
 
 const CURIOS_HOTSPRING: &[CurioEntry] = &[
-    ("bath-stone", "(O)", (200, 200, 210)),
-    ("mineral-cake", "(.)", (240, 220, 180)),
-    ("bamboo-basin", "{=}", (160, 180, 120)),
-    ("offering-bowl", "(_)", (220, 200, 170)),
-    ("steam-shrine", "/^\\", (210, 220, 230)),
+    ("bath-stone",     "(O)",  (200, 200, 210)),
+    ("mineral-cake",   "(.)",  (240, 220, 180)),
+    ("bamboo-basin",   "{=}",  (160, 180, 120)),
+    ("offering-bowl",  "(_)",  (220, 200, 170)),
+    ("steam-shrine",   "/^\\", (210, 220, 230)),
 ];
 
 const CURIOS_PYRAMID: &[CurioEntry] = &[
     ("sand-sarcophagus", "[==]", (210, 180, 110)),
-    ("hieroglyph-slab", "#=#", (220, 195, 140)),
-    ("broken-urn", "_/_", (180, 145, 95)),
-    ("keystone", "<O>", (230, 200, 145)),
-    ("mummy-wrap", "~~~", (215, 200, 170)),
-    ("scarab-husk", "<@>", (90, 130, 70)),
+    ("hieroglyph-slab",  "#=#",  (220, 195, 140)),
+    ("broken-urn",       "_/_",  (180, 145, 95)),
+    ("keystone",         "<O>",  (230, 200, 145)),
+    ("mummy-wrap",       "~~~",  (215, 200, 170)),
+    ("scarab-husk",      "<@>",  (90, 130, 70)),
 ];
 
 const CURIOS_SWAMPCAVE: &[CurioEntry] = &[
-    ("bog-bone", "x_x", (200, 190, 170)),
-    ("sunken-log", "====", (90, 75, 55)),
-    ("swamp-totem", "[I]", (110, 90, 70)),
-    ("mossy-stone", "(o)", (110, 140, 80)),
-    ("witch-bundle", ":~:", (140, 110, 130)),
+    ("bog-bone",     "x_x",   (200, 190, 170)),
+    ("sunken-log",   "====",  (90, 75, 55)),
+    ("swamp-totem",  "[I]",   (110, 90, 70)),
+    ("mossy-stone",  "(o)",   (110, 140, 80)),
+    ("witch-bundle", ":~:",   (140, 110, 130)),
 ];
 
 const CURIOS_BOGCATHEDRAL: &[CurioEntry] = &[
-    ("toppled-candle", "_|_", (220, 200, 150)),
-    ("stained-glass", "<#>", (170, 130, 200)),
-    ("reliquary", "[+]", (200, 180, 220)),
-    ("wax-pool", "(_)", (230, 215, 165)),
-    ("cracked-pew", "===", (110, 90, 75)),
-    ("hymnal-scrap", "_._", (180, 170, 160)),
+    ("toppled-candle", "_|_",  (220, 200, 150)),
+    ("stained-glass",  "<#>",  (170, 130, 200)),
+    ("reliquary",      "[+]",  (200, 180, 220)),
+    ("wax-pool",       "(_)",  (230, 215, 165)),
+    ("cracked-pew",    "===",  (110, 90, 75)),
+    ("hymnal-scrap",   "_._",  (180, 170, 160)),
 ];
 
 const CURIOS_MIRRORLAKE: &[CurioEntry] = &[
-    ("polished-stone", "(O)", (220, 230, 240)),
-    ("silver-coin", "(o)", (220, 225, 230)),
-    ("glass-shard", "/*\\", (180, 210, 230)),
-    ("mirror-frame", "[ ]", (190, 200, 220)),
-    ("reflection-pool", "[o]", (210, 225, 240)),
+    ("polished-stone",  "(O)",  (220, 230, 240)),
+    ("silver-coin",     "(o)",  (220, 225, 230)),
+    ("glass-shard",     "/*\\", (180, 210, 230)),
+    ("mirror-frame",    "[ ]",  (190, 200, 220)),
+    ("reflection-pool", "[o]",  (210, 225, 240)),
 ];
 
 const CURIOS_ICESHELF: &[CurioEntry] = &[
-    ("frozen-fish", "<o>", (180, 210, 240)),
-    ("ice-pick", "Y|.", (220, 230, 240)),
-    ("frost-flower", "*.*", (220, 235, 250)),
+    ("frozen-fish",     "<o>",  (180, 210, 240)),
+    ("ice-pick",        "Y|.",  (220, 230, 240)),
+    ("frost-flower",    "*.*",  (220, 235, 250)),
     ("snowdrift-cairn", "/A\\", (240, 245, 250)),
-    ("walrus-tusk", "/|\\", (230, 215, 190)),
+    ("walrus-tusk",     "/|\\", (230, 215, 190)),
 ];
 
 const CURIOS_WRECKAGE: &[CurioEntry] = &[
-    ("ship-bell", "(B)", (200, 170, 90)),
-    ("porthole", "(o)", (160, 180, 190)),
-    ("figurehead", "[+]", (180, 140, 95)),
-    ("wave-worn-chest", "[_]", (130, 100, 75)),
-    ("rotted-rigging", "~~~", (140, 130, 110)),
-    ("captain-skull", "<X>", (220, 215, 200)),
+    ("ship-bell",       "(B)",  (200, 170, 90)),
+    ("porthole",        "(o)",  (160, 180, 190)),
+    ("figurehead",      "[+]",  (180, 140, 95)),
+    ("wave-worn-chest", "[_]",  (130, 100, 75)),
+    ("rotted-rigging",  "~~~",  (140, 130, 110)),
+    ("captain-skull",   "<X>",  (220, 215, 200)),
 ];
 
 const CURIOS_CRATER: &[CurioEntry] = &[
-    ("star-iron", "*o*", (220, 220, 255)),
-    ("impact-glass", "<*>", (180, 200, 240)),
-    ("meteor-fragment", ".o.", (160, 130, 200)),
-    ("cosmic-sigil", "[+]", (220, 180, 255)),
-    ("crystal-bloom", "/^\\", (200, 220, 255)),
+    ("star-iron",       "*o*",  (220, 220, 255)),
+    ("impact-glass",    "<*>",  (180, 200, 240)),
+    ("meteor-fragment", ".o.",  (160, 130, 200)),
+    ("cosmic-sigil",    "[+]",  (220, 180, 255)),
+    ("crystal-bloom",   "/^\\", (200, 220, 255)),
 ];
 
 const CURIOS_COLOSSEUM: &[CurioEntry] = &[
     ("cracked-column", "|||", (220, 215, 200)),
     ("gladiator-helm", "(h)", (190, 170, 130)),
-    ("marble-bust", "[O]", (235, 230, 215)),
-    ("worn-trophy", "[Y]", (200, 175, 120)),
-    ("banner-pole", "_|_", (180, 60, 60)),
+    ("marble-bust",    "[O]", (235, 230, 215)),
+    ("worn-trophy",    "[Y]", (200, 175, 120)),
+    ("banner-pole",    "_|_", (180, 60, 60)),
 ];
 
 const CURIOS_ALLBLUE: &[CurioEntry] = &[
-    ("mystery-jelly", "(@)", (140, 200, 230)),
-    ("lost-lantern", "(*)", (220, 200, 120)),
-    ("empty-bottle", "_U_", (160, 200, 220)),
-    ("single-sandal", "[_]", (200, 170, 130)),
-    ("apex-fang", "/V\\", (240, 230, 220)),
+    ("mystery-jelly",  "(@)",  (140, 200, 230)),
+    ("lost-lantern",   "(*)",  (220, 200, 120)),
+    ("empty-bottle",   "_U_",  (160, 200, 220)),
+    ("single-sandal",  "[_]",  (200, 170, 130)),
+    ("apex-fang",      "/V\\", (240, 230, 220)),
 ];
 
 fn curio_pool_for(dim: Dimension) -> &'static [CurioEntry] {
@@ -4010,11 +3548,7 @@ fn curio_pool_for(dim: Dimension) -> &'static [CurioEntry] {
 /// surfaces ~1 curio at a time on screen · rare enough that finding one
 /// feels like a discovery, not background clutter.
 fn curio_anchor_at(x: i32, y: i32, dim: Dimension, seed: u32) -> Option<&'static CurioEntry> {
-    let h = hash2(
-        x,
-        y,
-        seed.wrapping_add(0xC0_71_05_03) ^ (dim as u32).wrapping_mul(0x9E37_79B1),
-    );
+    let h = hash2(x, y, seed.wrapping_add(0xC0_71_05_03) ^ (dim as u32).wrapping_mul(0x9E37_79B1));
     if h % 5000 != 31 {
         return None;
     }
@@ -4078,7 +3612,7 @@ pub fn blacksmith_station_at(x: i32, y: i32, seed: u32) -> Option<Tile> {
     }
     // Proc-village smelter/forge sit at smith.y ± 1, and proc village
     // anchors are constrained to `ay <= -8`. So smelter.y <= -9 and
-    // forge.y <= -7. If y > -7 there's no chance of a proc station
+    // forge.y <= -7. If y > -7 there's no chance of a proc station 
     // skip the expensive village_anchor_for call entirely. This is
     // hit once per tile per frame, so the early-out matters.
     if y > -7 {
@@ -4165,12 +3699,7 @@ fn village_anchor_for(x: i32, y: i32, seed: u32) -> Option<PVillage> {
                 VillageKind::Floating => 60,
             };
             if (x - ax).abs() <= radius && (y - ay).abs() <= radius {
-                return Some(PVillage {
-                    ax,
-                    ay,
-                    kind,
-                    hash: h,
-                });
+                return Some(PVillage { ax, ay, kind, hash: h });
             }
         }
     }
@@ -4272,7 +3801,13 @@ fn hamlet_tile(dx: i32, dy: i32, vhash: u32) -> Option<Tile> {
     // 3-5 huts around a central well; each picks its own footprint from
     // the village hash so no two hamlets look identical.
     let count = 3 + ((vhash >> 22) % 3) as usize; // 3..=5
-    let offsets: &[(i32, i32)] = &[(-9, -7), (8, -7), (-1, 6), (-12, 1), (11, 1)];
+    let offsets: &[(i32, i32)] = &[
+        (-9, -7),
+        (8, -7),
+        (-1, 6),
+        (-12, 1),
+        (11, 1),
+    ];
     for (i, &(hx, hy)) in offsets.iter().enumerate().take(count) {
         let slot_hash = hash2(i as i32, 0, vhash.wrapping_add(0xC0FF_EE01));
         let (hw, hh) = match slot_hash % 4 {
@@ -4629,7 +4164,11 @@ pub const HOTSPOT_H: i32 = 3;
 /// Phase offsets that run clockwise around the 4x3 patch's outer ring,
 /// then fold inward through the two inner cells. Drives the per-cell
 /// spinner offset so the active glyph appears to spiral.
-const HOTSPOT_PHASE: [[u8; 4]; 3] = [[0, 1, 2, 3], [9, 10, 11, 4], [8, 7, 6, 5]];
+const HOTSPOT_PHASE: [[u8; 4]; 3] = [
+    [0, 1, 2, 3],
+    [9, 10, 11, 4],
+    [8, 7, 6, 5],
+];
 
 /// 16-cell windowing grid; one hotspot may anchor inside each cell.
 const HOTSPOT_CELL_W: i32 = 28;
@@ -4795,7 +4334,8 @@ fn cave_open_at(x: i32, y: i32, seed: u32) -> bool {
     let s2 = (fx * 0.07 - fy * 0.11 + (seed as f32 * 0.0003)).sin();
     let s3 = (fx * 0.21 + fy * 0.17 + (seed as f32 * 0.0007)).sin();
     let v = s1 + s2 * 0.7 + s3 * 0.4;
-    let jitter = (hash2(x, y, seed.wrapping_add(0xCAFE_5A1A)) as f32 / u32::MAX as f32) * 0.6 - 0.3;
+    let jitter = (hash2(x, y, seed.wrapping_add(0xCAFE_5A1A)) as f32 / u32::MAX as f32) * 0.6
+        - 0.3;
     v + jitter > -0.2
 }
 
@@ -4957,11 +4497,11 @@ fn village_oak_glyph(x: i32, y: i32) -> Option<(char, Style)> {
         // canopy cells get one of 4 leaf bases per-cell for variety
         let cell_hash = hash2(x, y, anchor_hash.wrapping_add(0x9AAA));
         let base = match cell_hash % 5 {
-            0 => (95, 160, 85),  // bright green
-            1 => (115, 145, 60), // yellow-green
-            2 => (70, 130, 70),  // deep green
-            3 => (135, 155, 70), // olive
-            _ => (90, 145, 95),  // muted teal-green
+            0 => (95, 160, 85),   // bright green
+            1 => (115, 145, 60),  // yellow-green
+            2 => (70, 130, 70),   // deep green
+            3 => (135, 155, 70),  // olive
+            _ => (90, 145, 95),   // muted teal-green
         };
         // wide canopy
         if (dy == -2 || dy == -3) && (-2..=3).contains(&dx) {
@@ -5149,7 +4689,8 @@ fn is_medium_rock_anchor(x: i32, y: i32, seed: u32, density: f32) -> bool {
 }
 
 fn medium_rock_at(x: i32, y: i32, seed: u32, density: f32) -> bool {
-    is_medium_rock_anchor(x, y, seed, density) || is_medium_rock_anchor(x - 1, y, seed, density)
+    is_medium_rock_anchor(x, y, seed, density)
+        || is_medium_rock_anchor(x - 1, y, seed, density)
 }
 
 fn medium_rock_glyph(x: i32, y: i32, seed: u32) -> (char, Style) {
@@ -5169,10 +4710,7 @@ fn medium_rock_glyph(x: i32, y: i32, seed: u32) -> (char, Style) {
         (_, _) => '\\',
     };
     let base = (130, 130, 130);
-    (
-        g,
-        Style::default().fg(shade(base, anchor_x, y, 0xDEAF_BEAD, 10)),
-    )
+    (g, Style::default().fg(shade(base, anchor_x, y, 0xDEAF_BEAD, 10)))
 }
 
 fn pebble_glyph(x: i32, y: i32) -> (char, Style) {
@@ -5182,10 +4720,7 @@ fn pebble_glyph(x: i32, y: i32) -> (char, Style) {
         1 => ',',
         _ => '`',
     };
-    (
-        g,
-        Style::default().fg(shade((127, 116, 99), x, y, 0xABCD_1234, 15)),
-    )
+    (g, Style::default().fg(shade((127, 116, 99), x, y, 0xABCD_1234, 15)))
 }
 
 fn flower_glyph(x: i32, y: i32) -> (char, Style) {
@@ -5239,11 +4774,11 @@ fn village_tile(x: i32, y: i32) -> Option<Tile> {
     type DoorKind = Tile;
     let houses: &[((i32, i32), (i32, i32), (i32, i32), DoorKind)] = &[
         ((-37, -33), (-1, 1), (-35, 1), Tile::DoorHouse),
-        ((-20, -16), (-1, 1), (-18, 1), Tile::DoorRod), // rod shop
+        ((-20, -16), (-1, 1), (-18, 1), Tile::DoorRod),    // rod shop
         ((-2, 2), (-5, -3), (0, -3), Tile::DoorHouse),
         ((-25, -21), (-7, -5), (-23, -5), Tile::DoorHouse),
         ((21, 25), (-7, -5), (23, -5), Tile::DoorHouse),
-        ((16, 20), (-1, 1), (18, 1), Tile::DoorSchool), // fishing school
+        ((16, 20), (-1, 1), (18, 1), Tile::DoorSchool),    // fishing school
         ((33, 37), (-1, 1), (35, 1), Tile::DoorHouse),
     ];
 
@@ -5286,7 +4821,12 @@ fn village_tile(x: i32, y: i32) -> Option<Tile> {
 // reads as planted, not regimented. The 4-tall canopy (dy=-4) stays
 // clear of the top wall (y=-17) and the trunks stay clear of houses,
 // gates, smithy, and the fishing-school footprint.
-const VILLAGE_OAKS: &[(i32, i32)] = &[(-40, -11), (40, -8), (-12, -10), (28, -13)];
+const VILLAGE_OAKS: &[(i32, i32)] = &[
+    (-40, -11),
+    (40, -8),
+    (-12, -10),
+    (28, -13),
+];
 
 fn village_oak_at(x: i32, y: i32) -> Option<Tile> {
     for &(ax, ay) in VILLAGE_OAKS {
@@ -5316,21 +4856,18 @@ fn village_oak_at(x: i32, y: i32) -> Option<Tile> {
 }
 
 const VILLAGE_LAMPS: &[(i32, i32)] = &[
-    (-3, -5),
-    (3, -5),
-    (-3, 3),
-    (3, 3),
-    (-15, -2),
-    (15, -2),
-    (-15, 2),
-    (15, 2),
-    (-30, -2),
-    (30, -2),
-    (-30, 2),
-    (30, 2),
+    (-3, -5), (3, -5),
+    (-3, 3), (3, 3),
+    (-15, -2), (15, -2),
+    (-15, 2), (15, 2),
+    (-30, -2), (30, -2),
+    (-30, 2), (30, 2),
 ];
 
-const VILLAGE_BENCHES: &[(i32, i32)] = &[(-4, 0), (4, 0), (-4, 1), (4, 1)];
+const VILLAGE_BENCHES: &[(i32, i32)] = &[
+    (-4, 0), (4, 0),
+    (-4, 1), (4, 1),
+];
 
 fn village_decor(x: i32, y: i32) -> Option<Tile> {
     if VILLAGE_LAMPS.contains(&(x, y)) {
@@ -5393,7 +4930,11 @@ fn village_perimeter(x: i32, y: i32) -> Option<Tile> {
     let in_side_y = y >= WALL_TOP_EDGE && y <= WALL_BOT_CAP;
 
     // top shadow row (no corners), skip north gate
-    if y == WALL_TOP_SHADOW && x >= WALL_L_IN && x <= WALL_R_IN && !north_gate_x(x) {
+    if y == WALL_TOP_SHADOW
+        && x >= WALL_L_IN
+        && x <= WALL_R_IN
+        && !north_gate_x(x)
+    {
         return Some(Tile::Wall);
     }
     // top edge row, skip north gate
@@ -5513,67 +5054,46 @@ fn shade(base: (u8, u8, u8), x: i32, y: i32, salt: u32, range: i32) -> Color {
     )
 }
 
-/// Signed wave height at a cell. Drives both the glyph choice and, more
-/// importantly, the background: painting the swell into the cell
-/// backgrounds is what turns a field of `~` and `-` into a surface that
-/// visibly moves.
-fn water_field(x: i32, y: i32, tick: u64) -> f32 {
+fn water_anim(x: i32, y: i32, tick: u64) -> (char, Style) {
     let t = tick as f32 * 0.012;
     let fx = x as f32;
     let fy = y as f32;
+    // Single-pass domain warp · enough to bend ridges so they don't read
+    // as diagonal stripes, way cheaper than the prior two-pass version.
     let q_x = (fx * 0.13 + fy * 0.19 + t * 0.83).sin() * 4.0;
     let q_y = (fx * 0.17 - fy * 0.11 + t * 0.71).sin() * 3.5;
     let wx = fx + q_x;
     let wy = fy + q_y;
+    // Two breathing height layers (down from four) carry most of the
+    // visual variety. Slower temporal frequency reads as a calmer ocean.
     let amp1 = 0.55 + 0.25 * (t * 0.21).sin();
     let amp2 = 0.40 + 0.20 * (t * 0.29 + 1.3).sin();
     let w1 = (wx * 0.43 + wy * 0.17 + t * 0.95).sin() * amp1;
     let w2 = (wx * 0.13 + wy * 0.61 + t * 0.78).sin() * amp2;
-    let cell_jitter = (hash2(x, y, 0xA11_BABE) as f32 / u32::MAX as f32 - 0.5) * 0.9;
-    w1 + w2 + cell_jitter
-}
-
-/// Ocean background for one cell: the depth colour lifted toward a crest
-/// tone by the local wave height, with a slow diagonal swell rolling
-/// across it. Amplitude is deliberately tiny - this is ambient motion,
-/// so it should register as "the sea is alive" and never as flicker.
-fn water_surface_bg(depth_bg: Color, x: i32, y: i32, tick: u64, h: f32) -> Color {
-    let crest = ((h + 1.6) / 3.2).clamp(0.0, 1.0);
-    // Long diagonal swell: bands of constant x+y drifting one cell every
-    // 6 ticks, i.e. a full band every ~8 seconds at 20fps.
-    let swell = crate::theme::band(crate::theme::diag_wave(x, y, tick, 26, 6), 0.75);
-    let lift = crest * 0.52 + swell * 0.30;
-    crate::theme::mix(depth_bg, crate::theme::mix(depth_bg, CREST_TONE, 0.52), lift)
-}
-
-/// Target colour a fully-lit wave crest blends toward.
-const CREST_TONE: Color = Color::Rgb(58, 104, 150);
-
-fn water_anim(x: i32, y: i32, tick: u64) -> (char, Style) {
-    water_glyph(x, y, water_field(x, y, tick))
-}
-
-/// Glyph + foreground for a water cell at a given wave height. The
-/// palette is deliberately narrow and low-contrast now that the swell
-/// lives in the background: foreground glyphs are foam texture on top of
-/// the surface, not the surface itself.
-fn water_glyph(x: i32, y: i32, h: f32) -> (char, Style) {
-    let (glyph, base) = if h > 1.25 {
-        ('~', (132, 168, 196))
-    } else if h > 0.65 {
-        ('~', (96, 128, 158))
-    } else if h > 0.05 {
-        ('-', (72, 100, 128))
-    } else if h > -0.65 {
-        (' ', (56, 80, 108))
+    // Cheap per-cell hash jitter takes the place of the per-cell value
+    // noise · same purpose (break long-wave ridges at the pixel scale)
+    // for ~10x the speed.
+    let cell_jitter =
+        (hash2(x, y, 0xA11_BABE) as f32 / u32::MAX as f32 - 0.5) * 0.9;
+    let h = w1 + w2 + cell_jitter;
+    let (glyph, base) = if h > 1.1 {
+        ('~', (110, 135, 155))
+    } else if h > 0.5 {
+        ('~', (85, 110, 135))
+    } else if h > -0.1 {
+        ('-', (70, 90, 115))
+    } else if h > -0.7 {
+        ('-', (60, 80, 105))
     } else if h > -1.2 {
-        ('\u{00b7}', (48, 70, 96))
+        ('.', (50, 70, 95))
     } else {
-        (' ', (40, 60, 85))
+        (',', (40, 60, 85))
     };
     (
         glyph,
-        Style::default().fg(shade(base, x, y, 0xA11_BABE, 6)),
+        Style::default()
+            .fg(shade(base, x, y, 0xA11_BABE, 6))
+            .bg(Color::Rgb(0, 2, 16)),
     )
 }
 
@@ -5873,7 +5393,11 @@ fn shore_splash(x: i32, row: i32, tick: u64) -> Option<(char, Style)> {
 
     // glyph swap every 7 ticks per cell -> calmer roil
     let local_dx = x - anchor_x;
-    let ch_hash = hash2(x.wrapping_add(local_dx * 7), (tick / 7) as i32, 0xCAFE_F00D);
+    let ch_hash = hash2(
+        x.wrapping_add(local_dx * 7),
+        (tick / 7) as i32,
+        0xCAFE_F00D,
+    );
     let glyph = match ch_hash % 8 {
         0 => '*',
         1 => 'o',
@@ -5889,13 +5413,14 @@ fn shore_splash(x: i32, row: i32, tick: u64) -> Option<(char, Style)> {
     let color = match ch_hash % 4 {
         0 => Color::Rgb(lum, lum, lum),
         1 => Color::Rgb(lum, lum.saturating_sub(8), lum.saturating_sub(20)),
-        2 => Color::Rgb(lum.saturating_sub(15), lum.saturating_sub(8), lum),
+        2 => Color::Rgb(
+            lum.saturating_sub(15),
+            lum.saturating_sub(8),
+            lum,
+        ),
         _ => Color::Rgb(lum, lum.saturating_sub(4), lum.saturating_sub(10)),
     };
-    Some((
-        glyph,
-        Style::default().fg(color).add_modifier(Modifier::BOLD),
-    ))
+    Some((glyph, Style::default().fg(color).add_modifier(Modifier::BOLD)))
 }
 
 /// Cell offsets (relative to anchor at 0,0) of the 11 stones that make up
@@ -5907,17 +5432,10 @@ fn shore_splash(x: i32, row: i32, tick: u64) -> Option<(char, Style)> {
 ///     ║   ║     y=-1
 ///     ║ A ║     y= 0  (A = anchor)
 const PORTAL_FRAME_OFFSETS: &[(i32, i32)] = &[
-    (-2, -3),
-    (-1, -3),
-    (0, -3),
-    (1, -3),
-    (2, -3),
-    (-2, -2),
-    (2, -2),
-    (-2, -1),
-    (2, -1),
-    (-2, 0),
-    (2, 0),
+    (-2, -3), (-1, -3), (0, -3), (1, -3), (2, -3),
+    (-2, -2), (2, -2),
+    (-2, -1), (2, -1),
+    (-2, 0),  (2, 0),
 ];
 
 /// Hash + biome candidate check for a procedural surface portal. Does NOT
@@ -6091,8 +5609,8 @@ fn macro_anchor(mcx: i32, mcy: i32, macro_size: i32, seed: u32) -> (i32, i32, u3
 /// square or round on screen the horizontal half-extent is twice the
 /// vertical half-extent.
 fn room_shape(h: u32, macro_size: i32) -> (i32, i32, bool) {
-    let max_hw = macro_size - 2; // wide cap (we have lots of horizontal room)
-    let max_hh = macro_size / 2 - 1; // half the cap vertically because cells are 2:1
+    let max_hw = macro_size - 2;       // wide cap (we have lots of horizontal room)
+    let max_hh = macro_size / 2 - 1;   // half the cap vertically because cells are 2:1
     let kind = h % 6;
     let r1 = ((h >> 4) as i32).rem_euclid(5);
     let r2 = ((h >> 12) as i32).rem_euclid(4);
@@ -6139,19 +5657,11 @@ fn on_l_corridor(x: i32, y: i32, ax: i32, ay: i32, bx: i32, by: i32, seed: u32) 
     let (x0, x1) = (ax.min(bx), ax.max(bx));
     let (y0, y1) = (ay.min(by), ay.max(by));
     if h_first {
-        if y == ay && x >= x0 && x <= x1 {
-            return true;
-        }
-        if x == bx && y >= y0 && y <= y1 {
-            return true;
-        }
+        if y == ay && x >= x0 && x <= x1 { return true; }
+        if x == bx && y >= y0 && y <= y1 { return true; }
     } else {
-        if x == ax && y >= y0 && y <= y1 {
-            return true;
-        }
-        if y == by && x >= x0 && x <= x1 {
-            return true;
-        }
+        if x == ax && y >= y0 && y <= y1 { return true; }
+        if y == by && x >= x0 && x <= x1 { return true; }
     }
     false
 }
@@ -6534,23 +6044,20 @@ fn wreckage_get(x: i32, y: i32) -> Tile {
             let dx = x - ax;
             let dy = y - ay;
             // hull perimeter
-            let on_perim = (dx.abs() == hw && dy.abs() <= hh) || (dy.abs() == hh && dx.abs() <= hw);
+            let on_perim = (dx.abs() == hw && dy.abs() <= hh)
+                || (dy.abs() == hh && dx.abs() <= hw);
             if on_perim {
                 return Tile::Wall;
             }
             // central deck plank along the long axis
             if hw >= hh {
-                if dy == 0 {
-                    return Tile::Dock;
-                }
+                if dy == 0 { return Tile::Dock; }
             } else if dx == 0 {
                 return Tile::Dock;
             }
             // ribs every few cells across the short axis
             if hw >= hh {
-                if dx.rem_euclid(5) == 0 {
-                    return Tile::Wall;
-                }
+                if dx.rem_euclid(5) == 0 { return Tile::Wall; }
             } else if dy.rem_euclid(3) == 0 {
                 return Tile::Wall;
             }
@@ -6675,69 +6182,30 @@ fn mineral_bg_for(dim: Dimension) -> Color {
 
 fn sandstone_wall_glyph(x: i32, y: i32) -> (char, Style) {
     let h = hash2(x, y, 0x5A04_57E0);
-    let g = match h % 4 {
-        0 => '#',
-        1 => '%',
-        2 => '8',
-        _ => 'H',
-    };
+    let g = match h % 4 { 0 => '#', 1 => '%', 2 => '8', _ => 'H' };
     let shade = 175 + (h % 30) as u8;
-    (
-        g,
-        Style::default()
-            .fg(Color::Rgb(shade, shade - 35, shade - 80))
-            .add_modifier(Modifier::BOLD),
-    )
+    (g, Style::default().fg(Color::Rgb(shade, shade - 35, shade - 80)).add_modifier(Modifier::BOLD))
 }
 
 fn wood_hull_glyph(x: i32, y: i32) -> (char, Style) {
     let h = hash2(x, y, 0x80D_517E1);
-    let g = match h % 3 {
-        0 => '|',
-        1 => '#',
-        _ => '=',
-    };
+    let g = match h % 3 { 0 => '|', 1 => '#', _ => '=' };
     let shade = 95 + (h % 25) as u8;
-    (
-        g,
-        Style::default()
-            .fg(Color::Rgb(shade + 10, shade - 25, shade.saturating_sub(60)))
-            .add_modifier(Modifier::BOLD),
-    )
+    (g, Style::default().fg(Color::Rgb(shade + 10, shade - 25, shade.saturating_sub(60))).add_modifier(Modifier::BOLD))
 }
 
 fn roman_wall_glyph(x: i32, y: i32) -> (char, Style) {
     let h = hash2(x, y, 0x0070_5A11);
-    let g = match h % 4 {
-        0 => '#',
-        1 => 'H',
-        2 => '%',
-        _ => '8',
-    };
+    let g = match h % 4 { 0 => '#', 1 => 'H', 2 => '%', _ => '8' };
     let shade = 220 + (h % 25) as u8;
-    (
-        g,
-        Style::default()
-            .fg(Color::Rgb(shade, shade, shade.saturating_sub(20)))
-            .add_modifier(Modifier::BOLD),
-    )
+    (g, Style::default().fg(Color::Rgb(shade, shade, shade.saturating_sub(20))).add_modifier(Modifier::BOLD))
 }
 
 fn gothic_wall_glyph(x: i32, y: i32) -> (char, Style) {
     let h = hash2(x, y, 0x6074_1C00);
-    let g = match h % 4 {
-        0 => '#',
-        1 => '%',
-        2 => '|',
-        _ => '+',
-    };
+    let g = match h % 4 { 0 => '#', 1 => '%', 2 => '|', _ => '+' };
     let shade = 95 + (h % 25) as u8;
-    (
-        g,
-        Style::default()
-            .fg(Color::Rgb(shade, shade - 10, shade + 5))
-            .add_modifier(Modifier::BOLD),
-    )
+    (g, Style::default().fg(Color::Rgb(shade, shade - 10, shade + 5)).add_modifier(Modifier::BOLD))
 }
 
 fn sewer_brick_glyph(x: i32, y: i32) -> (char, Style) {
@@ -6746,88 +6214,48 @@ fn sewer_brick_glyph(x: i32, y: i32) -> (char, Style) {
     // rust pipe (~5%). Do NOT regularise this back to single-tone like
     // the other dims · they wanted the sewer to keep its triadic look.
     let h = hash2(x, y, 0x5E_EB_4_C00);
-    let g = match h % 5 {
-        0 => '%',
-        1 => '=',
-        2 => '|',
-        _ => '#',
-    };
+    let g = match h % 5 { 0 => '%', 1 => '=', 2 => '|', _ => '#' };
     let bucket = (h >> 8) % 100;
     let shade = 75 + (h % 22) as u8;
     let style = if bucket < 5 {
         // cyan rust accent
-        Style::default()
-            .fg(Color::Rgb(50, 130, 145))
-            .add_modifier(Modifier::BOLD)
+        Style::default().fg(Color::Rgb(50, 130, 145)).add_modifier(Modifier::BOLD)
     } else if bucket < 20 {
         // olive mortar
-        Style::default()
-            .fg(Color::Rgb(shade - 10, shade + 10, shade.saturating_sub(40)))
-            .add_modifier(Modifier::BOLD)
+        Style::default().fg(Color::Rgb(shade - 10, shade + 10, shade.saturating_sub(40))).add_modifier(Modifier::BOLD)
     } else {
         // dominant: dark muddy brown brick
-        Style::default()
-            .fg(Color::Rgb(
-                shade + 5,
-                shade.saturating_sub(20),
-                shade.saturating_sub(45),
-            ))
-            .add_modifier(Modifier::BOLD)
+        Style::default().fg(Color::Rgb(shade + 5, shade.saturating_sub(20), shade.saturating_sub(45))).add_modifier(Modifier::BOLD)
     };
     (g, style)
 }
 
 fn snow_glyph(x: i32, y: i32) -> (char, Style) {
     let h = hash2(x, y, 0x5_001_5_001);
-    let g = match h % 4 {
-        0 => '.',
-        1 => ',',
-        2 => '`',
-        _ => ' ',
-    };
+    let g = match h % 4 { 0 => '.', 1 => ',', 2 => '`', _ => ' ' };
     let shade = 215 + (h % 35) as u8;
     (g, Style::default().fg(Color::Rgb(shade, shade, 255)))
 }
 
 fn pyramid_sand_glyph(x: i32, y: i32) -> (char, Style) {
     let h = hash2(x, y, 0x5A04_FA90);
-    let g = match h % 3 {
-        0 => ',',
-        1 => '.',
-        _ => '`',
-    };
+    let g = match h % 3 { 0 => ',', 1 => '.', _ => '`' };
     let shade = 210 + (h % 30) as u8;
-    (
-        g,
-        Style::default().fg(Color::Rgb(shade, shade - 30, shade.saturating_sub(110))),
-    )
+    (g, Style::default().fg(Color::Rgb(shade, shade - 30, shade.saturating_sub(110))))
 }
 
 fn roman_floor_glyph(x: i32, y: i32) -> (char, Style) {
     let h = hash2(x, y, 0x0070_5F10);
-    let g = match h % 4 {
-        0 => '.',
-        1 => ',',
-        2 => '_',
-        _ => ':',
-    };
+    let g = match h % 4 { 0 => '.', 1 => ',', 2 => '_', _ => ':' };
     let shade = 200 + (h % 30) as u8;
-    (
-        g,
-        Style::default().fg(Color::Rgb(shade, shade - 5, shade.saturating_sub(40))),
-    )
+    (g, Style::default().fg(Color::Rgb(shade, shade - 5, shade.saturating_sub(40))))
 }
 
 fn sewer_walk_glyph(x: i32, y: i32) -> (char, Style) {
     // KEEP-AS-IS triadic palette like sewer_brick_glyph · user signed
     // off on the sewers.
     let h = hash2(x, y, 0x5E_EB_5_EE7);
-    let g = match h % 4 {
-        0 => '.',
-        1 => ',',
-        2 => ':',
-        _ => '`',
-    };
+    let g = match h % 4 { 0 => '.', 1 => ',', 2 => ':', _ => '`' };
     let bucket = (h >> 8) % 100;
     let shade = 90 + (h % 25) as u8;
     let style = if bucket < 5 {
@@ -6845,137 +6273,62 @@ fn sewer_walk_glyph(x: i32, y: i32) -> (char, Style) {
 
 fn cathedral_floor_glyph(x: i32, y: i32) -> (char, Style) {
     let h = hash2(x, y, 0x6074_F100);
-    let g = match h % 4 {
-        0 => '.',
-        1 => ',',
-        2 => '_',
-        _ => ':',
-    };
+    let g = match h % 4 { 0 => '.', 1 => ',', 2 => '_', _ => ':' };
     let shade = 130 + (h % 25) as u8;
-    (
-        g,
-        Style::default().fg(Color::Rgb(shade, shade - 5, shade + 10)),
-    )
+    (g, Style::default().fg(Color::Rgb(shade, shade - 5, shade + 10)))
 }
 
 // ---- Per-dim CaveWall / CaveFloor variants ---------------------------------
 
 fn hot_spring_wall_glyph(x: i32, y: i32) -> (char, Style) {
     let h = hash2(x, y, 0x4075_5_AA1);
-    let g = match h % 5 {
-        0 => '#',
-        1 => '%',
-        2 => '&',
-        3 => 'M',
-        _ => '8',
-    };
+    let g = match h % 5 { 0 => '#', 1 => '%', 2 => '&', 3 => 'M', _ => '8' };
     let shade = 95 + (h % 35) as u8;
     let r = shade + 35;
     let gc = shade.saturating_sub(15);
     let b = shade.saturating_sub(20);
-    (
-        g,
-        Style::default()
-            .fg(Color::Rgb(r, gc, b))
-            .add_modifier(Modifier::BOLD),
-    )
+    (g, Style::default().fg(Color::Rgb(r, gc, b)).add_modifier(Modifier::BOLD))
 }
 
 fn hot_spring_floor_glyph(x: i32, y: i32) -> (char, Style) {
     let h = hash2(x, y, 0x4075_5F00);
-    let g = match h % 5 {
-        0 => '.',
-        1 => ',',
-        2 => '`',
-        3 => ':',
-        _ => ';',
-    };
+    let g = match h % 5 { 0 => '.', 1 => ',', 2 => '`', 3 => ':', _ => ';' };
     let shade = 60 + (h % 22) as u8;
-    (
-        g,
-        Style::default().fg(Color::Rgb(
-            shade + 25,
-            shade.saturating_sub(8),
-            shade.saturating_sub(15),
-        )),
-    )
+    (g, Style::default().fg(Color::Rgb(shade + 25, shade.saturating_sub(8), shade.saturating_sub(15))))
 }
 
 fn swamp_wall_glyph(x: i32, y: i32) -> (char, Style) {
     let h = hash2(x, y, 0x5AA9_5_AA1);
-    let g = match h % 5 {
-        0 => '#',
-        1 => '%',
-        2 => '@',
-        3 => 'W',
-        _ => '$',
-    };
+    let g = match h % 5 { 0 => '#', 1 => '%', 2 => '@', 3 => 'W', _ => '$' };
     let shade = 55 + (h % 28) as u8;
     let r = shade.saturating_sub(8);
     let gc = shade + 15;
     let b = shade.saturating_sub(20);
-    (
-        g,
-        Style::default()
-            .fg(Color::Rgb(r, gc, b))
-            .add_modifier(Modifier::BOLD),
-    )
+    (g, Style::default().fg(Color::Rgb(r, gc, b)).add_modifier(Modifier::BOLD))
 }
 
 fn swamp_floor_glyph(x: i32, y: i32) -> (char, Style) {
     let h = hash2(x, y, 0x5AA9_5F00);
-    let g = match h % 4 {
-        0 => '.',
-        1 => ',',
-        2 => ';',
-        _ => ':',
-    };
+    let g = match h % 4 { 0 => '.', 1 => ',', 2 => ';', _ => ':' };
     let shade = 45 + (h % 18) as u8;
-    (
-        g,
-        Style::default().fg(Color::Rgb(
-            shade.saturating_sub(5),
-            shade + 8,
-            shade.saturating_sub(15),
-        )),
-    )
+    (g, Style::default().fg(Color::Rgb(shade.saturating_sub(5), shade + 8, shade.saturating_sub(15))))
 }
 
 fn crater_wall_glyph(x: i32, y: i32) -> (char, Style) {
     let h = hash2(x, y, 0xC0_5A_71_E1);
-    let g = match h % 5 {
-        0 => '#',
-        1 => '%',
-        2 => '*',
-        3 => '+',
-        _ => 'M',
-    };
+    let g = match h % 5 { 0 => '#', 1 => '%', 2 => '*', 3 => '+', _ => 'M' };
     let shade = 65 + (h % 28) as u8;
     let r = shade + 20;
     let gc = shade.saturating_sub(10);
     let b = shade + 45;
-    (
-        g,
-        Style::default()
-            .fg(Color::Rgb(r, gc, b))
-            .add_modifier(Modifier::BOLD),
-    )
+    (g, Style::default().fg(Color::Rgb(r, gc, b)).add_modifier(Modifier::BOLD))
 }
 
 fn crater_floor_glyph(x: i32, y: i32) -> (char, Style) {
     let h = hash2(x, y, 0xC0_5A_72_F0);
-    let g = match h % 5 {
-        0 => '.',
-        1 => ',',
-        2 => '`',
-        3 => '\'',
-        _ => ':',
-    };
+    let g = match h % 5 { 0 => '.', 1 => ',', 2 => '`', 3 => '\'', _ => ':' };
     let shade = 30 + (h % 16) as u8;
-    (
-        g,
-        Style::default().fg(Color::Rgb(shade + 10, shade.saturating_sub(2), shade + 25)),
-    )
+    (g, Style::default().fg(Color::Rgb(shade + 10, shade.saturating_sub(2), shade + 25)))
 }
 
 fn lakebed_floor_glyph(x: i32, y: i32) -> (char, Style) {
@@ -6993,7 +6346,11 @@ fn lakebed_floor_glyph(x: i32, y: i32) -> (char, Style) {
     (
         g,
         Style::default()
-            .fg(Color::Rgb(shade.saturating_sub(8), shade + 4, shade + 20))
+            .fg(Color::Rgb(
+                shade.saturating_sub(8),
+                shade + 4,
+                shade + 20,
+            ))
             .bg(Color::Rgb(2, 8, 22)),
     )
 }
@@ -7009,28 +6366,9 @@ fn tinted_water_glyph(x: i32, y: i32, tick: u64, ramp: &[(u8, u8, u8); 7]) -> (c
     let w1 = (fx * 0.30 + fy * 0.21 + t * 0.9).sin();
     let w2 = (fx * 0.18 - fy * 0.34 + t * 0.6).sin();
     let h = w1 + w2;
-    let idx = if h > 1.6 {
-        0
-    } else if h > 0.8 {
-        1
-    } else if h > 0.2 {
-        2
-    } else if h > -0.3 {
-        3
-    } else if h > -0.9 {
-        4
-    } else if h > -1.5 {
-        5
-    } else {
-        6
-    };
-    let glyph = match idx {
-        0 | 1 | 2 => '~',
-        3 => '-',
-        4 => '_',
-        5 => '.',
-        _ => ',',
-    };
+    let idx = if h > 1.6 { 0 } else if h > 0.8 { 1 } else if h > 0.2 { 2 }
+              else if h > -0.3 { 3 } else if h > -0.9 { 4 } else if h > -1.5 { 5 } else { 6 };
+    let glyph = match idx { 0 | 1 | 2 => '~', 3 => '-', 4 => '_', 5 => '.', _ => ',' };
     let (r, g, b) = ramp[idx];
     let mut style = Style::default().fg(Color::Rgb(r, g, b));
     if h > 0.8 {
@@ -7041,65 +6379,40 @@ fn tinted_water_glyph(x: i32, y: i32, tick: u64, ramp: &[(u8, u8, u8); 7]) -> (c
 
 fn sewer_water_glyph(x: i32, y: i32, tick: u64) -> (char, Style) {
     const R: [(u8, u8, u8); 7] = [
-        (140, 165, 110),
-        (110, 135, 85),
-        (90, 115, 70),
-        (70, 95, 55),
-        (55, 75, 45),
-        (40, 55, 35),
-        (28, 40, 25),
+        (140, 165, 110), (110, 135, 85), (90, 115, 70),
+        (70, 95, 55), (55, 75, 45), (40, 55, 35), (28, 40, 25),
     ];
     tinted_water_glyph(x, y, tick, &R)
 }
 
 fn swamp_water_glyph(x: i32, y: i32, tick: u64) -> (char, Style) {
     const R: [(u8, u8, u8); 7] = [
-        (85, 95, 55),
-        (70, 80, 45),
-        (55, 65, 40),
-        (45, 55, 35),
-        (35, 45, 25),
-        (25, 35, 20),
-        (18, 28, 15),
+        (85, 95, 55), (70, 80, 45), (55, 65, 40),
+        (45, 55, 35), (35, 45, 25), (25, 35, 20), (18, 28, 15),
     ];
     tinted_water_glyph(x, y, tick, &R)
 }
 
 fn wreckage_water_glyph(x: i32, y: i32, tick: u64) -> (char, Style) {
     const R: [(u8, u8, u8); 7] = [
-        (95, 145, 145),
-        (75, 120, 130),
-        (55, 95, 115),
-        (40, 80, 100),
-        (30, 65, 85),
-        (22, 50, 70),
-        (15, 38, 55),
+        (95, 145, 145), (75, 120, 130), (55, 95, 115),
+        (40, 80, 100), (30, 65, 85), (22, 50, 70), (15, 38, 55),
     ];
     tinted_water_glyph(x, y, tick, &R)
 }
 
 fn cathedral_water_glyph(x: i32, y: i32, tick: u64) -> (char, Style) {
     const R: [(u8, u8, u8); 7] = [
-        (130, 110, 165),
-        (105, 90, 140),
-        (85, 75, 120),
-        (70, 60, 105),
-        (55, 50, 90),
-        (40, 38, 70),
-        (28, 28, 55),
+        (130, 110, 165), (105, 90, 140), (85, 75, 120),
+        (70, 60, 105), (55, 50, 90), (40, 38, 70), (28, 28, 55),
     ];
     tinted_water_glyph(x, y, tick, &R)
 }
 
 fn tomb_pool_glyph(x: i32, y: i32, tick: u64) -> (char, Style) {
     const R: [(u8, u8, u8); 7] = [
-        (210, 195, 130),
-        (180, 160, 100),
-        (150, 130, 75),
-        (125, 105, 60),
-        (100, 85, 50),
-        (80, 65, 40),
-        (60, 50, 30),
+        (210, 195, 130), (180, 160, 100), (150, 130, 75),
+        (125, 105, 60), (100, 85, 50), (80, 65, 40), (60, 50, 30),
     ];
     tinted_water_glyph(x, y, tick, &R)
 }
@@ -7146,14 +6459,10 @@ pub fn wall_buried(world: &World, x: i32, y: i32) -> bool {
     }
     for (dx, dy) in [(-1, 0), (1, 0), (0, -1), (0, 1)] {
         let n = world.get(x + dx, y + dy);
-        if n.walkable()
-            || matches!(
-                n,
-                Tile::Water | Tile::MineralWater | Tile::DeepWater | Tile::Lava
-            )
-        {
+        if n.walkable() || matches!(n, Tile::Water | Tile::MineralWater | Tile::DeepWater | Tile::Lava) {
             return false;
         }
     }
     true
 }
+

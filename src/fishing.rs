@@ -1,11 +1,11 @@
 use crate::fish::FishDef;
 use crossterm::event::KeyEventKind;
 use ratatui::{
+    Frame,
     layout::{Alignment, Constraint, Direction, Layout},
     style::{Color, Modifier, Style},
     text::{Line, Span},
     widgets::{Block, Borders, Gauge, Paragraph},
-    Frame,
 };
 
 pub enum FishingResult {
@@ -313,12 +313,8 @@ impl Fishing {
         let fishing_mult = 1.0 + (self.fishing_level as f32) * 0.0025;
         let speed_mult = self.qc_speed_mult * self.qc_perfect_mult * self.qc_effortless_mult;
         // Tick down the two onboarding grace windows.
-        if self.start_no_drain_left > 0 {
-            self.start_no_drain_left -= 1;
-        }
-        if self.start_no_fail_left > 0 {
-            self.start_no_fail_left -= 1;
-        }
+        if self.start_no_drain_left > 0 { self.start_no_drain_left -= 1; }
+        if self.start_no_fail_left > 0 { self.start_no_fail_left -= 1; }
         if in_rect {
             self.progress += 0.8 * fishing_mult * speed_mult;
         } else if self.start_no_drain_left == 0 {
@@ -343,377 +339,188 @@ impl Fishing {
     }
 
     pub fn render(&self, frame: &mut Frame, area: ratatui::layout::Rect, anim_tick: u64) {
-        use crate::theme;
         let caught = matches!(self.finished, Some(FishingResult::Caught));
         let title = if caught {
-            self.fish.name.clone()
+            let stars = "*".repeat(self.fish.difficulty as usize);
+            format!(" fishing - {} {} ", self.fish.name, stars)
         } else {
-            "something on the line".to_string()
+            " fishing - ??? ".to_string()
         };
-        let outer = theme::panel_hint(title, "up/down reel  ·  esc leave");
+        let outer = Block::default()
+            .borders(Borders::ALL)
+            .title(title)
+            .border_style(Style::default().fg(Color::Cyan));
         let inner = outer.inner(area);
         frame.render_widget(outer, area);
         self.render_reeling(frame, inner, anim_tick);
     }
 
-    fn render_reeling(&self, frame: &mut Frame, inner: ratatui::layout::Rect, anim_tick: u64) {
-        use crate::theme;
-        // The fight is staged on a fixed-height band centred in whatever
-        // room the terminal gives us. Stretching the panels to full height
-        // left three tall, mostly-empty boxes; a centred stage keeps the
-        // eye on the water column.
-        let scale = Self::track_scale(inner.height);
-        let stage_h = ((self.bar_h * scale) as u16 + 4).min(inner.height);
-        let stage = ratatui::layout::Rect {
-            x: inner.x,
-            y: inner.y + (inner.height - stage_h) / 2,
-            width: inner.width,
-            height: stage_h,
-        };
-        let show_scene = stage.width >= 64;
+    fn render_reeling(
+        &self,
+        frame: &mut Frame,
+        inner: ratatui::layout::Rect,
+        anim_tick: u64,
+    ) {
+        let show_scene = inner.width >= 38;
         let constraints: Vec<Constraint> = if show_scene {
             vec![
-                Constraint::Length(28),
-                Constraint::Length(20),
-                Constraint::Min(24),
+                Constraint::Length(22),
+                Constraint::Length(9),
+                Constraint::Min(15),
             ]
         } else {
-            vec![Constraint::Length(20), Constraint::Min(24)]
+            vec![Constraint::Length(9), Constraint::Min(15)]
         };
         let chunks = Layout::default()
             .direction(Direction::Horizontal)
             .constraints(constraints)
-            .split(stage);
+            .split(inner);
         let (bar_idx, right_idx) = if show_scene {
             (1usize, 2usize)
         } else {
             (0usize, 1usize)
         };
         if show_scene {
-            let panel = Paragraph::new(self.render_rod_panel(anim_tick))
-                .alignment(Alignment::Center)
-                .block(theme::panel("rod").padding(ratatui::widgets::Padding::horizontal(1)));
+            let panel = Paragraph::new(self.render_rod_panel(anim_tick)).block(
+                Block::default()
+                    .borders(Borders::ALL)
+                    .title(" rod ")
+                    .border_style(Style::default().fg(Color::DarkGray)),
+            );
             frame.render_widget(panel, chunks[0]);
         }
 
-        self.render_track(frame, chunks[bar_idx], anim_tick);
+        let bar = Paragraph::new(self.render_bar())
+            .alignment(Alignment::Center)
+            .block(
+                Block::default()
+                    .borders(Borders::ALL)
+                    .title(" line ")
+                    .border_style(Style::default().fg(Color::DarkGray)),
+            );
+        frame.render_widget(bar, chunks[bar_idx]);
 
         let right = Layout::default()
             .direction(Direction::Vertical)
-            .constraints([Constraint::Length(5), Constraint::Min(1)])
+            .constraints([
+                Constraint::Length(3),
+                Constraint::Length(3),
+                Constraint::Min(1),
+            ])
             .split(chunks[right_idx]);
 
-        self.render_status(frame, right[0]);
-        self.render_details(frame, right[1]);
-    }
+        let gauge = Gauge::default()
+            .block(Block::default().borders(Borders::ALL).title(" catch "))
+            .gauge_style(Style::default().fg(Color::Green))
+            .percent(self.progress as u16);
+        frame.render_widget(gauge, right[0]);
 
-    /// Big readable verdict line. Colour carries the state before the
-    /// words do: teal while the fight is live, green on a catch, red on
-    /// an escape.
-    fn render_status(&self, frame: &mut Frame, area: ratatui::layout::Rect) {
-        use crate::theme;
-        let (headline, sub, color) = match &self.finished {
+        let (msg, color): (String, Color) = match &self.finished {
             Some(FishingResult::Caught) => (
-                format!("landed a {}", self.fish.name),
-                self.fish.description.clone(),
-                theme::GREEN,
+                format!("caught a {}!  {}", self.fish.name, self.fish.description),
+                Color::Green,
             ),
             Some(FishingResult::Escaped) => (
-                "it slipped the hook".to_string(),
-                "you'll never know what it was.".to_string(),
-                theme::RED,
+                "it slipped away. you'll never know what.".into(),
+                Color::Red,
             ),
-            None => {
-                let in_rect =
-                    self.fish_y >= self.rect_y && self.fish_y <= self.rect_y + self.rect_h;
-                if in_rect {
-                    (
-                        "on it".to_string(),
-                        "keep the fish inside the band.".to_string(),
-                        theme::GREEN,
-                    )
-                } else {
-                    (
-                        "losing it".to_string(),
-                        "reel the band back onto the fish.".to_string(),
-                        theme::ORANGE,
-                    )
-                }
-            }
+            None => (
+                "hold up/down to pull line    esc/q: leave".into(),
+                Color::White,
+            ),
         };
-        let body = vec![
-            Line::from(Span::styled(
-                headline,
-                Style::default().fg(color).add_modifier(Modifier::BOLD),
-            )),
-            Line::from(Span::styled(sub, Style::default().fg(theme::DIM))),
-        ];
-        frame.render_widget(
-            Paragraph::new(body)
-                .wrap(ratatui::widgets::Wrap { trim: true })
-                .block(
-                    theme::panel("status")
-                        .border_style(Style::default().fg(theme::mix(color, theme::BG, 0.6)))
-                        .padding(ratatui::widgets::Padding::horizontal(1)),
-                ),
-            area,
+        let status = Paragraph::new(msg).style(Style::default().fg(color)).block(
+            Block::default().borders(Borders::ALL).title(" status "),
         );
-    }
+        frame.render_widget(status, right[1]);
 
-    fn render_details(&self, frame: &mut Frame, area: ratatui::layout::Rect) {
-        use crate::theme;
+        // bottom-right info pane: rod, fishing level, fish info
         let rod_name = crate::rod::get(self.rod_tier)
             .map(|r| r.name.as_str())
             .unwrap_or("?");
         let caught = matches!(self.finished, Some(FishingResult::Caught));
-        let w = area.width.saturating_sub(4) as usize;
-        let diff = self.fish.difficulty.min(5);
-        let stars: String = (1..=5)
-            .map(|i| if i <= diff { '\u{25c6}' } else { '\u{25c7}' })
-            .collect();
-        let mut lines = vec![
-            theme::section("tackle"),
-            theme::kv(
-                "rod",
+        let (fish_name, fish_stars, fish_desc) = if caught {
+            (
+                self.fish.name.clone(),
+                "*".repeat(self.fish.difficulty as usize),
+                self.fish.description.clone(),
+            )
+        } else {
+            ("???".to_string(), "?".to_string(), String::new())
+        };
+        let info_lines = vec![
+            Line::from(vec![
+                Span::styled(
+                    "  rod: ",
+                    Style::default().fg(Color::DarkGray),
+                ),
                 Span::styled(
                     format!("#{} {}", self.rod_tier, rod_name),
-                    Style::default()
-                        .fg(theme::GOLD)
-                        .add_modifier(Modifier::BOLD),
+                    Style::default().fg(Color::LightYellow).add_modifier(Modifier::BOLD),
                 ),
-                w,
-            ),
-            theme::kv(
-                "bait",
+            ]),
+            Line::from(vec![
+                Span::styled(
+                    "  fishing lv: ",
+                    Style::default().fg(Color::DarkGray),
+                ),
+                Span::styled(
+                    format!("{}", self.fishing_level),
+                    Style::default().fg(Color::LightGreen).add_modifier(Modifier::BOLD),
+                ),
+            ]),
+            Line::from(""),
+            Line::from(vec![
+                Span::styled(
+                    "  fish: ",
+                    Style::default().fg(Color::DarkGray),
+                ),
+                Span::styled(
+                    fish_name,
+                    Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD),
+                ),
+            ]),
+            Line::from(vec![
+                Span::styled(
+                    "  difficulty: ",
+                    Style::default().fg(Color::DarkGray),
+                ),
+                Span::styled(
+                    fish_stars,
+                    Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD),
+                ),
+            ]),
+            Line::from(""),
+            Line::from(vec![
+                Span::styled("  bait: ", Style::default().fg(Color::DarkGray)),
                 Span::styled(
                     self.gear_bait_label.clone(),
-                    Style::default().fg(theme::MAGENTA),
+                    Style::default().fg(Color::LightMagenta).add_modifier(Modifier::BOLD),
                 ),
-                w,
-            ),
-            theme::kv(
-                "tackle",
+            ]),
+            Line::from(vec![
+                Span::styled("  tackle: ", Style::default().fg(Color::DarkGray)),
                 Span::styled(
                     self.gear_tackle_label.clone(),
-                    Style::default().fg(theme::ACCENT2),
+                    Style::default().fg(Color::LightBlue).add_modifier(Modifier::BOLD),
                 ),
-                w,
-            ),
-            theme::kv(
-                "fishing lv",
-                Span::styled(
-                    self.fishing_level.to_string(),
-                    Style::default()
-                        .fg(theme::GREEN)
-                        .add_modifier(Modifier::BOLD),
-                ),
-                w,
-            ),
+            ]),
             Line::from(""),
-            theme::section("quarry"),
-            theme::kv(
-                "species",
-                Span::styled(
-                    if caught {
-                        self.fish.name.clone()
-                    } else {
-                        "unidentified".to_string()
-                    },
-                    Style::default()
-                        .fg(if caught {
-                            theme::rarity(diff)
-                        } else {
-                            theme::MUTE
-                        })
-                        .add_modifier(Modifier::BOLD),
-                ),
-                w,
-            ),
-            theme::kv(
-                "difficulty",
-                Span::styled(
-                    if caught {
-                        stars
-                    } else {
-                        "\u{25c7}\u{25c7}\u{25c7}\u{25c7}\u{25c7}".to_string()
-                    },
-                    Style::default().fg(if caught {
-                        theme::rarity(diff)
-                    } else {
-                        theme::MUTE
-                    }),
-                ),
-                w,
-            ),
+            Line::from(Span::styled(
+                format!("  {}", fish_desc),
+                Style::default().fg(Color::Gray),
+            )),
         ];
-        if caught {
-            lines.push(Line::from(""));
-            lines.push(Line::from(Span::styled(
-                format!("  {}", self.fish.description),
-                Style::default().fg(theme::DIM),
-            )));
-        }
-        frame.render_widget(
-            Paragraph::new(lines)
-                .wrap(ratatui::widgets::Wrap { trim: false })
-                .block(theme::panel("details").padding(ratatui::widgets::Padding::horizontal(1))),
-            area,
-        );
-    }
-
-    /// Terminal rows per logical bar unit. Two on a tall terminal, one
-    /// when there isn't room.
-    fn track_scale(avail_h: u16) -> usize {
-        if avail_h as usize >= 20 * 2 + 6 {
-            2
-        } else {
-            1
-        }
-    }
-
-    /// The fight itself: a water column holding the fish and the player's
-    /// band, with the catch meter standing beside it. Painted straight
-    /// into the buffer so every cell's background can carry the depth
-    /// gradient and the band highlight.
-    fn render_track(&self, frame: &mut Frame, area: ratatui::layout::Rect, anim_tick: u64) {
-        use crate::theme;
-        let block = theme::panel("line");
-        let inner = block.inner(area);
-        frame.render_widget(block, area);
-        if inner.width < 12 || inner.height < 4 {
-            return;
-        }
-
-        // Each logical bar unit may occupy more than one terminal row on a
-        // tall terminal, so the lane reads as a real water column instead
-        // of a 20-pixel sliver.
-        let scale = Self::track_scale(area.height);
-        let rows = (self.bar_h * scale).min(inner.height as usize);
-        let top = inner.y + (inner.height - rows as u16) / 2;
-        let meter_w: u16 = 3;
-        // Water lane takes what's left after the meter, its gap and a
-        // one-column margin either side.
-        let water_w: u16 = inner.width.saturating_sub(meter_w + 4).clamp(5, 11);
-        let wx = inner.x + 1;
-        let gx = wx + water_w + 2; // catch meter column
-
-        let in_rect = self.fish_y >= self.rect_y && self.fish_y <= self.rect_y + self.rect_h;
-        let band = if in_rect {
-            Color::Rgb(34, 92, 76)
-        } else {
-            Color::Rgb(40, 62, 96)
-        };
-        let band_edge = if in_rect {
-            theme::GREEN
-        } else {
-            theme::ACCENT2
-        };
-
-        let sc = scale as f32;
-        let rect_top = (self.rect_y * sc).floor() as i32;
-        let rect_bot = ((self.rect_y + self.rect_h) * sc).floor() as i32;
-        let fish_row = (self.fish_y * sc).round() as i32;
-        let prog = (self.progress / 100.0).clamp(0.0, 1.0);
-        let filled_rows = (prog * rows as f32).round() as i32;
-        let meter_c = theme::gauge_color(prog);
-
-        let buf = frame.buffer_mut();
-        for r in 0..rows as i32 {
-            let y = top + r as u16;
-            // Depth gradient: bright surface water fading to deep blue.
-            let t = r as f32 / (rows.max(2) - 1) as f32;
-            let base = theme::mix(Color::Rgb(20, 52, 86), Color::Rgb(5, 13, 30), t);
-            let inside = r >= rect_top && r < rect_bot;
-            let bg = if inside { band } else { base };
-
-            // Water column, with a slow ripple so the lane never sits dead.
-            for c in 0..water_w {
-                let ripple = ((c as u64 + anim_tick / 5 + r as u64 * 3) % 11) == 0;
-                let ch = if ripple && !inside { '\u{00b7}' } else { ' ' };
-                buf[(wx + c, y)].set_char(ch).set_style(
-                    Style::default()
-                        .fg(theme::mix(base, Color::Rgb(120, 170, 220), 0.55))
-                        .bg(bg),
-                );
-            }
-            // Band edges read as the lip of the reel's window.
-            if inside {
-                let edge = r < rect_top + scale as i32 || r >= rect_bot - scale as i32;
-                let rail = if edge { '\u{2501}' } else { '\u{2503}' };
-                for c in [0u16, water_w - 1] {
-                    buf[(wx + c, y)].set_char(rail).set_style(
-                        Style::default()
-                            .fg(band_edge)
-                            .bg(bg)
-                            .add_modifier(Modifier::BOLD),
-                    );
-                }
-                if edge {
-                    for c in 1..water_w - 1 {
-                        buf[(wx + c, y)]
-                            .set_char('\u{2501}')
-                            .set_style(Style::default().fg(theme::mix(band_edge, bg, 0.45)).bg(bg));
-                    }
-                }
-            }
-            // The fish: a three-cell silhouette that flips as it thrashes.
-            if r == fish_row {
-                let thrash = ((anim_tick / 3) % 4) as usize;
-                let glyphs: [char; 3] = match thrash {
-                    0 | 2 => ['>', '<', '>'],
-                    1 => ['-', '<', '>'],
-                    _ => ['>', '<', '-'],
-                };
-                let fc = if in_rect {
-                    Color::Rgb(190, 255, 200)
-                } else {
-                    Color::Rgb(255, 190, 160)
-                };
-                let fish_x = wx + water_w.saturating_sub(3) / 2;
-                for (i, g) in glyphs.iter().enumerate() {
-                    let cx = fish_x + i as u16;
-                    if cx < wx + water_w {
-                        buf[(cx, y)]
-                            .set_char(*g)
-                            .set_style(Style::default().fg(fc).bg(bg).add_modifier(Modifier::BOLD));
-                    }
-                }
-            }
-
-            // Catch meter · fills from the bottom up.
-            let lit = (rows as i32 - r) <= filled_rows;
-            for c in 0..meter_w {
-                let (ch, st) = if lit {
-                    (
-                        '\u{2588}',
-                        Style::default().fg(meter_c).bg(Color::Rgb(24, 31, 41)),
-                    )
-                } else {
-                    (' ', Style::default().bg(Color::Rgb(24, 31, 41)))
-                };
-                buf[(gx + c, y)].set_char(ch).set_style(st);
-            }
-        }
-
-        // Column captions, tucked under each lane.
-        let cap_y = top + rows as u16;
-        if cap_y < inner.y + inner.height {
-            let pct = format!("{:>3}%", self.progress.round() as u32);
-            let lx = (gx + meter_w).saturating_sub(pct.chars().count() as u16);
-            for (i, ch) in pct.chars().enumerate() {
-                let cx = lx + i as u16;
-                if cx < inner.x + inner.width {
-                    buf[(cx, cap_y)]
-                        .set_char(ch)
-                        .set_style(Style::default().fg(meter_c).add_modifier(Modifier::BOLD));
-                }
-            }
-        }
+        let info = Paragraph::new(info_lines)
+            .wrap(ratatui::widgets::Wrap { trim: false })
+            .block(Block::default().borders(Borders::ALL).title(" details "));
+        frame.render_widget(info, right[2]);
     }
 
     fn render_rod_panel(&self, anim_tick: u64) -> Vec<Line<'static>> {
         // tension = how aligned the rect is with the fish; full tension makes the rod bend hard.
-        let in_rect = self.fish_y >= self.rect_y && self.fish_y <= self.rect_y + self.rect_h;
+        let in_rect = self.fish_y >= self.rect_y
+            && self.fish_y <= self.rect_y + self.rect_h;
         let tension = if in_rect { 1.0_f32 } else { 0.0_f32 };
         // small shimmer on the line based on tick so it never sits still
         let wobble = ((anim_tick / 2) % 3) as i32 - 1;
@@ -722,7 +529,8 @@ impl Fishing {
         // tension 0 = rod nearly straight, tension 1 = rod severely bent (sucked toward the fish).
         let rows = 16usize;
         let cols = 20usize;
-        let mut grid: Vec<Vec<(char, Color)>> = vec![vec![(' ', Color::Reset); cols]; rows];
+        let mut grid: Vec<Vec<(char, Color)>> =
+            vec![vec![(' ', Color::Reset); cols]; rows];
 
         // player
         grid[1][1] = ('@', Color::White);
@@ -741,11 +549,7 @@ impl Fishing {
                 let glyph = if i == 0 {
                     '|'
                 } else if i < rod_len - 2 {
-                    if tension > 0.5 {
-                        '\\'
-                    } else {
-                        '-'
-                    }
+                    if tension > 0.5 { '\\' } else { '-' }
                 } else {
                     '*'
                 };
@@ -786,10 +590,16 @@ impl Fishing {
         if fy < rows {
             grid[fy][fish_x_col] = (fish_glyph, fish_color);
             if fish_x_col > 0 {
-                grid[fy][fish_x_col - 1] = (if thrash % 2 == 0 { '~' } else { '=' }, Color::Cyan);
+                grid[fy][fish_x_col - 1] = (
+                    if thrash % 2 == 0 { '~' } else { '=' },
+                    Color::Cyan,
+                );
             }
             if fish_x_col + 1 < cols {
-                grid[fy][fish_x_col + 1] = (if thrash % 2 == 0 { '=' } else { '~' }, Color::Cyan);
+                grid[fy][fish_x_col + 1] = (
+                    if thrash % 2 == 0 { '=' } else { '~' },
+                    Color::Cyan,
+                );
             }
         }
 
@@ -871,3 +681,4 @@ fn next_rand_f32(s: &mut u32) -> f32 {
     *s = x;
     (x as f32) / (u32::MAX as f32)
 }
+
