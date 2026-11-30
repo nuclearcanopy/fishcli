@@ -236,26 +236,43 @@ pub fn paint_canvas(px: &mut [u8], w: i32, h: i32, ox: u16, oy: u16, spans: &[Sp
     if cw <= 0 || ch <= 0 {
         return;
     }
+    let cols = (w + cw - 1) / cw;
+    let rows = (h + ch - 1) / ch;
+
     // Punch holes: a pixel survives only if its cell is part of the
     // scanned surface.
+    //
+    // Resolved once per *cell*, then indexed per pixel. The obvious
+    // version tested `spans.iter().any()` inside the pixel loop, which
+    // on a full-screen canvas is a few million pixels times a span list
+    // - tens of millions of comparisons every frame, spent re-deciding
+    // something that can only change at cell granularity. It never
+    // looked like a slow renderer because it is not in the renderer; it
+    // surfaced as input lag.
+    let mut mask = vec![false; (cols * rows) as usize];
+    for s in spans {
+        for cy in s.y..s.y.saturating_add(s.h) {
+            let my = cy as i32 - oy as i32;
+            if my < 0 || my >= rows {
+                continue;
+            }
+            for cx in s.x..s.x.saturating_add(s.w) {
+                let mx = cx as i32 - ox as i32;
+                if mx < 0 || mx >= cols {
+                    continue;
+                }
+                mask[(my * cols + mx) as usize] = true;
+            }
+        }
+    }
     for y in 0..h {
-        let cy = oy as i32 + y / ch;
+        let row = (y / ch) * cols;
         for x in 0..w {
-            let cx = ox as i32 + x / cw;
-            let inside = spans.iter().any(|s| {
-                cx >= s.x as i32
-                    && cx < s.x as i32 + s.w as i32
-                    && cy >= s.y as i32
-                    && cy < s.y as i32 + s.h as i32
-            });
-            if !inside {
+            if !mask[(row + x / cw) as usize] {
                 px[((y * w + x) * 4 + 3) as usize] = 0;
             }
         }
     }
-
-    let cols = (w + cw - 1) / cw;
-    let rows = (h + ch - 1) / ch;
 
     // Transmission medium. Inlining the pixels (t=d) means base64ing the
     // whole framebuffer down the pty every frame - about 6.7 MB here,

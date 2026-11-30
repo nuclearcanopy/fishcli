@@ -234,7 +234,17 @@ fn run(terminal: &mut ratatui::DefaultTerminal) -> Result<()> {
                                 ),
                             );
                         }
+                        // Paint is outside `iso::render`, so it is
+                        // invisible to FISHCLI_ISO_PROF unless it is
+                        // timed here. It was the expensive half.
+                        let pt = std::time::Instant::now();
                         crate::kitty::paint_canvas(&mut canvas.px, pw, ph, ox, oy, &spans);
+                        if std::env::var_os("FISHCLI_ISO_PROF").is_some() {
+                            eprintln!(
+                                "  paint: {:.2} ms",
+                                pt.elapsed().as_secs_f64() * 1000.0
+                            );
+                        }
                     }
                 }
             }
@@ -255,7 +265,26 @@ fn run(terminal: &mut ratatui::DefaultTerminal) -> Result<()> {
                     .checked_sub(now - last_frame)
                     .unwrap_or(Duration::ZERO),
             );
-        if event::poll(timeout)? {
+        // Drain the whole queue before drawing, not one event per redraw.
+        //
+        // A redraw costs milliseconds and the terminal emits a motion
+        // event for every cell the pointer crosses, so motion arrives
+        // faster than frames retire. Handling a single event per
+        // iteration let the backlog grow without bound: a click entered
+        // the queue behind hundreds of stale moves and only took effect
+        // once every one of them had been drawn, which reads as seconds
+        // of input lag. Coalescing costs nothing, because the
+        // intermediate hover states were never going to be seen.
+        //
+        // The cap stops a pointer that is being waved around from
+        // starving the renderer outright; the remainder is drained on
+        // the next pass.
+        const MAX_DRAIN: u32 = 256;
+        let mut drained = 0;
+        while drained < MAX_DRAIN
+            && event::poll(if drained == 0 { timeout } else { Duration::ZERO })?
+        {
+            drained += 1;
             match event::read()? {
                 Event::Key(key) => {
                     app.handle_key(key);
