@@ -3089,8 +3089,16 @@ impl App {
     /// walk rather than reporting an error: the cursor is already showing
     /// the player what they picked.
     pub fn click_tile(&mut self, tile: (i32, i32)) {
-        if !matches!(self.scene, Scene::Overworld) || self.cast.is_some() {
+        if !matches!(self.scene, Scene::Overworld) {
             return;
+        }
+        // A live cast pins the player's feet, and reeling in used to be
+        // reachable only from the keyboard. Now that the overworld is
+        // driven by the mouse, asking to walk somewhere has to imply
+        // reeling in first, or a forgotten bobber leaves the player
+        // stuck with nothing on screen explaining why.
+        if self.cast.is_some() {
+            self.cancel_cast();
         }
         self.walk_path.clear();
         self.walk_stall = 0;
@@ -3107,6 +3115,11 @@ impl App {
         self.walk_path.clear();
         self.walk_to = None;
         self.walk_stall = 0;
+        // Cancel means cancel: with the overworld on the mouse, this is
+        // also the only way to abandon a cast without the keyboard.
+        if self.cast.is_some() {
+            self.cancel_cast();
+        }
     }
 
     /// Route from the player to `goal` over walkable tiles. See

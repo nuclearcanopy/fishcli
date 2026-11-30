@@ -437,36 +437,36 @@ pub fn meter_on(frac: f32, width: usize, fg: Color, trough: Color) -> Vec<Span<'
     spans
 }
 
-/// Heartbeat envelope: a hard first thump, a softer second, then rest.
+/// Heartbeat envelope: one thump, then a gap.
 ///
-/// `phase` wraps at 1.0 and is one full beat. Two gaussians rather than
-/// a sine, because a sine reads as a glow pulsing and this has to read
-/// as a pulse with a gap after it.
+/// `phase` wraps at 1.0 and is one full beat. A gaussian rather than a
+/// sine, because a sine spends the whole cycle somewhere in the middle
+/// and reads as a glow breathing; the flat gap after the spike is what
+/// makes this read as a beat.
 pub fn heartbeat(phase: f32) -> f32 {
     let p = phase.rem_euclid(1.0);
     let thump = |x: f32, w: f32| (-(x / w) * (x / w)).exp();
-    // The beat sits just after the wrap, so the previous cycle's tail is
-    // sampled too and the envelope stays continuous across it.
-    let lub = thump(p, 0.050) + thump(p - 1.0, 0.050);
-    let dub = thump(p - 0.165, 0.046);
-    (lub + 0.58 * dub).min(1.0)
+    // Sampled either side of the wrap so the tail of the previous beat
+    // carries across it and the envelope stays continuous.
+    (thump(p, 0.055) + thump(p - 1.0, 0.055)).min(1.0)
 }
 
 /// How fast the stamina heart beats, in beats per second.
 ///
 /// Slow while there is plenty left, quickening as it drains, so the bar
-/// reads as effort before the number does. Superlinear, so most of the
-/// acceleration happens in the last third where it matters.
+/// reads as effort before the number does. Roughly 25 bpm full, 52 at
+/// half, 95 nearly empty: a hard run rather than a panic.
 pub fn heartbeat_hz(frac: f32) -> f32 {
-    0.45 + 2.0 * (1.0 - frac.clamp(0.0, 1.0)).powf(1.6)
+    0.42 + 1.25 * (1.0 - frac.clamp(0.0, 1.0)).powf(1.5)
 }
 
-/// `meter` with the whole fill lit uniformly by `lit` (0 = base colour,
-/// 1 = full highlight). The brightness is the animation; nothing moves
-/// along the bar.
+/// `meter` with the whole fill pulsed by `lit` (0 = base colour, 1 =
+/// full pulse). The colour shift is the animation; nothing moves along
+/// the bar.
 ///
-/// One span per cell is unnecessary here since the colour is uniform,
-/// so the fill is emitted as a single run.
+/// The pulse goes *darker*, not brighter. Flashing toward white washes
+/// the gauge colour out at the peak, so the bar stops reading as red or
+/// green at exactly the moment it is loudest.
 pub fn meter_lit(
     frac: f32,
     width: usize,
@@ -474,8 +474,8 @@ pub fn meter_lit(
     trough: Color,
     lit: f32,
 ) -> Vec<Span<'static>> {
-    let hot = mix(fg, Color::Rgb(255, 255, 255), 0.70);
-    meter_on(frac, width, mix(fg, hot, lit.clamp(0.0, 1.0)), trough)
+    let deep = mix(fg, Color::Rgb(0, 0, 0), 0.55);
+    meter_on(frac, width, mix(fg, deep, lit.clamp(0.0, 1.0)), trough)
 }
 
 /// Meter whose fill colour walks the red->green ramp with its own value.
