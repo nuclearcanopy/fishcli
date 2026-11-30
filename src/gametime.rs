@@ -156,3 +156,41 @@ pub fn time_of_day(total_play_secs: u64) -> TimeOfDay {
         _ => TimeOfDay::Midnight, // hour 0
     }
 }
+
+/// Colour, saturation and brightness of the sun at this moment, as a
+/// `(tint, amount, gain)` triple for `world::set_light`.
+///
+/// Keyframed on the hour and interpolated, so dawn and dusk arrive as a
+/// slow wash rather than a snap between the coarse `TimeOfDay` buckets.
+/// Night is a dim blue multiply; noon is near-white at full gain.
+pub fn sun_light(total_play_secs: u64) -> ((u8, u8, u8), f32, f32) {
+    // (hour, tint, amount, gain)
+    const KEYS: &[(f32, (u8, u8, u8), f32, f32)] = &[
+        (0.0, (86, 116, 196), 0.70, 0.52),
+        (4.0, (92, 124, 198), 0.66, 0.56),
+        (6.0, (255, 158, 118), 0.46, 0.68),
+        (8.0, (255, 224, 188), 0.18, 0.93),
+        (12.0, (255, 250, 240), 0.05, 1.00),
+        (16.0, (255, 234, 200), 0.15, 0.96),
+        (18.5, (255, 168, 110), 0.40, 0.80),
+        (20.0, (232, 126, 104), 0.54, 0.68),
+        (22.0, (92, 124, 198), 0.68, 0.56),
+        (24.0, (86, 116, 196), 0.70, 0.52),
+    ];
+    let h = hour_of_day(total_play_secs) as f32
+        + minute_of_hour(total_play_secs) as f32 / 60.0;
+    let mut i = 0;
+    while i + 1 < KEYS.len() && KEYS[i + 1].0 <= h {
+        i += 1;
+    }
+    let (h0, c0, a0, g0) = KEYS[i];
+    let (h1, c1, a1, g1) = KEYS[(i + 1).min(KEYS.len() - 1)];
+    let span = (h1 - h0).max(0.0001);
+    let t = ((h - h0) / span).clamp(0.0, 1.0);
+    let lerp8 = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * t) as u8;
+    (
+        (lerp8(c0.0, c1.0), lerp8(c0.1, c1.1), lerp8(c0.2, c1.2)),
+        a0 + (a1 - a0) * t,
+        g0 + (g1 - g0) * t,
+    )
+}
