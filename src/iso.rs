@@ -499,6 +499,107 @@ pub fn pick(world: &World, player: (i32, i32), w: i32, h: i32, px: f32, py: f32)
 /// fill cost of all the detail geometry.
 const RES_DIV: i32 = 3;
 
+// ---- the sea's direction ---------------------------------------------
+//
+// The swell has one direction for the whole world, because a swell is
+// made by one weather system a long way off. Everything else about the
+// sea is a local modulation of that one train: depth changes its height
+// and steepness, headlands shelter it, whirlpools bend it. Nothing local
+// is allowed to decide which way it runs, which is exactly the rule the
+// old distance-to-shore model broke.
+
+/// Unit vector the swell travels along.
+const SWELL_DIR: (f32, f32) = (-0.3420, -0.9397);
+/// The crest line, at right angles to it.
+const CREST_DIR: (f32, f32) = (-0.9397, 0.3420);
+/// Secondary train, about 22 degrees off the main one. Same weather,
+/// slightly different fetch.
+const SWELL2_DIR: (f32, f32) = (-0.6691, -0.7431);
+
+/// What the sea is doing at one point. One struct because the mesh, the
+/// foam and the breakers all have to be reading the same answer.
+#[derive(Clone, Copy)]
+struct Sea {
+    /// Surface height 0..1, crest at 1.
+    h: f32,
+    /// How far the wave has shoaled: 0 in deep water, 1 at the break.
+    shoal: f32,
+    /// How much swell reaches here at all: exposure times the set.
+    strength: f32,
+    /// How deep inside a whirlpool, 0..1. Drives the eye's depression and
+    /// the foam that spirals into it.
+    swirl: f32,
+}
+
+/// A whirlpool: where its eye is, how wide, and which way it turns.
+#[derive(Clone, Copy)]
+struct Vortex {
+    x: f32,
+    z: f32,
+    r: f32,
+    spin: f32,
+}
+
+/// Spacing of the lattice whirlpools are drawn on, in tiles.
+const VCELL: i32 = 38;
+/// Largest eye radius a cell can roll.
+const VR_MAX: f32 = 9.5;
+
+/// Whirlpools in and around the view.
+///
+/// Placement hashes the lattice cell, so a vortex belongs to the world
+/// rather than to the frame: walk away and back and it is in the same
+/// place, the same size, turning the same way. Collected once per frame
+/// and handed to the wave model as a short list, because the sea is
+/// sampled tens of thousands of times a frame and a per-sample search
+/// over candidate cells would cost more than the rest of the model put
+/// together. The list is almost always empty.
+fn vortices(world: &World, player: (i32, i32), reach: i32) -> Vec<Vortex> {
+    let mut out: Vec<Vortex> = Vec::new();
+    let cx0 = (player.0 - reach).div_euclid(VCELL);
+    let cx1 = (player.0 + reach).div_euclid(VCELL);
+    let cz0 = (player.1 - reach).div_euclid(VCELL);
+    let cz1 = (player.1 + reach).div_euclid(VCELL);
+    for cz in cz0..=cz1 {
+        for cx in cx0..=cx1 {
+            // Sparse: most of the sea is just sea.
+            if r01(cx, cz, 0x7071) > 0.34 {
+                continue;
+            }
+            let r = 5.0 + (VR_MAX - 5.0) * r01(cx, cz, 0x7072);
+            let jx = 0.18 + 0.64 * r01(cx, cz, 0x7073);
+            let jz = 0.18 + 0.64 * r01(cx, cz, 0x7074);
+            let x = (cx * VCELL) as f32 + VCELL as f32 * jx;
+            let z = (cz * VCELL) as f32 + VCELL as f32 * jz;
+            // It needs sea room. A vortex half on a beach reads as a hole
+            // dug in the sand, so probe the rim as well as the eye and
+            // drop the whole thing if any of it is aground. Eight probes
+            // of a cached tile lookup, a handful of times a frame.
+            let wet = |dx: f32, dz: f32| {
+                let (tx, tz) = ((x + dx).round() as i32, (z + dz).round() as i32);
+                tile_h(world.get_cached(tx, tz), tx, tz) < 0.2
+            };
+            let e = r * 1.2;
+            let d = e * 0.707;
+            if !(wet(0.0, 0.0)
+                && wet(e, 0.0)
+                && wet(-e, 0.0)
+                && wet(0.0, e)
+                && wet(0.0, -e)
+                && wet(d, d)
+                && wet(d, -d)
+                && wet(-d, d)
+                && wet(-d, -d))
+            {
+                continue;
+            }
+            let spin = if r01(cx, cz, 0x7075) < 0.5 { -1.0 } else { 1.0 };
+            out.push(Vortex { x, z, r, spin });
+        }
+    }
+    out
+}
+
 /// Render the overworld into an RGBA canvas, centred on the player.
 ///
 /// `sun` is the world light as a plain multiplier, so the existing day
@@ -562,11 +663,9 @@ pub fn render(
     }
 
     lap("tiles");
-    // The swell has a direction. Crests only wrap all the way around an
-    // island if nothing in the model knows which way the weather is
-    // coming from, which is what made a small island look like a stone
-    // dropped in a pond.
-    const SWELL_DIR: (f32, f32) = (-0.74, 0.67);
+    // Whirlpools that can reach the view. `VR_MAX` of slack so one whose
+    // eye is just off the window still swirls the water that is on it.
+    let vort = vortices(world, player, radius + VR_MAX as i32 + 2);
 
     // Distance from every tile to the nearest dry land, in tiles, by a
     // two-pass chamfer over the sampled window.
@@ -655,9 +754,15 @@ pub fn render(
                 // Negative dot means the outward direction opposes the
                 // swell, i.e. the swell runs into this piece of coast.
                 let facing = (gx * SWELL_DIR.0 + gz * SWELL_DIR.1) / gl;
-                // Floored well above zero: a lee shore is sheltered, not
-                // dead, and a coast with no white water looks wrong.
-                v[at(dx, dy)] = 0.40 + 0.70 * smoothab(0.60, -0.60, facing);
+                // Hard contrast on purpose. With one swell direction the
+                // only thing left that can still ring an isolated rock
+                // is the foam, which is gated on distance to shore and
+                // so is radial; starving the lee is what stops the back
+                // of the rock getting the same white collar as the face.
+                // Floored above zero all the same: a lee shore is
+                // sheltered, not dead, and a coast with no white water
+                // at all looks wrong.
+                v[at(dx, dy)] = 0.24 + 0.94 * smoothab(0.70, -0.55, facing);
             }
         }
         v
@@ -936,49 +1041,117 @@ pub fn render(
     // crest, and the breakers standing on it. Driving those from three
     // separate expressions is how you get foam that glows in the troughs.
     //
-    // Distance to shore is the phase coordinate. That single choice gives
-    // crests lying parallel to the coast however it wanders, and makes a
-    // line of constant phase march inshore as `wave` advances, with no
-    // notion of a wave direction anywhere in the code.
-    /// Everything the sea does at one point: wave height 0..1, how close
-    /// it is to breaking, and how strong the swell is here at all.
+    // Phase is the world position projected onto `SWELL_DIR`, so the
+    // whole sea is one travelling wave train with one direction, the way
+    // a real swell generated by one weather system is. The model used to
+    // run phase on distance-to-shore instead, which sounds clever (crests
+    // parallel to any coast, for free) and is wrong in the one case that
+    // gives it away: around an isolated rock the distance field is radial,
+    // so the rock sat in a bullseye of expanding rings like a dropped
+    // stone. Depth now only shapes the wave, never times it.
+    /// Everything the sea does at one point.
     ///
-    /// Three ideas, and all three are load-bearing:
+    /// Four ideas, and all four are load-bearing:
     ///
-    /// **Refraction.** Phase runs on distance-to-shore, so crests lie
-    /// parallel to the coast however it wanders and march inshore on
-    /// their own. That is what real waves do as they feel the bottom,
-    /// and it means no code anywhere needs a wave direction.
+    /// **Direction.** Phase runs on `dot(world_pos, SWELL_DIR)` minus
+    /// time, so every crest in the world is a line at right angles to the
+    /// swell, marching the same way. Nothing local can turn a crest
+    /// around.
+    ///
+    /// **Shoaling.** Depth (via distance-to-shore) is an amplitude and
+    /// steepness term, not a phase term: in deep water a swell is a low
+    /// round hump, and as the bottom rises it stacks up and peaks. The
+    /// exponent climbs with it, so the sine sharpens into a crest with
+    /// flat troughs. Without that you get a corrugated roof that happens
+    /// to be taller.
     ///
     /// **Exposure.** Read from the per-tile field above: the windward
     /// side gets surf, the lee gets a ripple.
     ///
     /// **Sets.** Real swell arrives in groups - a run of big ones, then a
-    /// lull - and the period wanders. One slow fbm over time and
-    /// alongshore position gives both, and it is the difference between
-    /// a sea and a metronome.
-    let surf = |lx: f32, lz: f32, sd: f32| -> (f32, f32, f32) {
+    /// lull - and the period wanders. One slow fbm over time and position
+    /// along the crest gives both, and it is the difference between a sea
+    /// and a metronome.
+    ///
+    /// Whirlpools ride on top of all of it: see `vortices`.
+    let surf = |lx: f32, lz: f32, sd: f32| -> Sea {
         let wxf = player.0 as f32 + lx;
         let wzf = player.1 as f32 + lz;
 
         let exposure = expo_at(lx, lz);
 
-        let along = wxf * 0.13 - wzf * 0.11;
-        let sets = (0.55 + 1.00 * fbm(along, wave * 0.11, 0x5F07, 3)).clamp(0.0, 1.5);
+        // Distance along the crest line. Sets and crest wander are keyed
+        // on it so they vary *along* a wave rather than across it, which
+        // is what keeps one crest one crest from end to end.
+        let along = wxf * CREST_DIR.0 + wzf * CREST_DIR.1;
+        let sets = (0.55 + 1.00 * fbm(along * 0.12, wave * 0.11, 0x5F07, 3)).clamp(0.0, 1.5);
 
-        // Shoaling is the shape change, not just a bigger amplitude: in
-        // deep water a swell is a low round hump, and as the bottom rises
-        // it slows, stacks up and peaks. The exponent climbs with it, so
-        // the sine sharpens into a crest with flat troughs. Without that
-        // you get a corrugated roof that happens to be taller.
+        // Whirlpools drag the water round with them, so swell crossing
+        // one is bent into the spiral instead of marching through it
+        // unchanged. Rotating the sample position about the eye is the
+        // cheap honest way to say that: the phase is then read at the
+        // displaced point and the crests curl in on their own.
+        //
+        // The twist is constant in time on purpose. An angle that wound
+        // on with the clock would coil the swell into an ever tighter
+        // spiral and never stop; the visible spinning is the arm term.
+        let (mut px, mut pz) = (wxf, wzf);
+        let mut swirl = 0.0f32;
+        let mut arms = 0.0f32;
+        for v in &vort {
+            let dx = wxf - v.x;
+            let dz = wzf - v.z;
+            let r2 = dx * dx + dz * dz;
+            if r2 > v.r * v.r {
+                continue;
+            }
+            let r = r2.sqrt();
+            // 0 at the rim, 1 at the eye, and flat-bottomed at both
+            // ends because smoothstep is: squared it makes a rounded
+            // funnel rather than a cone with a spike in it.
+            let g = smoothab(v.r, v.r * 0.04, r);
+            let th = dz.atan2(dx);
+            let a = v.spin * 2.2 * g * g;
+            let (s, c) = a.sin_cos();
+            px += v.x + (dx * c - dz * s) - wxf;
+            pz += v.z + (dx * s + dz * c) - wzf;
+            // Two arms, trailing backwards from the eye and turning about
+            // once every six seconds. Integer multiple of the angle, so
+            // the atan2 branch cut does not show as a seam.
+            arms += g * (2.0 * th + v.spin * (r * 2.1 - wave * 1.6)).sin();
+            swirl = swirl.max(g);
+        }
+
         let shoal = smoothab(6.5, 0.8, sd);
-        let ph = sd * 1.5
-            + wave * 1.35
-            + fbm(wxf * 0.15, wzf * 0.15, 0x5F01, 2) * 4.5
+        let run = px * SWELL_DIR.0 + pz * SWELL_DIR.1;
+        let ph = wave * 1.55 - run * 1.15
+            // Crests are not drawing-board straight. The wander is keyed
+            // mostly on position along the crest and only weakly on the
+            // run, so a crest bows and frays over its length instead of
+            // dissolving into a field of lumps.
+            + fbm(along * 0.085, run * 0.03, 0x5F01, 2) * 1.5
             // Slow drift in timing, so successive waves are not evenly spaced.
-            + fbm(wave * 0.085, along * 0.4, 0x5F08, 2) * 3.0;
+            + fbm(wave * 0.085, along * 0.05, 0x5F08, 2) * 1.9;
         let k = 0.5 + 0.5 * ph.sin();
-        (k.powf(1.0 + 3.0 * shoal), shoal, exposure * sets)
+        let k = k.powf(1.0 + 3.0 * shoal);
+        // A second, shorter train a few degrees off the first. One sine
+        // is a corrugated roof; two that beat against each other give the
+        // long-crest / short-crest alternation a real sea has, without
+        // either of them disagreeing about which way the sea runs.
+        let run2 = px * SWELL2_DIR.0 + pz * SWELL2_DIR.1;
+        let k2 = 0.5 + 0.5 * (wave * 2.15 - run2 * 1.95).sin();
+        let k = k * 0.80 + k2 * 0.20;
+        // Inside a whirlpool the ordinary swell is torn up and replaced
+        // by the arms, so the eye is not a patch of normal sea with a
+        // dent in it. Mean is held near the swell's own so the throat
+        // gets its depth from the depression in `relief`, not from here.
+        let h = (k * (1.0 - 0.88 * swirl) + 0.40 * swirl + 0.52 * arms).clamp(0.0, 1.0);
+        Sea {
+            h,
+            shoal,
+            strength: exposure * sets,
+            swirl,
+        }
     };
 
     // Fine relief on top of the tile field. Everything that sits on the
@@ -997,12 +1170,19 @@ pub fn render(
             return land * dryv;
         }
         let sd = shore(lx, lz);
-        let (w, shoal, strength) = surf(lx, lz, sd);
+        let s = surf(lx, lz, sd);
         // Centred on zero so the mean sea level does not climb as the
         // waves grow, and with a cross-chop over it so the open water is
         // not glassy between swells or on a sheltered shore.
-        let sea = (0.105 + 0.185 * shoal) * strength * (w - 0.38)
-            + ((wxf * 0.9 - wzf * 0.7) * 0.85 + wave * 0.62).sin() * 0.016;
+        //
+        // The whirlpool term is the one deliberate exception, and it is
+        // a hole rather than a lift: the eye of a vortex is a funnel in
+        // the water, so it gets real geometry instead of a painted ring.
+        // It is local, so away from a vortex `swirl` is zero and the sea
+        // term is exactly as it was.
+        let sea = (0.105 + 0.185 * s.shoal) * s.strength * (s.h - 0.38)
+            + ((wxf * 0.9 - wzf * 0.7) * 0.85 + wave * 0.62).sin() * 0.016
+            - (0.34 * s.swirl * s.swirl + 1.15 * s.swirl.powi(6));
         land * dryv + sea * wet
     };
     // Ground height at a local point, relief included: the one answer to
@@ -1186,30 +1366,22 @@ pub fn render(
         //
         // Foam rides the wetness field rather than a tile flag, so it
         // follows the ragged shoreline the terracing cut and needs no
-        // notion of which tiles are "coast". Using wetness as the phase
-        // coordinate is what makes the bands run *parallel* to the shore
-        // and travel inshore: as the sea shallows, phase falls, so a
-        // crest sweeps up the beach on its own.
-        let wv = (vwet[vidx(i, j)]
-            + vwet[vidx(i + 1, j)]
-            + vwet[vidx(i + 1, j + 1)]
-            + vwet[vidx(i, j + 1)])
-            * 0.25;
-        // Two gates. Height keeps foam on the water surface rather than
-        // running up the cliff face behind it, and shore distance decides
-        // how much there is: a band a few tiles wide hugging the coast.
-        // Foam. The height gate keeps it on the water surface instead of
-        // running up the cliff face behind it; everything else comes out
-        // of the wave model, so the white is always on a crest that is
-        // really there in the geometry.
+        // notion of which tiles are "coast". Where the foam goes *on*
+        // that water is the wave model's answer and nothing else's: the
+        // white is always on a crest that is really there in the mesh,
+        // because both read the same `surf`. One gate on top of it:
+        // height keeps foam on the water surface rather than running up
+        // the cliff face behind it, and shore distance then decides how
+        // much there is.
         let (lmx, lmz) = ((a.0 + c.0) * 0.5, (a.2 + c.2) * 0.5);
         let sd = shore(lmx, lmz);
         let wetgate = smoothab(0.34, 0.16, (a.1 + c.1) * 0.5);
         if wetgate > 0.01 {
-            // One `surf` for both the tint and the foam. It is the most
-            // expensive call in this loop, and evaluating it twice for
-            // the same point was pure waste.
-            let (w0, shoal, strength) = surf(lmx, lmz, sd);
+            // One `surf` for the tint, the foam and the vortices. It is
+            // the most expensive call in this loop, and evaluating it
+            // twice for the same point was pure waste.
+            let s = surf(lmx, lmz, sd);
+            let (w0, shoal, strength) = (s.h, s.shoal, s.strength);
             let w = w0 * strength.min(1.0);
 
             // Tint by wave height, and put a rim of light along the top
@@ -1223,6 +1395,22 @@ pub fn render(
             for k in 0..3 {
                 cc[k] *= 1.0 + 0.62 * tone * wetgate;
                 cc[k] += (sky_rim[k] - cc[k]) * rim * wetgate * 0.38;
+            }
+
+            // Whirlpool. The throat is dark because it is a hole with
+            // nothing but water above it, and the arms carry streaked
+            // foam dragged round by the spin. Both read `s`, so the
+            // streaks lie on the raised arms rather than floating over
+            // them, and the shading of the funnel is the mesh's own.
+            if s.swirl > 0.01 {
+                let arm = ((w0 - 0.52) * 2.4).clamp(0.0, 1.0);
+                let throat = s.swirl * s.swirl;
+                let foam = (wetgate * s.swirl * arm * 0.95).min(0.95);
+                let fc = [0.80, 0.86, 0.89];
+                for k in 0..3 {
+                    cc[k] *= 1.0 - 0.34 * throat * wetgate;
+                    cc[k] += (fc[k] - cc[k]) * foam;
+                }
             }
 
             if sd < 7.0 {
@@ -1301,14 +1489,32 @@ pub fn render(
         // crest with real height catches the sun on its seaward face and
         // throws a lip of shade behind it. Same phase as the colour, so
         // the geometry and the foam are the same wave.
+        //
+        // The shore gate is what keeps `surf` off the thousands of
+        // open-water scatter points that could never break, so a
+        // whirlpool needs its own way in: a vortex spits spray in deep
+        // water, where `sd` is pinned at the maximum. The extra test is
+        // a loop over a list that is nearly always empty.
         let sd = shore(fx, fz);
         let surfy = smoothab(0.34, 0.16, hh);
-        if surfy > 0.05 && sd < 5.0 {
-            let (w, shoal, strength) = surf(fx, fz, sd);
+        let in_vortex = || {
+            let (wxf, wzf) = (player.0 as f32 + fx, player.1 as f32 + fz);
+            vort.iter().any(|v| {
+                let (dx, dz) = (wxf - v.x, wzf - v.z);
+                dx * dx + dz * dz < v.r * v.r
+            })
+        };
+        if surfy > 0.05 && (sd < 5.0 || in_vortex()) {
+            let s = surf(fx, fz, sd);
+            let (w, shoal, strength) = (s.h, s.shoal, s.strength);
             // Only where the wave is actually breaking. `hh` already
             // carries the swell, so these ride up and down on the real
-            // crest rather than floating at mean sea level.
-            let amp = surfy * w * w * smoothab(0.25, 0.75, shoal) * strength.min(1.2);
+            // crest rather than floating at mean sea level. A vortex arm
+            // is already broken water, so it stands in for the shoaling
+            // term rather than adding to it.
+            let arm = ((w - 0.52) * 2.4).clamp(0.0, 1.0);
+            let amp = (surfy * w * w * smoothab(0.25, 0.75, shoal) * strength.min(1.2))
+                .max(surfy * arm * s.swirl * 0.8);
             if amp > 0.26 {
                 let rad = sstep * (0.28 + 0.38 * r01(wxk, wyk, 0x1B1));
                 let lift = 0.020 + 0.075 * amp;
@@ -2599,6 +2805,36 @@ mod tests {
                 .flat_map(|p| [p[0], p[1], p[2]])
                 .collect();
         f.write_all(&rgb).unwrap();
+    }
+
+    /// Four frames of the nearest whirlpool, a third of a second apart.
+    /// Whirlpools are sparse and there is never one at spawn, so without
+    /// this you cannot look at the thing you are tuning; and a single
+    /// still cannot tell you whether it is turning.
+    #[test]
+    #[ignore]
+    fn dump_vortex() {
+        use std::io::Write;
+        let world = World::new(0xDEAD_BEEF);
+        let vs = vortices(&world, (0, 2), 260);
+        let v = vs.first().copied().expect("no vortex near spawn");
+        // Stand off a little, so the player is not in the eye.
+        let p = (v.x.round() as i32 - 10, v.z.round() as i32 - 10);
+        println!(
+            "vortex at {:.0},{:.0} r {:.1} spin {}",
+            v.x, v.z, v.r, v.spin
+        );
+        let (w, h) = (1332, 940);
+        for (n, tick) in [(0u32, 0u64), (1, 13), (2, 26), (3, 39)] {
+            let c = render(&world, p, w, h, (1.0, 1.0, 1.0), tick, Marks::default());
+            let mut f = std::fs::File::create(format!("/tmp/fishcli-vortex-{n}.ppm")).unwrap();
+            write!(f, "P6\n{w} {h}\n255\n").unwrap();
+            let rgb: Vec<u8> =
+                c.px.chunks_exact(4)
+                    .flat_map(|p| [p[0], p[1], p[2]])
+                    .collect();
+            f.write_all(&rgb).unwrap();
+        }
     }
 
     #[test]
