@@ -97,7 +97,11 @@ impl Cam {
         let rx = V3::new(cyw, 0.0, -sy);
         // Up vector is the world up tilted back by the pitch.
         let ry = V3::new(-sy * sp, cp, -cyw * sp);
-        let rz = rx.cross(ry).norm();
+        // Negated: rx x ry points away from the viewer, so without this
+        // raising a point *increased* its depth and anything standing on
+        // the ground lost the z-test to the ground itself.
+        let c = rx.cross(ry).norm();
+        let rz = V3::new(-c.x, -c.y, -c.z);
         Self { rx, ry, rz, cx: w * 0.5, cy: h * 0.5, origin }
             .scaled(scale)
     }
@@ -324,8 +328,9 @@ fn tile_look(t: Tile) -> (f32, [f32; 3], Surf) {
         MineralWater => (0.08, [0.15, 0.31, 0.38], Surf::Water),
         Lava => (0.10, [0.55, 0.18, 0.08], Surf::Water),
         Sand | Seabed => (0.52, [0.60, 0.52, 0.35], Surf::Sand),
-        Dock => (0.70, [0.44, 0.31, 0.18], Surf::Plank),
-        Bench => (0.80, [0.40, 0.27, 0.15], Surf::Plank),
+        // Decks are objects on the water, not ground: giving them a
+        // terrain height turned a pier into a heap of brown gravel.
+        Dock | Bench => (0.08, [0.13, 0.23, 0.38], Surf::Water),
         Path => (0.56, [0.40, 0.37, 0.32], Surf::Cobble),
         Pebble => (0.56, [0.42, 0.40, 0.36], Surf::Cobble),
         Grass | Flower => (0.60, [0.23, 0.34, 0.17], Surf::Grass),
@@ -510,9 +515,43 @@ pub fn render(
         let (h11, c11, a11, s11) = g(1, 1);
         let lerp = |a: f32, b: f32, t: f32| a + (b - a) * t;
         let bl = |a: f32, b: f32, c: f32, d: f32| lerp(lerp(a, b, u), lerp(c, d, u), v);
+        // Colour blends only among corners on the same side of the
+        // waterline. Averaging across it washed blue up the bank and
+        // sand out into the sea; the shore has to be a hard edge.
+        let w00 = (1.0 - u) * (1.0 - v);
+        let w10 = u * (1.0 - v);
+        let w01 = (1.0 - u) * v;
+        let w11 = u * v;
+        let wetf = |h: f32| if h < 0.2 { 1.0f32 } else { 0.0 };
+        let dom = if wetf(h00) * w00 + wetf(h10) * w10 + wetf(h01) * w01 + wetf(h11) * w11 > 0.5 {
+            1.0
+        } else {
+            0.0
+        };
         let mut c = [0.0f32; 3];
-        for k in 0..3 {
-            c[k] = bl(c00[k], c10[k], c01[k], c11[k]);
+        let mut tot = 0.0f32;
+        for (cc2, ww, hh2) in [
+            (c00, w00, h00),
+            (c10, w10, h10),
+            (c01, w01, h01),
+            (c11, w11, h11),
+        ] {
+            if wetf(hh2) != dom {
+                continue;
+            }
+            tot += ww;
+            for k in 0..3 {
+                c[k] += cc2[k] * ww;
+            }
+        }
+        if tot > 1e-4 {
+            for k in 0..3 {
+                c[k] /= tot;
+            }
+        } else {
+            for k in 0..3 {
+                c[k] = bl(c00[k], c10[k], c01[k], c11[k]);
+            }
         }
         // Shoreline. Bilinear blending land into water gives a smooth
         // beach ramp everywhere; the coast should be rock. The land
@@ -764,6 +803,8 @@ pub fn render(
         let wx = player.0 + dx;
         let wy = player.1 + dy;
         let tl = tiles[i];
+        let is_deck = matches!(tl, Tile::Dock | Tile::Bench);
+        let is_roof = matches!(tl, Tile::Roof);
         let is_struct = matches!(
             tl,
             Tile::Wall
@@ -780,7 +821,7 @@ pub fn render(
                 | Tile::DoorSchool
                 | Tile::LandmarkDoor
         );
-        if !is_struct && !is_tree(tl) && !(dx == 0 && dy == 0) {
+        if !is_struct && !is_deck && !is_tree(tl) && !(dx == 0 && dy == 0) {
             continue;
         }
         let x0 = dx as f32;
@@ -800,7 +841,7 @@ pub fn render(
         let (th, base, sf) = tile_look(tl);
         let base = jit(base, wx, wy, 0xA11C, 0.07);
 
-        if is_struct {
+        if is_struct && !is_roof {
             // A block of masonry, coursed and chipped, standing on the
             // terrain rather than being part of it.
             let top = gy + th;
@@ -857,6 +898,177 @@ pub fn render(
                 }
             }
             let _ = sf;
+        }
+
+        // ---- plank deck --------------------------------------------
+        //
+        // A pier is a flat timber platform on posts, so it is built as
+        // one: a deck surface of individual boards with gaps, and legs
+        // dropping into the water. Nothing about it is terrain.
+        if is_deck {
+            let deck = gy + 0.62;
+            // Shadow must be sampled at the deck's own height. Testing
+            // it at the water line put the whole pier in the bank's
+            // shadow and rendered it almost black.
+            let occ = shadowed(&hgt, &at, radius, dx, dy, deck, sun_dir);
+            let board = jit([0.46, 0.32, 0.19], wx, wy, 0x7001, 0.14);
+            const NB: i32 = 4;
+            let bw = 1.0 / NB as f32;
+            // Boards run along whichever axis the pier is longer on, so
+            // a walkway reads as planks laid end to end.
+            let along_x = matches!(tiles[at(dx + 1, dy)], Tile::Dock | Tile::Bench)
+                || matches!(tiles[at(dx - 1, dy)], Tile::Dock | Tile::Bench);
+            for b in 0..NB {
+                let c = jit(board, wx * 31 + b, wy * 31, 0x7002, 0.16);
+                let a0 = b as f32 * bw + 0.012;
+                let a1 = (b + 1) as f32 * bw - 0.012;
+                let q = if along_x {
+                    [
+                        p(x0, deck, z0 + a0),
+                        p(x0 + 1.0, deck, z0 + a0),
+                        p(x0 + 1.0, deck, z0 + a1),
+                        p(x0, deck, z0 + a1),
+                    ]
+                } else {
+                    [
+                        p(x0 + a0, deck, z0),
+                        p(x0 + a1, deck, z0),
+                        p(x0 + a1, deck, z0 + 1.0),
+                        p(x0 + a0, deck, z0 + 1.0),
+                    ]
+                };
+                t.quad(q, shade(up, c, occ * 0.6));
+            }
+            // Edge fascia, so the deck has thickness.
+            let fa = [board[0] * 0.62, board[1] * 0.62, board[2] * 0.62];
+            t.quad(
+                [
+                    p(x0, deck, z0 + 1.0),
+                    p(x0 + 1.0, deck, z0 + 1.0),
+                    p(x0 + 1.0, deck - 0.10, z0 + 1.0),
+                    p(x0, deck - 0.10, z0 + 1.0),
+                ],
+                shade(V3::new(0.0, 0.0, 1.0), fa, occ * 0.6),
+            );
+            t.quad(
+                [
+                    p(x0 + 1.0, deck, z0),
+                    p(x0 + 1.0, deck, z0 + 1.0),
+                    p(x0 + 1.0, deck - 0.10, z0 + 1.0),
+                    p(x0 + 1.0, deck - 0.10, z0),
+                ],
+                shade(V3::new(1.0, 0.0, 0.0), fa, occ * 0.6),
+            );
+            // Posts on a sparse lattice.
+            if (wx + wy) % 2 == 0 {
+                let px0 = x0 + 0.5;
+                let pz0 = z0 + 0.5;
+                let post = [board[0] * 0.5, board[1] * 0.5, board[2] * 0.5];
+                for (ax, az, bx2, bz2, nx, nz) in [
+                    (-0.07f32, -0.07f32, 0.07f32, -0.07f32, 0.0f32, -1.0f32),
+                    (0.07, -0.07, 0.07, 0.07, 1.0, 0.0),
+                ] {
+                    t.quad(
+                        [
+                            p(px0 + ax, deck - 0.10, pz0 + az),
+                            p(px0 + bx2, deck - 0.10, pz0 + bz2),
+                            p(px0 + bx2, gy - 0.1, pz0 + bz2),
+                            p(px0 + ax, gy - 0.1, pz0 + az),
+                        ],
+                        shade(V3::new(nx, 0.0, nz).norm(), post, occ * 0.5),
+                    );
+                }
+            }
+        }
+
+        // ---- pitched roof ------------------------------------------
+        //
+        // Height rises with distance into the roof mass, so a run of
+        // roof tiles forms a ridge and the ends hip down automatically.
+        // Drawing each one as its own box is what made them read as a
+        // row of pyramids.
+        if is_roof {
+            let rf = |ex: i32, ez: i32| matches!(tiles[at(dx + ex, dy + ez)], Tile::Roof);
+            // Depth: 1 at the eaves, 2 one tile in. Enough for the two
+            // and three tile wide houses this world builds.
+            let depth = |ex: i32, ez: i32| -> f32 {
+                if !rf(ex, ez) {
+                    return 0.0;
+                }
+                let inner = rf(ex + 1, ez) && rf(ex - 1, ez) && rf(ex, ez + 1) && rf(ex, ez - 1);
+                if inner {
+                    2.0
+                } else {
+                    1.0
+                }
+            };
+            // Corner height is the mean depth of the four tiles meeting
+            // there, which gives ridges along the middle and hips at the
+            // ends without any special cases.
+            let corner = |cx: i32, cz: i32| -> f32 {
+                let d = depth(cx - 1, cz - 1) + depth(cx, cz - 1) + depth(cx - 1, cz) + depth(cx, cz);
+                gy + 1.30 + d * 0.5 * 0.34
+            };
+            let occ = shadowed(&hgt, &at, radius, dx, dy, gy + 1.6, sun_dir);
+            let tile_c = jit([0.42, 0.22, 0.18], wx, wy, 0x7101, 0.13);
+            let y00 = corner(0, 0);
+            let y10 = corner(1, 0);
+            let y11 = corner(1, 1);
+            let y01 = corner(0, 1);
+            // Shingle courses across the slope.
+            const NS: i32 = 3;
+            let st2 = 1.0 / NS as f32;
+            for sj in 0..NS {
+                for si in 0..NS {
+                    let u0 = si as f32 * st2;
+                    let u1 = u0 + st2;
+                    let v0 = sj as f32 * st2;
+                    let v1 = v0 + st2;
+                    let hv = |uu: f32, vv: f32| {
+                        (y00 * (1.0 - uu) + y10 * uu) * (1.0 - vv)
+                            + (y01 * (1.0 - uu) + y11 * uu) * vv
+                    };
+                    let c = jit(tile_c, wx * 17 + si, wy * 17 + sj, 0x7102, 0.17);
+                    let a = (x0 + u0, hv(u0, v0), z0 + v0);
+                    let b = (x0 + u1, hv(u1, v0), z0 + v0);
+                    let cc2 = (x0 + u1, hv(u1, v1), z0 + v1);
+                    let d = (x0 + u0, hv(u0, v1), z0 + v1);
+                    let e1 = V3::new(b.0 - a.0, b.1 - a.1, b.2 - a.2);
+                    let e2 = V3::new(d.0 - a.0, d.1 - a.1, d.2 - a.2);
+                    let nrm = e2.cross(e1).norm();
+                    t.quad(
+                        [
+                            p(a.0, a.1, a.2),
+                            p(b.0, b.1, b.2),
+                            p(cc2.0, cc2.1, cc2.2),
+                            p(d.0, d.1, d.2),
+                        ],
+                        shade(nrm, c, occ),
+                    );
+                }
+            }
+            // Gable walls under any open eave, so the roof sits on the
+            // house instead of floating.
+            let wallc = jit([0.50, 0.45, 0.38], wx, wy, 0x7103, 0.10);
+            for (ex, ez, nx, nz) in [(1i32, 0i32, 1.0f32, 0.0f32), (0, 1, 0.0, 1.0)] {
+                if rf(ex, ez) {
+                    continue;
+                }
+                let (ya, yb, pa, pb) = if ex == 1 {
+                    (y10, y11, (x0 + 1.0, z0), (x0 + 1.0, z0 + 1.0))
+                } else {
+                    (y01, y11, (x0, z0 + 1.0), (x0 + 1.0, z0 + 1.0))
+                };
+                t.quad(
+                    [
+                        p(pa.0, ya, pa.1),
+                        p(pb.0, yb, pb.1),
+                        p(pb.0, gy, pb.1),
+                        p(pa.0, gy, pa.1),
+                    ],
+                    shade(V3::new(nx, 0.0, nz), wallc, occ * 0.7),
+                );
+            }
         }
 
         if is_tree(tl) {
