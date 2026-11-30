@@ -362,6 +362,338 @@ fn jit(c: [f32; 3], x: i32, y: i32, s: u32, amt: f32) -> [f32; 3] {
     ]
 }
 
+// ---- prop primitives --------------------------------------------------
+//
+// Trees and boulders are assembled from four primitives rather than from
+// boxes, so every species shares one notion of "a tapered limb" and "a
+// lumpy mass", and every per-facet normal that gives the low-poly read
+// comes from the same place.
+
+/// Unit vector from the scene toward the camera, for the yaw and pitch
+/// above. The rasteriser has no backface test, so the hull builders cull
+/// against this themselves: a facet pointing away is fill the z-buffer
+/// would only throw away again, and props are the densest geometry in
+/// the frame.
+const TOCAM: V3 = V3 {
+    x: 0.586,
+    y: 0.559,
+    z: 0.586,
+};
+
+const TAU: f32 = std::f32::consts::TAU;
+
+/// Two unit vectors perpendicular to `d`. Trunks lean and branches point
+/// anywhere, so a prism around one cannot be built from fixed x/z offsets
+/// the way the old box trunk was.
+fn perp(d: V3) -> (V3, V3) {
+    let a = if d.y.abs() > 0.9 {
+        V3::new(1.0, 0.0, 0.0)
+    } else {
+        V3::new(0.0, 1.0, 0.0)
+    };
+    let u = d.cross(a).norm();
+    (u, d.cross(u).norm())
+}
+
+/// One outward facet of a hull. Orientation is resolved against the hull
+/// centre rather than assumed from vertex order, which leaves the ring
+/// builders free to jitter their own winding.
+fn facet(
+    t: &mut Target,
+    cam: &Cam,
+    pts: &[V3],
+    ctr: V3,
+    col: [f32; 3],
+    occ: f32,
+    shade: &impl Fn(V3, [f32; 3], f32) -> [f32; 3],
+) {
+    let mut n = pts[1].sub(pts[0]).cross(pts[2].sub(pts[0])).norm();
+    if n.dot(pts[0].sub(ctr)) < 0.0 {
+        n = V3::new(-n.x, -n.y, -n.z);
+    }
+    if n.dot(TOCAM) <= 0.0 {
+        return;
+    }
+    let c = shade(n, col, occ);
+    let a = cam.project(pts[0]);
+    for k in 1..pts.len() - 1 {
+        t.tri(a, cam.project(pts[k]), cam.project(pts[k + 1]), c);
+    }
+}
+
+/// A flat sheet with no inside, which is what a palm frond is. It turns
+/// its normal toward the camera instead of culling, because a one-sided
+/// leaf that vanishes from half the compass reads as a hole in the tree.
+fn sheet(
+    t: &mut Target,
+    cam: &Cam,
+    pts: &[V3],
+    col: [f32; 3],
+    occ: f32,
+    shade: &impl Fn(V3, [f32; 3], f32) -> [f32; 3],
+) {
+    let mut n = pts[1].sub(pts[0]).cross(pts[2].sub(pts[0])).norm();
+    if n.dot(TOCAM) < 0.0 {
+        n = V3::new(-n.x, -n.y, -n.z);
+    }
+    let c = shade(n, col, occ);
+    let a = cam.project(pts[0]);
+    for k in 1..pts.len() - 1 {
+        t.tri(a, cam.project(pts[k]), cam.project(pts[k + 1]), c);
+    }
+}
+
+/// Tapered prism from `a` to `b`: trunks, forks, boughs, twigs and palm
+/// segments are all this one call at different radii.
+///
+/// The shading normal is tilted upward from the true surface normal. A
+/// trunk only ever shows one or two facets at this pixel size, and the
+/// honest horizontal normal left every one of them on ambient only, so
+/// the woods filled up with blue-grey lampposts. The old box trunk had
+/// the same fudge for the same reason.
+#[allow(clippy::too_many_arguments)]
+fn limb(
+    t: &mut Target,
+    cam: &Cam,
+    a: V3,
+    b: V3,
+    ra: f32,
+    rb: f32,
+    sides: usize,
+    col: [f32; 3],
+    occ: f32,
+    shade: &impl Fn(V3, [f32; 3], f32) -> [f32; 3],
+) {
+    let d = b.sub(a);
+    if d.dot(d) < 1e-8 {
+        return;
+    }
+    let (u, v) = perp(d.norm());
+    let n = sides.max(3);
+    let step = TAU / n as f32;
+    for k in 0..n {
+        let (s0, c0) = (k as f32 * step).sin_cos();
+        let (s1, c1) = ((k + 1) as f32 * step).sin_cos();
+        let o = |cc: f32, ss: f32| {
+            V3::new(
+                u.x * cc + v.x * ss,
+                u.y * cc + v.y * ss,
+                u.z * cc + v.z * ss,
+            )
+        };
+        let (o0, o1) = (o(c0, s0), o(c1, s1));
+        let out = V3::new(
+            (o0.x + o1.x) * 0.5,
+            (o0.y + o1.y) * 0.5,
+            (o0.z + o1.z) * 0.5,
+        );
+        if out.dot(TOCAM) <= 0.0 {
+            continue;
+        }
+        let nrm = V3::new(out.x, out.y + 0.45, out.z).norm();
+        let g = |pp: V3, oo: V3, r: f32| {
+            cam.project(V3::new(pp.x + oo.x * r, pp.y + oo.y * r, pp.z + oo.z * r))
+        };
+        t.quad(
+            [g(a, o0, ra), g(a, o1, ra), g(b, o1, rb), g(b, o0, rb)],
+            shade(nrm, col, occ),
+        );
+    }
+}
+
+/// Lumpy foliage mass: a jittered ring capped above and below. The radii
+/// and the ring heights are deliberately uneven, so several overlapping
+/// masses read as one crown instead of a stack of spheres.
+#[allow(clippy::too_many_arguments)]
+fn blob(
+    t: &mut Target,
+    cam: &Cam,
+    ctr: V3,
+    rad: f32,
+    hh: f32,
+    sides: usize,
+    seed: u32,
+    col: [f32; 3],
+    occ: f32,
+    shade: &impl Fn(V3, [f32; 3], f32) -> [f32; 3],
+) {
+    let n = sides.clamp(4, 7);
+    let mut ring = [V3::new(0.0, 0.0, 0.0); 7];
+    let step = TAU / n as f32;
+    for (k, r) in ring.iter_mut().enumerate().take(n) {
+        let ki = k as i32;
+        let a = k as f32 * step + (hf(ki, 1, seed) - 0.5) * step * 0.55;
+        let rr = rad * (0.80 + 0.38 * hf(ki, 2, seed));
+        let (s, c) = a.sin_cos();
+        *r = V3::new(
+            ctr.x + c * rr,
+            ctr.y - hh * 0.08 + (hf(ki, 5, seed) - 0.5) * hh * 0.14,
+            ctr.z + s * rr,
+        );
+    }
+    let top = V3::new(
+        ctr.x + (hf(0, 3, seed) - 0.5) * rad * 0.30,
+        ctr.y + hh,
+        ctr.z + (hf(0, 4, seed) - 0.5) * rad * 0.30,
+    );
+    let bot = V3::new(ctr.x, ctr.y - hh * 0.70, ctr.z);
+    for k in 0..n {
+        let k1 = (k + 1) % n;
+        let tint = jit(col, k as i32, seed as i32, 0x6301, 0.09);
+        facet(t, cam, &[ring[k], ring[k1], top], ctr, tint, occ, shade);
+        facet(
+            t,
+            cam,
+            &[ring[k], ring[k1], bot],
+            ctr,
+            [tint[0] * 0.82, tint[1] * 0.85, tint[2] * 0.86],
+            occ,
+            shade,
+        );
+    }
+}
+
+/// One bough tier of a conifer: a drooping skirt, not a pyramid. The
+/// concave profile is the whole point, it is what separates a fir from a
+/// traffic cone. `droop` trades the inner ring for a flat cone on far
+/// instances.
+#[allow(clippy::too_many_arguments)]
+fn bough(
+    t: &mut Target,
+    cam: &Cam,
+    ctr: V3,
+    rad: f32,
+    hh: f32,
+    sides: usize,
+    seed: u32,
+    col: [f32; 3],
+    occ: f32,
+    droop: bool,
+    shade: &impl Fn(V3, [f32; 3], f32) -> [f32; 3],
+) {
+    let n = sides.clamp(4, 7);
+    let step = TAU / n as f32;
+    let apex = V3::new(ctr.x, ctr.y + hh, ctr.z);
+    let mut rim = [V3::new(0.0, 0.0, 0.0); 7];
+    let mut mid = rim;
+    for k in 0..n {
+        let ki = k as i32;
+        let a = k as f32 * step + (hf(ki, 1, seed) - 0.5) * step * 0.6;
+        let rr = rad * (0.78 + 0.44 * hf(ki, 2, seed));
+        let (s, c) = a.sin_cos();
+        // Tips hang below the skirt line, which is the droop.
+        rim[k] = V3::new(
+            ctr.x + c * rr,
+            ctr.y - hh * (0.12 + 0.18 * hf(ki, 3, seed)),
+            ctr.z + s * rr,
+        );
+        mid[k] = V3::new(
+            ctr.x + c * rr * 0.50,
+            ctr.y + hh * 0.46,
+            ctr.z + s * rr * 0.50,
+        );
+    }
+    for k in 0..n {
+        let k1 = (k + 1) % n;
+        let tint = jit(col, k as i32, seed as i32, 0x6302, 0.12);
+        if droop {
+            facet(t, cam, &[mid[k], mid[k1], apex], ctr, tint, occ, shade);
+            facet(
+                t,
+                cam,
+                &[rim[k], rim[k1], mid[k1], mid[k]],
+                ctr,
+                [tint[0] * 0.94, tint[1] * 0.96, tint[2] * 0.95],
+                occ,
+                shade,
+            );
+        } else {
+            facet(t, cam, &[rim[k], rim[k1], apex], ctr, tint, occ, shade);
+        }
+    }
+}
+
+/// Angular boulder: two jittered rings and an off-centre apex, every
+/// facet lit by its own normal and tinted from a small palette. `sharp`
+/// slides the shape from a water-worn dome to a split block, which is
+/// what stops a scree slope reading as a tray of identical pebbles.
+#[allow(clippy::too_many_arguments)]
+fn boulder(
+    t: &mut Target,
+    cam: &Cam,
+    foot: V3,
+    rad: f32,
+    hh: f32,
+    sharp: f32,
+    sides: usize,
+    seed: u32,
+    col: [f32; 3],
+    occ: f32,
+    shade: &impl Fn(V3, [f32; 3], f32) -> [f32; 3],
+) {
+    let n = sides.clamp(4, 8);
+    let step = TAU / n as f32;
+    let mut low = [V3::new(0.0, 0.0, 0.0); 8];
+    let mut high = low;
+    // A whole-stone tilt, so a boulder leans instead of standing to
+    // attention. Sharp stones lean more; rounded ones have settled.
+    let tx = (hf(0, 9, seed) - 0.5) * rad * 0.60 * sharp;
+    let tz = (hf(1, 9, seed) - 0.5) * rad * 0.60 * sharp;
+    let spread = 0.16 + 0.52 * sharp;
+    for k in 0..n {
+        let ki = k as i32;
+        let a = k as f32 * step + (hf(ki, 0, seed) - 0.5) * step * 0.8;
+        let (s, c) = a.sin_cos();
+        let rb = rad * (1.0 - spread * 0.5 + spread * hf(ki, 1, seed));
+        // Sunk a little, so no sliver of ground shows under the rim.
+        low[k] = V3::new(foot.x + c * rb, foot.y - 0.06, foot.z + s * rb);
+        // The shoulder ring sits high and stays wide. Dropping it low
+        // and pinching it in is what turned the first attempt into a
+        // row of shark fins: a boulder has a broken top plate, not a
+        // point.
+        let sh = hh * (0.60 + 0.22 * (1.0 - sharp) + 0.16 * hf(ki, 2, seed));
+        let rs = rb * (0.60 + 0.22 * (1.0 - sharp)) * (0.82 + 0.34 * hf(ki, 3, seed));
+        high[k] = V3::new(foot.x + c * rs + tx, foot.y + sh, foot.z + s * rs + tz);
+    }
+    let apex = V3::new(
+        foot.x + tx * 1.4 + (hf(2, 9, seed) - 0.5) * rad * 0.40,
+        foot.y + hh * (0.94 + 0.12 * hf(3, 9, seed)),
+        foot.z + tz * 1.4 + (hf(4, 9, seed) - 0.5) * rad * 0.40,
+    );
+    let ctr = V3::new(foot.x, foot.y + hh * 0.35, foot.z);
+    // Four tones, not one. Facet normals alone stop short: two facets
+    // that happen to face the sun alike then merge into one flat shape,
+    // and the stone goes back to looking moulded.
+    const TONE: [f32; 4] = [0.98, 0.82, 1.08, 0.90];
+    let tint = |j: i32| {
+        let g = TONE[(h2(j, seed as i32, 0x5151) % 4) as usize];
+        let c = jit(col, j, seed as i32, 0x5152, 0.13);
+        [c[0] * g, c[1] * g, c[2] * g]
+    };
+    for k in 0..n {
+        let k1 = (k + 1) % n;
+        let ki = k as i32;
+        facet(
+            t,
+            cam,
+            &[low[k], low[k1], high[k1], high[k]],
+            ctr,
+            tint(ki),
+            occ,
+            shade,
+        );
+        facet(
+            t,
+            cam,
+            &[high[k], high[k1], apex],
+            ctr,
+            tint(ki + 32),
+            occ,
+            shade,
+        );
+    }
+}
+
 /// What kind of surface a tile presents, which decides how its top and
 /// sides are broken up.
 #[derive(Clone, Copy, PartialEq)]
@@ -412,6 +744,51 @@ fn tile_look(t: Tile) -> (f32, [f32; 3], Surf) {
 /// rather than as a solid column of terrain.
 fn is_tree(t: Tile) -> bool {
     matches!(t, Tile::TreeTrunk | Tile::TreeCanopy)
+}
+
+/// Loose stone: drawn as a boulder sitting on the ground, not as a block
+/// of coursed masonry. Mountains and cave walls stay with the wall
+/// builder because they tile into continuous cliffs and need to meet
+/// their neighbours without a seam.
+fn is_boulder(t: Tile) -> bool {
+    matches!(
+        t,
+        Tile::Rock | Tile::MediumRock | Tile::BigRock | Tile::Stalagmite
+    )
+}
+
+/// Which tree model an instance gets.
+///
+/// Picked from the world hash and from what is around the tile, never
+/// from a counter: a tree has to keep its shape between frames and
+/// between runs, and palms belong on the beach rather than wherever the
+/// iteration order happened to land.
+#[derive(Clone, Copy, PartialEq)]
+enum Tree {
+    Conifer,
+    Broadleaf,
+    Birch,
+    Dead,
+    Palm,
+    Bush,
+}
+
+fn tree_kind(wx: i32, wy: i32, sandy: bool, cold: bool) -> Tree {
+    let roll = h2(wx, wy, 0x6000) % 100;
+    if sandy && roll < 62 {
+        return Tree::Palm;
+    }
+    if cold {
+        return if roll < 84 { Tree::Conifer } else { Tree::Dead };
+    }
+    match roll {
+        0..=30 => Tree::Conifer,
+        31..=58 => Tree::Broadleaf,
+        59..=75 => Tree::Birch,
+        76..=86 => Tree::Dead,
+        87..=93 => Tree::Bush,
+        _ => Tree::Broadleaf,
+    }
 }
 
 /// Tile-scale ground height, the one value the camera, the picker and the
@@ -1542,22 +1919,43 @@ pub fn render(
         // frays into the grass at its edges instead of ending on a line.
         if st > 0.12 && roll < st * 0.85 {
             let big = r01(wxk, wyk, 0x1A4);
-            let rad = sstep * (0.22 + big * 0.30);
-            let grey = 0.55 + r01(wxk, wyk, 0x1A5) * 0.55;
-            let sc = [c[0] * grey * 1.25, c[1] * grey * 1.22, c[2] * grey * 1.28];
-            let lift = rad * 0.55;
-            // A squat four-sided dome reads as a worn stone.
-            for (ax, az, bx, bz, nx, nz) in [
-                (-rad, -rad, rad, -rad, 0.0f32, -1.0f32),
-                (rad, -rad, rad, rad, 1.0, 0.0),
-                (rad, rad, -rad, rad, 0.0, 1.0),
-                (-rad, rad, -rad, -rad, -1.0, 0.0),
-            ] {
+            let rad = sstep * (0.22 + big * 0.32);
+            // Narrow tone range. The old one spanned 0.55x to 1.10x of
+            // the ground colour, which salted every gravel bed with
+            // white specks and read as television static.
+            let grey = 0.76 + r01(wxk, wyk, 0x1A5) * 0.38;
+            let sc = [c[0] * grey * 1.16, c[1] * grey * 1.14, c[2] * grey * 1.20];
+            // One hash, four corner radii and an off-centre apex. A
+            // chip of stone is not a cone, and a bed of identical cones
+            // is exactly the uniform grid the prop pass is avoiding.
+            let hb = h2(wxk, wyk, 0x1A9);
+            let bit = |k: u32| ((hb >> (k * 8)) & 0xFF) as f32 / 255.0;
+            let cr = |k: u32| rad * (0.52 + 0.80 * bit(k));
+            let lift = rad * (0.34 + 0.62 * bit(0));
+            let (ox, oz) = ((bit(1) - 0.5) * rad * 0.7, (bit(2) - 0.5) * rad * 0.7);
+            let corner = [
+                (cr(0), 0.0f32),
+                (0.0f32, cr(1)),
+                (-cr(2), 0.0f32),
+                (0.0f32, -cr(3)),
+            ];
+            for k in 0..4 {
+                let (ax, az) = corner[k];
+                let (bx, bz) = corner[(k + 1) % 4];
+                // Half a closed cone faces away from the camera, and
+                // the near side already covers it. Skipping is free.
+                if ax + bx + az + bz <= 0.0 {
+                    continue;
+                }
                 t.tri(
                     cam.project(V3::new(fx + ax, hh, fz + az)),
                     cam.project(V3::new(fx + bx, hh, fz + bz)),
-                    cam.project(V3::new(fx, hh + lift, fz)),
-                    shade(V3::new(nx, 1.1, nz).norm(), sc, occ),
+                    cam.project(V3::new(fx + ox, hh + lift, fz + oz)),
+                    shade(
+                        V3::new(ax + bx, 1.1, az + bz).norm(),
+                        jit(sc, k as i32, wxk, 0x1AA, 0.07),
+                        occ,
+                    ),
                 );
             }
         } else if gra > 0.25 && roll < 0.14 + gra * 0.42 {
@@ -1601,14 +1999,12 @@ pub fn render(
         let tl = tiles[i];
         let is_deck = matches!(tl, Tile::Dock | Tile::Bench);
         let is_roof = matches!(tl, Tile::Roof);
+        let is_rock = is_boulder(tl);
         let is_struct = matches!(
             tl,
             Tile::Wall
                 | Tile::LandmarkWall
                 | Tile::Roof
-                | Tile::Rock
-                | Tile::MediumRock
-                | Tile::BigRock
                 | Tile::Mountain
                 | Tile::MountainSnow
                 | Tile::CaveWall
@@ -1617,7 +2013,7 @@ pub fn render(
                 | Tile::DoorSchool
                 | Tile::LandmarkDoor
         );
-        if !is_struct && !is_deck && !is_tree(tl) && !(dx == 0 && dy == 0) {
+        if !is_struct && !is_rock && !is_deck && !is_tree(tl) && !(dx == 0 && dy == 0) {
             continue;
         }
         let x0 = dx as f32;
@@ -1996,7 +2392,8 @@ pub fn render(
             // waterline too, so they read as driven into the seabed
             // rather than resting on the surface.
             let post = [board[0] * 0.46, board[1] * 0.44, board[2] * 0.42];
-            let open = |ex: i32, ez: i32| !matches!(tiles[at(dx + ex, dy + ez)], Tile::Dock | Tile::Bench);
+            let open =
+                |ex: i32, ez: i32| !matches!(tiles[at(dx + ex, dy + ez)], Tile::Dock | Tile::Bench);
             for (ex, ez) in [(1i32, 0i32), (0, 1), (-1, 0), (0, -1)] {
                 if !open(ex, ez) {
                     continue;
@@ -2291,70 +2688,584 @@ pub fn render(
             }
         }
 
+        // ---- loose stone --------------------------------------------
+        //
+        // A rock is one or more angular hulls sitting on the ground, not
+        // a block of coursed masonry. Sending it through the wall
+        // builder gave every rock the same flat top and the same brick
+        // courses, which is why a boulder field read as a row of sheds.
+        if is_rock {
+            let stal = matches!(tl, Tile::Stalagmite);
+            // Stones spill toward their neighbours rather than sitting
+            // dead centre, so a cluster of rock tiles reads as an
+            // outcrop and not as eggs in a carton.
+            let cx = x0 + 0.5 + (r01(wx, wy, 0x5101) - 0.5) * 0.34;
+            let cz = z0 + 0.5 + (r01(wx, wy, 0x5102) - 0.5) * 0.34;
+            // Touching rock grows the hull, so adjacent tiles merge into
+            // one mass instead of leaving a visible grid of gaps.
+            let crowd = [(1i32, 0i32), (-1, 0), (0, 1), (0, -1)]
+                .iter()
+                .filter(|(a, b)| is_boulder(tiles[at(dx + a, dy + b)]))
+                .count() as f32;
+            let wide = match tl {
+                Tile::BigRock => 0.60,
+                Tile::MediumRock => 0.52,
+                Tile::Stalagmite => 0.26,
+                _ => 0.44,
+            };
+            let rad = wide * (0.82 + 0.40 * r01(wx, wy, 0x5103)) * (1.0 + 0.10 * crowd);
+            // Squat, and squatter still when the stone stands alone.
+            // The ground mesh already rises under a rock tile, so a hull
+            // as tall as the tile height stacks two lifts on top of each
+            // other and a lone boulder comes out as a headstone. Mass
+            // climbing with the crowd is also what lets a run of rock
+            // tiles build into a crag instead of a line of lumps.
+            let mass = if stal { 1.0 } else { 0.60 + 0.17 * crowd };
+            let tall = th
+                * mass
+                * (if stal {
+                    1.05
+                } else {
+                    0.58 + 0.36 * r01(wx, wy, 0x5104)
+                });
+            // Rounded or sharp, and most of a field is somewhere between.
+            let sharp = if stal {
+                0.95
+            } else {
+                (r01(wx, wy, 0x5105) * 1.35 - 0.12).clamp(0.0, 1.0)
+            };
+            let sides = if detail { 7 } else { 5 };
+            boulder(
+                &mut t,
+                &cam,
+                V3::new(cx, gy, cz),
+                rad,
+                tall,
+                sharp,
+                sides,
+                h2(wx, wy, 0x5110),
+                base,
+                occ,
+                &shade,
+            );
+            // A second mass leaning on the first on the bigger stones,
+            // so a boulder is a broken lump rather than one tidy cone.
+            if !stal && r01(wx, wy, 0x5106) < 0.55 {
+                let a = r01(wx, wy, 0x5107) * TAU;
+                let d = rad * (0.55 + 0.30 * r01(wx, wy, 0x5108));
+                let (sx, sz) = (cx + a.cos() * d, cz + a.sin() * d);
+                boulder(
+                    &mut t,
+                    &cam,
+                    V3::new(sx, ground(sx, sz).0, sz),
+                    rad * 0.62,
+                    tall * (0.45 + 0.28 * r01(wx, wy, 0x5109)),
+                    (sharp + 0.25).min(1.0),
+                    if detail { 6 } else { 4 },
+                    h2(wx, wy, 0x5111),
+                    [base[0] * 0.93, base[1] * 0.94, base[2] * 0.97],
+                    occ,
+                    &shade,
+                );
+            }
+            // Spalled chips around the foot. Near only: at a distance
+            // they are a pixel each and all they buy is fill.
+            if detail && !stal {
+                for k in 0..3 {
+                    if r01(wx * 7 + k, wy * 7, 0x510A) < 0.55 {
+                        continue;
+                    }
+                    let a = (k as f32 / 3.0 + r01(wx, wy, 0x510B)) * TAU;
+                    let d = rad * (1.05 + 0.75 * r01(wx + k, wy, 0x510C));
+                    let (sx, sz) = (cx + a.cos() * d, cz + a.sin() * d);
+                    boulder(
+                        &mut t,
+                        &cam,
+                        V3::new(sx, ground(sx, sz).0, sz),
+                        0.06 + 0.08 * r01(wx, wy + k, 0x510D),
+                        0.07 + 0.12 * r01(wx - k, wy, 0x510E),
+                        0.8,
+                        4,
+                        h2(wx * 3 + k, wy * 3, 0x5112),
+                        [base[0] * 0.84, base[1] * 0.85, base[2] * 0.90],
+                        occ,
+                        &shade,
+                    );
+                }
+            }
+        }
+
         if is_tree(tl) {
-            let cx = x0 + 0.5 + (r01(wx, wy, 0x6001) - 0.5) * 0.3;
-            let cz = z0 + 0.5 + (r01(wx, wy, 0x6002) - 0.5) * 0.3;
-            let th2 = 1.15 + r01(wx, wy, 0x6003) * 0.85;
+            // Trunks stand off-centre, so a stand of trees is not a grid
+            // of fenceposts.
+            let cx = x0 + 0.5 + (r01(wx, wy, 0x6001) - 0.5) * 0.42;
+            let cz = z0 + 0.5 + (r01(wx, wy, 0x6002) - 0.5) * 0.42;
+            // Species is chosen from the neighbourhood as well as the
+            // hash: palms want a beach behind them and firs want the
+            // high ground, and a palm in a pine wood reads as a bug.
+            let mut sandy = false;
+            let mut cold = false;
+            for (a, b) in [(-2i32, 0i32), (2, 0), (0, -2), (0, 2), (-1, -1), (1, 1)] {
+                match tiles[at(dx + a, dy + b)] {
+                    Tile::Sand | Tile::Seabed => sandy = true,
+                    Tile::Mountain | Tile::MountainSnow => cold = true,
+                    _ => {}
+                }
+            }
+            let kind = tree_kind(wx, wy, sandy, cold);
+            // Per-instance variation. Everything below scales off these
+            // four, so no two trees of one species share a silhouette.
+            let hs = 0.78 + 0.56 * r01(wx, wy, 0x6003);
+            let rs = 0.82 + 0.44 * r01(wx, wy, 0x6006);
+            let la = r01(wx, wy, 0x6007) * TAU;
+            let lean = 0.10 + 0.16 * r01(wx, wy, 0x6008);
+            let (lx, lz) = (la.cos() * lean, la.sin() * lean);
+            let hue = (r01(wx, wy, 0x6104) - 0.5) * 0.11;
+            let tall = hs
+                * match kind {
+                    Tree::Conifer => 1.95,
+                    Tree::Broadleaf => 1.45,
+                    Tree::Birch => 1.75,
+                    Tree::Dead => 1.35,
+                    Tree::Palm => 1.90,
+                    Tree::Bush => 0.62,
+                };
             // Canopy occlusion has to be sampled at the canopy, not at the
             // roots. Testing the whole tree at ground height put every
             // tree standing near a wall or a bank into full shadow, so the
             // leaves rendered at ambient only and the tree read as a bare
             // stump - except near the edge of the sampled window, where
             // the shadow ray marched out of bounds and gave up.
-            let occ_leaf = shadowed(&hgt, &at, radius, dx, dy, gy + th2 * 0.9, sun_dir);
-            let bark = jit([0.27, 0.19, 0.13], wx, wy, 0x6004, 0.2);
-            let tw = 0.055 + 0.030 * r01(wx, wy, 0x6005);
-            for (ax, az, bx2, bz2, nx, nz) in [
-                (-tw, -tw, tw, -tw, 0.0f32, -1.0f32),
-                (tw, -tw, tw, tw, 1.0, 0.0),
-                (tw, tw, -tw, tw, 0.0, 1.0),
-                (-tw, tw, -tw, -tw, -1.0, 0.0),
-            ] {
-                // Trunks taper and flare at the base, so they read as
-                // grown rather than as a length of dowel.
-                t.quad(
-                    [
-                        p(cx + ax * 0.55, gy + th2, cz + az * 0.55),
-                        p(cx + bx2 * 0.55, gy + th2, cz + bz2 * 0.55),
-                        p(cx + bx2 * 1.5, gy, cz + bz2 * 1.5),
-                        p(cx + ax * 1.5, gy, cz + az * 1.5),
-                    ],
-                    shade(V3::new(nx, 0.2, nz).norm(), bark, occ),
-                );
-            }
-            // Three overlapping tiers, widest at the bottom. Each tier is
-            // a squat pyramid whose own top face is lit separately, which
-            // is what gives the canopy an internal light gradient instead
-            // of one flat silhouette.
-            let hue = (r01(wx, wy, 0x6104) - 0.5) * 0.10;
-            for k in 0..3 {
-                let f = k as f32 / 2.0;
-                let ox = (r01(wx * 3 + k, wy * 3, 0x6100) - 0.5) * 0.26;
-                let oz = (r01(wx * 3, wy * 3 + k, 0x6101) - 0.5) * 0.26;
-                let rad = (0.52 - 0.15 * f) * (0.82 + r01(wx + k, wy, 0x6102) * 0.36);
-                let yb = gy + th2 * (0.42 + 0.30 * f);
-                let ytp = yb + rad * (1.55 + 0.5 * f);
-                let leaf = jit(
-                    [0.17 + hue * 0.4, 0.34 + hue, 0.15 - hue * 0.3],
-                    wx * 3 + k,
-                    wy * 3,
-                    0x6103,
-                    0.20,
-                );
-                // Upper tiers sit in less of their neighbours' shade.
-                let o = occ_leaf * (1.0 - 0.25 * f);
-                for (ax, az, bx2, bz2, nx, nz) in [
-                    (-rad, -rad, rad, -rad, 0.0, -1.0),
-                    (rad, -rad, rad, rad, 1.0, 0.0),
-                    (rad, rad, -rad, rad, 0.0, 1.0),
-                    (-rad, rad, -rad, -rad, -1.0, 0.0),
-                ] {
-                    t.tri(
-                        p(cx + ox + ax, yb, cz + oz + az),
-                        p(cx + ox + bx2, yb, cz + oz + bz2),
-                        p(cx + ox, ytp, cz + oz),
-                        shade(V3::new(nx, 0.6, nz).norm(), leaf, o),
+            let occ_leaf = shadowed(&hgt, &at, radius, dx, dy, gy + tall * 0.85, sun_dir);
+            let bark = match kind {
+                Tree::Birch => jit([0.80, 0.75, 0.63], wx, wy, 0x6004, 0.07),
+                Tree::Dead => jit([0.37, 0.31, 0.25], wx, wy, 0x6004, 0.14),
+                Tree::Palm => jit([0.48, 0.37, 0.24], wx, wy, 0x6004, 0.14),
+                _ => jit([0.33, 0.23, 0.15], wx, wy, 0x6004, 0.18),
+            };
+            // Foliage cast. One green is what made the old canopy read
+            // as AstroTurf: a wood wants a yellow-green and a blue-green
+            // next to the ordinary one, and the odd tree already
+            // turning. Conifers get the cool half only, because a fir in
+            // autumn colours reads as a bug rather than as a season.
+            let cast = if kind == Tree::Conifer {
+                match h2(wx, wy, 0x6105) % 4 {
+                    0 => [0.84, 0.96, 1.12],
+                    1 => [1.10, 1.02, 0.86],
+                    2 => [0.92, 1.06, 0.94],
+                    _ => [1.0, 1.0, 1.0],
+                }
+            } else {
+                match h2(wx, wy, 0x6105) % 12 {
+                    0..=3 => [1.0, 1.0, 1.0],
+                    4..=5 => [1.18, 1.03, 0.76],
+                    6..=7 => [0.80, 0.95, 1.14],
+                    8 => [0.90, 1.12, 0.88],
+                    9 => [1.34, 1.06, 0.62],
+                    10 => [1.80, 1.14, 0.44],
+                    _ => [1.40, 1.00, 0.62],
+                }
+            };
+            let tint = |k: i32, l: [f32; 3]| {
+                let c = jit(l, wx * 3 + k, wy * 3, 0x6103, 0.11);
+                [
+                    (c[0] * cast[0]).min(1.0),
+                    (c[1] * cast[1]).min(1.0),
+                    (c[2] * cast[2]).min(1.0),
+                ]
+            };
+            let foot = V3::new(cx, gy, cz);
+            // Point on the trunk axis at height fraction `f`, carrying
+            // the lean quadratically so the base stays planted.
+            let ax = |f: f32| V3::new(cx + lx * f * f, gy + tall * f, cz + lz * f * f);
+
+            match kind {
+                Tree::Conifer => {
+                    // Root flare, then a long taper. One box of constant
+                    // width is what made the old trunk read as dowel.
+                    limb(
+                        &mut t,
+                        &cam,
+                        foot,
+                        ax(0.13),
+                        0.125 * rs,
+                        0.072 * rs,
+                        4,
+                        bark,
+                        occ,
+                        &shade,
                     );
+                    limb(
+                        &mut t,
+                        &cam,
+                        ax(0.13),
+                        ax(1.0),
+                        0.072 * rs,
+                        0.014,
+                        4,
+                        bark,
+                        occ,
+                        &shade,
+                    );
+                    let nt = if detail { 5 } else { 3 };
+                    let dark = [0.11 + hue * 0.3, 0.27 + hue, 0.14 - hue * 0.3];
+                    for k in 0..nt {
+                        let f = k as f32 / (nt - 1) as f32;
+                        let c0 = ax(0.24 + 0.68 * f);
+                        let rad =
+                            0.56 * rs * (1.0 - 0.68 * f) * (0.86 + 0.28 * hf(wx + k, wy, 0x6102));
+                        let lit = 1.0 + 0.16 * f;
+                        bough(
+                            &mut t,
+                            &cam,
+                            c0,
+                            rad,
+                            tall * (0.30 - 0.11 * f),
+                            if detail { 6 } else { 5 },
+                            h2(wx, wy, 0x6110 + k as u32),
+                            tint(k, [dark[0] * lit, dark[1] * lit, dark[2] * lit]),
+                            occ_leaf * (1.0 - 0.22 * f),
+                            detail,
+                            &shade,
+                        );
+                    }
+                }
+                Tree::Broadleaf => {
+                    let fkf = 0.38 + 0.10 * r01(wx, wy, 0x6009);
+                    limb(
+                        &mut t,
+                        &cam,
+                        foot,
+                        ax(0.12),
+                        0.17 * rs,
+                        0.105 * rs,
+                        5,
+                        bark,
+                        occ,
+                        &shade,
+                    );
+                    limb(
+                        &mut t,
+                        &cam,
+                        ax(0.12),
+                        ax(fkf),
+                        0.105 * rs,
+                        0.075 * rs,
+                        5,
+                        bark,
+                        occ,
+                        &shade,
+                    );
+                    // A real fork: boughs out of one point, each
+                    // carrying its own mass of leaves, so the crown is
+                    // attached to the tree instead of balanced on it.
+                    let fk = ax(fkf);
+                    let nb = if detail { 3 } else { 2 };
+                    let green = [0.16 + hue * 0.5, 0.36 + hue, 0.15 - hue * 0.4];
+                    for k in 0..nb {
+                        let a = (k as f32 / nb as f32 + r01(wx, wy, 0x600A)) * TAU;
+                        let out = 0.36 * rs * (0.65 + 0.70 * hf(wx, wy + k, 0x600B));
+                        let tip = V3::new(
+                            fk.x + a.cos() * out + lx * 0.35,
+                            gy + tall * (0.70 + 0.15 * hf(wx + k, wy, 0x600C)),
+                            fk.z + a.sin() * out + lz * 0.35,
+                        );
+                        limb(
+                            &mut t,
+                            &cam,
+                            fk,
+                            tip,
+                            0.07 * rs,
+                            0.03 * rs,
+                            4,
+                            bark,
+                            occ,
+                            &shade,
+                        );
+                        blob(
+                            &mut t,
+                            &cam,
+                            V3::new(tip.x, tip.y + 0.13 * rs, tip.z),
+                            0.52 * rs * (0.82 + 0.36 * hf(wx + k, wy + k, 0x600D)),
+                            0.36 * rs,
+                            if detail { 6 } else { 5 },
+                            h2(wx, wy, 0x6120 + k as u32),
+                            tint(k, green),
+                            occ_leaf,
+                            &shade,
+                        );
+                    }
+                    // Cap mass over the fork, closing the hole the
+                    // boughs leave in the middle of the crown.
+                    blob(
+                        &mut t,
+                        &cam,
+                        V3::new(fk.x + lx * 0.4, gy + tall * 0.94, fk.z + lz * 0.4),
+                        0.46 * rs,
+                        0.30 * rs,
+                        if detail { 6 } else { 4 },
+                        h2(wx, wy, 0x6124),
+                        tint(7, [green[0] * 1.14, green[1] * 1.12, green[2] * 1.10]),
+                        occ_leaf * 0.8,
+                        &shade,
+                    );
+                }
+                Tree::Birch => {
+                    // Banded bark from stacked segments with their own
+                    // tone. Cheaper than painting marks on, and at this
+                    // pixel size it reads the same.
+                    for k in 0..4 {
+                        let f0 = k as f32 * 0.17;
+                        let d = if hf(wx + k, wy, 0x600E) < 0.38 {
+                            0.64
+                        } else {
+                            1.0
+                        };
+                        limb(
+                            &mut t,
+                            &cam,
+                            ax(f0),
+                            ax(f0 + 0.17),
+                            0.082 * rs * (1.0 - f0 * 0.5),
+                            0.082 * rs * (1.0 - (f0 + 0.17) * 0.5),
+                            4,
+                            [bark[0] * d, bark[1] * d, bark[2] * d],
+                            occ,
+                            &shade,
+                        );
+                    }
+                    limb(
+                        &mut t,
+                        &cam,
+                        ax(0.68),
+                        ax(0.96),
+                        0.045 * rs,
+                        0.014,
+                        4,
+                        bark,
+                        occ,
+                        &shade,
+                    );
+                    // Narrow upright crown: masses stacked, not balled,
+                    // which is what gives a birch its slim read next to
+                    // the broadleaf beside it.
+                    let green = [0.27 + hue, 0.45 + hue, 0.17 - hue * 0.4];
+                    let nm = if detail { 3 } else { 2 };
+                    for k in 0..nm {
+                        let c0 = ax(0.60 + 0.18 * k as f32);
+                        blob(
+                            &mut t,
+                            &cam,
+                            V3::new(
+                                c0.x + (hf(wx + k, wy, 0x600F) - 0.5) * 0.22,
+                                c0.y,
+                                c0.z + (hf(wx, wy + k, 0x6010) - 0.5) * 0.22,
+                            ),
+                            0.42 * rs * (1.16 - 0.22 * k as f32),
+                            0.28 * rs,
+                            if detail { 6 } else { 5 },
+                            h2(wx, wy, 0x6130 + k as u32),
+                            tint(k, green),
+                            occ_leaf * (1.0 - 0.1 * k as f32),
+                            &shade,
+                        );
+                    }
+                }
+                Tree::Dead => {
+                    limb(
+                        &mut t,
+                        &cam,
+                        foot,
+                        ax(0.16),
+                        0.18 * rs,
+                        0.10 * rs,
+                        5,
+                        bark,
+                        occ,
+                        &shade,
+                    );
+                    let fkf = 0.42;
+                    limb(
+                        &mut t,
+                        &cam,
+                        ax(0.16),
+                        ax(fkf),
+                        0.10 * rs,
+                        0.07 * rs,
+                        4,
+                        bark,
+                        occ,
+                        &shade,
+                    );
+                    // Snapped leader: the trunk ends in a break rather
+                    // than tapering politely to nothing.
+                    limb(
+                        &mut t,
+                        &cam,
+                        ax(fkf),
+                        ax(fkf + 0.22 + 0.2 * r01(wx, wy, 0x6011)),
+                        0.07 * rs,
+                        0.022,
+                        4,
+                        bark,
+                        occ,
+                        &shade,
+                    );
+                    let fk = ax(fkf);
+                    let nb = if detail { 4 } else { 2 };
+                    for k in 0..nb {
+                        let a = (k as f32 / nb as f32 + r01(wx, wy, 0x6012)) * TAU;
+                        let out = 0.44 * rs * (0.55 + 0.85 * hf(wx + k, wy, 0x6013));
+                        let rise = tall * (0.24 + 0.32 * hf(wx, wy + k, 0x6014));
+                        let (ca, sa) = (a.cos(), a.sin());
+                        let mid = V3::new(
+                            fk.x + ca * out * 0.58,
+                            fk.y + rise * 0.62,
+                            fk.z + sa * out * 0.58,
+                        );
+                        let tip = V3::new(fk.x + ca * out, fk.y + rise, fk.z + sa * out);
+                        limb(
+                            &mut t,
+                            &cam,
+                            fk,
+                            mid,
+                            0.080 * rs,
+                            0.050 * rs,
+                            3,
+                            bark,
+                            occ,
+                            &shade,
+                        );
+                        limb(
+                            &mut t,
+                            &cam,
+                            mid,
+                            tip,
+                            0.050 * rs,
+                            0.018,
+                            3,
+                            bark,
+                            occ,
+                            &shade,
+                        );
+                        if detail && k % 2 == 0 {
+                            let twig = V3::new(
+                                mid.x - sa * out * 0.40,
+                                mid.y + rise * 0.30,
+                                mid.z + ca * out * 0.40,
+                            );
+                            limb(
+                                &mut t,
+                                &cam,
+                                mid,
+                                twig,
+                                0.038 * rs,
+                                0.012,
+                                3,
+                                bark,
+                                occ,
+                                &shade,
+                            );
+                        }
+                    }
+                }
+                Tree::Palm => {
+                    // The bend is most of the read. A straight palm
+                    // looks like a brush standing on its handle.
+                    let ba = r01(wx, wy, 0x6015) * TAU;
+                    let bend = 0.34 + 0.26 * r01(wx, wy, 0x6016);
+                    let (bx, bz) = (ba.cos() * bend, ba.sin() * bend);
+                    let seg = |f: f32| V3::new(cx + bx * f * f, gy + tall * f, cz + bz * f * f);
+                    let ns = if detail { 4 } else { 2 };
+                    for k in 0..ns {
+                        let f0 = k as f32 / ns as f32;
+                        let f1 = (k + 1) as f32 / ns as f32;
+                        // Ringed trunk, from the per-segment tone.
+                        let d = 0.86 + 0.26 * hf(wx + k, wy, 0x6017);
+                        limb(
+                            &mut t,
+                            &cam,
+                            seg(f0),
+                            seg(f1),
+                            0.10 * rs * (1.0 - 0.42 * f0),
+                            0.10 * rs * (1.0 - 0.42 * f1),
+                            4,
+                            [bark[0] * d, bark[1] * d, bark[2] * d],
+                            occ,
+                            &shade,
+                        );
+                    }
+                    let crown = seg(1.0);
+                    let nf = if detail { 8 } else { 5 };
+                    let green = [0.22 + hue, 0.43 + hue, 0.17 - hue * 0.4];
+                    for k in 0..nf {
+                        let a = (k as f32 / nf as f32 + r01(wx, wy, 0x6018)) * TAU;
+                        let (sa, ca) = a.sin_cos();
+                        let ln = 0.96 * rs * (0.78 + 0.44 * hf(wx + k, wy, 0x6019));
+                        // Arch up then droop: two panels, so the frond
+                        // is a curve rather than a kink.
+                        let m = V3::new(
+                            crown.x + ca * ln * 0.46,
+                            crown.y + 0.24 * rs,
+                            crown.z + sa * ln * 0.46,
+                        );
+                        let e = V3::new(crown.x + ca * ln, crown.y - 0.32 * rs, crown.z + sa * ln);
+                        let off = |pp: V3, w: f32| {
+                            (
+                                V3::new(pp.x - sa * w, pp.y, pp.z + ca * w),
+                                V3::new(pp.x + sa * w, pp.y, pp.z - ca * w),
+                            )
+                        };
+                        let (a0, b0) = off(crown, 0.028);
+                        let (a1, b1) = off(m, 0.19 * rs);
+                        let (a2, b2) = off(e, 0.055 * rs);
+                        let fc = tint(k, green);
+                        sheet(&mut t, &cam, &[a0, a1, b1, b0], fc, occ_leaf, &shade);
+                        sheet(
+                            &mut t,
+                            &cam,
+                            &[a1, a2, b2, b1],
+                            [fc[0] * 0.88, fc[1] * 0.92, fc[2] * 0.88],
+                            occ_leaf,
+                            &shade,
+                        );
+                    }
+                }
+                Tree::Bush => {
+                    limb(
+                        &mut t,
+                        &cam,
+                        foot,
+                        ax(0.55),
+                        0.055 * rs,
+                        0.028 * rs,
+                        3,
+                        bark,
+                        occ,
+                        &shade,
+                    );
+                    let green = [0.19 + hue, 0.38 + hue, 0.15 - hue * 0.4];
+                    let nm = if detail { 3 } else { 1 };
+                    for k in 0..nm {
+                        let a = (k as f32 / nm as f32 + r01(wx, wy, 0x601A)) * TAU;
+                        let d = if nm == 1 { 0.0 } else { 0.20 * rs };
+                        blob(
+                            &mut t,
+                            &cam,
+                            V3::new(
+                                cx + a.cos() * d,
+                                gy + tall * (0.62 + 0.26 * hf(wx + k, wy, 0x601B)),
+                                cz + a.sin() * d,
+                            ),
+                            0.38 * rs,
+                            0.22 * rs,
+                            if detail { 6 } else { 5 },
+                            h2(wx, wy, 0x6140 + k as u32),
+                            tint(k, green),
+                            occ_leaf,
+                            &shade,
+                        );
+                    }
                 }
             }
         }
@@ -2865,6 +3776,50 @@ mod tests {
         f.write_all(&rgb).unwrap();
     }
 
+    /// Render wherever props are packed densest, which is the only view
+    /// that shows several tree species and boulder shapes side by side.
+    #[test]
+    #[ignore]
+    fn dump_props() {
+        use std::io::Write;
+        let world = World::new(0xDEAD_BEEF);
+        let mut best = ((0, 2), -1i32);
+        for cy in (-240..240).step_by(6) {
+            for cx in (-240..240).step_by(6) {
+                let (mut n, mut rocks, mut sand) = (0, 0, 0);
+                for dy in -7..=7 {
+                    for dx in -7..=7 {
+                        let t = world.get_cached(cx + dx, cy + dy);
+                        if is_tree(t) {
+                            n += 1;
+                        }
+                        if is_boulder(t) {
+                            rocks += 1;
+                            n += 3;
+                        }
+                        if matches!(t, Tile::Sand) {
+                            sand += 1;
+                        }
+                    }
+                }
+                // Sand in frame means the beach species show up too.
+                if rocks > 0 && sand > 6 && n > best.1 {
+                    best = ((cx, cy), n);
+                }
+            }
+        }
+        println!("props at {:?} score {}", best.0, best.1);
+        let (w, h) = (1332, 940);
+        let c = render(&world, best.0, w, h, (1.0, 1.0, 1.0), 40, Marks::default());
+        let mut f = std::fs::File::create("/tmp/fishcli-props-sheet.ppm").unwrap();
+        write!(f, "P6\n{w} {h}\n255\n").unwrap();
+        let rgb: Vec<u8> =
+            c.px.chunks_exact(4)
+                .flat_map(|p| [p[0], p[1], p[2]])
+                .collect();
+        f.write_all(&rgb).unwrap();
+    }
+
     /// Flood-fill the ground the player can actually reach on foot, and
     /// report what it is made of. `Tile::walkable` includes the Atlantis
     /// sea floor (DeepWater, Seabed, Kelp), so a naive fill escapes
@@ -2942,7 +3897,10 @@ mod tests {
             let c = render(&world, (px, 2), w, h, (1.0, 1.0, 1.0), 40, Marks::default());
             let mut f = std::fs::File::create(format!("/tmp/anchor-{name}.ppm")).unwrap();
             write!(f, "P6\n{w} {h}\n255\n").unwrap();
-            let rgb: Vec<u8> = c.px.chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]]).collect();
+            let rgb: Vec<u8> =
+                c.px.chunks_exact(4)
+                    .flat_map(|p| [p[0], p[1], p[2]])
+                    .collect();
             f.write_all(&rgb).unwrap();
         }
     }
