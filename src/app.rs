@@ -9877,10 +9877,19 @@ fn direction_for(code: KeyCode) -> Option<(i32, i32)> {
     }
 }
 
-/// How far from the player a click can be routed. The world is infinite
-/// and generated on demand, so an unbounded search after a click on an
-/// unreachable islet would generate terrain until it ran out of memory.
-const PATH_RADIUS: i32 = 24;
+/// How far from the player a click can be routed.
+///
+/// Sized so that anything you can see, you can walk to. The isometric
+/// view caps its tile window at 50 from the player, so the furthest
+/// clickable tile is a corner of that square, about 71 away; 96 clears
+/// it with room for a wider window later.
+///
+/// Not unbounded, and it cannot be: the world is infinite and generated
+/// on demand, so a click on an unreachable islet makes the search
+/// explore every tile it can reach before giving up. The bound is what
+/// stops that generating terrain until it runs out of memory. What it
+/// no longer does is refuse a destination that is plainly on screen.
+const PATH_RADIUS: i32 = 96;
 
 /// Eight-connected breadth-first route from `start` to `goal`, confined to
 /// a `r`-tile window around `start`, over tiles `passable` accepts. The
@@ -12230,7 +12239,17 @@ fn render_stamina_bar(frame: &mut Frame, area: Rect, current: f32, max: f32) {
             .fg(crate::theme::MUTE)
             .bg(crate::theme::BG_PANEL),
     )];
-    spans.extend(crate::theme::meter(pct, bar_w, color));
+    // Phase comes off the wall clock rather than a tick, so the sweep
+    // runs at one speed whatever the player set the refresh rate to.
+    static T0: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    let phase = T0.get_or_init(std::time::Instant::now).elapsed().as_secs_f32() * 0.55;
+    spans.extend(crate::theme::meter_pulse(
+        pct,
+        bar_w,
+        color,
+        crate::theme::BG_PANEL,
+        phase,
+    ));
     spans.push(ratatui::text::Span::styled(
         readout,
         Style::default()
