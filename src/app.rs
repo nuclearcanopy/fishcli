@@ -2937,15 +2937,18 @@ impl App {
         }
     }
 
-    /// Single entry point for "the player wants to step one cell in (dx, dy)".
-    /// Routes to the overworld step or to the house-interior step depending
-    /// on the current scene. Throttled: keyboard autorepeat + mashing two
-    /// axes simultaneously (e.g. Down + Right + S + D) would otherwise let
-    /// the player blur across the map at 30+ cells/sec. The cooldown is
-    /// axis-aware to match the 2:1 cell aspect (vertical cells are twice
-    /// as tall as horizontal cells are wide, so a vertical step covers ~2x
-    /// the visual distance and needs ~2x the cooldown to feel even) and is
-    /// scaled by boot perks via move_speed_mult.
+    /// Single entry point for "the player wants to step one cell in (dx, dy)",
+    /// diagonals included. Routes to the overworld step or to the
+    /// house-interior step depending on the current scene. Throttled: the
+    /// tick clock is faster than a step, and interior keys under autorepeat
+    /// would otherwise blur the player across the map at 30+ cells/sec. The
+    /// cooldown is axis-aware to match the 2:1 cell aspect (vertical cells
+    /// are twice as tall as horizontal cells are wide, so a vertical step
+    /// covers ~2x the visual distance and needs ~2x the cooldown to feel
+    /// even) and is scaled by boot perks via move_speed_mult. A diagonal
+    /// pays the vertical cooldown and no more, so it covers both axes in
+    /// the time a plain vertical step takes · deliberately, that is the
+    /// point of clicking a diagonal.
     fn step_dispatch(&mut self, dx: i32, dy: i32) {
         // Lines and feet stay where you cast them: no walking while a cast
         // is live (waiting for bite or hooked).
@@ -3057,70 +3060,17 @@ impl App {
         self.walk_stall = 0;
     }
 
-    /// Breadth-first route from the player to `goal` over walkable tiles.
-    ///
-    /// Bounded to a window around the player because the world is infinite
-    /// and generated on demand: an unbounded search after a click on an
-    /// unreachable islet would generate terrain until it ran out of
-    /// memory. Four-connected, so the route never cuts a diagonal between
-    /// two blocked tiles.
+    /// Route from the player to `goal` over walkable tiles. See
+    /// `path_bfs`: the search itself is scene-independent, this only
+    /// supplies "can the player stand here".
     fn path_to(&self, goal: (i32, i32)) -> Option<Vec<(i32, i32)>> {
-        const R: i32 = 24;
         let start = (self.player.x, self.player.y);
-        if goal == start {
-            return None;
-        }
-        if (goal.0 - start.0).abs() > R || (goal.1 - start.1).abs() > R {
-            return None;
-        }
-        let passable = |x: i32, y: i32| -> bool {
+        path_bfs(start, goal, PATH_RADIUS, |x, y| {
             let t = self.world.get_cached(x, y);
             (t.walkable() || (self.player.on_boat && is_boatable(t)))
                 && !self.faceless.iter().any(|&(fx, fy)| fx == x && fy == y)
                 && npc::npc_at_dim(x, y, self.world.dim, self.world.seed).is_none()
-        };
-        if !passable(goal.0, goal.1) {
-            return None;
-        }
-        let span = (R * 2 + 1) as usize;
-        let idx = |x: i32, y: i32| ((y - start.1 + R) as usize) * span + (x - start.0 + R) as usize;
-        // u32::MAX is "unvisited"; the root gets its own marker so the
-        // unwind knows where to stop.
-        const UNVISITED: u32 = u32::MAX;
-        const ROOT: u32 = u32::MAX - 1;
-        let mut prev = vec![UNVISITED; span * span];
-        prev[idx(start.0, start.1)] = ROOT;
-        let mut q = std::collections::VecDeque::new();
-        q.push_back(start);
-        while let Some((x, y)) = q.pop_front() {
-            for (dx, dy) in [(0, -1), (0, 1), (-1, 0), (1, 0)] {
-                let (nx, ny) = (x + dx, y + dy);
-                if (nx - start.0).abs() > R || (ny - start.1).abs() > R {
-                    continue;
-                }
-                let k = idx(nx, ny);
-                if prev[k] != UNVISITED || !passable(nx, ny) {
-                    continue;
-                }
-                prev[k] = idx(x, y) as u32;
-                if (nx, ny) == goal {
-                    let mut out = vec![(nx, ny)];
-                    let mut cur = k;
-                    while prev[cur] != ROOT {
-                        cur = prev[cur] as usize;
-                        out.push((
-                            start.0 - R + (cur % span) as i32,
-                            start.1 - R + (cur / span) as i32,
-                        ));
-                    }
-                    out.pop(); // drop the start tile; we are already on it
-                    out.reverse();
-                    return Some(out);
-                }
-                q.push_back((nx, ny));
-            }
-        }
-        None
+        })
     }
 
     /// Consume one tile of the planned route. Called once per tick.
@@ -5416,9 +5366,20 @@ impl App {
             return; // blocked by NPC; press f to interact
         }
         let t = self.world.get(nx, ny);
-        let walkable = t.walkable() || (self.player.on_boat && is_boatable(t));
-        if !walkable {
+        let open = |t: Tile| t.walkable() || (self.player.on_boat && is_boatable(t));
+        if !open(t) {
             return;
+        }
+        // No cutting corners on a diagonal: both of the orthogonal tiles
+        // the step passes between have to be open too. `path_bfs` already
+        // refuses such a step, but a route is planned once and the world
+        // keeps moving under it (tide, a felled tree, a placed sign).
+        if dx != 0 && dy != 0 {
+            let side_x = self.world.get(nx, self.player.y);
+            let side_y = self.world.get(self.player.x, ny);
+            if !open(side_x) || !open(side_y) {
+                return;
+            }
         }
         // Hull-tier depth gate: the boat won't push past the depth your
         // hull is rated for. Each tier opens deeper water; tier 6 reaches
@@ -9867,6 +9828,113 @@ fn direction_for(code: KeyCode) -> Option<(i32, i32)> {
     }
 }
 
+/// How far from the player a click can be routed. The world is infinite
+/// and generated on demand, so an unbounded search after a click on an
+/// unreachable islet would generate terrain until it ran out of memory.
+const PATH_RADIUS: i32 = 24;
+
+/// Eight-connected breadth-first route from `start` to `goal`, confined to
+/// a `r`-tile window around `start`, over tiles `passable` accepts. The
+/// returned route excludes `start` and ends on `goal`.
+///
+/// Diagonals are first-class: `tick_walk` spends one tick per route tile
+/// whether that tile is orthogonal or diagonal, so every edge really does
+/// cost the same and plain BFS already yields a minimum-time route. That
+/// makes diagonal travel geometrically faster, which is what was asked
+/// for.
+///
+/// A diagonal step additionally requires both of the orthogonal tiles it
+/// passes between: otherwise a route would squeeze through the touching
+/// corners of two buildings, or between two rocks, which reads as walking
+/// through a wall.
+fn path_bfs(
+    start: (i32, i32),
+    goal: (i32, i32),
+    r: i32,
+    passable: impl Fn(i32, i32) -> bool,
+) -> Option<Vec<(i32, i32)>> {
+    if goal == start {
+        return None;
+    }
+    if (goal.0 - start.0).abs() > r || (goal.1 - start.1).abs() > r {
+        return None;
+    }
+    let span = (r * 2 + 1) as usize;
+    let idx = |x: i32, y: i32| ((y - start.1 + r) as usize) * span + (x - start.0 + r) as usize;
+    // Memoised: the corner rule re-probes tiles the expansion already
+    // asked about, and `passable` is a terrain lookup plus two entity
+    // scans, so each tile in the window is resolved at most once.
+    let mut cache: Vec<Option<bool>> = vec![None; span * span];
+    let open = |cache: &mut [Option<bool>], x: i32, y: i32| -> bool {
+        let k = idx(x, y);
+        match cache[k] {
+            Some(v) => v,
+            None => {
+                let v = passable(x, y);
+                cache[k] = Some(v);
+                v
+            }
+        }
+    };
+    if !open(&mut cache, goal.0, goal.1) {
+        return None;
+    }
+    // u32::MAX is "unvisited"; the root gets its own marker so the
+    // unwind knows where to stop.
+    const UNVISITED: u32 = u32::MAX;
+    const ROOT: u32 = u32::MAX - 1;
+    let mut prev = vec![UNVISITED; span * span];
+    prev[idx(start.0, start.1)] = ROOT;
+    let mut q = std::collections::VecDeque::new();
+    q.push_back(start);
+    while let Some((x, y)) = q.pop_front() {
+        // Orthogonals first, so a tie between two equally long routes
+        // resolves to the one that sets off straight.
+        for (dx, dy) in [
+            (0, -1),
+            (0, 1),
+            (-1, 0),
+            (1, 0),
+            (-1, -1),
+            (1, -1),
+            (-1, 1),
+            (1, 1),
+        ] {
+            let (nx, ny) = (x + dx, y + dy);
+            if (nx - start.0).abs() > r || (ny - start.1).abs() > r {
+                continue;
+            }
+            let k = idx(nx, ny);
+            if prev[k] != UNVISITED || !open(&mut cache, nx, ny) {
+                continue;
+            }
+            // No corner-cutting. Both probes are inside the window:
+            // (nx, y) and (x, ny) each pair an in-window coordinate with
+            // an in-window one.
+            if dx != 0 && dy != 0 && (!open(&mut cache, nx, y) || !open(&mut cache, x, ny)) {
+                continue;
+            }
+            prev[k] = idx(x, y) as u32;
+            if (nx, ny) == goal {
+                let mut out = vec![(nx, ny)];
+                let mut cur = k;
+                while prev[cur] != ROOT {
+                    cur = prev[cur] as usize;
+                    out.push((
+                        start.0 - r + (cur % span) as i32,
+                        start.1 - r + (cur / span) as i32,
+                    ));
+                }
+                out.pop(); // drop the start tile; we are already on it
+                out.reverse();
+                return Some(out);
+            }
+            q.push_back((nx, ny));
+        }
+    }
+    None
+}
+
 #[allow(clippy::too_many_arguments)]
 fn render_stats(
     frame: &mut Frame,
@@ -12145,7 +12213,97 @@ pub fn format_valu(v: u64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::format_valu;
+    use super::{format_valu, path_bfs, App};
+
+    /// Rows of `#` (blocked) and `.` (open), with row 0 at y = 0 and
+    /// column 0 at x = 0. Anything off the grid is blocked, which keeps a
+    /// test's world exactly as big as it looks.
+    fn grid(rows: &'static [&'static str]) -> impl Fn(i32, i32) -> bool {
+        move |x: i32, y: i32| {
+            rows.get(y as usize)
+                .and_then(|r| r.as_bytes().get(x as usize))
+                .is_some_and(|&c| c == b'.')
+        }
+    }
+
+    #[test]
+    fn walks_diagonally_in_single_steps() {
+        let open = grid(&["....", "....", "....", "...."]);
+        // One route tile per tick, so a 3x3 diagonal is three ticks, not six.
+        assert_eq!(
+            path_bfs((0, 0), (3, 3), 8, open),
+            Some(vec![(1, 1), (2, 2), (3, 3)])
+        );
+    }
+
+    #[test]
+    fn straight_runs_stay_straight() {
+        let open = grid(&["....", "....", "....", "...."]);
+        assert_eq!(
+            path_bfs((0, 0), (3, 0), 8, open),
+            Some(vec![(1, 0), (2, 0), (3, 0)])
+        );
+    }
+
+    #[test]
+    fn refuses_to_cut_a_corner() {
+        // The only way to (1, 1) is between the corners of two blockers.
+        let boxed_in = grid(&[".#.", "#..", "..."]);
+        assert_eq!(path_bfs((0, 0), (1, 1), 8, boxed_in), None);
+    }
+
+    #[test]
+    fn walks_around_a_corner_it_cannot_cut() {
+        // (1, 0) is open but (0, 1) is not, so the diagonal is still
+        // refused · both orthogonal neighbours are required · and the
+        // route goes the long way instead.
+        let one_side = grid(&["..", "#."]);
+        assert_eq!(
+            path_bfs((0, 0), (1, 1), 8, one_side),
+            Some(vec![(1, 0), (1, 1)])
+        );
+    }
+
+    #[test]
+    fn diagonal_through_an_open_gap_is_allowed() {
+        // Mirror of the corner case: both orthogonals open, so the
+        // diagonal is a legal single step.
+        let open = grid(&["..", ".."]);
+        assert_eq!(path_bfs((0, 0), (1, 1), 8, open), Some(vec![(1, 1)]));
+    }
+
+    #[test]
+    fn rejects_goals_outside_the_window() {
+        let open = grid(&["....", "....", "....", "...."]);
+        assert_eq!(path_bfs((0, 0), (3, 0), 2, open), None);
+    }
+
+    #[test]
+    fn a_clicked_diagonal_walk_arrives() {
+        let mut app = App::fresh();
+        let goal = (app.player.x + 2, app.player.y + 2);
+        app.click_tile(goal);
+        // Open dock south-east of the spawn, so the route is two diagonal
+        // steps · not the four an orthogonal-only search would need.
+        assert_eq!(app.walk_path.len(), 2, "route: {:?}", app.walk_path);
+        let mut from = (app.player.x, app.player.y);
+        for tile in app.walk_path.clone() {
+            assert_eq!(
+                ((tile.0 - from.0).abs(), (tile.1 - from.1).abs()),
+                (1, 1),
+                "step {tile:?} is not diagonal"
+            );
+            from = tile;
+        }
+        // Walking is paced in real time by `step_dispatch`, so the ticks
+        // have to be spaced the way the game loop spaces them.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while app.walk_to.is_some() && std::time::Instant::now() < deadline {
+            app.tick();
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        assert_eq!((app.player.x, app.player.y), goal);
+    }
 
     #[test]
     fn formats_smartly() {
