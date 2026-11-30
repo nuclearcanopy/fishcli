@@ -46,6 +46,7 @@ mod save;
 mod skill_tree;
 mod stats;
 mod tackle;
+mod theme;
 mod world;
 
 use app::App;
