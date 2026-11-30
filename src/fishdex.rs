@@ -1,10 +1,10 @@
 use crate::fishlist::fish;
 use ratatui::{
-    Frame,
     layout::{Constraint, Direction, Layout},
     style::{Color, Modifier, Style},
     text::{Line, Span},
     widgets::{Block, Borders, List, ListItem, ListState, Paragraph},
+    Frame,
 };
 
 pub struct Fishdex {
@@ -18,7 +18,11 @@ impl Fishdex {
     pub fn new() -> Self {
         let mut s = ListState::default();
         s.select(Some(0));
-        Self { state: s, filter: String::new(), editing_filter: false }
+        Self {
+            state: s,
+            filter: String::new(),
+            editing_filter: false,
+        }
     }
 
     /// Indices into the global fish list that match the current filter.
@@ -135,10 +139,7 @@ impl Fishdex {
                 caught_count, total
             )
         };
-        let outer = Block::default()
-            .borders(Borders::ALL)
-            .title(title)
-            .border_style(Style::default().fg(Color::Cyan));
+        let outer = crate::theme::panel(title);
         let inner = outer.inner(area);
         frame.render_widget(outer, area);
 
@@ -156,10 +157,7 @@ impl Fishdex {
                 let known = caught.get(i).copied().unwrap_or(false);
                 if known {
                     ListItem::new(Line::from(vec![
-                        Span::styled(
-                            f.name.to_string(),
-                            Style::default().fg(Color::LightYellow),
-                        ),
+                        Span::styled(f.name.to_string(), Style::default().fg(Color::LightYellow)),
                         Span::raw("  "),
                         Span::styled(
                             "*".repeat(f.difficulty as usize),
@@ -169,7 +167,7 @@ impl Fishdex {
                 } else {
                     ListItem::new(Line::from(Span::styled(
                         "???".to_string(),
-                        Style::default().fg(Color::DarkGray),
+                        Style::default().fg(crate::theme::MUTE),
                     )))
                 }
             })
@@ -182,7 +180,7 @@ impl Fishdex {
         let mut local_state = ListState::default();
         local_state.select(local_pos);
         let list = List::new(items)
-            .block(Block::default().borders(Borders::ALL).title(" species "))
+            .block(crate::theme::screen("species", ""))
             .highlight_style(Style::default().add_modifier(Modifier::REVERSED));
         frame.render_stateful_widget(list, chunks[0], &mut local_state);
 
@@ -214,7 +212,7 @@ impl Fishdex {
                             ),
                             Span::styled(
                                 format!("  (+{}$V, +{}sp)", b.reward_valu, b.reward_points),
-                                Style::default().fg(Color::DarkGray),
+                                Style::default().fg(crate::theme::MUTE),
                             ),
                         ]));
                         lines.push(Line::from(""));
@@ -240,52 +238,34 @@ impl Fishdex {
                 if let Some(Some((tod, w, season))) = caught_context.get(sel) {
                     lines.push(Line::from(vec![
                         Span::raw("time:      "),
-                        Span::styled(
-                            tod.clone(),
-                            Style::default().fg(Color::LightCyan),
-                        ),
+                        Span::styled(tod.clone(), Style::default().fg(Color::LightCyan)),
                     ]));
                     lines.push(Line::from(vec![
                         Span::raw("weather:   "),
-                        Span::styled(
-                            w.clone(),
-                            Style::default().fg(Color::LightBlue),
-                        ),
+                        Span::styled(w.clone(), Style::default().fg(Color::LightBlue)),
                     ]));
                     lines.push(Line::from(vec![
                         Span::raw("season:    "),
-                        Span::styled(
-                            season.clone(),
-                            Style::default().fg(Color::LightYellow),
-                        ),
+                        Span::styled(season.clone(), Style::default().fg(Color::LightYellow)),
                     ]));
                 }
                 // declared preferences from JSON
                 if !f.biomes.is_empty() {
                     lines.push(Line::from(vec![
                         Span::raw("prefers:   "),
-                        Span::styled(
-                            f.biomes.join(", "),
-                            Style::default().fg(Color::Green),
-                        ),
+                        Span::styled(f.biomes.join(", "), Style::default().fg(Color::Green)),
                     ]));
                 }
                 if !f.waters.is_empty() {
                     lines.push(Line::from(vec![
                         Span::raw("water:     "),
-                        Span::styled(
-                            f.waters.join(", "),
-                            Style::default().fg(Color::Blue),
-                        ),
+                        Span::styled(f.waters.join(", "), Style::default().fg(Color::Blue)),
                     ]));
                 }
                 if !f.pool.is_empty() {
                     lines.push(Line::from(vec![
                         Span::raw("pool:      "),
-                        Span::styled(
-                            f.pool.join(", "),
-                            Style::default().fg(Color::Magenta),
-                        ),
+                        Span::styled(f.pool.join(", "), Style::default().fg(Color::Magenta)),
                     ]));
                 }
                 // Sale price intentionally hidden · sell at the fishmonger
@@ -293,10 +273,7 @@ impl Fishdex {
                 if let Some(eff) = &f.effect {
                     lines.push(Line::from(vec![
                         Span::raw("effect:    "),
-                        Span::styled(
-                            eff.clone(),
-                            Style::default().fg(Color::LightMagenta),
-                        ),
+                        Span::styled(eff.clone(), Style::default().fg(Color::LightMagenta)),
                     ]));
                 }
                 // Mastery counter + the per-species sell bonus it grants
@@ -336,27 +313,23 @@ impl Fishdex {
                             Span::raw("  "),
                             Span::styled(
                                 state_label.to_string(),
-                                Style::default().fg(state_color).add_modifier(Modifier::BOLD),
+                                Style::default()
+                                    .fg(state_color)
+                                    .add_modifier(Modifier::BOLD),
                             ),
-                            Span::styled(
-                                ch.title.clone(),
-                                Style::default().fg(Color::LightYellow),
-                            ),
+                            Span::styled(ch.title.clone(), Style::default().fg(Color::LightYellow)),
                             Span::raw("  "),
-                            Span::styled(
-                                progress_str,
-                                Style::default().fg(Color::Gray),
-                            ),
+                            Span::styled(progress_str, Style::default().fg(crate::theme::DIM)),
                             Span::styled(
                                 format!("  (+{}sp)", ch.reward_points),
-                                Style::default().fg(Color::DarkGray),
+                                Style::default().fg(crate::theme::MUTE),
                             ),
                         ]));
                         lines.push(Line::from(vec![
                             Span::raw("           "),
                             Span::styled(
                                 ch.description.clone(),
-                                Style::default().fg(Color::DarkGray),
+                                Style::default().fg(crate::theme::MUTE),
                             ),
                         ]));
                     }
@@ -376,10 +349,7 @@ impl Fishdex {
                 if !used_in.is_empty() {
                     lines.push(Line::from(vec![
                         Span::raw("recipes:   "),
-                        Span::styled(
-                            used_in.join(", "),
-                            Style::default().fg(Color::LightMagenta),
-                        ),
+                        Span::styled(used_in.join(", "), Style::default().fg(Color::LightMagenta)),
                     ]));
                 }
                 if f.unique {
@@ -391,7 +361,7 @@ impl Fishdex {
                 if f.joke {
                     lines.push(Line::from(Span::styled(
                         "JOKE - not a real fish",
-                        Style::default().fg(Color::DarkGray),
+                        Style::default().fg(crate::theme::MUTE),
                     )));
                 }
                 lines.push(Line::from(""));
@@ -399,14 +369,11 @@ impl Fishdex {
                 lines
             } else {
                 vec![
-                    Line::from(Span::styled(
-                        "???",
-                        Style::default().fg(Color::DarkGray),
-                    )),
+                    Line::from(Span::styled("???", Style::default().fg(crate::theme::MUTE))),
                     Line::from(""),
                     Line::from(Span::styled(
                         "catch this fish to reveal its entry",
-                        Style::default().fg(Color::DarkGray),
+                        Style::default().fg(crate::theme::MUTE),
                     )),
                 ]
             }
@@ -414,8 +381,7 @@ impl Fishdex {
             vec![Line::from("no fish selected")]
         };
 
-        let detail = Paragraph::new(detail_lines)
-            .block(Block::default().borders(Borders::ALL).title(" detail "));
+        let detail = Paragraph::new(detail_lines).block(crate::theme::screen("detail", ""));
         frame.render_widget(detail, chunks[1]);
     }
 }

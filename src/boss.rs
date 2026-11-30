@@ -15,10 +15,10 @@
 
 use crate::fish::FishDef;
 use ratatui::{
-    Frame,
     layout::{Alignment, Constraint, Direction, Layout, Rect},
     style::{Color, Modifier, Style},
     widgets::{Block, Borders, Gauge, Paragraph},
+    Frame,
 };
 
 pub enum BossResult {
@@ -59,7 +59,8 @@ impl BossBar {
         if self.target_change_ticks == 0 {
             let r = crate::fish::next_rand_f32(&mut self.rng_state);
             self.fish_target_y = r * (bar_h - 1.0);
-            self.target_change_ticks = 25 + (crate::fish::next_rand_f32(&mut self.rng_state) * 25.0) as u32;
+            self.target_change_ticks =
+                25 + (crate::fish::next_rand_f32(&mut self.rng_state) * 25.0) as u32;
         } else {
             self.target_change_ticks -= 1;
         }
@@ -146,9 +147,7 @@ impl Boss {
         if self.attempt_cooldown > 0 {
             self.attempt_cooldown -= 1;
         }
-        if self.attempt_cooldown == 0
-            && (self.left.progress <= 0.0 || self.right.progress <= 0.0)
-        {
+        if self.attempt_cooldown == 0 && (self.left.progress <= 0.0 || self.right.progress <= 0.0) {
             self.attempts_left = self.attempts_left.saturating_sub(1);
             if self.attempts_left == 0 {
                 self.finished = Some(BossResult::Lost);
@@ -160,19 +159,32 @@ impl Boss {
         }
     }
 
-    pub fn input_left_up(&mut self)  { if self.intro_ticks == 0 { self.left.pull_up(); } }
-    pub fn input_left_down(&mut self) { if self.intro_ticks == 0 { self.left.pull_down(self.bar_h); } }
-    pub fn input_right_up(&mut self) { if self.intro_ticks == 0 { self.right.pull_up(); } }
-    pub fn input_right_down(&mut self) { if self.intro_ticks == 0 { self.right.pull_down(self.bar_h); } }
+    pub fn input_left_up(&mut self) {
+        if self.intro_ticks == 0 {
+            self.left.pull_up();
+        }
+    }
+    pub fn input_left_down(&mut self) {
+        if self.intro_ticks == 0 {
+            self.left.pull_down(self.bar_h);
+        }
+    }
+    pub fn input_right_up(&mut self) {
+        if self.intro_ticks == 0 {
+            self.right.pull_up();
+        }
+    }
+    pub fn input_right_down(&mut self) {
+        if self.intro_ticks == 0 {
+            self.right.pull_down(self.bar_h);
+        }
+    }
 
     pub fn render(&self, frame: &mut Frame, area: Rect) {
-        let block = Block::default()
-            .borders(Borders::ALL)
-            .title(format!(
-                " BOSS - {} & {}  (attempts left: {}) ",
-                self.fish_a.name, self.fish_b.name, self.attempts_left
-            ))
-            .border_style(Style::default().fg(Color::Red));
+        let block = crate::theme::panel(format!(
+            " BOSS - {} & {}  (attempts left: {}) ",
+            self.fish_a.name, self.fish_b.name, self.attempts_left
+        ));
         let inner = block.inner(area);
         frame.render_widget(block, area);
 
@@ -187,13 +199,12 @@ impl Boss {
                 ratatui::text::Line::from("  LEFT  bar: F = pull up,  V = pull down"),
                 ratatui::text::Line::from("  RIGHT bar: J = pull up,  N = pull down"),
                 ratatui::text::Line::from(""),
-                ratatui::text::Line::from("  Keep both fish inside their boxes until both bars fill."),
+                ratatui::text::Line::from(
+                    "  Keep both fish inside their boxes until both bars fill.",
+                ),
                 ratatui::text::Line::from("  Five attempts before they get away."),
             ];
-            frame.render_widget(
-                Paragraph::new(lines).alignment(Alignment::Left),
-                inner,
-            );
+            frame.render_widget(Paragraph::new(lines).alignment(Alignment::Left), inner);
             return;
         }
 
@@ -205,7 +216,14 @@ impl Boss {
         self.render_bar(frame, cols[1], &self.right, self.fish_b, false);
     }
 
-    fn render_bar(&self, frame: &mut Frame, area: Rect, bar: &BossBar, fish: &FishDef, is_left: bool) {
+    fn render_bar(
+        &self,
+        frame: &mut Frame,
+        area: Rect,
+        bar: &BossBar,
+        fish: &FishDef,
+        is_left: bool,
+    ) {
         let rows = Layout::default()
             .direction(Direction::Vertical)
             .constraints([Constraint::Min(8), Constraint::Length(2)])
@@ -221,28 +239,33 @@ impl Boss {
             let in_rect = y >= bar.rect_y && y <= bar.rect_y + bar.rect_h;
             let is_fish = (y - bar.fish_y).abs() <= scale * 0.6;
             let (ch, style) = if is_fish {
-                ('o', Style::default().fg(Color::LightYellow).add_modifier(Modifier::BOLD))
+                (
+                    'o',
+                    Style::default()
+                        .fg(Color::LightYellow)
+                        .add_modifier(Modifier::BOLD),
+                )
             } else if in_rect {
                 ('|', Style::default().fg(Color::Cyan))
             } else {
-                ('.', Style::default().fg(Color::DarkGray))
+                ('.', Style::default().fg(crate::theme::MUTE))
             };
             let label = format!("    {ch}    ");
-            lines.push(ratatui::text::Line::from(
-                ratatui::text::Span::styled(label, style),
-            ));
+            lines.push(ratatui::text::Line::from(ratatui::text::Span::styled(
+                label, style,
+            )));
         }
         let side = if is_left { "L" } else { "R" };
-        let para = Paragraph::new(lines).block(
-            Block::default()
-                .borders(Borders::ALL)
-                .title(format!(" {side}: {} ", fish.name))
-                .border_style(Style::default().fg(Color::DarkGray)),
-        );
+        let para =
+            Paragraph::new(lines).block(crate::theme::panel(format!(" {side}: {} ", fish.name)));
         frame.render_widget(para, bar_area);
         let pct = (bar.progress * 100.0) as u16;
         let g = Gauge::default()
-            .gauge_style(Style::default().fg(Color::LightGreen).bg(Color::Rgb(20, 20, 20)))
+            .gauge_style(
+                Style::default()
+                    .fg(Color::LightGreen)
+                    .bg(Color::Rgb(20, 20, 20)),
+            )
             .label(format!("{}%", pct))
             .percent(pct.min(100));
         frame.render_widget(g, meter_area);
