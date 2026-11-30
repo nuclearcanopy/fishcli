@@ -10,17 +10,17 @@ use crate::player::Player;
 use crate::quest;
 use crate::save::{self, SaveData};
 use crate::stats::{fish_catch_xp, Skills, Stats};
-use std::collections::HashMap;
-use std::sync::mpsc;
-use std::time::{Duration, Instant};
 use crate::world::{biome_at, Biome, Tile, World, WorldView};
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind};
 use ratatui::{
-    Frame,
     layout::{Alignment, Rect},
     style::{Color, Modifier, Style},
     widgets::{Block, Borders, Clear, Paragraph},
+    Frame,
 };
+use std::collections::HashMap;
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
 
 /// A headline event surfaced at the top of the viewport. Each kind picks
 /// its own border colour and prefix; the body is a plain string the
@@ -31,10 +31,7 @@ pub enum BannerKind {
     Discovery,
     Recipe,
     Achievement,
-    Xp {
-        level: u32,
-        total_xp: u64,
-    },
+    Xp { level: u32, total_xp: u64 },
 }
 
 #[derive(Clone)]
@@ -56,41 +53,166 @@ struct EncyclopediaMilestone {
 }
 
 const FISHDEX_MILES: &[EncyclopediaMilestone] = &[
-    EncyclopediaMilestone { threshold:   25, label: "Apprentice Naturalist", valu:       500, skill_points:  1, permanent_effect: None },
-    EncyclopediaMilestone { threshold:   50, label: "Field Cataloguer",      valu:     2_000, skill_points:  1, permanent_effect: Some("luck:0.01") },
-    EncyclopediaMilestone { threshold:  100, label: "Hundred Hands",         valu:     5_000, skill_points:  2, permanent_effect: Some("price_mult:0.02") },
-    EncyclopediaMilestone { threshold:  200, label: "Bestiary Keeper",       valu:    15_000, skill_points:  3, permanent_effect: Some("luck:0.03") },
-    EncyclopediaMilestone { threshold:  350, label: "Living Library",        valu:    60_000, skill_points:  5, permanent_effect: Some("price_mult:0.05") },
-    EncyclopediaMilestone { threshold:  500, label: "World Compendium",      valu:   250_000, skill_points:  8, permanent_effect: Some("price_mult:0.08") },
-    EncyclopediaMilestone { threshold:  700, label: "All Things That Swim",  valu: 1_200_000, skill_points: 15, permanent_effect: Some("price_mult:0.15") },
+    EncyclopediaMilestone {
+        threshold: 25,
+        label: "Apprentice Naturalist",
+        valu: 500,
+        skill_points: 1,
+        permanent_effect: None,
+    },
+    EncyclopediaMilestone {
+        threshold: 50,
+        label: "Field Cataloguer",
+        valu: 2_000,
+        skill_points: 1,
+        permanent_effect: Some("luck:0.01"),
+    },
+    EncyclopediaMilestone {
+        threshold: 100,
+        label: "Hundred Hands",
+        valu: 5_000,
+        skill_points: 2,
+        permanent_effect: Some("price_mult:0.02"),
+    },
+    EncyclopediaMilestone {
+        threshold: 200,
+        label: "Bestiary Keeper",
+        valu: 15_000,
+        skill_points: 3,
+        permanent_effect: Some("luck:0.03"),
+    },
+    EncyclopediaMilestone {
+        threshold: 350,
+        label: "Living Library",
+        valu: 60_000,
+        skill_points: 5,
+        permanent_effect: Some("price_mult:0.05"),
+    },
+    EncyclopediaMilestone {
+        threshold: 500,
+        label: "World Compendium",
+        valu: 250_000,
+        skill_points: 8,
+        permanent_effect: Some("price_mult:0.08"),
+    },
+    EncyclopediaMilestone {
+        threshold: 700,
+        label: "All Things That Swim",
+        valu: 1_200_000,
+        skill_points: 15,
+        permanent_effect: Some("price_mult:0.15"),
+    },
     // post-700 long-tail rewards. each tier compounds the prior price/luck
     // buffs so a player who's chased every species sees their valu/hour
     // climb meaningfully even past the base fishdex.
-    EncyclopediaMilestone { threshold:  900, label: "Cartographer of Scales",valu: 3_000_000, skill_points: 20, permanent_effect: Some("price_mult:0.10") },
-    EncyclopediaMilestone { threshold: 1100, label: "Shoalwarden",           valu: 6_000_000, skill_points: 25, permanent_effect: Some("luck:0.05") },
-    EncyclopediaMilestone { threshold: 1300, label: "Codex Eternal",         valu:12_000_000, skill_points: 30, permanent_effect: Some("price_mult:0.12") },
-    EncyclopediaMilestone { threshold: 1500, label: "Many-Gilled God",       valu:30_000_000, skill_points: 50, permanent_effect: Some("price_mult:0.20") },
+    EncyclopediaMilestone {
+        threshold: 900,
+        label: "Cartographer of Scales",
+        valu: 3_000_000,
+        skill_points: 20,
+        permanent_effect: Some("price_mult:0.10"),
+    },
+    EncyclopediaMilestone {
+        threshold: 1100,
+        label: "Shoalwarden",
+        valu: 6_000_000,
+        skill_points: 25,
+        permanent_effect: Some("luck:0.05"),
+    },
+    EncyclopediaMilestone {
+        threshold: 1300,
+        label: "Codex Eternal",
+        valu: 12_000_000,
+        skill_points: 30,
+        permanent_effect: Some("price_mult:0.12"),
+    },
+    EncyclopediaMilestone {
+        threshold: 1500,
+        label: "Many-Gilled God",
+        valu: 30_000_000,
+        skill_points: 50,
+        permanent_effect: Some("price_mult:0.20"),
+    },
 ];
 
 const COOKBOOK_MILES: &[EncyclopediaMilestone] = &[
-    EncyclopediaMilestone { threshold:   1, label: "First Mastery",     valu:     500, skill_points:  1, permanent_effect: None },
-    EncyclopediaMilestone { threshold:   3, label: "Apprentice Cook",   valu:   2_000, skill_points:  1, permanent_effect: Some("price_mult:0.01") },
-    EncyclopediaMilestone { threshold:   6, label: "Journeyman Cook",   valu:   8_000, skill_points:  2, permanent_effect: Some("wait_mult:-0.01") },
-    EncyclopediaMilestone { threshold:  10, label: "Master Cook",       valu:  30_000, skill_points:  3, permanent_effect: Some("price_mult:0.03") },
-    EncyclopediaMilestone { threshold:  15, label: "Grand Chef",        valu: 100_000, skill_points:  5, permanent_effect: Some("walk_speed:0.02") },
-    EncyclopediaMilestone { threshold:  20, label: "Pantheon Palate",   valu: 500_000, skill_points: 10, permanent_effect: Some("price_mult:0.10") },
+    EncyclopediaMilestone {
+        threshold: 1,
+        label: "First Mastery",
+        valu: 500,
+        skill_points: 1,
+        permanent_effect: None,
+    },
+    EncyclopediaMilestone {
+        threshold: 3,
+        label: "Apprentice Cook",
+        valu: 2_000,
+        skill_points: 1,
+        permanent_effect: Some("price_mult:0.01"),
+    },
+    EncyclopediaMilestone {
+        threshold: 6,
+        label: "Journeyman Cook",
+        valu: 8_000,
+        skill_points: 2,
+        permanent_effect: Some("wait_mult:-0.01"),
+    },
+    EncyclopediaMilestone {
+        threshold: 10,
+        label: "Master Cook",
+        valu: 30_000,
+        skill_points: 3,
+        permanent_effect: Some("price_mult:0.03"),
+    },
+    EncyclopediaMilestone {
+        threshold: 15,
+        label: "Grand Chef",
+        valu: 100_000,
+        skill_points: 5,
+        permanent_effect: Some("walk_speed:0.02"),
+    },
+    EncyclopediaMilestone {
+        threshold: 20,
+        label: "Pantheon Palate",
+        valu: 500_000,
+        skill_points: 10,
+        permanent_effect: Some("price_mult:0.10"),
+    },
     // post-20 milestones reward true cookbook completionists. Total
     // recipes will keep growing as the game adds more · these scale
     // alongside without requiring fresh code per tier.
-    EncyclopediaMilestone { threshold:  30, label: "Iron Spatula",      valu: 1_500_000, skill_points: 15, permanent_effect: Some("xp_mult:0.05") },
-    EncyclopediaMilestone { threshold:  50, label: "Hearth Sovereign",  valu: 5_000_000, skill_points: 25, permanent_effect: Some("price_mult:0.15") },
-    EncyclopediaMilestone { threshold:  80, label: "Last Course",       valu:15_000_000, skill_points: 40, permanent_effect: Some("global_xp_mult:0.10") },
+    EncyclopediaMilestone {
+        threshold: 30,
+        label: "Iron Spatula",
+        valu: 1_500_000,
+        skill_points: 15,
+        permanent_effect: Some("xp_mult:0.05"),
+    },
+    EncyclopediaMilestone {
+        threshold: 50,
+        label: "Hearth Sovereign",
+        valu: 5_000_000,
+        skill_points: 25,
+        permanent_effect: Some("price_mult:0.15"),
+    },
+    EncyclopediaMilestone {
+        threshold: 80,
+        label: "Last Course",
+        valu: 15_000_000,
+        skill_points: 40,
+        permanent_effect: Some("global_xp_mult:0.10"),
+    },
 ];
 
 pub enum Scene {
     Overworld,
-    RodShop { cursor: u32 },
-    FishingSchool { cursor: usize, tab: usize },
+    RodShop {
+        cursor: u32,
+    },
+    FishingSchool {
+        cursor: usize,
+        tab: usize,
+    },
     Fishing(Fishing),
     Fishdex(Fishdex),
     NamePrompt(String),
@@ -105,16 +227,24 @@ pub enum Scene {
     Help(HelpTopic),
     Stats,
     Settings,
-    Quests { cursor: usize },
-    Map { offset: (i32, i32) },
+    Quests {
+        cursor: usize,
+    },
+    Map {
+        offset: (i32, i32),
+    },
     /// Hidden developer console. Only reachable via a SHA-512 gated command.
     /// Cursor selects an editable field or action; h/l adjust by step,
     /// H/L by big step, enter triggers actions.
-    Debug { cursor: usize },
+    Debug {
+        cursor: usize,
+    },
     /// The Rod's loot-pool selector. Pressing `k` while in overworld with
     /// tier 202 equipped opens this. Picking a pool sets
     /// `current_pool_override` and lets the player fish anywhere.
-    LootPool { cursor: usize },
+    LootPool {
+        cursor: usize,
+    },
     /// Fishmonger sell flow: pick which fish (j/k navigate, enter),
     /// then how many (All / One / Custom X), then sell.
     Fishmonger {
@@ -127,14 +257,21 @@ pub enum Scene {
     Mining(crate::mining::Mining),
     /// Tackle shop: 4 slot tabs (hat/vest/line/lure). h/l switch tab,
     /// j/k navigate tiers, enter buys the next tier of the active slot.
-    TackleShop { slot_idx: usize, cursor: usize },
+    TackleShop {
+        slot_idx: usize,
+        cursor: usize,
+    },
     /// Bait shop: list of baits with current stock; enter buys 1, B equips
     /// the active bait. q/esc leaves.
-    BaitShop { cursor: usize },
+    BaitShop {
+        cursor: usize,
+    },
     /// Shipwright hull-upgrade menu: cursor over the next available tier.
     /// Enter pays valu + wood, bumps `hull_tier` (and grants `has_boat` on
     /// the first build). q/esc leaves.
-    Shipwright { cursor: usize },
+    Shipwright {
+        cursor: usize,
+    },
     /// Lumberjacking minigame: type the displayed F/G/H/J sequence to
     /// chop the tree. Wrong key locks input for 3s and halves the yield.
     Chopping(crate::chop::Chopping),
@@ -149,7 +286,9 @@ pub enum Scene {
     },
     /// Achievements menu: shows active (next-unmet) tier per chain plus
     /// completed-tier history at the bottom. q/esc leaves.
-    Achievements { cursor: usize },
+    Achievements {
+        cursor: usize,
+    },
     /// Boss fishing fight: two fish and two bars, F/V drive the left bar
     /// and J/N drive the right.
     Boss(crate::boss::Boss),
@@ -157,10 +296,14 @@ pub enum Scene {
     /// Space attempts the catch when the cursor is inside the target zone.
     BugCatch(crate::bug_catch::BugCatch),
     /// Scales spend menu. j/k pick an axis, enter spends 1 scale.
-    Scales { cursor: usize },
+    Scales {
+        cursor: usize,
+    },
     /// Lure-bench crafting menu. j/k pick a recipe, enter crafts (consumes
     /// bait inputs + valu, writes to BaitStock).
-    LureBench { cursor: usize },
+    LureBench {
+        cursor: usize,
+    },
     /// Per-frame perf instrumentation viewer. esc/q leaves.
     Perf,
     /// Blacksmith menu. Reached by pressing `f` on a Blacksmith NPC.
@@ -216,10 +359,18 @@ pub enum FishmongerStep {
     /// A fish is chosen (`picked_name` + max available). Pick a quantity option.
     PickQuantity { picked: String, max: u64 },
     /// Custom quantity input · typed digits into `buf`.
-    EnterQuantity { picked: String, max: u64, buf: String },
+    EnterQuantity {
+        picked: String,
+        max: u64,
+        buf: String,
+    },
     /// Final confirmation before money changes hands. Shows the total
     /// payout for transparency; y/Enter confirms, n/Esc cancels.
-    Confirm { picked: String, qty: u64, total: u64 },
+    Confirm {
+        picked: String,
+        qty: u64,
+        total: u64,
+    },
 }
 
 #[derive(Clone, Copy)]
@@ -308,7 +459,29 @@ pub fn viewport(frame: &ratatui::Frame) -> Rect {
     let h = full.height.min(MAX_H);
     let x = full.x + full.width.saturating_sub(w) / 2;
     let y = full.y + full.height.saturating_sub(h) / 2;
-    Rect { x, y, width: w, height: h }
+    // The bottom row belongs to the status bar, so panels keep their own
+    // bottom border (and the key hints welded into it) instead of having
+    // the mode line painted over them.
+    Rect {
+        x,
+        y,
+        width: w,
+        height: h.saturating_sub(STATUS_H),
+    }
+}
+
+/// Height of the always-on status bar under the viewport.
+pub const STATUS_H: u16 = 1;
+
+/// The one-row strip directly beneath `viewport`.
+pub fn status_area(frame: &ratatui::Frame) -> Rect {
+    let v = viewport(frame);
+    Rect {
+        x: v.x,
+        y: v.y + v.height,
+        width: v.width,
+        height: STATUS_H,
+    }
 }
 
 fn render_too_small(frame: &mut ratatui::Frame, area: Rect) {
@@ -338,6 +511,11 @@ pub struct App {
     pub mode: Mode,
     pub running: bool,
     pub anim_tick: u64,
+    /// Purse attention flash. Armed whenever the balance moves, so money
+    /// landing is visible without the player watching the corner.
+    pub valu_flash: crate::theme::Flash,
+    pub valu_flash_gain: bool,
+    pub last_seen_valu: u64,
     pub rng_state: u32,
     pub caught: Vec<bool>,
     /// First-catch location per fish index (biome label, water type).
@@ -379,10 +557,8 @@ pub struct App {
     /// coarse map cells (each 4w x 2h world cells) the player has explored
     /// Per-dimension fog of war. Each dim keeps its own discovered tiles so
     /// surface exploration doesn't reveal the mines, and vice versa.
-    pub seen_cells: std::collections::HashMap<
-        crate::world::Dimension,
-        std::collections::HashSet<(i32, i32)>,
-    >,
+    pub seen_cells:
+        std::collections::HashMap<crate::world::Dimension, std::collections::HashSet<(i32, i32)>>,
     pub stats: Stats,
     pub skills: Skills,
     pub buffs: crate::buffs::Buffs,
@@ -544,7 +720,11 @@ pub fn seed_from_name(name: &str) -> u32 {
         h ^= b as u32;
         h = h.wrapping_mul(0x0100_0193);
     }
-    if h == 0 { 1 } else { h }
+    if h == 0 {
+        1
+    } else {
+        h
+    }
 }
 
 /// User-tweakable preferences. Persisted in the save.
@@ -557,7 +737,11 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { autosave_interval_secs: 5, log_lines: 10, high_contrast: false }
+        Self {
+            autosave_interval_secs: 5,
+            log_lines: 10,
+            high_contrast: false,
+        }
     }
 }
 
@@ -598,6 +782,9 @@ impl App {
             mode: Mode::Insert,
             running: true,
             anim_tick: 0,
+            valu_flash: crate::theme::Flash::default(),
+            valu_flash_gain: true,
+            last_seen_valu: 0,
             rng_state: 0xC0FF_EE42,
             caught: vec![false; fishlist::fish().len()],
             caught_at: vec![None; fishlist::fish().len()],
@@ -633,8 +820,7 @@ impl App {
             biome_popup_ticks: 0,
             lifetime_valu: 0,
             session_start: std::time::Instant::now(),
-            last_step_at: std::time::Instant::now()
-                - std::time::Duration::from_secs(1),
+            last_step_at: std::time::Instant::now() - std::time::Duration::from_secs(1),
             saved_play_secs: 0,
             pinned_quest: None,
             seen_cells: std::collections::HashMap::new(),
@@ -700,8 +886,7 @@ impl App {
             self.daily_progress = 0;
             self.daily_completed = false;
             if let Some(def) = crate::daily::today_def() {
-                self.narrator
-                    .say(format!("Today's daily: {}", def.title));
+                self.narrator.say(format!("Today's daily: {}", def.title));
             }
         }
     }
@@ -711,7 +896,9 @@ impl App {
             return;
         }
         self.refresh_daily();
-        let Some(def) = crate::daily::today_def() else { return };
+        let Some(def) = crate::daily::today_def() else {
+            return;
+        };
         if def.kind != kind {
             return;
         }
@@ -753,15 +940,11 @@ impl App {
                 self.stats.valu_earned = self.stats.valu_earned.saturating_add(q.reward.valu);
                 self.stats.quests_completed += 1;
                 self.quest_done.push(q.id.clone());
-                self.narrator.say(format!(
-                    "Task complete: {} (+{}$V)",
-                    q.title, q.reward.valu
-                ));
+                self.narrator
+                    .say(format!("Task complete: {} (+{}$V)", q.title, q.reward.valu));
             } else if !silent {
-                self.narrator.say(format!(
-                    "{}: {}/{}",
-                    q.title, cur, q.objective.count
-                ));
+                self.narrator
+                    .say(format!("{}: {}/{}", q.title, cur, q.objective.count));
             }
         }
     }
@@ -909,8 +1092,7 @@ impl App {
             .map(|(_, f)| f.name.to_ascii_lowercase())
             .collect();
         for (ri, r) in crate::recipes::recipes().iter().enumerate() {
-            if r
-                .ingredients
+            if r.ingredients
                 .iter()
                 .any(|(name, _)| names.iter().any(|n| n == &name.to_ascii_lowercase()))
             {
@@ -952,14 +1134,20 @@ impl App {
             .veins
             .iter()
             .map(|&(dim, x, y, charges, ready)| {
-                ((dim, x, y), crate::mining::VeinState {
-                    charges_used: charges,
-                    ready_at_secs: ready,
-                })
+                (
+                    (dim, x, y),
+                    crate::mining::VeinState {
+                        charges_used: charges,
+                        ready_at_secs: ready,
+                    },
+                )
             })
             .collect();
         self.player.rods = if data.rods.max_owned == 0 {
-            crate::rod::OwnedRods { max_owned: 1, equipped: 1 }
+            crate::rod::OwnedRods {
+                max_owned: 1,
+                equipped: 1,
+            }
         } else {
             data.rods
         };
@@ -1120,9 +1308,15 @@ impl App {
             .count();
         let pct = ((caught as f32) / (total as f32) * 100.0) as u8;
         let mut visited: Vec<&'static str> = Vec::new();
-        if self.visited_atlantis { visited.push("Atlantis"); }
-        if self.visited_inferno { visited.push("Inferno"); }
-        if self.visited_mines { visited.push("Mines"); }
+        if self.visited_atlantis {
+            visited.push("Atlantis");
+        }
+        if self.visited_inferno {
+            visited.push("Inferno");
+        }
+        if self.visited_mines {
+            visited.push("Mines");
+        }
         // Surface dims with sentinel-string match by current/visited dim.
         // For "All Blue" we treat the lifetime visit as "have we ever been".
         // No dedicated flag yet, so derive from current dim:
@@ -1207,7 +1401,8 @@ impl App {
             // Derive a fresh seed from the player name AND the new stack
             // count so each prestige loop produces a different world.
             let base = seed_from_name(&self.player.name);
-            let new_seed = base.wrapping_mul(2_654_435_761)
+            let new_seed = base
+                .wrapping_mul(2_654_435_761)
                 .wrapping_add(self.prestige_count.wrapping_mul(0xC0FF_EE17));
             let new_seed = if new_seed == 0 { 1 } else { new_seed };
             self.world = World::new(new_seed);
@@ -1258,16 +1453,19 @@ impl App {
                 let label = crate::bait::def_by_id(&inp.bait_id)
                     .map(|d| d.name.clone())
                     .unwrap_or_else(|| inp.bait_id.clone());
-                self.narrator.say(format!(
-                    "Need {} {} (have {}).",
-                    inp.count, label, have
-                ));
+                self.narrator
+                    .say(format!("Need {} {} (have {}).", inp.count, label, have));
                 return;
             }
         }
         // Commit.
         for inp in &r.inputs {
-            let entry = self.player.bait.stock.entry(inp.bait_id.clone()).or_insert(0);
+            let entry = self
+                .player
+                .bait
+                .stock
+                .entry(inp.bait_id.clone())
+                .or_insert(0);
             *entry = entry.saturating_sub(inp.count);
         }
         self.player.valu = self.player.valu.saturating_sub(r.valu_cost);
@@ -1330,14 +1528,10 @@ impl App {
         let convert_one = |app: &mut App, name: &str| -> u32 {
             let mut count = 0u32;
             loop {
-                let pos = app
-                    .player
-                    .items
-                    .iter()
-                    .position(|it| {
-                        it.category == crate::item::Category::Mineral
-                            && it.name.eq_ignore_ascii_case(name)
-                    });
+                let pos = app.player.items.iter().position(|it| {
+                    it.category == crate::item::Category::Mineral
+                        && it.name.eq_ignore_ascii_case(name)
+                });
                 match pos {
                     Some(i) => {
                         app.player.items.remove(i);
@@ -1411,8 +1605,7 @@ impl App {
             let Some(i) = idx else { break };
             let f = self.player.inventory[i];
             if f.unique || f.joke {
-                self.narrator
-                    .say(format!("{} can't be processed.", f.name));
+                self.narrator.say(format!("{} can't be processed.", f.name));
                 return;
             }
             let yield_ = 1 + (f.difficulty as u32) / 3;
@@ -1443,7 +1636,8 @@ impl App {
     /// fish are skipped · sacrificing the deity is a war crime.
     fn do_feed_crew(&mut self, n: u32) {
         if self.player.hull_tier == 0 {
-            self.narrator.say("No boat. The Shipwright builds the first hull.");
+            self.narrator
+                .say("No boat. The Shipwright builds the first hull.");
             return;
         }
         if self.player.crew_hunger == 0 {
@@ -1477,7 +1671,8 @@ impl App {
     /// `5 * difficulty` units (bigger catch = more oil). Cap at 200.
     fn do_burn_biofuel(&mut self, n: u32) {
         if self.player.hull_tier == 0 {
-            self.narrator.say("No boat. The Shipwright builds the first hull.");
+            self.narrator
+                .say("No boat. The Shipwright builds the first hull.");
             return;
         }
         let mut burned = 0u32;
@@ -1533,16 +1728,14 @@ impl App {
         // as a pseudo-anchor · chopping a village oak still removes its
         // canopy via the chopped-map lookup on that cell.
         let anchor =
-            crate::world::find_tree_anchor_pub(tx, ty, self.world.seed)
-                .unwrap_or((tx, ty));
+            crate::world::find_tree_anchor_pub(tx, ty, self.world.seed).unwrap_or((tx, ty));
         self.pending_chop_anchor = Some(anchor);
         let lvl = self.skills.woodcutting_level();
         let c = crate::chop::Chopping::new(lvl, &mut self.rng_state);
         self.scene = Scene::Chopping(c);
         self.mode = Mode::Insert;
-        self.narrator.say(
-            "Chopping. Type the F/G/H/J sequence. Wrong key → 3s lockout.".to_string(),
-        );
+        self.narrator
+            .say("Chopping. Type the F/G/H/J sequence. Wrong key → 3s lockout.".to_string());
         self.tutorial_advance(5);
     }
 
@@ -1565,12 +1758,9 @@ impl App {
             // Species multiplier: pine > round > bush; village oaks = 2x.
             let species_mult = self
                 .pending_chop_anchor
-                .map(|(ax, ay)| {
-                    crate::world::tree_yield_mult_at(ax, ay, self.world.seed)
-                })
+                .map(|(ax, ay)| crate::world::tree_yield_mult_at(ax, ay, self.world.seed))
                 .unwrap_or(1.0);
-            let yield_ =
-                ((base_yield as f32 * species_mult).round() as u32).max(1);
+            let yield_ = ((base_yield as f32 * species_mult).round() as u32).max(1);
             self.spend_stamina(2.0);
             self.player.wood = self.player.wood.saturating_add(yield_);
             let lvl = self.skills.woodcutting_level();
@@ -1593,8 +1783,7 @@ impl App {
                 self.world.chop_tree(anchor.0, anchor.1, 10 * 60);
             }
             // Counters for achievement chains (forester / lumberjack-tier).
-            self.stats.wood_chopped =
-                self.stats.wood_chopped.saturating_add(yield_ as u64);
+            self.stats.wood_chopped = self.stats.wood_chopped.saturating_add(yield_ as u64);
             self.stats.trees_felled = self.stats.trees_felled.saturating_add(1);
             self.quest_progress_silent("chop", "any");
             self.scene = Scene::Overworld;
@@ -1610,7 +1799,9 @@ impl App {
     }
 
     fn handle_shipwright_key(&mut self, code: KeyCode) {
-        let Scene::Shipwright { cursor } = &mut self.scene else { return };
+        let Scene::Shipwright { cursor } = &mut self.scene else {
+            return;
+        };
         match code {
             KeyCode::Esc | KeyCode::Char('q') => self.scene = Scene::Overworld,
             KeyCode::Char('j') | KeyCode::Down => *cursor = (*cursor + 1).min(5),
@@ -1626,24 +1817,19 @@ impl App {
                     ));
                     return;
                 }
-                let Some((valu, wood)) =
-                    crate::player::hull_upgrade_cost(self.player.hull_tier)
+                let Some((valu, wood)) = crate::player::hull_upgrade_cost(self.player.hull_tier)
                 else {
                     self.narrator.say("Hull is already at max tier.");
                     return;
                 };
                 if self.player.valu < valu {
-                    self.narrator.say(format!(
-                        "Need {valu} valu. You have {}.",
-                        self.player.valu
-                    ));
+                    self.narrator
+                        .say(format!("Need {valu} valu. You have {}.", self.player.valu));
                     return;
                 }
                 if self.player.wood < wood {
-                    self.narrator.say(format!(
-                        "Need {wood} wood. You have {}.",
-                        self.player.wood
-                    ));
+                    self.narrator
+                        .say(format!("Need {wood} wood. You have {}.", self.player.wood));
                     return;
                 }
                 self.player.valu -= valu;
@@ -1669,7 +1855,11 @@ impl App {
     /// Push a banner onto the active stack. Caller picks the kind, body
     /// line and lifetime. Banners render top-down in insertion order.
     pub fn push_banner(&mut self, kind: BannerKind, line: String, ttl_ticks: u32) {
-        self.banners.push(Banner { kind, line, ttl_ticks });
+        self.banners.push(Banner {
+            kind,
+            line,
+            ttl_ticks,
+        });
     }
 
     /// Enqueue a discovery banner: a fish or recipe is being seen for the
@@ -1684,11 +1874,7 @@ impl App {
         } else {
             BannerKind::Discovery
         };
-        self.push_banner(
-            kind,
-            format!("{label}   +{xp} encyclopedia xp"),
-            80,
-        );
+        self.push_banner(kind, format!("{label}   +{xp} encyclopedia xp"), 80);
         if after > before {
             self.narrator
                 .say(format!("Encyclopedia level up! Now level {after}."));
@@ -1708,11 +1894,7 @@ impl App {
         self.register_discovery(format!("Fish: {}", fish.name), xp, false);
         let recs = crate::recipes::recipes();
         for (ri, r) in recs.iter().enumerate() {
-            let already = self
-                .recipe_discovered
-                .get(ri)
-                .copied()
-                .unwrap_or(false);
+            let already = self.recipe_discovered.get(ri).copied().unwrap_or(false);
             if already {
                 continue;
             }
@@ -1753,11 +1935,7 @@ impl App {
             self.grant_milestone_reward("Fishdex", next);
             self.fishdex_milestones_granted += 1;
         }
-        let mastered_recipes = self
-            .cooking_mastery
-            .iter()
-            .filter(|m| **m >= 5)
-            .count() as u32;
+        let mastered_recipes = self.cooking_mastery.iter().filter(|m| **m >= 5).count() as u32;
         while (self.cookbook_milestones_granted as usize) < COOKBOOK_MILES.len() {
             let next = &COOKBOOK_MILES[self.cookbook_milestones_granted as usize];
             if mastered_recipes < next.threshold {
@@ -1772,9 +1950,7 @@ impl App {
         self.player.valu = self.player.valu.saturating_add(m.valu);
         self.lifetime_valu = self.lifetime_valu.saturating_add(m.valu);
         if m.skill_points > 0 {
-            self.mastery_milestones = self
-                .mastery_milestones
-                .saturating_add(m.skill_points);
+            self.mastery_milestones = self.mastery_milestones.saturating_add(m.skill_points);
         }
         if let Some(eff) = m.permanent_effect {
             if let Some((msg, _)) = crate::buffs::apply_effect(&mut self.buffs, eff) {
@@ -1800,7 +1976,12 @@ impl App {
     }
 
     fn handle_cooking_key(&mut self, code: KeyCode) {
-        let Scene::Cooking { cursor, filter, editing_filter } = &mut self.scene else {
+        let Scene::Cooking {
+            cursor,
+            filter,
+            editing_filter,
+        } = &mut self.scene
+        else {
             return;
         };
         if *editing_filter {
@@ -1921,15 +2102,11 @@ impl App {
             if let Some((k, v)) = eff.split_once(':') {
                 if let Ok(mag) = v.trim().parse::<f32>() {
                     let scaled = format!("{}:{}", k.trim(), mag * scale);
-                    if let Some((msg, _)) =
-                        crate::buffs::apply_effect(&mut self.buffs, &scaled)
-                    {
+                    if let Some((msg, _)) = crate::buffs::apply_effect(&mut self.buffs, &scaled) {
                         self.narrator.say(format!("*** {msg} ***"));
                     }
                 }
-            } else if let Some((msg, _)) =
-                crate::buffs::apply_effect(&mut self.buffs, eff)
-            {
+            } else if let Some((msg, _)) = crate::buffs::apply_effect(&mut self.buffs, eff) {
                 self.narrator.say(format!("*** {msg} ***"));
             }
         }
@@ -1941,10 +2118,8 @@ impl App {
             let after_m = *slot;
             const NARRATE_AT: &[u32] = &[1, 5, 10, 25, 50, 100, 250];
             if NARRATE_AT.contains(&after_m) {
-                self.narrator.say(format!(
-                    "*** Recipe mastery {after_m} on {}! ***",
-                    r.name
-                ));
+                self.narrator
+                    .say(format!("*** Recipe mastery {after_m} on {}! ***", r.name));
             }
         }
         if first_cook {
@@ -1953,18 +2128,12 @@ impl App {
             // fish-catch). Encyclopedia xp + the recipe banner so the
             // player gets a clear "you cooked something new" moment.
             let dish_xp = 30 + r.min_cooking_level as u64 * 2;
-            self.register_discovery(
-                format!("First cook: {}", r.name),
-                dish_xp,
-                true,
-            );
+            self.register_discovery(format!("First cook: {}", r.name), dish_xp, true);
         }
         let rname = r.name.clone();
         self.quest_progress_silent("cook", "any");
         self.quest_progress_silent("cook", &rname);
-        let xp = (20 + r.min_cooking_level as u64 * 4)
-            .saturating_mul((scale * 100.0) as u64)
-            / 100;
+        let xp = (20 + r.min_cooking_level as u64 * 4).saturating_mul((scale * 100.0) as u64) / 100;
         let before = self.skills.cooking_level();
         self.skills.cooking_xp += xp.max(10);
         let after = self.skills.cooking_level();
@@ -1988,9 +2157,8 @@ impl App {
 
     fn do_cook(&mut self, name: &str) {
         if !self.is_near_cooking_pot() {
-            self.narrator.say(
-                "You need to be at a cooking pot. Find the Chef's pot in the village.",
-            );
+            self.narrator
+                .say("You need to be at a cooking pot. Find the Chef's pot in the village.");
             return;
         }
         let key = name.to_ascii_lowercase();
@@ -2052,14 +2220,23 @@ impl App {
             .wrapping_add(self.world.seed.wrapping_mul(0xC2B2_AE35));
         let valu = 80u64 + (h % 520) as u64;
         const TRINKETS: &[(&str, &str)] = &[
-            ("brass key",        "A pitted brass key. Fits no lock you know of."),
-            ("sea glass",        "Surf-tumbled glass, the color of shallow water."),
-            ("silver coin",      "A foreign coin. Heavy for its size."),
-            ("glass float",      "A hollow glass orb. Once buoyed a net."),
-            ("river pearl",      "Small, off-round, faintly iridescent."),
-            ("smoked stone",     "Black quartz, polished smooth by tides."),
-            ("captain's button", "A tarnished brass button. Anchor stamped on the face."),
-            ("faded chart",      "A salt-stained scrap of map. The names are gone."),
+            ("brass key", "A pitted brass key. Fits no lock you know of."),
+            (
+                "sea glass",
+                "Surf-tumbled glass, the color of shallow water.",
+            ),
+            ("silver coin", "A foreign coin. Heavy for its size."),
+            ("glass float", "A hollow glass orb. Once buoyed a net."),
+            ("river pearl", "Small, off-round, faintly iridescent."),
+            ("smoked stone", "Black quartz, polished smooth by tides."),
+            (
+                "captain's button",
+                "A tarnished brass button. Anchor stamped on the face.",
+            ),
+            (
+                "faded chart",
+                "A salt-stained scrap of map. The names are gone.",
+            ),
         ];
         let (tname, tdesc) = TRINKETS[(h as usize >> 8) % TRINKETS.len()];
         self.player.valu = self.player.valu.saturating_add(valu);
@@ -2071,9 +2248,8 @@ impl App {
             description: tdesc.to_string(),
         });
         self.world.open_chest(x, y);
-        self.narrator.say(format!(
-            "*** Chest! +{valu}$V and a {tname}. ***"
-        ));
+        self.narrator
+            .say(format!("*** Chest! +{valu}$V and a {tname}. ***"));
     }
 
     fn tick_bounty(&mut self, fish_name: &str) {
@@ -2092,9 +2268,8 @@ impl App {
                 self.player.valu = self.player.valu.saturating_add(b.reward_valu);
                 self.lifetime_valu = self.lifetime_valu.saturating_add(b.reward_valu);
                 self.stats.valu_earned = self.stats.valu_earned.saturating_add(b.reward_valu);
-                self.challenge_bonus_points = self
-                    .challenge_bonus_points
-                    .saturating_add(b.reward_points);
+                self.challenge_bonus_points =
+                    self.challenge_bonus_points.saturating_add(b.reward_points);
                 self.narrator.say(format!(
                     "*** Bounty complete: {}! +{}$V, +{} skill point(s). ***",
                     b.title(),
@@ -2222,7 +2397,9 @@ impl App {
     }
 
     fn tick_cast(&mut self) {
-        let Some(c) = self.cast.as_mut() else { return; };
+        let Some(c) = self.cast.as_mut() else {
+            return;
+        };
         match c.phase {
             CastPhase::Casting => {
                 c.cast_pos += c.cast_vel;
@@ -2249,13 +2426,12 @@ impl App {
                 } else {
                     let name = c.fish.name.clone();
                     self.cast = None;
-                    self.narrator.say(format!("The {name} slipped off the hook."));
+                    self.narrator
+                        .say(format!("The {name} slipped off the hook."));
                     self.stats.fish_escaped += 1;
                     if self.stats.catch_streak > 0 {
-                        self.narrator.say(format!(
-                            "Streak broken at {}.",
-                            self.stats.catch_streak
-                        ));
+                        self.narrator
+                            .say(format!("Streak broken at {}.", self.stats.catch_streak));
                         self.stats.catch_streak = 0;
                     }
                 }
@@ -2270,15 +2446,17 @@ impl App {
         let scales_bite_speed = self.scales_bonus("bite_speed");
         let pre_weather = self.current_weather();
         let pre_total_secs = self.total_play_secs();
-        let Some(c) = self.cast.as_mut() else { return; };
+        let Some(c) = self.cast.as_mut() else {
+            return;
+        };
         match c.phase {
             CastPhase::Casting => {
                 c.cast_strength = c.cast_pos.clamp(0.0, 1.0);
                 // bobber distance: 1..=3 cells based on strength, plus permanent
                 // buff bonus from rare fish like the Long Caster.
-                let max_d = (1 + (c.cast_strength * 2.0).round() as i32
-                    + self.buffs.bobber_range_bonus)
-                    .max(1);
+                let max_d =
+                    (1 + (c.cast_strength * 2.0).round() as i32 + self.buffs.bobber_range_bonus)
+                        .max(1);
                 let (fx, fy) = self.player.facing;
                 let mut bd = 1;
                 for d in 1..=max_d {
@@ -2300,18 +2478,15 @@ impl App {
                 // promised "no garbage" guarantee actually holds.
                 if c.hotspot && c.fish.joke {
                     let (bx, by) = c.bobber;
-                    let biome_label =
-                        biome_at(bx, by, self.world.seed).label().to_string();
+                    let biome_label = biome_at(bx, by, self.world.seed).label().to_string();
                     let water = water_kind_at(&self.world, bx, by).to_string();
                     let depth = if water == "ocean" {
                         ocean_depth_at(&self.world, bx, by)
                     } else {
                         0
                     };
-                    let rare_window = crate::gametime::time_of_day(pre_total_secs)
-                        .is_rare_window()
-                        || crate::weather::weather_modifiers(pre_weather).rare_pct
-                            > 0.0;
+                    let rare_window = crate::gametime::time_of_day(pre_total_secs).is_rare_window()
+                        || crate::weather::weather_modifiers(pre_weather).rare_pct > 0.0;
                     let bait_pool_pull = self
                         .bait_pending_pool_pull
                         .as_ref()
@@ -2341,9 +2516,8 @@ impl App {
                     + scales_bite_speed)
                     .clamp(0.0, 0.7);
                 let bite_mult = (1.0 - total_bite_speed).max(0.3);
-                let scaled = secs * (1.0 - c.cast_strength * 0.5)
-                    * self.buffs.wait_mult()
-                    * bite_mult;
+                let scaled =
+                    secs * (1.0 - c.cast_strength * 0.5) * self.buffs.wait_mult() * bite_mult;
                 c.wait_ticks_left = (scaled * 20.0).max(20.0) as u32;
                 c.phase = CastPhase::Waiting;
                 self.narrator
@@ -2361,13 +2535,13 @@ impl App {
                 let water = water_kind_at(&self.world, bx, by).to_string();
                 self.pending_catch_loc = Some((biome, water));
                 self.cast = None;
-                self.narrator
-                    .say("Something hits the line!".to_string());
+                self.narrator.say("Something hits the line!".to_string());
                 let w_mods = crate::weather::weather_modifiers(self.current_weather());
-                let dim_bonus_pct = if matches!(
-                    self.world.dim,
-                    crate::world::Dimension::AllBlue
-                ) { 0.10 } else { 0.0 };
+                let dim_bonus_pct = if matches!(self.world.dim, crate::world::Dimension::AllBlue) {
+                    0.10
+                } else {
+                    0.0
+                };
                 let bait_catch_speed = match &self.bait_pending {
                     Some((e, m)) if e == "catch_speed" => *m,
                     _ => 0.0,
@@ -2422,7 +2596,7 @@ impl App {
         }
     }
 
-    /// Per-tick stamina regen. Only the Meditative skill ticks here 
+    /// Per-tick stamina regen. Only the Meditative skill ticks here
     /// fishing's restorative payoff is the per-catch lump grant, not a
     /// continuous drip.
     fn tick_stamina(&mut self) {
@@ -2465,6 +2639,12 @@ impl App {
     pub fn tick(&mut self) {
         let _tick_scope = crate::perf::Scope::new("tick.total");
         self.anim_tick = self.anim_tick.wrapping_add(1);
+        if self.player.valu != self.last_seen_valu {
+            self.valu_flash_gain = self.player.valu > self.last_seen_valu;
+            self.last_seen_valu = self.player.valu;
+            self.valu_flash.fire(26);
+        }
+        self.valu_flash.tick();
         if self.biome_popup_ticks > 0 {
             self.biome_popup_ticks -= 1;
         }
@@ -2540,7 +2720,9 @@ impl App {
                 let (msg, fa_name, fb_name) = (
                     match result {
                         crate::boss::BossResult::Won => "*** Boss defeated! ***",
-                        crate::boss::BossResult::Lost => "The bosses get away. (Try again with :boss.)",
+                        crate::boss::BossResult::Lost => {
+                            "The bosses get away. (Try again with :boss.)"
+                        }
                     }
                     .to_string(),
                     b.fish_a.name.clone(),
@@ -2566,8 +2748,7 @@ impl App {
                     self.player.valu = self.player.valu.saturating_add(reward);
                     self.lifetime_valu = self.lifetime_valu.saturating_add(reward);
                     self.stats.valu_earned = self.stats.valu_earned.saturating_add(reward);
-                    self.narrator
-                        .say(format!("+{reward}$V boss bounty."));
+                    self.narrator.say(format!("+{reward}$V boss bounty."));
                 }
             }
         }
@@ -2586,10 +2767,22 @@ impl App {
             if let Scene::Boss(b) = &mut self.scene {
                 if matches!(key.kind, KeyEventKind::Press | KeyEventKind::Repeat) {
                     match key.code {
-                        KeyCode::Char('f') | KeyCode::Char('F') => { b.input_left_up(); return; }
-                        KeyCode::Char('v') | KeyCode::Char('V') => { b.input_left_down(); return; }
-                        KeyCode::Char('j') | KeyCode::Char('J') => { b.input_right_up(); return; }
-                        KeyCode::Char('n') | KeyCode::Char('N') => { b.input_right_down(); return; }
+                        KeyCode::Char('f') | KeyCode::Char('F') => {
+                            b.input_left_up();
+                            return;
+                        }
+                        KeyCode::Char('v') | KeyCode::Char('V') => {
+                            b.input_left_down();
+                            return;
+                        }
+                        KeyCode::Char('j') | KeyCode::Char('J') => {
+                            b.input_right_up();
+                            return;
+                        }
+                        KeyCode::Char('n') | KeyCode::Char('N') => {
+                            b.input_right_down();
+                            return;
+                        }
                         _ => {}
                     }
                 }
@@ -2668,8 +2861,7 @@ impl App {
                 self.world = World::new(seed);
                 self.rng_state = seed ^ 0xC0FF_EE42;
                 self.narrator.say(format!("Welcome, {name}."));
-                self.narrator
-                    .say("Try :w to save your progress whenever.");
+                self.narrator.say("Try :w to save your progress whenever.");
                 self.scene = Scene::Overworld;
                 kick_off_pregen(seed);
             }
@@ -2726,7 +2918,11 @@ impl App {
         const BASE_COOLDOWN_H_MS: f32 = 69.0;
         const BASE_COOLDOWN_V_MS: f32 = 126.0;
         let mult = self.player.gear.combined_perks().move_speed_mult.max(0.2);
-        let base = if dy != 0 { BASE_COOLDOWN_V_MS } else { BASE_COOLDOWN_H_MS };
+        let base = if dy != 0 {
+            BASE_COOLDOWN_V_MS
+        } else {
+            BASE_COOLDOWN_H_MS
+        };
         let cd = std::time::Duration::from_millis((base * mult) as u64);
         if self.last_step_at.elapsed() < cd {
             return;
@@ -2740,7 +2936,9 @@ impl App {
     }
 
     fn step_house(&mut self, dx: i32, dy: i32) {
-        let Scene::HouseInterior { px, py, seed, .. } = &mut self.scene else { return };
+        let Scene::HouseInterior { px, py, seed, .. } = &mut self.scene else {
+            return;
+        };
         self.player.facing = (dx, dy);
         let nx = *px + dx;
         let ny = *py + dy;
@@ -2780,10 +2978,16 @@ impl App {
         );
         let cmd_shortcut_blocked = matches!(
             self.scene,
-            Scene::Notes(_) | Scene::NamePrompt(_) | Scene::Dialogue { .. }
-            | Scene::Mining(_) | Scene::Chopping(_) | Scene::Fishing(_) | Scene::Boss(_)
-            | Scene::BugCatch(_)
-        ) || fishdex_filtering || cookbook_filtering;
+            Scene::Notes(_)
+                | Scene::NamePrompt(_)
+                | Scene::Dialogue { .. }
+                | Scene::Mining(_)
+                | Scene::Chopping(_)
+                | Scene::Fishing(_)
+                | Scene::Boss(_)
+                | Scene::BugCatch(_)
+        ) || fishdex_filtering
+            || cookbook_filtering;
         if code == KeyCode::Char(':') && !cmd_shortcut_blocked {
             self.mode = Mode::Command(String::new());
             return;
@@ -2806,7 +3010,7 @@ impl App {
                         KeyCode::Char('/') => d.start_filter(),
                         KeyCode::Char('c') => {
                             // Jump from the selected fish into the
-                            // cookbook with the filter set to its name 
+                            // cookbook with the filter set to its name
                             // but only if the player is standing at a
                             // cooking pot.
                             let sel = d.state.selected().unwrap_or(0);
@@ -2852,8 +3056,9 @@ impl App {
                                 let has_fish = self.has_unique("Fish");
                                 const CRAFT_COST: u64 = 1_000_000;
                                 if !has_fish {
-                                    self.narrator
-                                        .say("The Fishing Rod requires THE FISH. You haven't caught it.");
+                                    self.narrator.say(
+                                        "The Fishing Rod requires THE FISH. You haven't caught it.",
+                                    );
                                 } else if self.player.valu < CRAFT_COST {
                                     self.narrator.say(format!(
                                         "Crafting The Fishing Rod costs {CRAFT_COST}$V."
@@ -2875,8 +3080,7 @@ impl App {
                                     .filter(|n| !self.has_unique(n))
                                     .collect();
                                 if owned < 201 {
-                                    self.narrator
-                                        .say("The Rod requires The Fishing Rod first.");
+                                    self.narrator.say("The Rod requires The Fishing Rod first.");
                                 } else if !missing.is_empty() {
                                     self.narrator.say(format!(
                                         "The Rod requires the Pantheon. Missing: {}.",
@@ -2952,7 +3156,11 @@ impl App {
                         *cursor = cursor.saturating_sub(1);
                     }
                     KeyCode::Char('h') | KeyCode::Left => {
-                        *tab = if *tab == 0 { branches.len() - 1 } else { *tab - 1 };
+                        *tab = if *tab == 0 {
+                            branches.len() - 1
+                        } else {
+                            *tab - 1
+                        };
                         *cursor = 0;
                     }
                     KeyCode::Char('l') | KeyCode::Right | KeyCode::Tab => {
@@ -2960,7 +3168,9 @@ impl App {
                         *cursor = 0;
                     }
                     KeyCode::Enter | KeyCode::Char(' ') => {
-                        if n == 0 { return; }
+                        if n == 0 {
+                            return;
+                        }
                         let node = nodes[(*cursor).min(n - 1)];
                         let lvl = self.skills.fishing_level();
                         let available = self.skill_tree.available(
@@ -2980,7 +3190,8 @@ impl App {
                         } else if self.skill_tree.rank(&node.id) >= node.max_rank {
                             self.narrator.say("Already at max rank.");
                         } else if !self.skill_tree.is_unlocked(node) {
-                            self.narrator.say("Locked: invest 1 point in a parent node first.");
+                            self.narrator
+                                .say("Locked: invest 1 point in a parent node first.");
                         } else {
                             crate::skill_tree::invest(&mut self.skill_tree, node);
                             self.narrator.say(format!(
@@ -3059,12 +3270,12 @@ impl App {
                     KeyCode::Char('b') => {
                         if self.bounty.is_some() {
                             if let Some(b) = self.bounty.take() {
-                                self.narrator.say(format!("Bounty abandoned: {}.", b.title()));
+                                self.narrator
+                                    .say(format!("Bounty abandoned: {}.", b.title()));
                             }
-                        } else if let Some(b) = crate::procedural_quests::roll(
-                            &self.caught,
-                            &mut self.rng_state,
-                        ) {
+                        } else if let Some(b) =
+                            crate::procedural_quests::roll(&self.caught, &mut self.rng_state)
+                        {
                             self.narrator.say(format!(
                                 "New bounty: {}. Reward: +{}$V, +{} skill point(s).",
                                 b.title(),
@@ -3073,7 +3284,8 @@ impl App {
                             ));
                             self.bounty = Some(b);
                         } else {
-                            self.narrator.say("Catch at least one non-unique fish first.");
+                            self.narrator
+                                .say("Catch at least one non-unique fish first.");
                         }
                     }
                     _ => {}
@@ -3394,7 +3606,9 @@ impl App {
             .filter(|d| d.cost > 0 || stock.count(&d.id) > 0)
             .collect();
         let n = defs.len();
-        let Scene::BaitShop { cursor } = &mut self.scene else { return };
+        let Scene::BaitShop { cursor } = &mut self.scene else {
+            return;
+        };
         match code {
             KeyCode::Esc | KeyCode::Char('q') => {
                 self.scene = Scene::Overworld;
@@ -3456,7 +3670,9 @@ impl App {
 
     fn handle_tackle_key(&mut self, code: KeyCode) {
         use crate::tackle::Slot;
-        let Scene::TackleShop { slot_idx, cursor } = &mut self.scene else { return };
+        let Scene::TackleShop { slot_idx, cursor } = &mut self.scene else {
+            return;
+        };
         let slot = Slot::ALL[*slot_idx % Slot::ALL.len()];
         let defs = crate::tackle::defs_for_slot(slot);
         let n = defs.len();
@@ -3494,8 +3710,7 @@ impl App {
                         return;
                     }
                     if d.tier != owned + 1 {
-                        self.narrator
-                            .say("Buy the previous tier first.");
+                        self.narrator.say("Buy the previous tier first.");
                         return;
                     }
                     let gate = d.min_rod_tier();
@@ -3525,7 +3740,16 @@ impl App {
     }
 
     fn handle_house_key(&mut self, code: KeyCode) {
-        let Scene::HouseInterior { px, py, return_xy, seed, .. } = self.scene else { return };
+        let Scene::HouseInterior {
+            px,
+            py,
+            return_xy,
+            seed,
+            ..
+        } = self.scene
+        else {
+            return;
+        };
         let (fx, fy) = self.player.facing;
         match code {
             KeyCode::Esc | KeyCode::Char('q') => {
@@ -3726,7 +3950,9 @@ impl App {
             Some(id) => id,
             None => return false,
         };
-        let Some(def) = crate::gear::def_by_id(&id) else { return false };
+        let Some(def) = crate::gear::def_by_id(&id) else {
+            return false;
+        };
         let ingot_total: u64 = def
             .recipe
             .ingots
@@ -3796,8 +4022,7 @@ impl App {
                     let avail = self.smeltable_ores();
                     if let Scene::Smelt { cursor, typed } = &mut self.scene {
                         let idx = (*cursor).min(avail.len().saturating_sub(1));
-                        let target: Option<&'static str> =
-                            avail.get(idx).map(|(o, _)| o.name);
+                        let target: Option<&'static str> = avail.get(idx).map(|(o, _)| o.name);
                         if let Some(target) = target {
                             let next_idx = typed.chars().count();
                             if let Some(exp) = target.chars().nth(next_idx) {
@@ -3931,13 +4156,17 @@ impl App {
                     return;
                 }
                 let completed = {
-                    let Scene::Mining(m) = &mut self.scene else { return };
+                    let Scene::Mining(m) = &mut self.scene else {
+                        return;
+                    };
                     m.type_char(c)
                 };
                 if completed {
                     self.spend_stamina(1.0);
                 }
-                let Scene::Mining(m) = &mut self.scene else { return };
+                let Scene::Mining(m) = &mut self.scene else {
+                    return;
+                };
                 if completed {
                     let key = (m.dim, m.x, m.y);
                     let ore = m.ore;
@@ -3945,7 +4174,8 @@ impl App {
                     let item = crate::item::Item {
                         name: ore.name.to_string(),
                         category: crate::item::Category::Mineral,
-                        description: "Mined from a vein. A smith will weigh it for you.".to_string(),
+                        description: "Mined from a vein. A smith will weigh it for you."
+                            .to_string(),
                     };
                     self.player.items.push(item);
                     let base_weight: u64 = (ore.value / 20).max(2);
@@ -3959,8 +4189,7 @@ impl App {
                         * self.skill_tree.global_xp_mult()
                         * self.skill_tree.mining_xp_mult()
                         * tackle_xp
-                        * faceless_boost)
-                        as u64;
+                        * faceless_boost) as u64;
                     let weight = weight.max(1);
                     let before = self.skills.mining_level();
                     self.skills.mining_xp += weight;
@@ -3970,8 +4199,7 @@ impl App {
                         self.narrator
                             .say(format!("Mining level up! Now level {after}."));
                     }
-                    self.narrator
-                        .say(format!("You chip a {} loose.", ore.name));
+                    self.narrator.say(format!("You chip a {} loose.", ore.name));
                     self.scene = Scene::Overworld;
                 }
             }
@@ -4133,8 +4361,7 @@ impl App {
                 let arg = cmd.strip_prefix("process").unwrap_or("").trim();
                 // Disambiguate by name: ores get routed to ore-bait synth,
                 // everything else falls through to the fish-chunk path.
-                if crate::mining::ore_by_name(arg).is_some()
-                    || arg.eq_ignore_ascii_case("all-ore")
+                if crate::mining::ore_by_name(arg).is_some() || arg.eq_ignore_ascii_case("all-ore")
                 {
                     self.do_process_ore(arg);
                 } else {
@@ -4192,10 +4419,9 @@ impl App {
                         b.progress,
                         b.count
                     ));
-                } else if let Some(b) = crate::procedural_quests::roll(
-                    &self.caught,
-                    &mut self.rng_state,
-                ) {
+                } else if let Some(b) =
+                    crate::procedural_quests::roll(&self.caught, &mut self.rng_state)
+                {
                     self.narrator.say(format!(
                         "New bounty: {}. Reward: +{}$V, +{} skill point(s).",
                         b.title(),
@@ -4220,7 +4446,8 @@ impl App {
                 if metas.is_empty() {
                     self.narrator.say("No save files on disk yet.");
                 } else {
-                    self.narrator.say(format!("Saves on disk ({}):", metas.len()));
+                    self.narrator
+                        .say(format!("Saves on disk ({}):", metas.len()));
                     for (name, bytes) in &metas {
                         self.narrator.say(format!("  {} ({} B)", name, bytes));
                     }
@@ -4235,11 +4462,16 @@ impl App {
                 self.scene = Scene::Settings;
                 self.mode = Mode::Insert;
             }
-            "h" => self.narrator.say("Try :help for commands, :c for controls."),
+            "h" => self
+                .narrator
+                .say("Try :help for commands, :c for controls."),
             "inspect" | "look" => self.inspect_surroundings(),
             "g" | "pickup" => self.pickup_here(),
             "tackle" | "tk" => {
-                self.scene = Scene::TackleShop { slot_idx: 0, cursor: 0 };
+                self.scene = Scene::TackleShop {
+                    slot_idx: 0,
+                    cursor: 0,
+                };
                 self.mode = Mode::Insert;
             }
             "bait" | "b" => {
@@ -4256,13 +4488,13 @@ impl App {
                     self.mode = Mode::Insert;
                     self.narrator.say("THE ROD hums. Choose your pool.");
                 } else {
-                    self.narrator.say("Need The Rod (tier 202) to choose a pool.");
+                    self.narrator
+                        .say("Need The Rod (tier 202) to choose a pool.");
                 }
             }
             "l" | "leave" | "surface" => {
                 if self.world.dim == crate::world::Dimension::Surface {
-                    self.narrator
-                        .say("You are already on the surface.");
+                    self.narrator.say("You are already on the surface.");
                 } else {
                     self.world.dim = crate::world::Dimension::Surface;
                     self.narrator.say("You return to Sentinel.");
@@ -4284,15 +4516,18 @@ impl App {
                     } else {
                         self.world.dim = dim;
                         self.snap_player_to_walkable();
-                        self.narrator.say(format!("You arrive at: {}.", dim.label()));
+                        self.narrator
+                            .say(format!("You arrive at: {}.", dim.label()));
                     }
                 } else {
-                    self.narrator
-                        .say(format!("Unknown destination: '{name}'."));
+                    self.narrator.say(format!("Unknown destination: '{name}'."));
                 }
             }
             "gear" | "eq" => {
-                self.scene = Scene::Gear { slot_idx: 0, item_idx: 0 };
+                self.scene = Scene::Gear {
+                    slot_idx: 0,
+                    item_idx: 0,
+                };
                 self.mode = Mode::Insert;
             }
             "smelt" => {
@@ -4300,10 +4535,12 @@ impl App {
                     self.narrator
                         .say("You'd need a blacksmith nearby. Find one in any village.");
                 } else if self.smeltable_ores().is_empty() {
-                    self.narrator
-                        .say("Nothing smeltable. Mine some ore first.");
+                    self.narrator.say("Nothing smeltable. Mine some ore first.");
                 } else {
-                    self.scene = Scene::Smelt { cursor: 0, typed: String::new() };
+                    self.scene = Scene::Smelt {
+                        cursor: 0,
+                        typed: String::new(),
+                    };
                     self.mode = Mode::Insert;
                 }
             }
@@ -4323,7 +4560,10 @@ impl App {
                     self.narrator
                         .say("Nothing to forge. Smelt some ingots, level up Blacksmithing, or save up valu.");
                 } else {
-                    self.scene = Scene::Forge { cursor: 0, typed: String::new() };
+                    self.scene = Scene::Forge {
+                        cursor: 0,
+                        typed: String::new(),
+                    };
                     self.mode = Mode::Insert;
                 }
             }
@@ -4382,8 +4622,10 @@ impl App {
             self.narrator
                 .say(format!("Blacksmithing level up! Now level {after}."));
         }
-        self.narrator
-            .say(format!("You smelt {} {} into a {} ingot.", need, ore.name, ore.name));
+        self.narrator.say(format!(
+            "You smelt {} {} into a {} ingot.",
+            need, ore.name, ore.name
+        ));
         true
     }
 
@@ -4442,8 +4684,7 @@ impl App {
             self.narrator
                 .say(format!("Blacksmithing level up! Now level {after}."));
         }
-        self.narrator
-            .say(format!("You forge a {}.", def.name));
+        self.narrator.say(format!("You forge a {}.", def.name));
         true
     }
 
@@ -4461,6 +4702,40 @@ impl App {
             self.world.seed,
             season,
         )
+    }
+
+    /// Push the current world light at the renderer. Underground dims get
+    /// their own fixed light; the surface runs the sun curve, knocked
+    /// down and desaturated by overcast weather.
+    fn sync_world_light(&self) {
+        use crate::weather::Weather;
+        let (tint, amount, gain) = match crate::world::dim_light(self.world.dim) {
+            Some(fixed) => fixed,
+            None => {
+                let (mut tint, mut amount, mut gain) =
+                    crate::gametime::sun_light(self.total_play_secs());
+                // Cloud cover flattens the light: less colour, less punch.
+                // Cloud cover mostly steals brightness. It should not steal
+                // the whole sunset: a rainy dusk is still orange, just a
+                // muted one, so desaturation stays light.
+                let (dim_mult, desat) = match self.current_weather() {
+                    Weather::Thunderstorm | Weather::Blizzard => (0.68, 0.30),
+                    Weather::Rain | Weather::Snow | Weather::Sandstorm => (0.80, 0.22),
+                    Weather::Fog => (0.82, 0.34),
+                    Weather::Cloudy => (0.91, 0.12),
+                    _ => (1.0, 0.0),
+                };
+                gain *= dim_mult;
+                amount *= 1.0 - desat;
+                if desat > 0.0 {
+                    let grey = ((tint.0 as u32 + tint.1 as u32 + tint.2 as u32) / 3) as u8;
+                    let blend = |c: u8| (c as f32 + (grey as f32 - c as f32) * desat) as u8;
+                    tint = (blend(tint.0), blend(tint.1), blend(tint.2));
+                }
+                (tint, amount, gain)
+            }
+        };
+        crate::world::set_light(tint, amount, gain);
     }
 
     /// True if the player has caught the named unique fish (Fish, Ish, Fsh, ...).
@@ -4499,8 +4774,11 @@ impl App {
         } else {
             self.player.inventory.push(fish_ref);
         }
-        self.narrator
-            .say(format!("*** {} ARRIVES. {} ***", name.to_uppercase(), where_from));
+        self.narrator.say(format!(
+            "*** {} ARRIVES. {} ***",
+            name.to_uppercase(),
+            where_from
+        ));
         self.narrator.say(format!("{}", fish_ref.description));
     }
 
@@ -4538,13 +4816,17 @@ impl App {
                         if r < p {
                             caught = true;
                             escaped = false;
-                            self.narrator.say("Blessed: the line held. You bring it in anyway.");
+                            self.narrator
+                                .say("Blessed: the line held. You bring it in anyway.");
                         }
                     }
                 }
                 if caught {
                     let mut already_had_unique = false;
-                    if let Some(i) = fishlist::fish().iter().position(|f| std::ptr::eq(f, fish_ref)) {
+                    if let Some(i) = fishlist::fish()
+                        .iter()
+                        .position(|f| std::ptr::eq(f, fish_ref))
+                    {
                         if fish_ref.unique && self.caught.get(i).copied().unwrap_or(false) {
                             already_had_unique = true;
                         }
@@ -4623,13 +4905,10 @@ impl App {
                                 actual_copies, name
                             ));
                         } else {
-                            self.narrator
-                                .say(format!("You reel in a {}!", name));
+                            self.narrator.say(format!("You reel in a {}!", name));
                         }
-                        self.narrator.say(format!(
-                            "Basket: {} fish.",
-                            self.player.inventory.len()
-                        ));
+                        self.narrator
+                            .say(format!("Basket: {} fish.", self.player.inventory.len()));
                     }
                     let base_xp = fish_catch_xp(fish_ref.difficulty);
                     let tackle_xp = 1.0 + self.player.tackle.sum_effect("xp_mult");
@@ -4677,7 +4956,8 @@ impl App {
                     // axis-shaped slow-burn upgrade · see `:scales`.
                     if crate::fish::next_rand_f32(&mut self.rng_state) < 0.05 {
                         self.scales = self.scales.saturating_add(1);
-                        self.narrator.say("A scale catches in the line. (+1 scale)".to_string());
+                        self.narrator
+                            .say("A scale catches in the line. (+1 scale)".to_string());
                     }
                     // Each catch gives a small fixed dose of stamina back
                     // · 5..=10, jittered per catch. Scaled by Relaxed.
@@ -4692,11 +4972,13 @@ impl App {
                     // Shiny roll: classic 1/8192, halved odds (1/4096)
                     // while the Shiny Charm is owned. Purely cosmetic;
                     // no effect on stats, sale, mastery, or anything else.
-                    let shiny_divisor: f32 =
-                        if self.player.has_shiny_charm { 4096.0 } else { 8192.0 };
+                    let shiny_divisor: f32 = if self.player.has_shiny_charm {
+                        4096.0
+                    } else {
+                        8192.0
+                    };
                     if crate::fish::next_rand_f32(&mut self.rng_state) < 1.0 / shiny_divisor {
-                        self.stats.shiny_catches =
-                            self.stats.shiny_catches.saturating_add(1);
+                        self.stats.shiny_catches = self.stats.shiny_catches.saturating_add(1);
                         let fish_idx = fishlist::fish()
                             .iter()
                             .position(|f| std::ptr::eq(f, fish_ref));
@@ -4713,9 +4995,7 @@ impl App {
                         // Milestone: 1000 lifetime shinies grants the
                         // Shiny Charm. Goes into Misc; doubles the rate;
                         // does nothing else.
-                        if !self.player.has_shiny_charm
-                            && self.stats.shiny_catches >= 1000
-                        {
+                        if !self.player.has_shiny_charm && self.stats.shiny_catches >= 1000 {
                             self.player.has_shiny_charm = true;
                             self.player.items.push(crate::item::Item {
                                 name: "Shiny Charm".to_string(),
@@ -4723,8 +5003,7 @@ impl App {
                                 description: String::new(),
                             });
                             self.narrator.say(
-                                "*** SHINY CHARM acquired. Shiny rate doubled. ***"
-                                    .to_string(),
+                                "*** SHINY CHARM acquired. Shiny rate doubled. ***".to_string(),
                             );
                         }
                     }
@@ -4742,13 +5021,14 @@ impl App {
                         }
                     }
                     // Roll a size class and apply mastery-challenge progress.
-                    let size = crate::mastery_challenges::roll_size(
-                        crate::fish::next_rand_f32(&mut self.rng_state),
-                    );
-                    if matches!(size,
+                    let size = crate::mastery_challenges::roll_size(crate::fish::next_rand_f32(
+                        &mut self.rng_state,
+                    ));
+                    if matches!(
+                        size,
                         crate::mastery_challenges::SizeClass::Large
-                        | crate::mastery_challenges::SizeClass::Huge)
-                    {
+                            | crate::mastery_challenges::SizeClass::Huge
+                    ) {
                         self.narrator.say(format!(
                             "...{} {}.",
                             size.label().to_uppercase(),
@@ -4759,11 +5039,14 @@ impl App {
                     self.tick_mastery_challenges_catch(&fish_ref.name, size);
                     // Fish mastery: bump per-species counter. The narrator
                     // celebrates the soft milestones (1/5/10/25/50/100), but
-                    // only the deeper ones (50, 250) grant a skill point 
+                    // only the deeper ones (50, 250) grant a skill point
                     // otherwise 600+ species × 6 free points each drowns
                     // the tree in income and it self-completes from a single
                     // "catch one of everything" sweep.
-                    if let Some(i) = fishlist::fish().iter().position(|f| std::ptr::eq(f, fish_ref)) {
+                    if let Some(i) = fishlist::fish()
+                        .iter()
+                        .position(|f| std::ptr::eq(f, fish_ref))
+                    {
                         let before_m = self.mastery.get(i).copied().unwrap_or(0);
                         if let Some(slot) = self.mastery.get_mut(i) {
                             *slot = slot.saturating_add(1);
@@ -4774,8 +5057,7 @@ impl App {
                         if NARRATE_AT.contains(&after_m) {
                             let grants_point = POINT_AT.contains(&after_m);
                             if grants_point {
-                                self.mastery_milestones =
-                                    self.mastery_milestones.saturating_add(1);
+                                self.mastery_milestones = self.mastery_milestones.saturating_add(1);
                                 self.narrator.say(format!(
                                     "*** Mastery {after_m} on {}! +1 skill point. ***",
                                     fish_ref.name
@@ -4805,12 +5087,7 @@ impl App {
                                 let before2 = self.skills.fishing_level();
                                 self.skills.fishing_xp += xp;
                                 let after2 = self.skills.fishing_level();
-                                self.show_xp_gain(
-                                    "Fishing",
-                                    xp,
-                                    self.skills.fishing_xp,
-                                    after2,
-                                );
+                                self.show_xp_gain("Fishing", xp, self.skills.fishing_xp, after2);
                                 if after2 > before2 {
                                     self.narrator
                                         .say(format!("Fishing level up! Now level {after2}."));
@@ -4831,10 +5108,8 @@ impl App {
                         .say("It slipped the line. You'll never know what.".to_string());
                     self.stats.fish_escaped += 1;
                     if self.stats.catch_streak > 0 {
-                        self.narrator.say(format!(
-                            "Streak broken at {}.",
-                            self.stats.catch_streak
-                        ));
+                        self.narrator
+                            .say(format!("Streak broken at {}.", self.stats.catch_streak));
                         self.stats.catch_streak = 0;
                     }
                 } else {
@@ -4879,8 +5154,7 @@ impl App {
             return;
         }
         if let Some(npc) = npc::npc_at_dim(tx, ty, self.world.dim, self.world.seed) {
-            self.narrator
-                .say(format!("{}: press f to talk.", npc.name));
+            self.narrator.say(format!("{}: press f to talk.", npc.name));
             return;
         }
         let t = self.world.get(tx, ty);
@@ -4897,7 +5171,9 @@ impl App {
             return;
         }
         if matches!(t, Tile::Curio) {
-            if let Some((entry, _idx)) = crate::world::curio_at(tx, ty, self.world.dim, self.world.seed) {
+            if let Some((entry, _idx)) =
+                crate::world::curio_at(tx, ty, self.world.dim, self.world.seed)
+            {
                 let key = format!("curio:{}", entry.0);
                 self.narrator.say(crate::inspect_text::get(&key));
                 return;
@@ -4946,7 +5222,8 @@ impl App {
         // Stepping onto a non-water tile dismounts the boat.
         if self.player.on_boat && !is_boatable(t) {
             self.player.on_boat = false;
-            self.narrator.say("You step ashore, leaving the boat behind.");
+            self.narrator
+                .say("You step ashore, leaving the boat behind.");
         }
         // Biofuel drains 1 per step while aboard. Hitting empty dumps the
         // player back at the home pier · single-coord teleport (0, 5) at
@@ -5107,9 +5384,7 @@ impl App {
                 self.scene = Scene::FishingSchool { cursor: 0, tab: 0 };
             }
             Tile::DimPortal => {
-                if let Some(dest) =
-                    crate::world::dim_portal_for(nx, ny, self.world.seed)
-                {
+                if let Some(dest) = crate::world::dim_portal_for(nx, ny, self.world.seed) {
                     let gate = dest.min_rod_tier();
                     if self.player.rods.max_owned < gate {
                         self.narrator.say(format!(
@@ -5131,9 +5406,7 @@ impl App {
                 // dry mineshafts (-> Mines, rod gate 3) and lakebed A-frames
                 // on lake islands (-> Lakebed, rod gate 25). The lakebed
                 // anchor check tells them apart.
-                let is_lakebed = crate::world::is_lakebed_entrance_anchor(
-                    nx, ny, self.world.seed,
-                );
+                let is_lakebed = crate::world::is_lakebed_entrance_anchor(nx, ny, self.world.seed);
                 if is_lakebed {
                     let gate = crate::world::Dimension::Lakebed.min_rod_tier();
                     if self.player.rods.max_owned < gate {
@@ -5197,7 +5470,10 @@ impl App {
                     self.narrator
                         .say("The smelter's hot, but you have nothing to smelt.");
                 } else {
-                    self.scene = Scene::Smelt { cursor: 0, typed: String::new() };
+                    self.scene = Scene::Smelt {
+                        cursor: 0,
+                        typed: String::new(),
+                    };
                     self.mode = Mode::Insert;
                 }
             }
@@ -5206,7 +5482,10 @@ impl App {
                     self.narrator
                         .say("The forge is warm, but you have no recipe you can complete.");
                 } else {
-                    self.scene = Scene::Forge { cursor: 0, typed: String::new() };
+                    self.scene = Scene::Forge {
+                        cursor: 0,
+                        typed: String::new(),
+                    };
                     self.mode = Mode::Insert;
                 }
             }
@@ -5284,8 +5563,7 @@ impl App {
                 // via `:feed`). Land fishing is unaffected.
                 if self.player.on_boat && self.player.crew_hunger >= 100 {
                     self.narrator.say(
-                        "The crew refuses to row. They need feeding (:feed <n>) first."
-                            .to_string(),
+                        "The crew refuses to row. They need feeding (:feed <n>) first.".to_string(),
                     );
                     return;
                 }
@@ -5300,8 +5578,7 @@ impl App {
                     // Only the *first* time well_casts crosses 100 do we
                     // teleport. Subsequent well casts still fish normally.
                     const INFERNO_ROD_GATE: u32 = 75;
-                    if self.stats.well_casts == 100
-                        && self.player.rods.max_owned < INFERNO_ROD_GATE
+                    if self.stats.well_casts == 100 && self.player.rods.max_owned < INFERNO_ROD_GATE
                     {
                         self.narrator.say(format!(
                             "The well shudders, but spits you back out. Need rod tier {INFERNO_ROD_GATE} to survive the fall."
@@ -5347,8 +5624,8 @@ impl App {
                 // Resolve before we touch the stock so the active bait still
                 // applies its effect this cast.
                 let nb_chance = self.player.gear.combined_perks().no_bait_consume_chance;
-                let skip_bait = nb_chance > 0.0
-                    && crate::fish::next_rand_f32(&mut self.rng_state) < nb_chance;
+                let skip_bait =
+                    nb_chance > 0.0 && crate::fish::next_rand_f32(&mut self.rng_state) < nb_chance;
                 let bait_effect_peek = self
                     .player
                     .bait
@@ -5406,8 +5683,10 @@ impl App {
                     if e == "combo_chain" {
                         self.buffs.combo_chain_left = 3;
                         self.buffs.combo_chain_mult = *m;
-                        self.narrator
-                            .say(format!("Combo chain armed: +{:.0}% catch speed for 3 casts.", m * 100.0));
+                        self.narrator.say(format!(
+                            "Combo chain armed: +{:.0}% catch speed for 3 casts.",
+                            m * 100.0
+                        ));
                     }
                 }
                 let rare_boost = bait_effect
@@ -5417,10 +5696,10 @@ impl App {
                 self.bait_pending = bait_effect;
                 let weather_now = self.current_weather();
                 let weather_rare = crate::weather::weather_modifiers(weather_now).rare_pct > 0.0;
-                let rare_window =
-                    crate::gametime::time_of_day(self.total_play_secs()).is_rare_window()
-                        || rare_boost
-                        || weather_rare;
+                let rare_window = crate::gametime::time_of_day(self.total_play_secs())
+                    .is_rare_window()
+                    || rare_boost
+                    || weather_rare;
                 let weather_name = weather.value();
                 let depth = if water_kind == "ocean" {
                     ocean_depth_at(&self.world, nx, ny)
@@ -5434,9 +5713,7 @@ impl App {
                 // Bait pool override is only used when the rod isn't
                 // forcing its own pool · so The Rod's mineral cast still
                 // wins over an ore-bait override layered underneath.
-                let effective_pool = pool_override
-                    .as_deref()
-                    .or(bait_pool_override.as_deref());
+                let effective_pool = pool_override.as_deref().or(bait_pool_override.as_deref());
                 let f = crate::fish::pick_fish_full(
                     &mut self.rng_state,
                     fishlist::fish(),
@@ -5469,9 +5746,7 @@ impl App {
             _ => {
                 // The Rod + a chosen pool: fish on any tile (Grass, CaveFloor,
                 // even dry dirt). The rod bends reality.
-                if self.player.rods.equipped >= 202
-                    && self.current_pool_override.is_some()
-                {
+                if self.player.rods.equipped >= 202 && self.current_pool_override.is_some() {
                     let pool_override = self.current_pool_override.clone();
                     let (water_kind, biome) = fishing_context(&self.world, nx, ny);
                     let rare_window =
@@ -5492,8 +5767,10 @@ impl App {
                         None,
                         false,
                     );
-                    self.narrator
-                        .say(format!("THE ROD pierces reality. Pool: {}.", pool_override.as_deref().unwrap_or("?")));
+                    self.narrator.say(format!(
+                        "THE ROD pierces reality. Pool: {}.",
+                        pool_override.as_deref().unwrap_or("?")
+                    ));
                     self.stats.casts += 1;
                     self.cast = Some(CastState {
                         phase: CastPhase::Casting,
@@ -5553,9 +5830,7 @@ impl App {
                 _ => (cursor, Some(FishmongerStep::PickFish)),
             },
             FishmongerStep::PickQuantity { picked, max } => match code {
-                KeyCode::Esc | KeyCode::Char('q') => {
-                    (cursor, Some(FishmongerStep::PickFish))
-                }
+                KeyCode::Esc | KeyCode::Char('q') => (cursor, Some(FishmongerStep::PickFish)),
                 KeyCode::Char('j') | KeyCode::Down => {
                     cursor = (cursor + 1).min(3);
                     (cursor, Some(FishmongerStep::PickQuantity { picked, max }))
@@ -5568,11 +5843,25 @@ impl App {
                     // Order matches the user-facing menu: ALL / ONE / X / Quit.
                     0 => {
                         let total = self.fishmonger_quote(&picked, max);
-                        (0, Some(FishmongerStep::Confirm { picked, qty: max, total }))
+                        (
+                            0,
+                            Some(FishmongerStep::Confirm {
+                                picked,
+                                qty: max,
+                                total,
+                            }),
+                        )
                     }
                     1 => {
                         let total = self.fishmonger_quote(&picked, 1);
-                        (0, Some(FishmongerStep::Confirm { picked, qty: 1, total }))
+                        (
+                            0,
+                            Some(FishmongerStep::Confirm {
+                                picked,
+                                qty: 1,
+                                total,
+                            }),
+                        )
                     }
                     2 => (
                         0,
@@ -5586,19 +5875,27 @@ impl App {
                 },
                 _ => (cursor, Some(FishmongerStep::PickQuantity { picked, max })),
             },
-            FishmongerStep::EnterQuantity { picked, max, mut buf } => match code {
+            FishmongerStep::EnterQuantity {
+                picked,
+                max,
+                mut buf,
+            } => match code {
                 KeyCode::Esc => (0, Some(FishmongerStep::PickQuantity { picked, max })),
                 KeyCode::Backspace => {
                     buf.pop();
-                    (cursor, Some(FishmongerStep::EnterQuantity { picked, max, buf }))
+                    (
+                        cursor,
+                        Some(FishmongerStep::EnterQuantity { picked, max, buf }),
+                    )
                 }
                 KeyCode::Char(c) if c.is_ascii_digit() => {
-                    if matches!(kind, KeyEventKind::Press | KeyEventKind::Repeat)
-                        && buf.len() < 9
-                    {
+                    if matches!(kind, KeyEventKind::Press | KeyEventKind::Repeat) && buf.len() < 9 {
                         buf.push(c);
                     }
-                    (cursor, Some(FishmongerStep::EnterQuantity { picked, max, buf }))
+                    (
+                        cursor,
+                        Some(FishmongerStep::EnterQuantity { picked, max, buf }),
+                    )
                 }
                 KeyCode::Enter => {
                     let n: u64 = buf.parse().unwrap_or(0);
@@ -5607,9 +5904,19 @@ impl App {
                         return (cursor, Some(FishmongerStep::PickFish));
                     }
                     let total = self.fishmonger_quote(&picked, n);
-                    (0, Some(FishmongerStep::Confirm { picked, qty: n, total }))
+                    (
+                        0,
+                        Some(FishmongerStep::Confirm {
+                            picked,
+                            qty: n,
+                            total,
+                        }),
+                    )
                 }
-                _ => (cursor, Some(FishmongerStep::EnterQuantity { picked, max, buf })),
+                _ => (
+                    cursor,
+                    Some(FishmongerStep::EnterQuantity { picked, max, buf }),
+                ),
             },
             FishmongerStep::Confirm { picked, qty, total } => match code {
                 KeyCode::Char('y') | KeyCode::Enter | KeyCode::Char(' ') => {
@@ -5727,8 +6034,7 @@ impl App {
             let name = random_friendly_name(&mut self.rng_state);
             let line = crate::inspect_text::get("faceless:blessing").replace("{name}", &name);
             self.narrator.say(line);
-            self.narrator
-                .say("(Mining XP +25% for 1 minute.)");
+            self.narrator.say("(Mining XP +25% for 1 minute.)");
         } else {
             // Curse: spam the line and quit in ~3 seconds.
             for _ in 0..20 {
@@ -5755,8 +6061,7 @@ impl App {
             return;
         }
         self.challenge_done.push(ch.id.clone());
-        self.challenge_bonus_points =
-            self.challenge_bonus_points.saturating_add(ch.reward_points);
+        self.challenge_bonus_points = self.challenge_bonus_points.saturating_add(ch.reward_points);
         self.narrator.say(format!(
             "*** {} (+{} skill point{}). ***",
             ch.title,
@@ -5951,7 +6256,9 @@ impl App {
             if remaining == 0 {
                 break;
             }
-            let Some(ore) = crate::mining::ore_by_name(&k) else { continue };
+            let Some(ore) = crate::mining::ore_by_name(&k) else {
+                continue;
+            };
             let have = self.player.ingots.get(&k).copied().unwrap_or(0);
             let n = have.min(remaining);
             if n == 0 {
@@ -6078,10 +6385,7 @@ impl App {
         if count == 0 {
             return 0;
         }
-        let biome_label = self
-            .current_biome
-            .map(|b| b.label())
-            .unwrap_or("Meadow");
+        let biome_label = self.current_biome.map(|b| b.label()).unwrap_or("Meadow");
         let biome_mult = self.skill_tree.biome_value_mult(biome_label);
         let archivist_bonus = self.skill_tree.archivist_per_dex()
             * (self.caught.iter().filter(|c| **c).count() as u64);
@@ -6148,10 +6452,7 @@ impl App {
     }
 
     fn fishmonger_listing(&self) -> Vec<(String, u64, u64)> {
-        let biome_label = self
-            .current_biome
-            .map(|b| b.label())
-            .unwrap_or("Meadow");
+        let biome_label = self.current_biome.map(|b| b.label()).unwrap_or("Meadow");
         let biome_mult = self.skill_tree.biome_value_mult(biome_label);
         let archivist_bonus = self.skill_tree.archivist_per_dex()
             * (self.caught.iter().filter(|c| **c).count() as u64);
@@ -6165,8 +6466,8 @@ impl App {
         for f in self.player.inventory.iter().filter(|f| !f.unique) {
             let mbonus = self.mastery_value_bonus(f);
             let lvl_decay = self.level_value_mult(f);
-            let price = ((f.sell_price() as f32) * mult * (1.0 + mbonus) * lvl_decay)
-                .round() as u64
+            let price = ((f.sell_price() as f32) * mult * (1.0 + mbonus) * lvl_decay).round()
+                as u64
                 + archivist_bonus;
             if let Some(entry) = out.iter_mut().find(|(n, _, _)| n == &f.name) {
                 entry.2 += 1;
@@ -6194,10 +6495,7 @@ impl App {
             return;
         }
         let count = count.min(remaining);
-        let biome_label = self
-            .current_biome
-            .map(|b| b.label())
-            .unwrap_or("Meadow");
+        let biome_label = self.current_biome.map(|b| b.label()).unwrap_or("Meadow");
         let biome_mult = self.skill_tree.biome_value_mult(biome_label);
         let archivist_bonus = self.skill_tree.archivist_per_dex()
             * (self.caught.iter().filter(|c| **c).count() as u64);
@@ -6262,12 +6560,7 @@ impl App {
             .filter(|f| f.unique)
             .copied()
             .collect();
-        for f in self
-            .player
-            .inventory
-            .iter()
-            .filter(|f| !f.unique)
-        {
+        for f in self.player.inventory.iter().filter(|f| !f.unique) {
             let price = f.sell_price();
             let scaled = ((price as f32) * mult).round() as u64;
             total = total.saturating_add(scaled);
@@ -6301,7 +6594,9 @@ impl App {
     fn interact_miner(&mut self) {
         const PICKAXE_COST: u64 = 500;
         const PICKAXE_ROD_GATE: u32 = 3;
-        let Some(npc) = npc::npcs().iter().find(|n| n.id == "miner") else { return };
+        let Some(npc) = npc::npcs().iter().find(|n| n.id == "miner") else {
+            return;
+        };
         if self.player.has_pickaxe {
             self.narrator.say(npc.response("owns_pickaxe", &[]));
             return;
@@ -6350,8 +6645,7 @@ impl App {
                 | crate::gametime::TimeOfDay::Midnight
                 | crate::gametime::TimeOfDay::Dusk
         );
-        let Some(bug) =
-            crate::bugs::bug_at(nx, ny, dim, biome, is_night, day_id, self.world.seed)
+        let Some(bug) = crate::bugs::bug_at(nx, ny, dim, biome, is_night, day_id, self.world.seed)
         else {
             return false;
         };
@@ -6371,7 +6665,9 @@ impl App {
     }
 
     fn handle_bug_catch_key(&mut self, code: KeyCode) {
-        let Scene::BugCatch(b) = &mut self.scene else { return };
+        let Scene::BugCatch(b) = &mut self.scene else {
+            return;
+        };
         match code {
             KeyCode::Esc => {
                 self.scene = Scene::Overworld;
@@ -6506,7 +6802,9 @@ impl App {
     /// scene's `result` field is populated (either by the player attempting
     /// or by the deadline expiring).
     fn resolve_bug_catch(&mut self) {
-        let Scene::BugCatch(b) = &self.scene else { return };
+        let Scene::BugCatch(b) = &self.scene else {
+            return;
+        };
         let result = b.result;
         let bug_id = b.bug_id.clone();
         let xy = b.world_xy;
@@ -6525,7 +6823,8 @@ impl App {
                     .unwrap_or_else(|| bug_id.clone());
                 let bait_id = format!("bug:{}", bug_id);
                 self.player.bait.add(&bait_id, 1);
-                self.narrator.say(format!("Caught the {name}. (+1 to bait stock)"));
+                self.narrator
+                    .say(format!("Caught the {name}. (+1 to bait stock)"));
             }
             Some(crate::bug_catch::BugCatchResult::Missed) => {
                 // Bug flies off for the day either way · missing still
@@ -6554,7 +6853,10 @@ impl App {
         if self.player.valu < fee {
             self.narrator.say(npc.response(
                 "too_poor",
-                &[("cost", fee.to_string()), ("have", self.player.valu.to_string())],
+                &[
+                    ("cost", fee.to_string()),
+                    ("have", self.player.valu.to_string()),
+                ],
             ));
             return;
         }
@@ -6576,7 +6878,10 @@ impl App {
         // Auto-discover the living counterpart too · it's a "first catch"
         // moment for the species in the encyclopedia even though no rod
         // was involved.
-        if let Some(idx) = fishlist::fish().iter().position(|f| std::ptr::eq(f, living)) {
+        if let Some(idx) = fishlist::fish()
+            .iter()
+            .position(|f| std::ptr::eq(f, living))
+        {
             if let Some(slot) = self.caught.get_mut(idx) {
                 if !*slot {
                     *slot = true;
@@ -6592,7 +6897,9 @@ impl App {
 
     fn interact_old_angler(&mut self) -> bool {
         const BUG_NET_CATCH_GATE: u64 = 25;
-        let Some(npc) = npc::npcs().iter().find(|n| n.id == "old-angler") else { return false };
+        let Some(npc) = npc::npcs().iter().find(|n| n.id == "old-angler") else {
+            return false;
+        };
         if self.player.has_bug_net {
             // Existing dialogue still triggers most talks; only flag the
             // first re-visit with the "owned" line so the player knows the
@@ -6622,7 +6929,9 @@ impl App {
 
     fn interact_sailor(&mut self) {
         const GATE: u64 = 1000;
-        let Some(npc) = npc::npcs().iter().find(|n| n.id == "sailor") else { return };
+        let Some(npc) = npc::npcs().iter().find(|n| n.id == "sailor") else {
+            return;
+        };
         if self.stats.fish_caught < GATE {
             self.narrator.say(npc.response(
                 "not_enough",
@@ -6682,12 +6991,8 @@ impl App {
         }
         let b = biome_at(self.player.x, self.player.y, self.world.seed);
         self.current_biome = Some(b);
-        let label = crate::world::location_name_at(
-            self.player.x,
-            self.player.y,
-            self.world.seed,
-        )
-        .unwrap_or_else(|| b.label().to_string());
+        let label = crate::world::location_name_at(self.player.x, self.player.y, self.world.seed)
+            .unwrap_or_else(|| b.label().to_string());
         if self.current_location.as_deref() != Some(label.as_str()) {
             self.current_location = Some(label.clone());
             self.biome_popup_ticks = 60; // 3s at 20fps
@@ -6718,14 +7023,26 @@ impl App {
         };
         match &mut self.scene {
             Scene::Overworld => {
+                self.sync_world_light();
                 let area = viewport(frame);
-                let block = Block::default()
-                    .borders(Borders::ALL)
-                    .title(format!(
-                        " fishcli  ({}, {}) ",
-                        self.player.x, self.player.y
-                    ))
-                    .border_style(Style::default().fg(Color::Cyan));
+                // Title carries the place you're standing in; the border
+                // footer carries the raw coordinates and dimension, so the
+                // chrome reads as a map cartouche instead of a debug print.
+                let where_now = self
+                    .current_location
+                    .clone()
+                    .unwrap_or_else(|| self.world.dim.label().to_string());
+                let biome_now = self.current_biome.map(|b| b.label()).unwrap_or("");
+                let block = crate::theme::panel_hint(
+                    where_now,
+                    format!(
+                        "{}{}{},{}",
+                        biome_now,
+                        if biome_now.is_empty() { "" } else { "  ·  " },
+                        self.player.x,
+                        self.player.y
+                    ),
+                );
                 let inner = block.inner(area);
                 frame.render_widget(block, area);
                 let _world_scope = crate::perf::Scope::new("render.world");
@@ -6765,13 +7082,7 @@ impl App {
                 );
                 crate::perf::flush_world_atomics();
                 if let Some(c) = &self.cast {
-                    render_cast_overlay(
-                        frame,
-                        inner,
-                        (self.player.x, self.player.y),
-                        c,
-                        anim_tick,
-                    );
+                    render_cast_overlay(frame, inner, (self.player.x, self.player.y), c, anim_tick);
                 }
                 // Weather visual effects were removed for perf reasons.
                 // The HUD still displays the current weather as text.
@@ -6780,8 +7091,7 @@ impl App {
                     inner,
                     self.total_play_secs(),
                     self.world.dim,
-                    self.current_biome
-                        .unwrap_or(crate::world::Biome::Meadow),
+                    self.current_biome.unwrap_or(crate::world::Biome::Meadow),
                     self.world.seed,
                 );
             }
@@ -6798,7 +7108,9 @@ impl App {
                 *tab,
                 &self.skill_tree,
                 self.skills.fishing_level(),
-                self.achievements.points_granted + self.daily_bonus_points + self.challenge_bonus_points,
+                self.achievements.points_granted
+                    + self.daily_bonus_points
+                    + self.challenge_bonus_points,
                 self.mastery_milestones,
                 self.skills.encyclopedia_level(),
                 self.skills.cooking_level(),
@@ -6930,23 +7242,19 @@ impl App {
                 &self.buffs,
                 (self.player.x, self.player.y),
             ),
-            Scene::LootPool { cursor } => render_loot_pool(
-                frame,
-                *cursor,
-                self.current_pool_override.as_deref(),
-            ),
+            Scene::LootPool { cursor } => {
+                render_loot_pool(frame, *cursor, self.current_pool_override.as_deref())
+            }
             Scene::Fishmonger { cursor, step } => {
                 let cursor = *cursor;
                 // own the step shape so we can drop the &mut self.scene
                 // borrow before calling self.fishmonger_listing(&self)
                 let step_snap: FishmongerStep = match step {
                     FishmongerStep::PickFish => FishmongerStep::PickFish,
-                    FishmongerStep::PickQuantity { picked, max } => {
-                        FishmongerStep::PickQuantity {
-                            picked: picked.clone(),
-                            max: *max,
-                        }
-                    }
+                    FishmongerStep::PickQuantity { picked, max } => FishmongerStep::PickQuantity {
+                        picked: picked.clone(),
+                        max: *max,
+                    },
                     FishmongerStep::EnterQuantity { picked, max, buf } => {
                         FishmongerStep::EnterQuantity {
                             picked: picked.clone(),
@@ -6954,19 +7262,21 @@ impl App {
                             buf: buf.clone(),
                         }
                     }
-                    FishmongerStep::Confirm { picked, qty, total } => {
-                        FishmongerStep::Confirm {
-                            picked: picked.clone(),
-                            qty: *qty,
-                            total: *total,
-                        }
-                    }
+                    FishmongerStep::Confirm { picked, qty, total } => FishmongerStep::Confirm {
+                        picked: picked.clone(),
+                        qty: *qty,
+                        total: *total,
+                    },
                 };
                 let listing = self.fishmonger_listing();
                 render_fishmonger(frame, cursor, &step_snap, &listing, self.player.valu);
             }
             Scene::Mining(m) => render_mining(frame, m),
-            Scene::Smelt { .. } | Scene::Forge { .. } | Scene::Blacksmith { .. } | Scene::SellGear { .. } | Scene::Gear { .. } => {
+            Scene::Smelt { .. }
+            | Scene::Forge { .. }
+            | Scene::Blacksmith { .. }
+            | Scene::SellGear { .. }
+            | Scene::Gear { .. } => {
                 // Handled below: these renderers need read access to
                 // `self` for inventory/skill data which the `&mut self.scene`
                 // borrow above forbids.
@@ -6998,7 +7308,11 @@ impl App {
             Scene::Chopping(c) => {
                 render_chopping(frame, c, self.anim_tick);
             }
-            Scene::Cooking { cursor, filter, editing_filter } => {
+            Scene::Cooking {
+                cursor,
+                filter,
+                editing_filter,
+            } => {
                 render_cookbook(
                     frame,
                     *cursor,
@@ -7015,18 +7329,12 @@ impl App {
                 // prevents reading other fields of self.
             }
             Scene::BugCatch(b) => render_bug_catch(frame, b, self.anim_tick),
-            Scene::Scales { cursor } => render_scales(
-                frame,
-                *cursor,
-                self.scales,
-                &self.scales_spent,
-            ),
-            Scene::LureBench { cursor } => render_lure_bench(
-                frame,
-                *cursor,
-                &self.player.bait,
-                self.player.valu,
-            ),
+            Scene::Scales { cursor } => {
+                render_scales(frame, *cursor, self.scales, &self.scales_spent)
+            }
+            Scene::LureBench { cursor } => {
+                render_lure_bench(frame, *cursor, &self.player.bait, self.player.valu)
+            }
             Scene::Perf => {
                 // Never hit: we swap to Overworld above so the world keeps
                 // rendering, then draw the perf panel as an overlay at the
@@ -7056,7 +7364,15 @@ impl App {
                 .filter_map(|s| self.player.gear.equipped(*s).map(|x| x.to_string()))
                 .collect();
             let mult = self.buffs.price_mult() * self.skill_tree.valu_mult();
-            render_sell_gear(frame, cursor, &owned, &equipped, mult, self.ore_sold_today, self.blacksmith_daily_cap());
+            render_sell_gear(
+                frame,
+                cursor,
+                &owned,
+                &equipped,
+                mult,
+                self.ore_sold_today,
+                self.blacksmith_daily_cap(),
+            );
         }
         if let Scene::Blacksmith { cursor } = &self.scene {
             render_blacksmith_menu(
@@ -7064,7 +7380,11 @@ impl App {
                 *cursor,
                 self.smeltable_ores().len(),
                 self.forgeable_gear().len(),
-                self.player.items.iter().filter(|it| matches!(it.category, crate::item::Category::Mineral)).count() as u32,
+                self.player
+                    .items
+                    .iter()
+                    .filter(|it| matches!(it.category, crate::item::Category::Mineral))
+                    .count() as u32,
                 self.player.ingots.values().sum::<u32>(),
                 self.ore_sold_today,
                 self.blacksmith_daily_cap(),
@@ -7136,8 +7456,7 @@ impl App {
         }
 
         let full = viewport(frame);
-        let cmdline_h = 1u16;
-        let effective_h = full.height.saturating_sub(cmdline_h);
+        let effective_h = full.height;
         // The log/valu HUD belongs on the Overworld and inside houses
         // (so the player can read inspect output). Every other scene is a
         // full-screen menu and shouldn't have the log slab on it. Perf is
@@ -7148,16 +7467,7 @@ impl App {
             Scene::Overworld | Scene::HouseInterior { .. } | Scene::Perf
         );
         if in_modal {
-            // only render cmdline at the very bottom
-            if cmdline_h > 0 && full.height >= cmdline_h {
-                let cmd_area = Rect {
-                    x: full.x,
-                    y: full.y + full.height - cmdline_h,
-                    width: full.width,
-                    height: cmdline_h,
-                };
-                render_cmdline(frame, cmd_area, &self.mode);
-            }
+            render_cmdline(frame, status_area(frame), &self.mode, None);
             return;
         }
 
@@ -7172,7 +7482,14 @@ impl App {
                 width: valu_w,
                 height: valu_h,
             };
-            render_valu(frame, valu_area, &valu_str);
+            render_valu(
+                frame,
+                valu_area,
+                &valu_str,
+                self.valu_flash.intensity(),
+                self.valu_flash_gain,
+                self.anim_tick,
+            );
             valu_w_taken = valu_w;
         }
 
@@ -7204,10 +7521,7 @@ impl App {
         // Boat HUD strip: shows hull tier, crew hunger, biofuel. Only
         // rendered while aboard so land play stays uncluttered.
         let boat_h = 1u16;
-        if self.player.on_boat
-            && log_w > 4
-            && effective_h > log_h + stam_h + boat_h
-        {
+        if self.player.on_boat && log_w > 4 && effective_h > log_h + stam_h + boat_h {
             let boat_area = Rect {
                 x: full.x,
                 y: full.y + effective_h - log_h - stam_h - boat_h,
@@ -7238,14 +7552,25 @@ impl App {
             );
         }
 
-        if cmdline_h > 0 && full.height >= cmdline_h {
-            let cmd_area = Rect {
-                x: full.x,
-                y: full.y + full.height - cmdline_h,
-                width: full.width,
-                height: cmdline_h,
-            };
-            render_cmdline(frame, cmd_area, &self.mode);
+        {
+            let cmd_area = status_area(frame);
+            let biome_now = self.current_biome.map(|b| b.label()).unwrap_or("");
+            render_cmdline(
+                frame,
+                cmd_area,
+                &self.mode,
+                Some(format!(
+                    "{}{}{}, {} ",
+                    biome_now,
+                    if biome_now.is_empty() {
+                        ""
+                    } else {
+                        "  \u{00b7}  "
+                    },
+                    self.player.x,
+                    self.player.y
+                )),
+            );
         }
 
         if self.biome_popup_ticks > 0 {
@@ -7255,7 +7580,7 @@ impl App {
         }
 
         if !self.banners.is_empty() {
-            render_banners(frame, &self.banners);
+            render_banners(frame, &self.banners, self.anim_tick);
         }
 
         if let Some(id) = self.pinned_quest.as_deref() {
@@ -7267,11 +7592,7 @@ impl App {
             }
         }
         if self.stats.catch_streak > 0 {
-            render_streak_chip(
-                frame,
-                self.stats.catch_streak,
-                self.stats.max_catch_streak,
-            );
+            render_streak_chip(frame, self.stats.catch_streak, self.stats.max_catch_streak);
         }
         // Perf overlay · drawn last so it sits above world + HUD without
         // pausing them. The world view above re-ran with all its scopes,
@@ -7283,7 +7604,10 @@ impl App {
 }
 
 fn quest_title(id: &str) -> Option<&'static str> {
-    quest::quests().iter().find(|q| q.id == id).map(|q| q.title.as_str())
+    quest::quests()
+        .iter()
+        .find(|q| q.id == id)
+        .map(|q| q.title.as_str())
 }
 
 fn active_quest_ids(done: &[String]) -> Vec<String> {
@@ -7373,14 +7697,15 @@ fn render_map(
                     if (mcx, mcy) == player_coarse {
                         cell.set_char('@').set_style(
                             Style::default()
-                                .fg(Color::White)
+                                .fg(crate::theme::TEXT)
                                 .add_modifier(Modifier::BOLD)
-                                .bg(Color::Rgb(40, 40, 40)),
+                                .bg(crate::theme::BG_SEL),
                         );
                         continue;
                     }
                     if !self.seen.contains(&(mcx, mcy)) {
-                        cell.set_char(' ').set_style(Style::default().bg(Color::Rgb(8, 8, 12)));
+                        cell.set_char(' ')
+                            .set_style(Style::default().bg(Color::Rgb(8, 8, 12)));
                         continue;
                     }
                     let wx = mcx * MAP_CELL_W + MAP_CELL_W / 2;
@@ -7392,10 +7717,10 @@ fn render_map(
         }
     }
     let area = viewport(frame);
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .title(" map  (hjkl pan, q close)  @=you  M=mine  D=door  Δ§Ω†❄☼☄∞ΨΦ◊=portals ")
-        .border_style(Style::default().fg(Color::Cyan));
+    let block = crate::theme::screen(
+        "map",
+        "hjkl pan  ·  q close  ·  @ you  ·  M mine  ·  D door  ·  Δ§Ω†❄☼☄∞ΨΦ◊ portals",
+    );
     let inner = block.inner(area);
     frame.render_widget(block, area);
     frame.render_widget(
@@ -7438,9 +7763,11 @@ fn render_map(
         for (i, ch) in label.chars().enumerate() {
             let cx = (inner.x as i32 + lx + i as i32) as u16;
             let cy = (inner.y as i32 + ly) as u16;
-            buf[(cx, cy)]
-                .set_char(ch)
-                .set_style(Style::default().fg(Color::White).add_modifier(Modifier::BOLD));
+            buf[(cx, cy)].set_char(ch).set_style(
+                Style::default()
+                    .fg(crate::theme::TEXT)
+                    .add_modifier(Modifier::BOLD),
+            );
         }
     }
 }
@@ -7541,33 +7868,45 @@ fn map_glyph_for(world: &World, x: i32, y: i32) -> (char, Style) {
     } else {
         bg
     };
-    (g, Style::default().fg(fg).bg(final_bg).add_modifier(Modifier::BOLD))
+    (
+        g,
+        Style::default()
+            .fg(fg)
+            .bg(final_bg)
+            .add_modifier(Modifier::BOLD),
+    )
 }
 
 /// Small chip pinned to the top-right of the viewport showing the current
 /// catch streak. Sits one row below the weather/HUD panel so it stops
 /// covering the season/time/date lines.
+/// Rows the almanac chip occupies inside the world block (4 content rows
+/// plus its rounded border). Anything else parked on the top-right rail
+/// offsets by this so the panels stack instead of colliding.
+const HUD_RAIL_H: u16 = 6;
+
 fn render_streak_chip(frame: &mut Frame, current: u64, best: u64) {
     let area = viewport(frame);
     let body = if best > current {
-        format!(" >>> streak {current}  (best {best}) ")
+        format!(" {current}  (best {best}) ")
     } else {
-        format!(" >>> streak {current} ")
+        format!(" {current} ")
     };
-    let w = (body.len() as u16 + 2).min(area.width);
+    let w = ((body.len() as u16 + 5).max(14)).min(area.width);
     let h = 3u16.min(area.height);
     if w < 6 || h < 3 {
         return;
     }
-    // Weather/HUD panel is 4 rows tall and renders inside the world block's
-    // inner area, which is itself offset by 1 row of border · so the panel
-    // actually covers viewport rows 1..=4. Start the chip at row 5.
-    let y_off = 5u16;
+    // The almanac chip is 4 content rows inside a border, drawn from the
+    // world block's inner origin · it covers viewport rows 1..=6. Park the
+    // streak directly under it, sharing the same 1-column right inset so
+    // the two read as one stacked rail.
+    let y_off = HUD_RAIL_H + 1;
     if area.height <= y_off + h {
         return;
     }
     let rect = Rect {
-        x: area.x + area.width.saturating_sub(w),
+        x: area.x + area.width.saturating_sub(w + 1),
         y: area.y + y_off,
         width: w,
         height: h,
@@ -7575,16 +7914,26 @@ fn render_streak_chip(frame: &mut Frame, current: u64, best: u64) {
     frame.render_widget(Clear, rect);
     // Low-sat fiery orange · close to a banked-coal tone, not a saturated
     // alert orange. Stands out from the cyan/yellow borders used elsewhere.
-    let fire = Color::Rgb(200, 110, 50);
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .border_style(Style::default().fg(fire));
+    let fire = Color::Rgb(224, 140, 70);
+    let block = crate::theme::frame()
+        .border_style(Style::default().fg(crate::theme::mix(fire, crate::theme::BG, 0.55)))
+        .title(ratatui::text::Line::from(vec![
+            ratatui::text::Span::raw(" "),
+            ratatui::text::Span::styled(
+                " streak ",
+                Style::default().fg(fire).bg(crate::theme::BG_HEAD),
+            ),
+            ratatui::text::Span::raw(" "),
+        ]));
     let inner = block.inner(rect);
     frame.render_widget(block, rect);
-    let line = ratatui::text::Line::from(ratatui::text::Span::styled(
-        body,
-        Style::default().fg(fire).add_modifier(Modifier::BOLD),
-    ));
+    let line = ratatui::text::Line::from(vec![
+        ratatui::text::Span::styled(
+            "\u{25b8}\u{25b8} ",
+            Style::default().fg(crate::theme::mix(fire, crate::theme::BG_PANEL, 0.45)),
+        ),
+        ratatui::text::Span::styled(body, Style::default().fg(fire).add_modifier(Modifier::BOLD)),
+    ]);
     frame.render_widget(Paragraph::new(vec![line]), inner);
 }
 
@@ -7604,17 +7953,14 @@ fn render_pinned_task(frame: &mut Frame, q: &quest::QuestDef, progress: u32) {
         height: h,
     };
     frame.render_widget(Clear, rect);
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .title(" task ")
-        .border_style(Style::default().fg(Color::Yellow));
+    let block = crate::theme::screen("task", "");
     let inner = block.inner(rect);
     frame.render_widget(block, rect);
     let lines = vec![
         ratatui::text::Line::from(ratatui::text::Span::styled(
             title_line,
             Style::default()
-                .fg(Color::White)
+                .fg(crate::theme::TEXT)
                 .add_modifier(Modifier::BOLD),
         )),
         ratatui::text::Line::from(ratatui::text::Span::styled(
@@ -7635,168 +7981,209 @@ fn render_quests(
     daily_completed: bool,
     bounty: Option<&crate::procedural_quests::ProceduralQuest>,
 ) {
+    use crate::theme;
+    use ratatui::layout::{Constraint, Direction, Layout};
+    use ratatui::text::{Line, Span};
     let area = viewport(frame);
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .title(" tasks (j/k navigate, p pin/unpin, b roll/abandon bounty, q/esc close) ")
-        .border_style(Style::default().fg(Color::Cyan));
+    let block = theme::screen("tasks", "j/k move  ·  p pin  ·  b bounty  ·  q close");
     let inner = block.inner(area);
     frame.render_widget(block, area);
+    if inner.width < 40 || inner.height < 10 {
+        return;
+    }
 
-    let mut lines: Vec<ratatui::text::Line> = Vec::new();
-    // Daily quest at the top so the player sees today's task immediately.
-    lines.push(ratatui::text::Line::from(ratatui::text::Span::styled(
-        "  TODAY",
-        Style::default()
-            .fg(Color::LightMagenta)
-            .add_modifier(Modifier::BOLD),
-    )));
-    if let Some(def) = crate::daily::today_def() {
-        let (state_label, state_color) = if daily_completed {
-            ("[done]", Color::Green)
-        } else {
-            ("[active]", Color::Yellow)
-        };
-        lines.push(ratatui::text::Line::from(vec![
-            ratatui::text::Span::styled(
-                "    ".to_string(),
-                Style::default(),
-            ),
-            ratatui::text::Span::styled(
-                state_label.to_string(),
-                Style::default().fg(state_color).add_modifier(Modifier::BOLD),
-            ),
-            ratatui::text::Span::raw("  "),
-            ratatui::text::Span::styled(
+    // Top strip: today's daily and the rolling bounty, side by side as
+    // cards. Below: the quest log as a scrolling list with the selected
+    // entry expanded in its own pane, so descriptions stop wrapping into
+    // an undifferentiated wall of text.
+    let rows = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Length(4), Constraint::Min(5)])
+        .split(inner);
+    let cards = Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([Constraint::Percentage(50), Constraint::Percentage(50)])
+        .split(rows[0]);
+
+    // ---- daily card
+    let daily_body: Vec<Line> = match crate::daily::today_def() {
+        Some(def) => {
+            let frac = (daily_progress as f32 / def.count.max(1) as f32).clamp(0.0, 1.0);
+            let mut head = vec![Span::styled(
                 def.title.clone(),
-                Style::default()
-                    .fg(Color::LightYellow)
-                    .add_modifier(Modifier::BOLD),
-            ),
-            ratatui::text::Span::raw(format!("  {}/{}  ", daily_progress, def.count)),
-            ratatui::text::Span::styled(
-                def.description.clone(),
-                Style::default().fg(Color::Gray),
-            ),
-            ratatui::text::Span::styled(
-                format!("   (+{}$V, +{}sp)", def.reward_valu, def.reward_points),
-                Style::default().fg(Color::DarkGray),
-            ),
-        ]));
-    } else {
-        lines.push(ratatui::text::Line::from(ratatui::text::Span::styled(
-            "    (no daily today)".to_string(),
-            Style::default().fg(Color::DarkGray),
-        )));
-    }
-    lines.push(ratatui::text::Line::from(""));
-    lines.push(ratatui::text::Line::from(ratatui::text::Span::styled(
-        "  BOUNTY",
-        Style::default()
-            .fg(Color::LightRed)
-            .add_modifier(Modifier::BOLD),
-    )));
-    if let Some(b) = bounty {
-        lines.push(ratatui::text::Line::from(vec![
-            ratatui::text::Span::raw("    "),
-            ratatui::text::Span::styled(
-                "[active]".to_string(),
-                Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD),
-            ),
-            ratatui::text::Span::raw("  "),
-            ratatui::text::Span::styled(
-                b.title(),
-                Style::default()
-                    .fg(Color::LightYellow)
-                    .add_modifier(Modifier::BOLD),
-            ),
-            ratatui::text::Span::raw(format!("  {}/{}  ", b.progress, b.count)),
-            ratatui::text::Span::styled(
-                format!("(+{}$V, +{}sp)", b.reward_valu, b.reward_points),
-                Style::default().fg(Color::DarkGray),
-            ),
-        ]));
-        lines.push(ratatui::text::Line::from(ratatui::text::Span::styled(
-            "    press b to abandon".to_string(),
-            Style::default().fg(Color::DarkGray),
-        )));
-    } else {
-        lines.push(ratatui::text::Line::from(ratatui::text::Span::styled(
-            "    (none)  press b to roll a new bounty".to_string(),
-            Style::default().fg(Color::DarkGray),
-        )));
-    }
-    lines.push(ratatui::text::Line::from(""));
-    lines.push(ratatui::text::Line::from(ratatui::text::Span::styled(
-        "  ACTIVE",
-        Style::default()
-            .fg(Color::Cyan)
-            .add_modifier(Modifier::BOLD),
-    )));
-
-    let active: Vec<&quest::QuestDef> = quest::quests().iter().filter(|q| !done.contains(&q.id)).collect();
-    if active.is_empty() {
-        lines.push(ratatui::text::Line::from(ratatui::text::Span::styled(
-            "    (none)",
-            Style::default().fg(Color::DarkGray),
-        )));
-    }
-    for (i, q) in active.iter().enumerate() {
-        let cur = progress.get(&q.id).copied().unwrap_or(0);
-        let is_pinned = pinned == Some(q.id.as_str());
-        let prefix = if i == cursor { "> " } else { "  " };
-        let pin_marker = if is_pinned { "[PIN] " } else { "      " };
-        let line = ratatui::text::Line::from(vec![
-            ratatui::text::Span::styled(
-                format!("{prefix}{pin_marker}"),
-                Style::default().fg(Color::Yellow),
-            ),
-            ratatui::text::Span::styled(
-                q.title.clone(),
-                Style::default()
-                    .fg(Color::LightYellow)
-                    .add_modifier(Modifier::BOLD),
-            ),
-            ratatui::text::Span::raw(format!("  {}/{}  ", cur, q.objective.count)),
-            ratatui::text::Span::styled(
-                q.description.clone(),
-                Style::default().fg(Color::Gray),
-            ),
-        ]);
-        lines.push(line);
-    }
-
-    lines.push(ratatui::text::Line::from(""));
-    lines.push(ratatui::text::Line::from(ratatui::text::Span::styled(
-        "  COMPLETED",
-        Style::default()
-            .fg(Color::Green)
-            .add_modifier(Modifier::BOLD),
-    )));
-    let mut any_done = false;
-    for q in quest::quests().iter().filter(|q| done.contains(&q.id)) {
-        lines.push(ratatui::text::Line::from(vec![
-            ratatui::text::Span::styled(
-                "    ".to_string(),
-                Style::default(),
-            ),
-            ratatui::text::Span::styled(
-                q.title.clone(),
-                Style::default().fg(Color::DarkGray),
-            ),
-        ]));
-        any_done = true;
-    }
-    if !any_done {
-        lines.push(ratatui::text::Line::from(ratatui::text::Span::styled(
-            "    (none yet)",
-            Style::default().fg(Color::DarkGray),
-        )));
-    }
-
+                Style::default().fg(theme::GOLD).add_modifier(Modifier::BOLD),
+            )];
+            if daily_completed {
+                head.push(Span::styled(
+                    "   done",
+                    Style::default().fg(theme::GREEN),
+                ));
+            }
+            let mut meter = theme::meter(frac, 16, theme::gauge_color(frac));
+            meter.push(Span::styled(
+                format!("  {}/{}", daily_progress, def.count),
+                Style::default().fg(theme::DIM),
+            ));
+            meter.push(Span::styled(
+                format!("   +{}$V  +{}sp", def.reward_valu, def.reward_points),
+                Style::default().fg(theme::MUTE),
+            ));
+            vec![Line::from(head), Line::from(meter)]
+        }
+        None => vec![Line::from(Span::styled(
+            "nothing today",
+            Style::default().fg(theme::MUTE),
+        ))],
+    };
     frame.render_widget(
-        Paragraph::new(lines).wrap(ratatui::widgets::Wrap { trim: false }),
-        inner,
+        Paragraph::new(daily_body)
+            .block(theme::panel("today").padding(ratatui::widgets::Padding::horizontal(1))),
+        cards[0],
+    );
+
+    // ---- bounty card
+    let bounty_body: Vec<Line> = match bounty {
+        Some(b) => {
+            let frac = (b.progress as f32 / b.count.max(1) as f32).clamp(0.0, 1.0);
+            let mut meter = theme::meter(frac, 16, theme::gauge_color(frac));
+            meter.push(Span::styled(
+                format!("  {}/{}", b.progress, b.count),
+                Style::default().fg(theme::DIM),
+            ));
+            meter.push(Span::styled(
+                format!("   +{}$V  +{}sp", b.reward_valu, b.reward_points),
+                Style::default().fg(theme::MUTE),
+            ));
+            vec![
+                Line::from(Span::styled(
+                    b.title(),
+                    Style::default().fg(theme::ORANGE).add_modifier(Modifier::BOLD),
+                )),
+                Line::from(meter),
+            ]
+        }
+        None => vec![
+            Line::from(Span::styled(
+                "no bounty posted",
+                Style::default().fg(theme::MUTE),
+            )),
+            Line::from(Span::styled(
+                "press b to roll one",
+                Style::default().fg(theme::MUTE),
+            )),
+        ],
+    };
+    frame.render_widget(
+        Paragraph::new(bounty_body)
+            .block(theme::panel("bounty").padding(ratatui::widgets::Padding::horizontal(1))),
+        cards[1],
+    );
+
+    // ---- quest log
+    let split = Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([Constraint::Percentage(45), Constraint::Percentage(55)])
+        .split(rows[1]);
+
+    let active: Vec<&quest::QuestDef> = quest::quests()
+        .iter()
+        .filter(|q| !done.contains(&q.id))
+        .collect();
+    let done_n = quest::quests().len() - active.len();
+
+    let list_block = theme::panel(format!("open  ({} left)", active.len()));
+    let list_inner = list_block.inner(split[0]);
+    frame.render_widget(list_block, split[0]);
+
+    let view_h = list_inner.height as usize;
+    let first = cursor.saturating_sub(view_h.saturating_sub(1) / 2).min(
+        active.len().saturating_sub(view_h),
+    );
+    let name_w = (list_inner.width as usize).saturating_sub(20).max(8);
+    let mut list_lines: Vec<Line> = Vec::with_capacity(view_h);
+    for (i, q) in active.iter().enumerate().skip(first).take(view_h) {
+        let cur = progress.get(&q.id).copied().unwrap_or(0);
+        let frac = (cur as f32 / q.objective.count.max(1) as f32).clamp(0.0, 1.0);
+        let selected = i == cursor;
+        let base = theme::row_style(i, selected);
+        let pin = if pinned == Some(q.id.as_str()) {
+            Span::styled("\u{25c9}", Style::default().fg(theme::GOLD).bg(base.bg.unwrap_or(theme::BG_PANEL)))
+        } else {
+            Span::styled(" ", base)
+        };
+        let mut name = q.title.clone();
+        if name.chars().count() > name_w {
+            name = name.chars().take(name_w.saturating_sub(1)).collect::<String>() + "\u{2026}";
+        }
+        let mut spans = vec![
+            theme::cursor_span(selected),
+            pin,
+            Span::styled(
+                format!(" {:<w$} ", name, w = name_w),
+                base.fg(if selected { Color::Rgb(235, 243, 250) } else { theme::TEXT }),
+            ),
+        ];
+        spans.extend(theme::meter_on(
+            frac,
+            8,
+            theme::gauge_color(frac),
+            base.bg.unwrap_or(theme::BG_PANEL),
+        ));
+        spans.push(Span::styled(
+            format!(" {:>3}/{:<3}", cur.min(999), q.objective.count.min(999)),
+            base.fg(theme::DIM),
+        ));
+        list_lines.push(Line::from(spans));
+    }
+    if active.is_empty() {
+        list_lines.push(Line::from(Span::styled(
+            "  every task done.",
+            Style::default().fg(theme::MUTE),
+        )));
+    }
+    frame.render_widget(Paragraph::new(list_lines), list_inner);
+
+    // ---- detail pane for the highlighted quest
+    let detail_block =
+        theme::panel("brief").padding(ratatui::widgets::Padding::horizontal(1));
+    let detail_inner = detail_block.inner(split[1]);
+    frame.render_widget(detail_block, split[1]);
+    let mut detail: Vec<Line> = Vec::new();
+    if let Some(q) = active.get(cursor) {
+        let cur = progress.get(&q.id).copied().unwrap_or(0);
+        let frac = (cur as f32 / q.objective.count.max(1) as f32).clamp(0.0, 1.0);
+        detail.push(Line::from(Span::styled(
+            q.title.clone(),
+            Style::default().fg(theme::GOLD).add_modifier(Modifier::BOLD),
+        )));
+        detail.push(Line::from(""));
+        let mut m = theme::meter(frac, 24, theme::gauge_color(frac));
+        m.push(Span::styled(
+            format!("  {}/{}", cur, q.objective.count),
+            Style::default().fg(theme::DIM),
+        ));
+        detail.push(Line::from(m));
+        detail.push(Line::from(""));
+        detail.push(Line::from(Span::styled(
+            q.description.clone(),
+            Style::default().fg(theme::TEXT),
+        )));
+        if pinned == Some(q.id.as_str()) {
+            detail.push(Line::from(""));
+            detail.push(Line::from(Span::styled(
+                "\u{25c9} pinned to the overworld",
+                Style::default().fg(theme::GOLD),
+            )));
+        }
+    }
+    detail.push(Line::from(""));
+    detail.push(Line::from(Span::styled(
+        format!("{done_n} completed"),
+        Style::default().fg(theme::MUTE),
+    )));
+    frame.render_widget(
+        Paragraph::new(detail).wrap(ratatui::widgets::Wrap { trim: false }),
+        detail_inner,
     );
 }
 
@@ -7880,7 +8267,8 @@ fn render_cast_overlay(
             }
             // 2-tall moving cell inside the box (range: box_top+1..=box_bot-1, with size 2)
             let inner_h = bar_h;
-            let marker_top = box_top + 1 + ((1.0 - c.cast_pos) * (inner_h - 2) as f32).round() as i32;
+            let marker_top =
+                box_top + 1 + ((1.0 - c.cast_pos) * (inner_h - 2) as f32).round() as i32;
             let marker_bot = marker_top + 1;
             let r = ((1.0 - c.cast_pos) * 230.0) as u8;
             let g = (c.cast_pos * 220.0) as u8;
@@ -7920,10 +8308,7 @@ fn render_cast_overlay(
                 _ => {
                     let on = (anim_tick / 10) % 2 == 0;
                     let col = if on { Color::Red } else { Color::White };
-                    (
-                        '*',
-                        Style::default().fg(col).add_modifier(Modifier::BOLD),
-                    )
+                    ('*', Style::default().fg(col).add_modifier(Modifier::BOLD))
                 }
             };
             frame.buffer_mut()[(bsx as u16, bsy as u16)]
@@ -7933,23 +8318,13 @@ fn render_cast_overlay(
     }
 }
 
-
-fn render_rod_shop(
-    frame: &mut Frame,
-    cursor: u32,
-    owned: u32,
-    equipped: u32,
-    valu: u64,
-) {
+fn render_rod_shop(frame: &mut Frame, cursor: u32, owned: u32, equipped: u32, valu: u64) {
     use crate::rod::rods;
     let area = viewport(frame);
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .title(format!(
-            " rod shop  ({} owned, #{equipped} equipped)  j/k browse, enter buy, e equip, q close ",
-            owned
-        ))
-        .border_style(Style::default().fg(Color::Yellow));
+    let block = crate::theme::screen(
+        format!("rod shop  ·  {owned} owned  ·  #{equipped} equipped"),
+        "j/k browse  ·  enter buy  ·  e equip  ·  q close",
+    );
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
@@ -7966,7 +8341,7 @@ fn render_rod_shop(
         let is_owned = tier <= owned;
         let is_equipped = tier == equipped;
         let is_next = tier == owned + 1;
-        let prefix = if is_selected { "> " } else { "  " };
+        let prefix = if is_selected { "\u{258c} " } else { "  " };
         let status = if is_equipped {
             "[E]"
         } else if is_owned {
@@ -7989,10 +8364,13 @@ fn render_rod_shop(
         } else if is_next {
             Color::Red
         } else {
-            Color::DarkGray
+            crate::theme::MUTE
         };
         let style = if is_selected {
-            Style::default().fg(color).add_modifier(Modifier::BOLD).bg(Color::Rgb(40, 40, 40))
+            Style::default()
+                .fg(color)
+                .add_modifier(Modifier::BOLD)
+                .bg(crate::theme::BG_SEL)
         } else {
             Style::default().fg(color)
         };
@@ -8005,14 +8383,8 @@ fn render_rod_shop(
         };
         lines.push(ratatui::text::Line::from(vec![
             ratatui::text::Span::styled(format!("{prefix}{status} "), style),
-            ratatui::text::Span::styled(
-                format!("#{tier:>3} {:<28}", rod.name),
-                style,
-            ),
-            ratatui::text::Span::styled(
-                price_label,
-                Style::default().fg(Color::Yellow),
-            ),
+            ratatui::text::Span::styled(format!("#{tier:>3} {:<28}", rod.name), style),
+            ratatui::text::Span::styled(price_label, Style::default().fg(Color::Yellow)),
         ]));
     }
     frame.render_widget(Paragraph::new(lines), inner);
@@ -8022,17 +8394,22 @@ fn render_rod_shop(
 /// banner gets a bordered box sized to its content; the next banner
 /// stacks immediately below the previous one so a burst of events all
 /// stay visible at once.
-fn render_banners(frame: &mut Frame, banners: &[Banner]) {
+fn render_banners(frame: &mut Frame, banners: &[Banner], tick: u64) {
     use crate::stats::level_to_xp;
+    use crate::theme;
     let area = viewport(frame);
     let mut y = area.y + 1;
     for b in banners {
-        let (border_color, title) = match &b.kind {
-            BannerKind::Discovery => (Color::LightYellow, " new discovery "),
-            BannerKind::Recipe => (Color::LightMagenta, " new recipe "),
-            BannerKind::Achievement => (Color::Rgb(220, 180, 60), " achievement "),
-            BannerKind::Xp { .. } => (Color::LightGreen, " xp gained "),
+        // Each banner type gets a two-stop ramp; the text is painted with
+        // a gradient sweeping along it so a discovery reads as an event
+        // rather than another line of log.
+        let (ramp_a, ramp_b, title) = match &b.kind {
+            BannerKind::Discovery => (theme::GOLD, Color::Rgb(255, 236, 160), "new discovery"),
+            BannerKind::Recipe => (theme::MAGENTA, Color::Rgb(240, 184, 255), "new recipe"),
+            BannerKind::Achievement => (Color::Rgb(220, 180, 60), Color::Rgb(255, 228, 150), "achievement"),
+            BannerKind::Xp { .. } => (theme::GREEN, Color::Rgb(190, 245, 180), "xp gained"),
         };
+        let _ = &ramp_b;
         let h: u16 = match &b.kind {
             BannerKind::Xp { .. } => 4,
             _ => 3,
@@ -8045,45 +8422,54 @@ fn render_banners(frame: &mut Frame, banners: &[Banner]) {
             .saturating_add(2)
             .clamp(20, area.width.saturating_sub(2));
         let x = area.x + area.width.saturating_sub(w) / 2;
-        let rect = Rect { x, y, width: w, height: h };
+        let rect = Rect {
+            x,
+            y,
+            width: w,
+            height: h,
+        };
         frame.render_widget(Clear, rect);
-        let block = Block::default()
-            .borders(Borders::ALL)
-            .title(title)
-            .border_style(Style::default().fg(border_color).add_modifier(Modifier::BOLD));
+        // Border breathes along the same ramp so the whole chip pulses.
+        let glow = theme::pulse(tick, 34);
+        let block = theme::panel(title).border_style(
+            Style::default().fg(theme::mix(
+                theme::mix(ramp_a, theme::BG, 0.45),
+                ramp_b,
+                glow * 0.55,
+            )),
+        );
         let inner = block.inner(rect);
         frame.render_widget(block, rect);
         match &b.kind {
-            BannerKind::Xp { level, total_xp, .. } => {
+            BannerKind::Xp {
+                level, total_xp, ..
+            } => {
                 let cur_floor = level_to_xp(*level);
                 let next = level_to_xp(level + 1);
                 let span = (next - cur_floor).max(1);
                 let progress = total_xp.saturating_sub(cur_floor);
-                let bar_w = inner.width.saturating_sub(2) as usize;
-                let filled =
-                    ((progress as f32 / span as f32) * bar_w as f32) as usize;
-                let bar: String = std::iter::repeat('=')
-                    .take(filled)
-                    .chain(std::iter::repeat('-').take(bar_w.saturating_sub(filled)))
-                    .collect();
+                let bar_w = inner.width.saturating_sub(8) as usize;
+                let frac = (progress as f32 / span as f32).clamp(0.0, 1.0);
+                let mut meter = vec![ratatui::text::Span::raw(" ")];
+                meter.extend(theme::meter(frac, bar_w, ramp_a));
+                meter.push(ratatui::text::Span::styled(
+                    format!("  Lv {level}"),
+                    Style::default().fg(theme::TEXT).add_modifier(Modifier::BOLD),
+                ));
                 let lines = vec![
-                    ratatui::text::Line::from(ratatui::text::Span::styled(
-                        b.line.clone(),
-                        Style::default()
-                            .fg(border_color)
-                            .add_modifier(Modifier::BOLD),
+                    ratatui::text::Line::from(theme::gradient_sweep(
+                        &b.line, ramp_a, ramp_b, Color::Rgb(255, 255, 255), tick, 0.5,
                     ))
                     .alignment(Alignment::Center),
-                    ratatui::text::Line::from(format!(" [{bar}]  Lv {level}")),
+                    ratatui::text::Line::from(meter),
                 ];
                 frame.render_widget(Paragraph::new(lines), inner);
             }
             _ => {
-                let para = Paragraph::new(ratatui::text::Span::styled(
-                    b.line.clone(),
-                    Style::default()
-                        .fg(border_color)
-                        .add_modifier(Modifier::BOLD),
+                let para = Paragraph::new(ratatui::text::Line::from(
+                    theme::gradient_sweep(
+                        &b.line, ramp_a, ramp_b, Color::Rgb(255, 255, 255), tick, 0.6,
+                    ),
                 ))
                 .alignment(Alignment::Center);
                 frame.render_widget(para, inner);
@@ -8109,13 +8495,11 @@ fn render_location_popup(frame: &mut Frame, label: &str) {
         height: h,
     };
     frame.render_widget(Clear, popup);
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .border_style(Style::default().fg(Color::Cyan));
+    let block = crate::theme::frame();
     let p = Paragraph::new(label)
         .style(
             Style::default()
-                .fg(Color::White)
+                .fg(crate::theme::TEXT)
                 .add_modifier(Modifier::BOLD),
         )
         .alignment(Alignment::Center)
@@ -8146,71 +8530,70 @@ fn render_world_hud(
     let game_day = gametime::game_days(total_play_secs);
     let w = weather::weather_for(game_day, dim, biome, seed);
 
-    // category label is white, the *value* takes the colour. Built as
-    // styled spans on a single line, right-aligned inside `inner`.
-    let lines: Vec<ratatui::text::Line> = vec![
-        ratatui::text::Line::from(vec![
-            ratatui::text::Span::styled(
-                format!("{} ", season.icon()),
-                Style::default().fg(season.color()).add_modifier(Modifier::BOLD),
+    // Four aligned rows in a floating chip: glyph gutter, dim label,
+    // bright value. Right-aligned labels keep the numbers in a column so
+    // the HUD reads as a table rather than four ragged sentences.
+    use ratatui::text::{Line, Span};
+    fn hud_row(
+        icon: char,
+        icon_c: Color,
+        label: &str,
+        value: String,
+        value_c: Color,
+    ) -> Line<'static> {
+        Line::from(vec![
+            Span::styled(
+                format!("{icon} "),
+                Style::default().fg(icon_c).add_modifier(Modifier::BOLD),
             ),
-            ratatui::text::Span::styled(
-                "Season ",
-                Style::default().fg(Color::White),
+            Span::styled(
+                format!("{:<8}", label),
+                Style::default().fg(crate::theme::DIM),
             ),
-            ratatui::text::Span::styled(
-                season.label(),
-                Style::default().fg(season.color()).add_modifier(Modifier::BOLD),
+            Span::styled(
+                value,
+                Style::default().fg(value_c).add_modifier(Modifier::BOLD),
             ),
-        ]),
-        ratatui::text::Line::from(vec![
-            ratatui::text::Span::styled(
-                format!("{} ", tod.icon()),
-                Style::default().fg(tod.color()).add_modifier(Modifier::BOLD),
-            ),
-            ratatui::text::Span::styled(
-                format!("{:02}:{:02} ", hour, minute),
-                Style::default().fg(Color::White),
-            ),
-            ratatui::text::Span::styled(
-                tod.label(),
-                Style::default().fg(tod.color()).add_modifier(Modifier::BOLD),
-            ),
-        ]),
-        ratatui::text::Line::from(vec![
-            ratatui::text::Span::styled(
-                "  M",
-                Style::default().fg(Color::White),
-            ),
-            ratatui::text::Span::styled(
-                format!("{:02} D{:02} ", month, day),
-                Style::default().fg(Color::White),
-            ),
-            ratatui::text::Span::styled(
-                format!("Y{}", yr),
-                Style::default().fg(Color::Gray),
-            ),
-        ]),
-        ratatui::text::Line::from(vec![
-            ratatui::text::Span::styled(
-                format!("{} ", w.icon()),
-                Style::default().fg(w.value_color()).add_modifier(Modifier::BOLD),
-            ),
-            ratatui::text::Span::styled(
-                format!("{} ", w.category()),
-                Style::default().fg(Color::White),
-            ),
-            ratatui::text::Span::styled(
-                w.value(),
-                Style::default().fg(w.value_color()).add_modifier(Modifier::BOLD),
-            ),
-        ]),
+        ])
+    }
+    let lines: Vec<Line> = vec![
+        hud_row(
+            season.icon(),
+            season.color(),
+            "season",
+            season.label().to_string(),
+            season.color(),
+        ),
+        hud_row(
+            tod.icon(),
+            tod.color(),
+            "time",
+            format!("{:02}:{:02}  {}", hour, minute, tod.label()),
+            tod.color(),
+        ),
+        hud_row(
+            '\u{25cb}',
+            crate::theme::MUTE,
+            "date",
+            format!("Y{yr}  M{month:02}  D{day:02}"),
+            crate::theme::TEXT,
+        ),
+        hud_row(
+            w.icon(),
+            w.value_color(),
+            &w.category().to_lowercase(),
+            w.value().to_string(),
+            w.value_color(),
+        ),
     ];
-    // longest plausible line is ~28 chars; pad a couple
-    let panel_w = 32u16.min(inner.width);
-    let panel_h = (lines.len() as u16).min(inner.height);
+    let body_w = lines.iter().map(|l| l.width() as u16).max().unwrap_or(24);
+    let panel_w = (body_w + 4).min(inner.width);
+    let panel_h = (lines.len() as u16 + 2).min(inner.height);
+    if panel_w < 10 || panel_h < 3 {
+        return;
+    }
     let rect = ratatui::layout::Rect {
-        x: inner.x + inner.width.saturating_sub(panel_w),
+        x: inner.x + inner.width.saturating_sub(panel_w + 1),
         y: inner.y,
         width: panel_w,
         height: panel_h,
@@ -8221,7 +8604,9 @@ fn render_world_hud(
     // world cell had, so digits would flicker bold over tree/wall cells.
     frame.render_widget(Clear, rect);
     frame.render_widget(
-        Paragraph::new(lines).alignment(ratatui::layout::Alignment::Right),
+        Paragraph::new(lines).block(
+            crate::theme::popup("almanac").padding(ratatui::widgets::Padding::horizontal(1)),
+        ),
         rect,
     );
 }
@@ -8272,10 +8657,7 @@ fn render_skill_tree(
         " fishing school  ({} points)  h/l tab  j/k pick  enter invest  q close ",
         available,
     );
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .title(title)
-        .border_style(Style::default().fg(Color::Magenta));
+    let block = crate::theme::panel(title);
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
@@ -8292,13 +8674,19 @@ fn render_skill_tree(
         } else {
             Style::default().fg(tree_color(*b))
         };
-        tabspan.push(ratatui::text::Span::styled(format!(" {} ", b.label()), style));
+        tabspan.push(ratatui::text::Span::styled(
+            format!(" {} ", b.label()),
+            style,
+        ));
         tabspan.push(ratatui::text::Span::raw(" "));
     }
     lines.push(ratatui::text::Line::from(tabspan));
     lines.push(ratatui::text::Line::from(ratatui::text::Span::styled(
-        format!("  Fishing level: {fishing_level}    Spent: {}/{}", tree.spent, earned),
-        Style::default().fg(Color::DarkGray),
+        format!(
+            "  Fishing level: {fishing_level}    Spent: {}/{}",
+            tree.spent, earned
+        ),
+        Style::default().fg(crate::theme::MUTE),
     )));
     lines.push(ratatui::text::Line::from(""));
 
@@ -8308,9 +8696,9 @@ fn render_skill_tree(
         let max = node.max_rank;
         let unlocked = tree.is_unlocked(node);
         let selected = i == cursor;
-        let prefix = if selected { "> " } else { "  " };
+        let prefix = if selected { "\u{258c} " } else { "  " };
         let status_color = if !unlocked {
-            Color::DarkGray
+            crate::theme::MUTE
         } else if rank >= max {
             Color::Green
         } else {
@@ -8318,15 +8706,13 @@ fn render_skill_tree(
         };
         let line_style = if selected {
             Style::default()
-                .bg(Color::Rgb(40, 40, 40))
+                .bg(crate::theme::BG_SEL)
                 .fg(status_color)
                 .add_modifier(Modifier::BOLD)
         } else {
             Style::default().fg(status_color)
         };
-        let pips: String = (0..max)
-            .map(|r| if r < rank { '*' } else { '.' })
-            .collect();
+        let pips: String = (0..max).map(|r| if r < rank { '*' } else { '.' }).collect();
         let lock = if !unlocked {
             " [LOCKED - invest in a parent first]"
         } else {
@@ -8342,16 +8728,19 @@ fn render_skill_tree(
         if selected {
             lines.push(ratatui::text::Line::from(ratatui::text::Span::styled(
                 format!("    {}", node.description),
-                Style::default().fg(Color::DarkGray),
+                Style::default().fg(crate::theme::MUTE),
             )));
         }
     }
     lines.push(ratatui::text::Line::from(""));
     lines.push(ratatui::text::Line::from(ratatui::text::Span::styled(
         "  j/k navigate, enter to invest 1 point, q/esc to leave",
-        Style::default().fg(Color::DarkGray),
+        Style::default().fg(crate::theme::MUTE),
     )));
-    frame.render_widget(Paragraph::new(lines).wrap(ratatui::widgets::Wrap { trim: false }), inner);
+    frame.render_widget(
+        Paragraph::new(lines).wrap(ratatui::widgets::Wrap { trim: false }),
+        inner,
+    );
 }
 
 fn tree_color(t: crate::skill_tree::TreeBranch) -> Color {
@@ -8376,14 +8765,10 @@ fn render_fishmonger(
 ) {
     use ratatui::widgets::Paragraph;
     let area = viewport(frame);
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .title(format!(
-            " fishmonger - basket: {} types, {}$V (q/esc back) ",
-            listing.len(),
-            valu
-        ))
-        .border_style(Style::default().fg(Color::Yellow));
+    let block = crate::theme::screen(
+        format!("fishmonger  ·  {} types in the basket  ·  {}$V", listing.len(), valu),
+        "q/esc back",
+    );
     let inner = block.inner(area);
     frame.render_widget(block, area);
     match step {
@@ -8392,18 +8777,18 @@ fn render_fishmonger(
             if listing.is_empty() {
                 lines.push(ratatui::text::Line::from(ratatui::text::Span::styled(
                     "  Basket is empty.",
-                    Style::default().fg(Color::DarkGray),
+                    Style::default().fg(crate::theme::MUTE),
                 )));
             } else {
                 for (i, (name, price, count)) in listing.iter().enumerate() {
-                    let prefix = if i == cursor { "> " } else { "  " };
+                    let prefix = if i == cursor { "\u{258c} " } else { "  " };
                     let style = if i == cursor {
                         Style::default()
-                            .bg(Color::Rgb(40, 40, 40))
+                            .bg(crate::theme::BG_SEL)
                             .fg(Color::LightYellow)
                             .add_modifier(Modifier::BOLD)
                     } else {
-                        Style::default().fg(Color::White)
+                        Style::default().fg(crate::theme::TEXT)
                     };
                     lines.push(ratatui::text::Line::from(vec![
                         ratatui::text::Span::styled(
@@ -8419,7 +8804,7 @@ fn render_fishmonger(
                 lines.push(ratatui::text::Line::from(""));
                 lines.push(ratatui::text::Line::from(ratatui::text::Span::styled(
                     "  j/k navigate, enter to choose quantity, q/esc to leave",
-                    Style::default().fg(Color::DarkGray),
+                    Style::default().fg(crate::theme::MUTE),
                 )));
             }
             frame.render_widget(Paragraph::new(lines), inner);
@@ -8429,19 +8814,21 @@ fn render_fishmonger(
             let mut lines: Vec<ratatui::text::Line> = vec![
                 ratatui::text::Line::from(ratatui::text::Span::styled(
                     format!("  How many {picked}? (you have {max})"),
-                    Style::default().fg(Color::White).add_modifier(Modifier::BOLD),
+                    Style::default()
+                        .fg(crate::theme::TEXT)
+                        .add_modifier(Modifier::BOLD),
                 )),
                 ratatui::text::Line::from(""),
             ];
             for (i, label) in opts.iter().enumerate() {
-                let prefix = if i == cursor { "> " } else { "  " };
+                let prefix = if i == cursor { "\u{258c} " } else { "  " };
                 let style = if i == cursor {
                     Style::default()
-                        .bg(Color::Rgb(40, 40, 40))
+                        .bg(crate::theme::BG_SEL)
                         .fg(Color::LightYellow)
                         .add_modifier(Modifier::BOLD)
                 } else {
-                    Style::default().fg(Color::White)
+                    Style::default().fg(crate::theme::TEXT)
                 };
                 lines.push(ratatui::text::Line::from(ratatui::text::Span::styled(
                     format!("{prefix}{label}"),
@@ -8451,7 +8838,7 @@ fn render_fishmonger(
             lines.push(ratatui::text::Line::from(""));
             lines.push(ratatui::text::Line::from(ratatui::text::Span::styled(
                 "  j/k navigate, enter to confirm, q/esc to go back",
-                Style::default().fg(Color::DarkGray),
+                Style::default().fg(crate::theme::MUTE),
             )));
             frame.render_widget(Paragraph::new(lines), inner);
         }
@@ -8459,13 +8846,19 @@ fn render_fishmonger(
             let lines = vec![
                 ratatui::text::Line::from(ratatui::text::Span::styled(
                     format!("  How many {picked}? (max {max})"),
-                    Style::default().fg(Color::White).add_modifier(Modifier::BOLD),
+                    Style::default()
+                        .fg(crate::theme::TEXT)
+                        .add_modifier(Modifier::BOLD),
                 )),
                 ratatui::text::Line::from(""),
                 ratatui::text::Line::from(vec![
                     ratatui::text::Span::raw("    "),
                     ratatui::text::Span::styled(
-                        if buf.is_empty() { "_".to_string() } else { buf.clone() },
+                        if buf.is_empty() {
+                            "_".to_string()
+                        } else {
+                            buf.clone()
+                        },
                         Style::default()
                             .fg(Color::LightYellow)
                             .add_modifier(Modifier::BOLD),
@@ -8474,7 +8867,7 @@ fn render_fishmonger(
                 ratatui::text::Line::from(""),
                 ratatui::text::Line::from(ratatui::text::Span::styled(
                     "  digits to type, enter to confirm, backspace to delete, esc to go back",
-                    Style::default().fg(Color::DarkGray),
+                    Style::default().fg(crate::theme::MUTE),
                 )),
             ];
             frame.render_widget(Paragraph::new(lines), inner);
@@ -8484,12 +8877,14 @@ fn render_fishmonger(
                 ratatui::text::Line::from(""),
                 ratatui::text::Line::from(ratatui::text::Span::styled(
                     format!("  Sell {qty} {picked} for {total}$V?"),
-                    Style::default().fg(Color::LightYellow).add_modifier(Modifier::BOLD),
+                    Style::default()
+                        .fg(Color::LightYellow)
+                        .add_modifier(Modifier::BOLD),
                 )),
                 ratatui::text::Line::from(""),
                 ratatui::text::Line::from(ratatui::text::Span::styled(
                     "  y / enter to confirm    n / esc to cancel",
-                    Style::default().fg(Color::DarkGray),
+                    Style::default().fg(crate::theme::MUTE),
                 )),
             ];
             frame.render_widget(Paragraph::new(lines), inner);
@@ -8509,7 +8904,10 @@ const LOOT_POOLS: &[(&str, &str)] = &[
     ("cosmic", "Cosmic (Astral)"),
     ("infernal", "Divine - Infernal"),
     ("angelic", "Divine - Angelic"),
-    ("mineral", "Mineral (Sapphire/Ruby/Topaz/Opal/Emerald/Onyx/Diamond)"),
+    (
+        "mineral",
+        "Mineral (Sapphire/Ruby/Topaz/Opal/Emerald/Onyx/Diamond)",
+    ),
     ("mineral_pool", "Mineral pool (mines water)"),
     ("lava", "Lava (inferno only)"),
     ("atlantis", "Atlantis"),
@@ -8518,10 +8916,10 @@ const LOOT_POOLS: &[(&str, &str)] = &[
 fn render_loot_pool(frame: &mut Frame, cursor: usize, current: Option<&str>) {
     use ratatui::widgets::Paragraph;
     let area = viewport(frame);
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .title(" THE ROD - select loot pool (j/k browse, enter pick, q close) ")
-        .border_style(Style::default().fg(Color::Magenta));
+    let block = crate::theme::screen(
+        "THE ROD - select loot pool",
+        "j/k browse, enter pick, q close",
+    );
     let inner = block.inner(area);
     frame.render_widget(block, area);
     let lines: Vec<ratatui::text::Line> = LOOT_POOLS
@@ -8529,18 +8927,19 @@ fn render_loot_pool(frame: &mut Frame, cursor: usize, current: Option<&str>) {
         .enumerate()
         .map(|(i, (id, label))| {
             let selected = i == cursor;
-            let active = current.map(|c| c == *id).unwrap_or(id.is_empty() && current.is_none());
+            let active = current
+                .map(|c| c == *id)
+                .unwrap_or(id.is_empty() && current.is_none());
             let mark = if active { "* " } else { "  " };
-            let prefix = if selected { "> " } else { "  " };
+            let prefix = if selected { "\u{258c} " } else { "  " };
             let style = if selected {
-                Style::default()
-                    .fg(Color::Black)
-                    .bg(Color::Magenta)
-                    .add_modifier(Modifier::BOLD)
+                crate::theme::sel_row()
             } else if active {
-                Style::default().fg(Color::LightGreen).add_modifier(Modifier::BOLD)
+                Style::default()
+                    .fg(Color::LightGreen)
+                    .add_modifier(Modifier::BOLD)
             } else {
-                Style::default().fg(Color::White)
+                Style::default().fg(crate::theme::TEXT)
             };
             ratatui::text::Line::from(ratatui::text::Span::styled(
                 format!("{prefix}{mark}{label}"),
@@ -8776,8 +9175,10 @@ impl App {
             }
             SnapToWalkable => {
                 self.snap_player_to_walkable();
-                self.narrator
-                    .say(format!("Debug: snapped to ({}, {}).", self.player.x, self.player.y));
+                self.narrator.say(format!(
+                    "Debug: snapped to ({}, {}).",
+                    self.player.x, self.player.y
+                ));
             }
             PlayerX | PlayerY => {
                 // adjust-only rows; Enter is a no-op so the user can dial in
@@ -8789,8 +9190,10 @@ impl App {
                         let key = format!("{}:{}", chain.id, i + 1);
                         if !self.achievements.unlocked.contains(&key) {
                             self.achievements.unlocked.push(key);
-                            self.achievements.points_granted =
-                                self.achievements.points_granted.saturating_add(tier.reward_points);
+                            self.achievements.points_granted = self
+                                .achievements
+                                .points_granted
+                                .saturating_add(tier.reward_points);
                         }
                     }
                 }
@@ -8866,9 +9269,21 @@ impl App {
 fn cycle_dim(cur: crate::world::Dimension, step: i64) -> crate::world::Dimension {
     use crate::world::Dimension::*;
     const ORDER: &[crate::world::Dimension] = &[
-        Surface, Mines, Atlantis, Inferno,
-        Sewer, HotSpring, Pyramid, SwampCave, BogCathedral, MirrorLake,
-        Iceshelf, Wreckage, Crater, Colosseum, AllBlue,
+        Surface,
+        Mines,
+        Atlantis,
+        Inferno,
+        Sewer,
+        HotSpring,
+        Pyramid,
+        SwampCave,
+        BogCathedral,
+        MirrorLake,
+        Iceshelf,
+        Wreckage,
+        Crater,
+        Colosseum,
+        AllBlue,
     ];
     let idx = ORDER.iter().position(|d| *d == cur).unwrap_or(0);
     let n = ORDER.len() as i64;
@@ -8888,10 +9303,10 @@ fn render_debug_console(
 ) {
     use ratatui::widgets::Paragraph;
     let area = viewport(frame);
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .title(" developer console - h/l adjust, H/L big step, enter action, q/esc close ")
-        .border_style(Style::default().fg(Color::Magenta));
+    let block = crate::theme::screen(
+        "developer console - h/l adjust, H/L big step, enter action, q/esc close",
+        "",
+    );
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
@@ -8899,37 +9314,52 @@ fn render_debug_console(
     let rows: Vec<(String, String)> = debug_entries()
         .iter()
         .map(|e| match e {
-            DebugEntry::DimCycle => ("Dimension (h/l/enter cycles)".to_string(), dim_label.to_string()),
-            DebugEntry::PlayerX => ("Player X (h/l \u{00B1}1, H/L \u{00B1}100)".to_string(), player_xy.0.to_string()),
-            DebugEntry::PlayerY => ("Player Y (h/l \u{00B1}1, H/L \u{00B1}100)".to_string(), player_xy.1.to_string()),
-            DebugEntry::SnapToWalkable => {
-                ("[enter] Snap to nearest walkable".to_string(), String::new())
-            }
+            DebugEntry::DimCycle => (
+                "Dimension (h/l/enter cycles)".to_string(),
+                dim_label.to_string(),
+            ),
+            DebugEntry::PlayerX => (
+                "Player X (h/l \u{00B1}1, H/L \u{00B1}100)".to_string(),
+                player_xy.0.to_string(),
+            ),
+            DebugEntry::PlayerY => (
+                "Player Y (h/l \u{00B1}1, H/L \u{00B1}100)".to_string(),
+                player_xy.1.to_string(),
+            ),
+            DebugEntry::SnapToWalkable => (
+                "[enter] Snap to nearest walkable".to_string(),
+                String::new(),
+            ),
             DebugEntry::Valu => ("Valu".to_string(), valu.to_string()),
-            DebugEntry::LifetimeValu => {
-                ("Lifetime valu earned".to_string(), stats.valu_earned.to_string())
-            }
+            DebugEntry::LifetimeValu => (
+                "Lifetime valu earned".to_string(),
+                stats.valu_earned.to_string(),
+            ),
             DebugEntry::FishCaught => ("Fish caught".to_string(), stats.fish_caught.to_string()),
             DebugEntry::FishEscaped => ("Fish escaped".to_string(), stats.fish_escaped.to_string()),
             DebugEntry::FishSold => ("Fish sold".to_string(), stats.fish_sold.to_string()),
             DebugEntry::Casts => ("Casts".to_string(), stats.casts.to_string()),
             DebugEntry::Steps => ("Steps walked".to_string(), stats.steps.to_string()),
             DebugEntry::NpcsTalked => ("NPCs talked".to_string(), stats.npcs_talked.to_string()),
-            DebugEntry::QuestsCompleted => {
-                ("Quests completed".to_string(), stats.quests_completed.to_string())
-            }
+            DebugEntry::QuestsCompleted => (
+                "Quests completed".to_string(),
+                stats.quests_completed.to_string(),
+            ),
             DebugEntry::FishingXp => ("Fishing XP".to_string(), skills.fishing_xp.to_string()),
             DebugEntry::WalkingXp => ("Walking XP".to_string(), skills.walking_xp.to_string()),
-            DebugEntry::NegotiationXp => {
-                ("Negotiation XP".to_string(), skills.negotiation_xp.to_string())
-            }
+            DebugEntry::NegotiationXp => (
+                "Negotiation XP".to_string(),
+                skills.negotiation_xp.to_string(),
+            ),
             DebugEntry::MiningXp => ("Mining XP".to_string(), skills.mining_xp.to_string()),
-            DebugEntry::WoodcuttingXp => {
-                ("Woodcutting XP".to_string(), skills.woodcutting_xp.to_string())
-            }
-            DebugEntry::BlacksmithingXp => {
-                ("Blacksmithing XP".to_string(), skills.blacksmithing_xp.to_string())
-            }
+            DebugEntry::WoodcuttingXp => (
+                "Woodcutting XP".to_string(),
+                skills.woodcutting_xp.to_string(),
+            ),
+            DebugEntry::BlacksmithingXp => (
+                "Blacksmithing XP".to_string(),
+                skills.blacksmithing_xp.to_string(),
+            ),
             DebugEntry::GrantUniqueFish => ("[enter] Grant Fish".to_string(), String::new()),
             DebugEntry::GrantUniqueIsh => ("[enter] Grant Ish".to_string(), String::new()),
             DebugEntry::GrantUniqueFsh => ("[enter] Grant Fsh".to_string(), String::new()),
@@ -8938,20 +9368,15 @@ fn render_debug_console(
             DebugEntry::GrantUniqueFallen => {
                 ("[enter] Grant Fallen Fish".to_string(), String::new())
             }
-            DebugEntry::MarkAllSpecies => {
-                ("[enter] Mark every species caught".to_string(), String::new())
-            }
-            DebugEntry::ClearAllSpecies => {
-                ("[enter] Clear fishdex".to_string(), String::new())
-            }
+            DebugEntry::MarkAllSpecies => (
+                "[enter] Mark every species caught".to_string(),
+                String::new(),
+            ),
+            DebugEntry::ClearAllSpecies => ("[enter] Clear fishdex".to_string(), String::new()),
             DebugEntry::Stamina => ("Stamina".to_string(), "h/l \u{00B1} 10".to_string()),
             DebugEntry::RodTier => ("Rod tier (max owned)".to_string(), String::new()),
-            DebugEntry::MasteryMilestones => {
-                ("Mastery milestones".to_string(), String::new())
-            }
-            DebugEntry::DailyBonusPoints => {
-                ("Daily bonus points".to_string(), String::new())
-            }
+            DebugEntry::MasteryMilestones => ("Mastery milestones".to_string(), String::new()),
+            DebugEntry::DailyBonusPoints => ("Daily bonus points".to_string(), String::new()),
             DebugEntry::ChallengeBonusPoints => {
                 ("Challenge bonus points".to_string(), String::new())
             }
@@ -8962,10 +9387,13 @@ fn render_debug_console(
             DebugEntry::ClearBounty => ("[enter] Clear active bounty".to_string(), String::new()),
             DebugEntry::GrantPickaxe => ("[enter] Grant pickaxe".to_string(), String::new()),
             DebugEntry::GrantBoat => ("[enter] Grant boat".to_string(), String::new()),
-            DebugEntry::RefillStamina => ("[enter] Refill stamina to max".to_string(), String::new()),
-            DebugEntry::StartBossFight => {
-                ("[enter] Start boss fight (2 random caught)".to_string(), String::new())
+            DebugEntry::RefillStamina => {
+                ("[enter] Refill stamina to max".to_string(), String::new())
             }
+            DebugEntry::StartBossFight => (
+                "[enter] Start boss fight (2 random caught)".to_string(),
+                String::new(),
+            ),
             DebugEntry::CompleteTutorial => {
                 ("[enter] Mark tutorial complete".to_string(), String::new())
             }
@@ -8976,14 +9404,11 @@ fn render_debug_console(
         .into_iter()
         .enumerate()
         .map(|(i, (label, value))| {
-            let prefix = if i == cursor { "> " } else { "  " };
+            let prefix = if i == cursor { "\u{258c} " } else { "  " };
             let style = if i == cursor {
-                Style::default()
-                    .fg(Color::Black)
-                    .bg(Color::Magenta)
-                    .add_modifier(Modifier::BOLD)
+                crate::theme::sel_row()
             } else {
-                Style::default().fg(Color::White)
+                Style::default().fg(crate::theme::TEXT)
             };
             ratatui::text::Line::from(vec![
                 ratatui::text::Span::styled(format!("{prefix}{:<32}", label), style),
@@ -9023,7 +9448,10 @@ fn canonical_ore_name(s: &str) -> &'static str {
 }
 
 fn is_boatable(t: Tile) -> bool {
-    matches!(t, Tile::Water | Tile::DeepWater | Tile::Seabed | Tile::Kelp | Tile::Anemone)
+    matches!(
+        t,
+        Tile::Water | Tile::DeepWater | Tile::Seabed | Tile::Kelp | Tile::Anemone
+    )
 }
 
 // Re-exported for legacy import paths inside this module.
@@ -9044,7 +9472,10 @@ fn water_kind_at(world: &World, x: i32, y: i32) -> &'static str {
     if matches!(t, Tile::Lava) {
         return "lava";
     }
-    if matches!(t, Tile::DeepWater | Tile::Seabed | Tile::Kelp | Tile::Anemone) {
+    if matches!(
+        t,
+        Tile::DeepWater | Tile::Seabed | Tile::Kelp | Tile::Anemone
+    ) {
         return "atlantis";
     }
     // A water cell sitting on a river is "moving water" · river fish
@@ -9115,16 +9546,56 @@ fn dim_default_pool(
         // On a "High" weather day the dim's weather can override the pool
         // (e.g. Cathedral on Supernatural-High routes to "divine" instead
         // of the default cathedral pool · see weather::weather_modifiers).
-        crate::world::Dimension::Sewer => Some(crate::weather::weather_modifiers(weather).pool_override.unwrap_or("sewer")),
-        crate::world::Dimension::HotSpring => Some(crate::weather::weather_modifiers(weather).pool_override.unwrap_or("hotspring")),
-        crate::world::Dimension::Pyramid => Some(crate::weather::weather_modifiers(weather).pool_override.unwrap_or("pyramid")),
-        crate::world::Dimension::SwampCave => Some(crate::weather::weather_modifiers(weather).pool_override.unwrap_or("swampcave")),
-        crate::world::Dimension::BogCathedral => Some(crate::weather::weather_modifiers(weather).pool_override.unwrap_or("cathedral")),
-        crate::world::Dimension::MirrorLake => Some(crate::weather::weather_modifiers(weather).pool_override.unwrap_or("mirrorlake")),
-        crate::world::Dimension::Iceshelf => Some(crate::weather::weather_modifiers(weather).pool_override.unwrap_or("iceshelf")),
-        crate::world::Dimension::Wreckage => Some(crate::weather::weather_modifiers(weather).pool_override.unwrap_or("wreckage")),
-        crate::world::Dimension::Crater => Some(crate::weather::weather_modifiers(weather).pool_override.unwrap_or("crater")),
-        crate::world::Dimension::Colosseum => Some(crate::weather::weather_modifiers(weather).pool_override.unwrap_or("colosseum")),
+        crate::world::Dimension::Sewer => Some(
+            crate::weather::weather_modifiers(weather)
+                .pool_override
+                .unwrap_or("sewer"),
+        ),
+        crate::world::Dimension::HotSpring => Some(
+            crate::weather::weather_modifiers(weather)
+                .pool_override
+                .unwrap_or("hotspring"),
+        ),
+        crate::world::Dimension::Pyramid => Some(
+            crate::weather::weather_modifiers(weather)
+                .pool_override
+                .unwrap_or("pyramid"),
+        ),
+        crate::world::Dimension::SwampCave => Some(
+            crate::weather::weather_modifiers(weather)
+                .pool_override
+                .unwrap_or("swampcave"),
+        ),
+        crate::world::Dimension::BogCathedral => Some(
+            crate::weather::weather_modifiers(weather)
+                .pool_override
+                .unwrap_or("cathedral"),
+        ),
+        crate::world::Dimension::MirrorLake => Some(
+            crate::weather::weather_modifiers(weather)
+                .pool_override
+                .unwrap_or("mirrorlake"),
+        ),
+        crate::world::Dimension::Iceshelf => Some(
+            crate::weather::weather_modifiers(weather)
+                .pool_override
+                .unwrap_or("iceshelf"),
+        ),
+        crate::world::Dimension::Wreckage => Some(
+            crate::weather::weather_modifiers(weather)
+                .pool_override
+                .unwrap_or("wreckage"),
+        ),
+        crate::world::Dimension::Crater => Some(
+            crate::weather::weather_modifiers(weather)
+                .pool_override
+                .unwrap_or("crater"),
+        ),
+        crate::world::Dimension::Colosseum => Some(
+            crate::weather::weather_modifiers(weather)
+                .pool_override
+                .unwrap_or("colosseum"),
+        ),
         crate::world::Dimension::Lakebed => Some("lakebed"),
         // All Blue is the endgame "everything" pool · we route to "allblue"
         // for the rare apex fish AND occasionally fall back to None so the
@@ -9190,8 +9661,10 @@ fn render_stats(
     buffs: &crate::buffs::Buffs,
     gear: &crate::gear::EquippedGear,
     ingot_count: u32,
-    fish_today: u32, fish_cap: u32,
-    ore_today: u32, ore_cap: u32,
+    fish_today: u32,
+    fish_cap: u32,
+    ore_today: u32,
+    ore_cap: u32,
     recipes_discovered: usize,
     recipes_mastered: usize,
     total_recipes: usize,
@@ -9203,10 +9676,7 @@ fn render_stats(
     skill_points_earned: u32,
 ) {
     let area = viewport(frame);
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .title(" stats (q/esc to close) ")
-        .border_style(Style::default().fg(Color::Cyan));
+    let block = crate::theme::screen("stats", "q/esc to close");
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
@@ -9250,7 +9720,10 @@ fn render_stats(
     };
     lines.push(row(
         "Fishdex",
-        format!("{}/{} species ({}%)", unique_caught, total_species, fishdex_pct),
+        format!(
+            "{}/{} species ({}%)",
+            unique_caught, total_species, fishdex_pct
+        ),
     ));
     lines.push(row(
         "Cookbook discovered",
@@ -9271,7 +9744,11 @@ fn render_stats(
     lines.push(section("BOAT"));
     lines.push(row(
         "Hull",
-        format!("tier {} · {}", hull_tier, crate::player::hull_label(hull_tier)),
+        format!(
+            "tier {} · {}",
+            hull_tier,
+            crate::player::hull_label(hull_tier)
+        ),
     ));
     let max_depth = crate::player::ocean_depth_max(hull_tier);
     let depth_label = if max_depth == u32::MAX {
@@ -9298,19 +9775,32 @@ fn render_stats(
     let entries = [
         ("Fishing", skills.fishing_level(), skills.fishing_xp),
         ("Walking", skills.walking_level(), skills.walking_xp),
-        ("Negotiation", skills.negotiation_level(), skills.negotiation_xp),
+        (
+            "Negotiation",
+            skills.negotiation_level(),
+            skills.negotiation_xp,
+        ),
         ("Mining", skills.mining_level(), skills.mining_xp),
-        ("Woodcutting", skills.woodcutting_level(), skills.woodcutting_xp),
-        ("Blacksmithing", skills.blacksmithing_level(), skills.blacksmithing_xp),
+        (
+            "Woodcutting",
+            skills.woodcutting_level(),
+            skills.woodcutting_xp,
+        ),
+        (
+            "Blacksmithing",
+            skills.blacksmithing_level(),
+            skills.blacksmithing_xp,
+        ),
         ("Cooking", skills.cooking_level(), skills.cooking_xp),
-        ("Encyclopedia", skills.encyclopedia_level(), skills.encyclopedia_xp),
+        (
+            "Encyclopedia",
+            skills.encyclopedia_level(),
+            skills.encyclopedia_xp,
+        ),
     ];
     for (label, lvl, xp) in entries {
         let next = crate::stats::level_to_xp(lvl + 1);
-        lines.push(row(
-            label,
-            format!("lv {lvl}  ({xp}/{next} xp)"),
-        ));
+        lines.push(row(label, format!("lv {lvl}  ({xp}/{next} xp)")));
     }
 
     lines.push(ratatui::text::Line::from(""));
@@ -9324,10 +9814,7 @@ fn render_stats(
         "Cast range bonus",
         format!("+{}", buffs.bobber_range_bonus),
     ));
-    lines.push(row(
-        "Wait time mult",
-        format!("x{:.2}", buffs.wait_mult()),
-    ));
+    lines.push(row("Wait time mult", format!("x{:.2}", buffs.wait_mult())));
     // Walk-speed: combine buffs.walk_mult (skill-tree + tackle) with gear's
     // move_speed_mult (boots), since both shorten the per-step interval.
     let combined_walk = (buffs.walk_mult() * gear.combined_perks().move_speed_mult).max(0.01);
@@ -9385,21 +9872,12 @@ fn render_stats(
         "Ore letters prewritten",
         perks.ore_prewrite_letters.to_string(),
     ));
-    lines.push(row(
-        "Owned ingots",
-        ingot_count.to_string(),
-    ));
+    lines.push(row("Owned ingots", ingot_count.to_string()));
 
     lines.push(ratatui::text::Line::from(""));
     lines.push(section("MERCHANT CAPS (today)"));
-    lines.push(row(
-        "Fishmonger",
-        format!("{fish_today}/{fish_cap} sold"),
-    ));
-    lines.push(row(
-        "Blacksmith",
-        format!("{ore_today}/{ore_cap} sold"),
-    ));
+    lines.push(row("Fishmonger", format!("{fish_today}/{fish_cap} sold")));
+    lines.push(row("Blacksmith", format!("{ore_today}/{ore_cap} sold")));
 
     frame.render_widget(
         Paragraph::new(lines).wrap(ratatui::widgets::Wrap { trim: false }),
@@ -9429,37 +9907,61 @@ fn row(key: &str, val: String) -> ratatui::text::Line<'static> {
 }
 
 fn render_settings(frame: &mut Frame, cursor: usize, s: &Settings) {
+    use crate::theme;
+    use ratatui::text::{Line, Span};
+    // A short options list doesn't need the whole terminal. Dim the
+    // backdrop and float a card, so the screen reads as a dialog instead
+    // of three lines marooned in an empty frame.
     let area = viewport(frame);
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .title(" settings  (j/k move, h/l adjust, q/esc close) ")
-        .border_style(Style::default().fg(Color::Cyan));
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
-    let rows: [(&str, String); 3] = [
-        ("autosave every (sec)", s.autosave_interval_secs.to_string()),
-        ("log lines (5..15)", s.log_lines.to_string()),
-        ("high contrast", if s.high_contrast { "on".into() } else { "off".into() }),
+    theme::dim_area(frame.buffer_mut(), area, 0.55);
+    let rows: [(&str, String, &str); 3] = [
+        (
+            "autosave",
+            format!("{}s", s.autosave_interval_secs),
+            "how often progress is written to disk",
+        ),
+        (
+            "log lines",
+            s.log_lines.to_string(),
+            "height of the overworld message log",
+        ),
+        (
+            "high contrast",
+            if s.high_contrast { "on" } else { "off" }.to_string(),
+            "brighter glyphs, flatter backgrounds",
+        ),
     ];
-    let mut body: Vec<ratatui::text::Line> = vec![ratatui::text::Line::from("")];
-    for (i, (k, v)) in rows.iter().enumerate() {
-        let style = if i == cursor {
-            Style::default()
-                .fg(Color::Black)
-                .bg(Color::LightYellow)
-                .add_modifier(Modifier::BOLD)
-        } else {
-            Style::default().fg(Color::LightYellow)
-        };
-        body.push(ratatui::text::Line::from(vec![
-            ratatui::text::Span::styled(format!("  {:<26}", k), style),
-            ratatui::text::Span::raw(format!("< {} >", v)),
+    let card = theme::centered(area, 62.min(area.width), 13.min(area.height));
+    let block = theme::panel_hint("settings", "j/k move  ·  h/l adjust  ·  q close")
+        .border_style(Style::default().fg(theme::BORDER_HI))
+        .padding(ratatui::widgets::Padding::new(2, 2, 1, 1));
+    let inner = block.inner(card);
+    frame.render_widget(ratatui::widgets::Clear, card);
+    frame.render_widget(block, card);
+
+    let mut body: Vec<Line> = Vec::new();
+    for (i, (k, v, note)) in rows.iter().enumerate() {
+        let sel = i == cursor;
+        let base = theme::row_style(i, sel);
+        body.push(Line::from(vec![
+            theme::cursor_span(sel),
+            Span::styled(format!(" {:<18}", k), base),
+            Span::styled(
+                format!("\u{2039} {:^5} \u{203a}", v),
+                base.fg(if sel { theme::ACCENT } else { theme::GOLD })
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(format!("{:<width$}", "", width = 2), base),
         ]));
+        body.push(Line::from(Span::styled(
+            format!("   {note}"),
+            Style::default().fg(theme::MUTE),
+        )));
     }
-    body.push(ratatui::text::Line::from(""));
-    body.push(ratatui::text::Line::from(ratatui::text::Span::styled(
-        "  saves: ./saves/  (latest + 3 backups, + 3 redundancy copies)",
-        Style::default().fg(Color::DarkGray),
+    body.push(Line::from(""));
+    body.push(Line::from(Span::styled(
+        "saves keep the latest plus 3 backups and 3 redundancy copies.",
+        Style::default().fg(theme::MUTE),
     )));
     frame.render_widget(
         Paragraph::new(body).wrap(ratatui::widgets::Wrap { trim: false }),
@@ -9478,12 +9980,24 @@ fn render_help(frame: &mut Frame, topic: HelpTopic) {
                 ("g", "pick up nearby flower / pebble"),
                 ("x", "inspect the tile you're facing"),
                 ("e", "open fishdex (catch list, /-filter)"),
-                ("space", "cast / set strength / hook on ! / cancel while waiting"),
-                ("Esc", "switch from Insert -> Normal mode (also cancels a cast)"),
+                (
+                    "space",
+                    "cast / set strength / hook on ! / cancel while waiting",
+                ),
+                (
+                    "Esc",
+                    "switch from Insert -> Normal mode (also cancels a cast)",
+                ),
                 ("i / a", "switch from Normal -> Insert mode"),
                 (":", "in Normal mode, open command line"),
-                ("discovery banner", "fish/recipe first-catches show top of screen (yellow / magenta)"),
-                ("lakebed entrance", "blue 'V' A-frame on a lake island. dry mineshafts are brown '#'"),
+                (
+                    "discovery banner",
+                    "fish/recipe first-catches show top of screen (yellow / magenta)",
+                ),
+                (
+                    "lakebed entrance",
+                    "blue 'V' A-frame on a lake island. dry mineshafts are brown '#'",
+                ),
             ],
         ),
         HelpTopic::Commands => (
@@ -9503,22 +10017,37 @@ fn render_help(frame: &mut Frame, topic: HelpTopic) {
                 (":m  / :map", "open the explored world map"),
                 (":o  / :options", "settings"),
                 (":gear / :eq", "manage equipped feet/neck/ring/pickaxe gear"),
-                (":smelt", "blacksmith: smelt ore → ingots (must be near a smith)"),
-                (":forge", "blacksmith: forge equipment (must be near a smith)"),
-                (":sellore / :sell-ore", "dump ore + ingots to the smith (capped per day)"),
+                (
+                    ":smelt",
+                    "blacksmith: smelt ore → ingots (must be near a smith)",
+                ),
+                (
+                    ":forge",
+                    "blacksmith: forge equipment (must be near a smith)",
+                ),
+                (
+                    ":sellore / :sell-ore",
+                    "dump ore + ingots to the smith (capped per day)",
+                ),
                 (":chop", "chop the tree you're facing (woodcutting)"),
                 (":feed [n]", "feed n fish to the crew (-3 hunger each)"),
-                (":burn [n]", "burn n fish for biofuel (+5 × difficulty each)"),
+                (
+                    ":burn [n]",
+                    "burn n fish for biofuel (+5 × difficulty each)",
+                ),
                 (":shipwright", "open the hull-upgrade menu"),
-                (":cook / :cookbook", "open the recipe encyclopedia (must be at a cooking pot)"),
-                (":cook <fish>", "quick: cook one fish for stamina (must be at a cooking pot)"),
+                (
+                    ":cook / :cookbook",
+                    "open the recipe encyclopedia (must be at a cooking pot)",
+                ),
+                (
+                    ":cook <fish>",
+                    "quick: cook one fish for stamina (must be at a cooking pot)",
+                ),
             ],
         ),
     };
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .title(title)
-        .border_style(Style::default().fg(Color::Cyan));
+    let block = crate::theme::panel(title);
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
@@ -9565,7 +10094,10 @@ fn group_line_full(
     ];
     if recipes > 0 {
         spans.push(ratatui::text::Span::styled(
-            format!("   [in {recipes} recipe{}]", if recipes == 1 { "" } else { "s" }),
+            format!(
+                "   [in {recipes} recipe{}]",
+                if recipes == 1 { "" } else { "s" }
+            ),
             Style::default()
                 .fg(Color::LightMagenta)
                 .add_modifier(Modifier::BOLD),
@@ -9581,10 +10113,7 @@ fn group_line(name: &str, desc: &str, n: usize) -> ratatui::text::Line<'static> 
         name.to_string()
     };
     ratatui::text::Line::from(vec![
-        ratatui::text::Span::styled(
-            label,
-            Style::default().fg(Color::LightYellow),
-        ),
+        ratatui::text::Span::styled(label, Style::default().fg(Color::LightYellow)),
         ratatui::text::Span::raw("  - "),
         ratatui::text::Span::raw(desc.to_string()),
     ])
@@ -9601,25 +10130,19 @@ fn render_inventory(
     let area = viewport(frame);
     let cats = Category::all();
     let cat = cats[tab_idx.min(cats.len() - 1)];
-    let outer = Block::default()
-        .borders(Borders::ALL)
-        .title(format!(
-            " inventory - {} (h/l or arrows to switch, q to leave) ",
-            cat.label()
-        ))
-        .border_style(Style::default().fg(Color::Cyan));
+    let outer = crate::theme::screen(
+        format!("inventory  ·  {}", cat.label()),
+        "h/l switch tab  ·  q leave",
+    );
     let inner = outer.inner(area);
     frame.render_widget(outer, area);
 
     let mut tab_spans: Vec<ratatui::text::Span> = Vec::with_capacity(cats.len() * 2);
     for (i, c) in cats.iter().enumerate() {
         let style = if i == tab_idx {
-            Style::default()
-                .fg(Color::Black)
-                .bg(Color::Cyan)
-                .add_modifier(Modifier::BOLD)
+            crate::theme::tab_active()
         } else {
-            Style::default().fg(Color::DarkGray)
+            Style::default().fg(crate::theme::MUTE)
         };
         tab_spans.push(ratatui::text::Span::styled(
             format!(" {} ", c.label()),
@@ -9651,10 +10174,7 @@ fn render_inventory(
             // sell_price() per row.
             let mut grouped: Vec<(&'static crate::fish::FishDef, usize)> = Vec::new();
             for f in fish_inv.iter().filter(|f| !f.unique) {
-                if let Some((_, n)) = grouped
-                    .iter_mut()
-                    .find(|(ff, _)| ff.name == f.name)
-                {
+                if let Some((_, n)) = grouped.iter_mut().find(|(ff, _)| ff.name == f.name) {
                     *n += 1;
                 } else {
                     grouped.push((*f, 1));
@@ -9695,7 +10215,7 @@ fn render_inventory(
             } else {
                 let mut lines = vec![ratatui::text::Line::from(ratatui::text::Span::styled(
                     "Bring these to an archeologist in a procedural village to unearth them.",
-                    Style::default().fg(Color::DarkGray),
+                    Style::default().fg(crate::theme::MUTE),
                 ))];
                 lines.push(ratatui::text::Line::from(""));
                 lines.extend(
@@ -9716,7 +10236,8 @@ fn render_inventory(
                 }
             }
             for it in items.iter().filter(|it| it.category == Category::Misc) {
-                if let Some((_, _, n)) = grouped.iter_mut().find(|(n, _, _)| *n == it.name.as_str()) {
+                if let Some((_, _, n)) = grouped.iter_mut().find(|(n, _, _)| *n == it.name.as_str())
+                {
                     *n += 1;
                 } else {
                     grouped.push((it.name.as_str(), it.description.as_str(), 1));
@@ -9730,7 +10251,8 @@ fn render_inventory(
         other => {
             let mut grouped: Vec<(&str, &str, usize)> = Vec::new();
             for it in items.iter().filter(|it| it.category == other) {
-                if let Some((_, _, n)) = grouped.iter_mut().find(|(n, _, _)| *n == it.name.as_str()) {
+                if let Some((_, _, n)) = grouped.iter_mut().find(|(n, _, _)| *n == it.name.as_str())
+                {
                     *n += 1;
                 } else {
                     grouped.push((it.name.as_str(), it.description.as_str(), 1));
@@ -9745,7 +10267,7 @@ fn render_inventory(
     let body = if lines.is_empty() {
         vec![ratatui::text::Line::from(ratatui::text::Span::styled(
             "(empty)",
-            Style::default().fg(Color::DarkGray),
+            Style::default().fg(crate::theme::MUTE),
         ))]
     } else {
         lines
@@ -9758,10 +10280,7 @@ fn render_inventory(
 
 fn render_notes(frame: &mut Frame, buf: &NotesBuf) {
     let area = viewport(frame);
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .title(" notebook (esc to save & leave) ")
-        .border_style(Style::default().fg(Color::Cyan));
+    let block = crate::theme::screen("notebook", "esc to save & leave");
     let inner = block.inner(area);
     frame.render_widget(block, area);
     let lines: Vec<ratatui::text::Line> = buf
@@ -9782,9 +10301,7 @@ fn render_notes(frame: &mut Frame, buf: &NotesBuf) {
                     ratatui::text::Span::raw(pre),
                     ratatui::text::Span::styled(
                         at.to_string(),
-                        Style::default()
-                            .fg(Color::Black)
-                            .bg(Color::White),
+                        Style::default().fg(Color::Black).bg(Color::White),
                     ),
                     ratatui::text::Span::raw(post),
                 ])
@@ -9800,10 +10317,7 @@ fn render_notes(frame: &mut Frame, buf: &NotesBuf) {
 fn render_house(frame: &mut Frame, px: i32, py: i32, seed: u32, facing: (i32, i32)) {
     let area = viewport(frame);
     frame.render_widget(Clear, area);
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .title(" house ")
-        .border_style(Style::default().fg(Color::Rgb(180, 150, 110)));
+    let block = crate::theme::screen("house", "");
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
@@ -9836,9 +10350,11 @@ fn render_house(frame: &mut Frame, px: i32, py: i32, seed: u32, facing: (i32, i3
         (1, 0) => '>',
         _ => '@',
     };
-    buf[(sx, sy)]
-        .set_char(glyph)
-        .set_style(Style::default().fg(Color::White).add_modifier(Modifier::BOLD));
+    buf[(sx, sy)].set_char(glyph).set_style(
+        Style::default()
+            .fg(crate::theme::TEXT)
+            .add_modifier(Modifier::BOLD),
+    );
 }
 
 fn furn_style(f: crate::house::Furn) -> (char, Style) {
@@ -9879,10 +10395,7 @@ fn render_achievements(
         " achievements - {} points earned, q to leave ",
         progress.points_granted
     );
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .title(title)
-        .border_style(Style::default().fg(Color::Yellow));
+    let block = crate::theme::panel(title);
     let inner = block.inner(area);
     frame.render_widget(block, area);
     let chains = crate::achievements::chains();
@@ -9891,15 +10404,15 @@ fn render_achievements(
         let already = crate::achievements::tiers_unlocked(&progress.unlocked, &c.id);
         let total = c.tiers.len();
         let selected = i == cursor;
-        let prefix = if selected { "> " } else { "  " };
+        let prefix = if selected { "\u{258c} " } else { "  " };
         let val = crate::achievements::counter_for(snap, &c.kind).unwrap_or(0);
         let row_style = if selected {
             Style::default()
-                .bg(Color::Rgb(40, 40, 40))
-                .fg(Color::White)
+                .bg(crate::theme::BG_SEL)
+                .fg(crate::theme::TEXT)
                 .add_modifier(Modifier::BOLD)
         } else {
-            Style::default().fg(Color::White)
+            Style::default().fg(crate::theme::TEXT)
         };
         if already >= total {
             // Maxed
@@ -9941,7 +10454,7 @@ fn render_achievements(
         if selected {
             lines.push(ratatui::text::Line::from(ratatui::text::Span::styled(
                 format!("    kind: {}    unlocked: {}/{}", c.kind, already, total),
-                Style::default().fg(Color::DarkGray),
+                Style::default().fg(crate::theme::MUTE),
             )));
         }
     }
@@ -9951,22 +10464,11 @@ fn render_achievements(
     );
 }
 
-fn render_shipwright(
-    frame: &mut Frame,
-    cursor: usize,
-    hull_tier: u32,
-    valu: u64,
-    wood: u32,
-) {
+fn render_shipwright(frame: &mut Frame, cursor: usize, hull_tier: u32, valu: u64, wood: u32) {
     use ratatui::widgets::Paragraph;
     let area = viewport(frame);
-    let title = format!(
-        " shipwright  j/k pick  enter buy  q close  |  {valu}$V  {wood}wood "
-    );
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .title(title)
-        .border_style(Style::default().fg(Color::LightYellow));
+    let title = format!(" shipwright  j/k pick  enter buy  q close  |  {valu}$V  {wood}wood ");
+    let block = crate::theme::panel(title);
     let inner = block.inner(area);
     frame.render_widget(block, area);
     let mut lines: Vec<ratatui::text::Line> = Vec::new();
@@ -9975,7 +10477,9 @@ fn render_shipwright(
             "  Current hull: tier {hull_tier} · {}",
             crate::player::hull_label(hull_tier)
         ),
-        Style::default().fg(Color::LightYellow).add_modifier(Modifier::BOLD),
+        Style::default()
+            .fg(Color::LightYellow)
+            .add_modifier(Modifier::BOLD),
     )));
     lines.push(ratatui::text::Line::from(ratatui::text::Span::styled(
         format!(
@@ -9985,16 +10489,16 @@ fn render_shipwright(
                 v => format!("{v} tiles"),
             }
         ),
-        Style::default().fg(Color::DarkGray),
+        Style::default().fg(crate::theme::MUTE),
     )));
     lines.push(ratatui::text::Line::from(""));
     // Tier rows 0..=6 · show all upgrades + their state. cursor index is
     // the *from* tier, so cursor==hull_tier is the next buyable row.
     for from in 0u32..=5 {
         let selected = (from as usize) == cursor;
-        let prefix = if selected { "> " } else { "  " };
+        let prefix = if selected { "\u{258c} " } else { "  " };
         let (state, fg) = if from < hull_tier {
-            ("[owned]   ", Color::DarkGray)
+            ("[owned]   ", crate::theme::MUTE)
         } else if from == hull_tier {
             ("[next]    ", Color::LightGreen)
         } else {
@@ -10009,7 +10513,7 @@ fn render_shipwright(
         let style = if selected {
             Style::default()
                 .fg(fg)
-                .bg(Color::Rgb(40, 40, 40))
+                .bg(crate::theme::BG_SEL)
                 .add_modifier(Modifier::BOLD)
         } else {
             Style::default().fg(fg)
@@ -10021,15 +10525,15 @@ fn render_shipwright(
     lines.push(ratatui::text::Line::from(""));
     lines.push(ratatui::text::Line::from(ratatui::text::Span::styled(
         "  Crew Hunger ticks up 1 per catch made on the boat. :feed <n> drops 3 each.".to_string(),
-        Style::default().fg(Color::DarkGray),
+        Style::default().fg(crate::theme::MUTE),
     )));
     lines.push(ratatui::text::Line::from(ratatui::text::Span::styled(
         "  Biofuel drains 1 per boat-step. :burn <n> yields 5 × difficulty per fish.".to_string(),
-        Style::default().fg(Color::DarkGray),
+        Style::default().fg(crate::theme::MUTE),
     )));
     lines.push(ratatui::text::Line::from(ratatui::text::Span::styled(
         "  Empty tank = dumped back at the home pier.".to_string(),
-        Style::default().fg(Color::DarkGray),
+        Style::default().fg(crate::theme::MUTE),
     )));
     frame.render_widget(
         Paragraph::new(lines).wrap(ratatui::widgets::Wrap { trim: false }),
@@ -10037,22 +10541,14 @@ fn render_shipwright(
     );
 }
 
-fn render_bait_shop(
-    frame: &mut Frame,
-    cursor: usize,
-    stock: &crate::bait::BaitStock,
-    valu: u64,
-) {
+fn render_bait_shop(frame: &mut Frame, cursor: usize, stock: &crate::bait::BaitStock, valu: u64) {
     use ratatui::widgets::Paragraph;
     let area = viewport(frame);
     let title = format!(
         " bait  j/k pick  enter buy  e equip  u unequip  q close  |  {} valu ",
         valu
     );
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .title(title)
-        .border_style(Style::default().fg(Color::LightGreen));
+    let block = crate::theme::panel(title);
     let inner = block.inner(area);
     frame.render_widget(block, area);
     let defs: Vec<&'static crate::bait::BaitDef> = crate::bait::defs()
@@ -10074,14 +10570,11 @@ fn render_bait_shop(
     for (i, d) in defs.iter().enumerate() {
         let owned = stock.count(&d.id);
         let selected = i == cursor;
-        let prefix = if selected { "> " } else { "  " };
+        let prefix = if selected { "\u{258c} " } else { "  " };
         let style = if selected {
-            Style::default()
-                .fg(Color::White)
-                .bg(Color::Rgb(40, 40, 40))
-                .add_modifier(Modifier::BOLD)
+            crate::theme::sel_row()
         } else {
-            Style::default().fg(Color::White)
+            Style::default().fg(crate::theme::TEXT)
         };
         let cost_label = if crate::bait::is_wild(&d.id) {
             "wild".to_string()
@@ -10096,11 +10589,13 @@ fn render_bait_shop(
             d.magnitude * 100.0,
             d.effect
         );
-        lines.push(ratatui::text::Line::from(ratatui::text::Span::styled(line, style)));
+        lines.push(ratatui::text::Line::from(ratatui::text::Span::styled(
+            line, style,
+        )));
         if selected {
             lines.push(ratatui::text::Line::from(ratatui::text::Span::styled(
                 format!("    {}", d.description),
-                Style::default().fg(Color::DarkGray),
+                Style::default().fg(crate::theme::MUTE),
             )));
         }
     }
@@ -10127,10 +10622,7 @@ fn render_tackle_shop(
         slot.label(),
         valu
     );
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .title(title)
-        .border_style(Style::default().fg(Color::Yellow));
+    let block = crate::theme::panel(title);
     let inner = block.inner(area);
     frame.render_widget(block, area);
     let mut lines: Vec<ratatui::text::Line> = Vec::new();
@@ -10143,9 +10635,12 @@ fn render_tackle_shop(
                 .fg(Color::Yellow)
                 .add_modifier(Modifier::BOLD | Modifier::REVERSED)
         } else {
-            Style::default().fg(Color::DarkGray)
+            Style::default().fg(crate::theme::MUTE)
         };
-        tab_spans.push(ratatui::text::Span::styled(format!(" {} ", s.label()), style));
+        tab_spans.push(ratatui::text::Span::styled(
+            format!(" {} ", s.label()),
+            style,
+        ));
         tab_spans.push(ratatui::text::Span::raw(" "));
     }
     lines.push(ratatui::text::Line::from(tab_spans));
@@ -10154,7 +10649,7 @@ fn render_tackle_shop(
     let defs = crate::tackle::defs_for_slot(slot);
     for (i, d) in defs.iter().enumerate() {
         let selected = i == cursor;
-        let prefix = if selected { "> " } else { "  " };
+        let prefix = if selected { "\u{258c} " } else { "  " };
         let status = if d.tier <= owned {
             "[OWNED]"
         } else if d.tier == owned + 1 {
@@ -10167,12 +10662,12 @@ fn render_tackle_shop(
         } else if d.tier == owned + 1 {
             Color::White
         } else {
-            Color::DarkGray
+            crate::theme::MUTE
         };
         let style = if selected {
             Style::default()
                 .fg(color)
-                .bg(Color::Rgb(40, 40, 40))
+                .bg(crate::theme::BG_SEL)
                 .add_modifier(Modifier::BOLD)
         } else {
             Style::default().fg(color)
@@ -10186,24 +10681,26 @@ fn render_tackle_shop(
             d.magnitude * 100.0,
             d.effect
         );
-        lines.push(ratatui::text::Line::from(ratatui::text::Span::styled(line, style)));
+        lines.push(ratatui::text::Line::from(ratatui::text::Span::styled(
+            line, style,
+        )));
         if selected {
             lines.push(ratatui::text::Line::from(ratatui::text::Span::styled(
                 format!("    {}", d.description),
-                Style::default().fg(Color::DarkGray),
+                Style::default().fg(crate::theme::MUTE),
             )));
         }
     }
-    frame.render_widget(Paragraph::new(lines).wrap(ratatui::widgets::Wrap { trim: false }), inner);
+    frame.render_widget(
+        Paragraph::new(lines).wrap(ratatui::widgets::Wrap { trim: false }),
+        inner,
+    );
 }
 
 fn render_mining(frame: &mut Frame, m: &crate::mining::Mining) {
     let area = viewport(frame);
     frame.render_widget(Clear, area);
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .title(" mining ")
-        .border_style(Style::default().fg(m.ore.color));
+    let block = crate::theme::screen("mining", "");
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
@@ -10223,17 +10720,23 @@ fn render_mining(frame: &mut Frame, m: &crate::mining::Mining) {
     let mut lines: Vec<ratatui::text::Line> = Vec::new();
     lines.push(ratatui::text::Line::from(""));
     lines.push(ratatui::text::Line::from(""));
-    lines.push(ratatui::text::Line::from(ratatui::text::Span::styled(
-        "type the ore's name",
-        Style::default().fg(Color::DarkGray),
-    )).alignment(Alignment::Center));
+    lines.push(
+        ratatui::text::Line::from(ratatui::text::Span::styled(
+            "type the ore's name",
+            Style::default().fg(crate::theme::MUTE),
+        ))
+        .alignment(Alignment::Center),
+    );
     lines.push(ratatui::text::Line::from(""));
     lines.push(title_line);
     lines.push(ratatui::text::Line::from(""));
-    lines.push(ratatui::text::Line::from(ratatui::text::Span::styled(
-        "(esc to leave)",
-        Style::default().fg(Color::DarkGray),
-    )).alignment(Alignment::Center));
+    lines.push(
+        ratatui::text::Line::from(ratatui::text::Span::styled(
+            "(esc to leave)",
+            Style::default().fg(crate::theme::MUTE),
+        ))
+        .alignment(Alignment::Center),
+    );
     let p = Paragraph::new(lines);
     frame.render_widget(p, inner);
 }
@@ -10278,15 +10781,12 @@ fn render_cookbook(
         .iter()
         .enumerate()
         .filter(|(i, r)| {
-            discovered.get(*i).copied().unwrap_or(false)
-                && cooking_level >= r.min_cooking_level
+            discovered.get(*i).copied().unwrap_or(false) && cooking_level >= r.min_cooking_level
         })
         .count();
     let mastered = mastery.iter().filter(|m| **m >= 5).count() as u32;
     // Next milestone for the header
-    let next_mile = COOKBOOK_MILES
-        .iter()
-        .find(|m| mastered < m.threshold);
+    let next_mile = COOKBOOK_MILES.iter().find(|m| mastered < m.threshold);
     let mile_blurb = match next_mile {
         Some(m) => format!(
             " | next milestone: {} @ {} mastered ({}/{})",
@@ -10309,10 +10809,7 @@ fn render_cookbook(
             recs.len(),
         )
     };
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .title(title)
-        .border_style(Style::default().fg(Color::LightYellow));
+    let block = crate::theme::panel(title);
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
@@ -10320,7 +10817,7 @@ fn render_cookbook(
     for (vi, &i) in visible.iter().enumerate() {
         let r = &recs[i];
         let selected = vi == cursor;
-        let prefix = if selected { "> " } else { "  " };
+        let prefix = if selected { "\u{258c} " } else { "  " };
         let is_discovered = discovered.get(i).copied().unwrap_or(false);
         let unlocked = is_discovered && cooking_level >= r.min_cooking_level;
         let cookable = unlocked && crate::recipes::can_cook(r, basket);
@@ -10351,12 +10848,12 @@ fn render_cookbook(
         } else if cookable {
             Color::White
         } else {
-            Color::DarkGray
+            crate::theme::MUTE
         };
         let row_style = if selected {
             Style::default()
                 .fg(row_fg)
-                .bg(Color::Rgb(40, 40, 40))
+                .bg(crate::theme::BG_SEL)
                 .add_modifier(Modifier::BOLD)
         } else {
             Style::default().fg(row_fg)
@@ -10376,9 +10873,17 @@ fn render_cookbook(
         } else {
             "???".to_string()
         };
-        let display_ing = if is_discovered { ing.join(", ") } else { "???".to_string() };
+        let display_ing = if is_discovered {
+            ing.join(", ")
+        } else {
+            "???".to_string()
+        };
         let display_eff = if is_discovered { eff } else { String::new() };
-        let display_st = if is_discovered { r.stamina.to_string() } else { "?".to_string() };
+        let display_st = if is_discovered {
+            r.stamina.to_string()
+        } else {
+            "?".to_string()
+        };
         let row = format!(
             "{prefix}{status}  {:<28}  +{}st{display_eff}  ({}){mastery_tag}",
             display_name, display_st, display_ing
@@ -10400,7 +10905,11 @@ fn render_cookbook(
                     .filter(|f| f.name.eq_ignore_ascii_case(in_name))
                     .count() as u32;
                 let met = have >= *qty;
-                let color = if met { Color::LightGreen } else { Color::LightRed };
+                let color = if met {
+                    Color::LightGreen
+                } else {
+                    Color::LightRed
+                };
                 lines.push(ratatui::text::Line::from(ratatui::text::Span::styled(
                     format!("      {}: {}/{}", in_name, have, qty),
                     Style::default().fg(color),
@@ -10431,10 +10940,7 @@ fn render_perf_overlay(frame: &mut Frame) {
     };
     frame.render_widget(Clear, area);
     let title = format!(" perf · {} phases · esc/q close ", snap.len());
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .title(title)
-        .border_style(Style::default().fg(Color::LightMagenta));
+    let block = crate::theme::panel(title);
     let inner = block.inner(area);
     frame.render_widget(block, area);
     let mut rows: Vec<(&'static str, u64, u64, u64, u64)> = snap
@@ -10448,15 +10954,19 @@ fn render_perf_overlay(frame: &mut Frame) {
             "  {:<28} {:>9} {:>9} {:>9} {:>9}",
             "phase", "mean(us)", "p95(us)", "max(us)", "last(us)"
         ),
-        Style::default().fg(Color::DarkGray).add_modifier(Modifier::BOLD),
+        Style::default()
+            .fg(crate::theme::MUTE)
+            .add_modifier(Modifier::BOLD),
     )));
     lines.push(ratatui::text::Line::from(""));
     for (name, mean, p95, max, last) in rows {
         let hot = mean >= 5_000;
         let style = if hot {
-            Style::default().fg(Color::Rgb(220, 110, 60)).add_modifier(Modifier::BOLD)
+            Style::default()
+                .fg(Color::Rgb(220, 110, 60))
+                .add_modifier(Modifier::BOLD)
         } else {
-            Style::default().fg(Color::White)
+            Style::default().fg(crate::theme::TEXT)
         };
         lines.push(ratatui::text::Line::from(ratatui::text::Span::styled(
             format!("  {name:<28} {mean:>9} {p95:>9} {max:>9} {last:>9}"),
@@ -10466,46 +10976,39 @@ fn render_perf_overlay(frame: &mut Frame) {
     lines.push(ratatui::text::Line::from(""));
     lines.push(ratatui::text::Line::from(ratatui::text::Span::styled(
         "  hot rows highlighted (mean >= 5ms). budget = 50ms/frame at 20fps.",
-        Style::default().fg(Color::DarkGray),
+        Style::default().fg(crate::theme::MUTE),
     )));
     let p = Paragraph::new(lines).wrap(ratatui::widgets::Wrap { trim: false });
     frame.render_widget(p, inner);
 }
 
-fn render_lure_bench(
-    frame: &mut Frame,
-    cursor: usize,
-    stock: &crate::bait::BaitStock,
-    valu: u64,
-) {
+fn render_lure_bench(frame: &mut Frame, cursor: usize, stock: &crate::bait::BaitStock, valu: u64) {
     let area = viewport(frame);
     frame.render_widget(Clear, area);
     let title = format!(" bait bench · j/k pick · enter craft · esc leave · {valu}$V ");
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .title(title)
-        .border_style(Style::default().fg(Color::Rgb(200, 160, 100)));
+    let block = crate::theme::panel(title);
     let inner = block.inner(area);
     frame.render_widget(block, area);
     let recipes = crate::lure_recipes::recipes();
     let mut lines: Vec<ratatui::text::Line> = Vec::new();
     lines.push(ratatui::text::Line::from(""));
     for (i, r) in recipes.iter().enumerate() {
-        let prefix = if i == cursor { "> " } else { "  " };
+        let prefix = if i == cursor { "\u{258c} " } else { "  " };
         let style = if i == cursor {
-            Style::default()
-                .fg(Color::White)
-                .bg(Color::Rgb(40, 30, 18))
-                .add_modifier(Modifier::BOLD)
+            crate::theme::sel_row()
         } else {
-            Style::default().fg(Color::White)
+            Style::default().fg(crate::theme::TEXT)
         };
         let out_label = crate::bait::def_by_id(&r.output_bait_id)
             .map(|d| d.name.clone())
             .unwrap_or_else(|| r.output_bait_id.clone());
-        let head = format!("{prefix}{}  -> {} (x{})  [{}$V]",
-            r.name, out_label, r.output_count, r.valu_cost);
-        lines.push(ratatui::text::Line::from(ratatui::text::Span::styled(head, style)));
+        let head = format!(
+            "{prefix}{}  -> {} (x{})  [{}$V]",
+            r.name, out_label, r.output_count, r.valu_cost
+        );
+        lines.push(ratatui::text::Line::from(ratatui::text::Span::styled(
+            head, style,
+        )));
         if i == cursor {
             for inp in &r.inputs {
                 let have = stock.count(&inp.bait_id);
@@ -10514,7 +11017,7 @@ fn render_lure_bench(
                     .unwrap_or_else(|| inp.bait_id.clone());
                 let ok = have >= inp.count;
                 let row = format!("    - {}x {} (have {})", inp.count, label, have);
-                let row_color = if ok { Color::DarkGray } else { Color::Red };
+                let row_color = if ok { crate::theme::MUTE } else { Color::Red };
                 lines.push(ratatui::text::Line::from(ratatui::text::Span::styled(
                     row,
                     Style::default().fg(row_color),
@@ -10535,33 +11038,29 @@ fn render_scales(
     let area = viewport(frame);
     frame.render_widget(Clear, area);
     let title = format!(" scales · j/k pick · enter spend 1 · esc leave · bank {bank} ");
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .title(title)
-        .border_style(Style::default().fg(Color::LightCyan));
+    let block = crate::theme::panel(title);
     let inner = block.inner(area);
     frame.render_widget(block, area);
     let mut lines: Vec<ratatui::text::Line> = Vec::new();
     lines.push(ratatui::text::Line::from(""));
     for (i, axis) in App::SCALES_AXES.iter().enumerate() {
         let s = spent.get(*axis).copied().unwrap_or(0);
-        let prefix = if i == cursor { "> " } else { "  " };
+        let prefix = if i == cursor { "\u{258c} " } else { "  " };
         let pct = (s as f32) * 0.05;
         let line = format!("{prefix}{axis:14} {s:4}/1000  +{pct:.2}%");
         let style = if i == cursor {
-            Style::default()
-                .fg(Color::White)
-                .bg(Color::Rgb(40, 40, 40))
-                .add_modifier(Modifier::BOLD)
+            crate::theme::sel_row()
         } else {
-            Style::default().fg(Color::White)
+            Style::default().fg(crate::theme::TEXT)
         };
-        lines.push(ratatui::text::Line::from(ratatui::text::Span::styled(line, style)));
+        lines.push(ratatui::text::Line::from(ratatui::text::Span::styled(
+            line, style,
+        )));
     }
     lines.push(ratatui::text::Line::from(""));
     lines.push(ratatui::text::Line::from(ratatui::text::Span::styled(
         "  each spent scale = +0.05% on the chosen axis. cap 1000 / axis.",
-        Style::default().fg(Color::DarkGray),
+        Style::default().fg(crate::theme::MUTE),
     )));
     let p = Paragraph::new(lines);
     frame.render_widget(p, inner);
@@ -10581,11 +11080,12 @@ fn render_bug_catch(frame: &mut Frame, b: &crate::bug_catch::BugCatch, tick: u64
         b.attempts_left,
         crate::bug_catch::MAX_ATTEMPTS,
     );
-    let border = if in_zone { Color::LightGreen } else { Color::Yellow };
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .title(title)
-        .border_style(Style::default().fg(border));
+    let border = if in_zone {
+        Color::LightGreen
+    } else {
+        Color::Yellow
+    };
+    let block = crate::theme::panel(title);
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
@@ -10600,7 +11100,11 @@ fn render_bug_catch(frame: &mut Frame, b: &crate::bug_catch::BugCatch, tick: u64
             spans.push(ratatui::text::Span::styled(
                 "|",
                 Style::default()
-                    .fg(if in_zone { Color::LightGreen } else { Color::White })
+                    .fg(if in_zone {
+                        Color::LightGreen
+                    } else {
+                        Color::White
+                    })
                     .add_modifier(Modifier::BOLD),
             ));
         } else if i >= lo && i <= hi {
@@ -10611,7 +11115,7 @@ fn render_bug_catch(frame: &mut Frame, b: &crate::bug_catch::BugCatch, tick: u64
         } else {
             spans.push(ratatui::text::Span::styled(
                 "-",
-                Style::default().fg(Color::DarkGray),
+                Style::default().fg(crate::theme::MUTE),
             ));
         }
     }
@@ -10623,7 +11127,7 @@ fn render_bug_catch(frame: &mut Frame, b: &crate::bug_catch::BugCatch, tick: u64
         .unwrap_or(&b.bug_id);
     let label = ratatui::text::Line::from(ratatui::text::Span::styled(
         format!("after the {bug_name}"),
-        Style::default().fg(Color::DarkGray),
+        Style::default().fg(crate::theme::MUTE),
     ))
     .alignment(Alignment::Center);
 
@@ -10655,10 +11159,7 @@ fn render_chopping(frame: &mut Frame, c: &crate::chop::Chopping, tick: u64) {
     } else {
         " chopping · type the F/G/H/J sequence · Esc to leave ".to_string()
     };
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .title(title)
-        .border_style(Style::default().fg(title_color));
+    let block = crate::theme::panel(title);
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
@@ -10675,7 +11176,7 @@ fn render_chopping(frame: &mut Frame, c: &crate::chop::Chopping, tick: u64) {
         } else if i == c.typed {
             if lockout_secs > 0 {
                 Style::default()
-                    .fg(Color::White)
+                    .fg(crate::theme::TEXT)
                     .bg(Color::Red)
                     .add_modifier(Modifier::BOLD)
             } else {
@@ -10685,7 +11186,7 @@ fn render_chopping(frame: &mut Frame, c: &crate::chop::Chopping, tick: u64) {
                     .add_modifier(Modifier::BOLD)
             }
         } else {
-            Style::default().fg(Color::DarkGray)
+            Style::default().fg(crate::theme::MUTE)
         };
         spans.push(ratatui::text::Span::styled(label, style));
     }
@@ -10707,7 +11208,7 @@ fn render_chopping(frame: &mut Frame, c: &crate::chop::Chopping, tick: u64) {
     lines.push(
         ratatui::text::Line::from(ratatui::text::Span::styled(
             progress,
-            Style::default().fg(Color::DarkGray),
+            Style::default().fg(crate::theme::MUTE),
         ))
         .alignment(Alignment::Center),
     );
@@ -10734,10 +11235,10 @@ fn render_gear_panel(
 ) {
     let area = viewport(frame);
     frame.render_widget(Clear, area);
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .title(" gear · h/l switch slot, j/k pick, Enter equip, u unequip, q leave ")
-        .border_style(Style::default().fg(Color::Cyan));
+    let block = crate::theme::screen(
+        "gear",
+        "h/l switch slot, j/k pick, Enter equip, u unequip, q leave",
+    );
     let inner = block.inner(area);
     frame.render_widget(block, area);
     let cur_slot = slots[slot_idx.min(slots.len() - 1)];
@@ -10746,12 +11247,9 @@ fn render_gear_panel(
     let mut tab_spans: Vec<ratatui::text::Span> = Vec::new();
     for (i, s) in slots.iter().enumerate() {
         let style = if i == slot_idx {
-            Style::default()
-                .fg(Color::Black)
-                .bg(Color::Cyan)
-                .add_modifier(Modifier::BOLD)
+            crate::theme::tab_active()
         } else {
-            Style::default().fg(Color::DarkGray)
+            Style::default().fg(crate::theme::MUTE)
         };
         tab_spans.push(ratatui::text::Span::styled(
             format!(" {} ", s.label()),
@@ -10787,7 +11285,7 @@ fn render_gear_panel(
     if owned.is_empty() {
         lines.push(ratatui::text::Line::from(ratatui::text::Span::styled(
             "  (none owned · forge one at the blacksmith)",
-            Style::default().fg(Color::DarkGray),
+            Style::default().fg(crate::theme::MUTE),
         )));
     } else {
         for (i, id) in owned.iter().enumerate() {
@@ -10797,14 +11295,11 @@ fn render_gear_panel(
             let tier = def.map(|d| d.tier).unwrap_or(0);
             let prefix = if i == item_idx { "> " } else { "  " };
             let style = if i == item_idx {
-                Style::default()
-                    .fg(Color::Black)
-                    .bg(Color::Cyan)
-                    .add_modifier(Modifier::BOLD)
+                crate::theme::tab_active()
             } else if is_equipped {
                 Style::default().fg(Color::LightYellow)
             } else {
-                Style::default().fg(Color::White)
+                Style::default().fg(crate::theme::TEXT)
             };
             let mark = if is_equipped { " *" } else { "" };
             lines.push(ratatui::text::Line::from(ratatui::text::Span::styled(
@@ -10827,17 +11322,17 @@ fn render_sell_gear(
 ) {
     let area = viewport(frame);
     frame.render_widget(Clear, area);
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .title(format!(" sell forged gear · j/k pick, Enter sell, q back · today {ore_sold_today}/{cap} "))
-        .border_style(Style::default().fg(Color::LightRed));
+    let block = crate::theme::screen(
+        format!("sell forged gear  ·  today {ore_sold_today}/{cap}"),
+        "j/k pick  ·  enter sell  ·  q back",
+    );
     let inner = block.inner(area);
     frame.render_widget(block, area);
     let mut lines: Vec<ratatui::text::Line> = Vec::new();
     if owned.is_empty() {
         lines.push(ratatui::text::Line::from(ratatui::text::Span::styled(
             "you haven't forged anything yet",
-            Style::default().fg(Color::DarkGray),
+            Style::default().fg(crate::theme::MUTE),
         )));
     } else {
         for (i, id) in owned.iter().enumerate() {
@@ -10857,15 +11352,19 @@ fn render_sell_gear(
                 })
                 .unwrap_or(0);
             let price = ((ingot_total as f32) * 1.10 * valu_mult).round() as u64;
-            let worn = if equipped.contains(id) { " (equipped · will unequip)" } else { "" };
-            let prefix = if i == cursor { "> " } else { "  " };
+            let worn = if equipped.contains(id) {
+                " (equipped · will unequip)"
+            } else {
+                ""
+            };
+            let prefix = if i == cursor { "\u{258c} " } else { "  " };
             let style = if i == cursor {
                 Style::default()
                     .fg(Color::Black)
                     .bg(Color::LightRed)
                     .add_modifier(Modifier::BOLD)
             } else {
-                Style::default().fg(Color::White)
+                Style::default().fg(crate::theme::TEXT)
             };
             lines.push(ratatui::text::Line::from(ratatui::text::Span::styled(
                 format!("{prefix}{:<28} {price}$V{}", name, worn),
@@ -10888,10 +11387,7 @@ fn render_blacksmith_menu(
 ) {
     let area = viewport(frame);
     frame.render_widget(Clear, area);
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .title(" blacksmith · j/k pick, Enter select, q/esc leave ")
-        .border_style(Style::default().fg(Color::LightRed));
+    let block = crate::theme::screen("blacksmith", "j/k pick, Enter select, q/esc leave");
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
@@ -10901,12 +11397,12 @@ fn render_blacksmith_menu(
         format!(
             "  raw ore: {raw_ore}    ingots: {ingots}    today's cart: {ore_sold_today}/{cap}",
         ),
-        Style::default().fg(Color::DarkGray),
+        Style::default().fg(crate::theme::MUTE),
     )));
     lines.push(ratatui::text::Line::from(""));
     lines.push(ratatui::text::Line::from(ratatui::text::Span::styled(
         "  (smelt at the Smelter (S), forge at the Forge (F) · both next to the smith)",
-        Style::default().fg(Color::DarkGray),
+        Style::default().fg(crate::theme::MUTE),
     )));
     lines.push(ratatui::text::Line::from(""));
     let options = [
@@ -10922,7 +11418,7 @@ fn render_blacksmith_menu(
                 .bg(Color::LightRed)
                 .add_modifier(Modifier::BOLD)
         } else {
-            Style::default().fg(Color::White)
+            Style::default().fg(crate::theme::TEXT)
         };
         lines.push(ratatui::text::Line::from(ratatui::text::Span::styled(
             format!("{prefix}{label}"),
@@ -10941,10 +11437,10 @@ fn render_smelt(
 ) {
     let area = viewport(frame);
     frame.render_widget(Clear, area);
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .title(" smelting · j/k pick ore · type the ore's name to smelt one ingot · esc to leave ")
-        .border_style(Style::default().fg(Color::Yellow));
+    let block = crate::theme::screen(
+        "smelting",
+        "j/k pick ore · type the ore's name to smelt one ingot · esc to leave",
+    );
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
@@ -10952,12 +11448,12 @@ fn render_smelt(
     if avail.is_empty() {
         lines.push(ratatui::text::Line::from(ratatui::text::Span::styled(
             "no ore stacks large enough to smelt",
-            Style::default().fg(Color::DarkGray),
+            Style::default().fg(crate::theme::MUTE),
         )));
     } else {
         for (i, (ore, raw)) in avail.iter().enumerate() {
             let ing = ingots.get(ore.name).copied().unwrap_or(0);
-            let prefix = if i == cursor { "> " } else { "  " };
+            let prefix = if i == cursor { "\u{258c} " } else { "  " };
             let style = if i == cursor {
                 Style::default()
                     .fg(Color::Black)
@@ -10988,9 +11484,11 @@ fn render_smelt(
     spans.push(ratatui::text::Span::raw("type: "));
     for (i, c) in target.chars().enumerate() {
         let style = if i < typed_n {
-            Style::default().fg(Color::LightYellow).add_modifier(Modifier::BOLD)
+            Style::default()
+                .fg(Color::LightYellow)
+                .add_modifier(Modifier::BOLD)
         } else {
-            Style::default().fg(Color::DarkGray)
+            Style::default().fg(crate::theme::MUTE)
         };
         spans.push(ratatui::text::Span::styled(c.to_string(), style));
     }
@@ -11009,10 +11507,10 @@ fn render_forge(
 ) {
     let area = viewport(frame);
     frame.render_widget(Clear, area);
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .title(format!(" forging · Blacksmithing lv {bs_level} · j/k pick · type the item name · esc to leave "))
-        .border_style(Style::default().fg(Color::Magenta));
+    let block = crate::theme::screen(
+        format!("forging  ·  blacksmithing lv {bs_level}"),
+        "j/k pick  ·  type the item name  ·  esc leave",
+    );
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
@@ -11020,20 +11518,17 @@ fn render_forge(
     if avail.is_empty() {
         lines.push(ratatui::text::Line::from(ratatui::text::Span::styled(
             "no eligible recipes · smelt ingots, level up Blacksmithing, or save valu",
-            Style::default().fg(Color::DarkGray),
+            Style::default().fg(crate::theme::MUTE),
         )));
     } else {
         let _ = valu;
         let _ = ingots;
         for (i, def) in avail.iter().enumerate() {
-            let prefix = if i == cursor { "> " } else { "  " };
+            let prefix = if i == cursor { "\u{258c} " } else { "  " };
             let style = if i == cursor {
-                Style::default()
-                    .fg(Color::Black)
-                    .bg(Color::Magenta)
-                    .add_modifier(Modifier::BOLD)
+                crate::theme::sel_row()
             } else {
-                Style::default().fg(Color::White)
+                Style::default().fg(crate::theme::TEXT)
             };
             let recipe = def
                 .recipe
@@ -11062,9 +11557,11 @@ fn render_forge(
     spans.push(ratatui::text::Span::raw("type: "));
     for (i, c) in target.chars().enumerate() {
         let style = if i < typed_n {
-            Style::default().fg(Color::LightMagenta).add_modifier(Modifier::BOLD)
+            Style::default()
+                .fg(Color::LightMagenta)
+                .add_modifier(Modifier::BOLD)
         } else {
-            Style::default().fg(Color::DarkGray)
+            Style::default().fg(crate::theme::MUTE)
         };
         spans.push(ratatui::text::Span::styled(c.to_string(), style));
     }
@@ -11077,10 +11574,7 @@ fn render_dialogue(frame: &mut Frame, npc: &Npc, line: usize) {
     // current one (waterfall style), so the player sees the full conversation.
     let area = viewport(frame);
     frame.render_widget(Clear, area);
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .title(format!(" {} ", npc.name))
-        .border_style(Style::default().fg(Color::Cyan));
+    let block = crate::theme::panel(format!(" {} ", npc.name));
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
@@ -11091,10 +11585,10 @@ fn render_dialogue(frame: &mut Frame, npc: &Npc, line: usize) {
         // dim past lines, bold the current one
         let style = if i + 1 == shown {
             Style::default()
-                .fg(Color::White)
+                .fg(crate::theme::TEXT)
                 .add_modifier(Modifier::BOLD)
         } else {
-            Style::default().fg(Color::Gray)
+            Style::default().fg(crate::theme::DIM)
         };
         lines.push(ratatui::text::Line::from(ratatui::text::Span::styled(
             dline.clone(),
@@ -11114,7 +11608,7 @@ fn render_dialogue(frame: &mut Frame, npc: &Npc, line: usize) {
     };
     lines.push(ratatui::text::Line::from(ratatui::text::Span::styled(
         footer,
-        Style::default().fg(Color::DarkGray),
+        Style::default().fg(crate::theme::MUTE),
     )));
     let p = Paragraph::new(lines).wrap(ratatui::widgets::Wrap { trim: false });
     frame.render_widget(p, inner);
@@ -11124,10 +11618,7 @@ fn render_name_prompt(frame: &mut Frame, buf: &str) {
     let area = viewport(frame);
     frame.render_widget(Clear, area);
 
-    let outer = Block::default()
-        .borders(Borders::ALL)
-        .title(" fishcli ")
-        .border_style(Style::default().fg(Color::Cyan));
+    let outer = crate::theme::screen("fishcli", "");
     let inner = outer.inner(area);
     frame.render_widget(outer, area);
 
@@ -11159,7 +11650,7 @@ fn render_name_prompt(frame: &mut Frame, buf: &str) {
         .map(|l| ratatui::text::Line::from(*l))
         .collect();
     let body_p = Paragraph::new(body)
-        .style(Style::default().fg(Color::White))
+        .style(Style::default().fg(crate::theme::TEXT))
         .alignment(Alignment::Center);
     let body_area = Rect {
         x: inner.x,
@@ -11192,44 +11683,106 @@ fn random_friendly_name(rng: &mut u32) -> String {
     }
 }
 
-fn render_cmdline(frame: &mut Frame, area: Rect, mode: &Mode) {
+/// Vim-style status strip: a solid mode chip on the left, then the live
+/// command buffer (or a muted key reminder) on the themed bar.
+fn render_cmdline(frame: &mut Frame, area: Rect, mode: &Mode, right: Option<String>) {
+    use crate::theme;
     frame.render_widget(Clear, area);
-    let (text, style) = match mode {
+    let (chip, chip_fg, chip_bg, rest, rest_style) = match mode {
         Mode::Insert => (
-            "-- INSERT --".to_string(),
-            Style::default().fg(Color::DarkGray),
+            " PLAY ",
+            theme::BG,
+            theme::GREEN,
+            "  esc for command mode".to_string(),
+            Style::default().fg(theme::MUTE),
         ),
         Mode::Normal => (
-            "-- NORMAL --".to_string(),
-            Style::default()
-                .fg(Color::Cyan)
-                .add_modifier(Modifier::BOLD),
+            " NORMAL ",
+            theme::BG,
+            theme::ACCENT,
+            "  i to play  ·  : for a command".to_string(),
+            Style::default().fg(theme::MUTE),
         ),
         Mode::Command(buf) => (
-            format!(":{buf}"),
+            " COMMAND ",
+            theme::BG,
+            theme::GOLD,
+            format!("  :{buf}\u{2588}"),
             Style::default()
-                .fg(Color::White)
+                .fg(theme::TEXT)
                 .add_modifier(Modifier::BOLD),
         ),
     };
-    let p = Paragraph::new(text)
-        .style(style)
-        .alignment(Alignment::Left);
-    frame.render_widget(p, area);
+    let right = right.unwrap_or_default();
+    let used = chip.chars().count() + rest.chars().count() + right.chars().count();
+    let pad = (area.width as usize).saturating_sub(used);
+    let line = ratatui::text::Line::from(vec![
+        ratatui::text::Span::styled(
+            chip,
+            Style::default()
+                .fg(chip_fg)
+                .bg(chip_bg)
+                .add_modifier(Modifier::BOLD),
+        ),
+        ratatui::text::Span::styled(rest, rest_style.bg(theme::BG_HEAD)),
+        ratatui::text::Span::styled(" ".repeat(pad), Style::default().bg(theme::BG_HEAD)),
+        ratatui::text::Span::styled(right, Style::default().fg(theme::DIM).bg(theme::BG_HEAD)),
+    ]);
+    frame.render_widget(
+        Paragraph::new(line).style(Style::default().bg(theme::BG_HEAD)),
+        area,
+    );
 }
 
-fn render_valu(frame: &mut Frame, area: Rect, text: &str) {
+/// Purse chip. Gold on a dark slab so it reads as a coin counter rather
+/// than another bordered menu.
+///
+/// When the balance moves it flashes: the border and the amount pick up a
+/// travelling gradient sweep that fades out over about a second. Green
+/// for income, red for spend. This is the one piece of permanent HUD that
+/// animates, and only when there's news.
+fn render_valu(
+    frame: &mut Frame,
+    area: Rect,
+    text: &str,
+    flash: f32,
+    gain: bool,
+    tick: u64,
+) {
+    use crate::theme;
     frame.render_widget(Clear, area);
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .title(" valu ")
-        .border_style(Style::default().fg(Color::Yellow));
-    let p = Paragraph::new(text.to_string())
-        .style(
-            Style::default()
-                .fg(Color::Yellow)
-                .add_modifier(Modifier::BOLD),
-        )
+    let hot = if gain { theme::GREEN } else { theme::RED };
+    let amount: Vec<ratatui::text::Span> = if flash > 0.01 {
+        theme::gradient_sweep(text, theme::GOLD, theme::GOLD, hot, tick, flash)
+    } else {
+        vec![ratatui::text::Span::styled(
+            text.to_string(),
+            Style::default().fg(theme::GOLD).add_modifier(Modifier::BOLD),
+        )]
+    };
+    let mut body = vec![ratatui::text::Span::styled(
+        "\u{25c8} ",
+        Style::default()
+            .fg(theme::mix(theme::GOLD, hot, flash))
+            .add_modifier(Modifier::BOLD),
+    )];
+    body.extend(amount);
+
+    let border_base = theme::mix(theme::GOLD, theme::BG, 0.55);
+    let border = theme::mix(border_base, hot, flash * 0.9);
+    let block = theme::frame()
+        .border_style(Style::default().fg(border))
+        .title(ratatui::text::Line::from(vec![
+            ratatui::text::Span::raw(" "),
+            ratatui::text::Span::styled(
+                " purse ",
+                Style::default()
+                    .fg(theme::mix(theme::GOLD, hot, flash))
+                    .bg(theme::BG_HEAD),
+            ),
+            ratatui::text::Span::raw(" "),
+        ]));
+    let p = Paragraph::new(ratatui::text::Line::from(body))
         .alignment(Alignment::Right)
         .block(block);
     frame.render_widget(p, area);
@@ -11288,7 +11841,9 @@ fn render_boat_hud(
     let line = ratatui::text::Line::from(vec![
         ratatui::text::Span::styled(
             format!("[{hull}] "),
-            Style::default().fg(Color::LightYellow).add_modifier(Modifier::BOLD),
+            Style::default()
+                .fg(Color::LightYellow)
+                .add_modifier(Modifier::BOLD),
         ),
         ratatui::text::Span::styled(
             format!("depth {cur_depth:>2}/{max_label} "),
@@ -11312,32 +11867,36 @@ fn render_boat_hud(
 }
 
 fn render_stamina_bar(frame: &mut Frame, area: Rect, current: f32, max: f32) {
-    if area.width < 6 || max <= 0.0 {
+    if area.width < 12 || max <= 0.0 {
         return;
     }
     let pct = (current / max).clamp(0.0, 1.0);
-    let color = if pct > 0.5 {
-        Color::Green
-    } else if pct > 0.20 {
-        Color::Yellow
-    } else if pct > 0.0 {
-        Color::Red
-    } else {
-        Color::DarkGray
-    };
-    // Reserve "[" + "]" + " 045/100" = 10 chars; the rest is the bar
-    // body. Off-by-one would leave the trailing cell uncolored and the
-    // world tile underneath would bleed through.
-    let total_cells = area.width.saturating_sub(10) as usize;
-    let filled = ((total_cells as f32) * pct).round() as usize;
-    let bar: String = std::iter::repeat('#').take(filled)
-        .chain(std::iter::repeat('-').take(total_cells.saturating_sub(filled)))
-        .collect();
-    let label = format!("[{bar}] {:>3}/{:>3}", current as u32, max as u32);
-    let para = Paragraph::new(label)
-        .style(Style::default().fg(color).add_modifier(Modifier::BOLD))
-        .alignment(Alignment::Left);
-    frame.render_widget(para, area);
+    let color = crate::theme::gauge_color(pct);
+    // Label + readout are fixed-width so the trough keeps the same length
+    // as the number of digits changes; the world underneath never bleeds
+    // through a half-painted cell.
+    let readout = format!(" {:>3}/{:<3}", current as u32, max as u32);
+    let bar_w = area.width.saturating_sub(6 + readout.len() as u16) as usize;
+    let mut spans = vec![ratatui::text::Span::styled(
+        " STAM ",
+        Style::default()
+            .fg(crate::theme::MUTE)
+            .bg(crate::theme::BG_PANEL),
+    )];
+    spans.extend(crate::theme::meter(pct, bar_w, color));
+    spans.push(ratatui::text::Span::styled(
+        readout,
+        Style::default()
+            .fg(color)
+            .bg(crate::theme::BG_PANEL)
+            .add_modifier(Modifier::BOLD),
+    ));
+    frame.render_widget(Clear, area);
+    frame.render_widget(
+        Paragraph::new(ratatui::text::Line::from(spans))
+            .style(Style::default().bg(crate::theme::BG_PANEL)),
+        area,
+    );
 }
 
 pub fn format_valu(v: u64) -> String {
