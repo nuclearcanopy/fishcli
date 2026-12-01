@@ -1921,6 +1921,22 @@ impl Throw {
     }
 }
 
+/// How far past the terminator the diffuse term is carried.
+///
+/// Plain `max(0, n.l)` says a surface one degree past square to the sun
+/// receives nothing at all, which is only true of a point light in a
+/// vacuum. The sun has a disc, the air in front of a face scatters into
+/// it, and at this facet size one quad stands in for a whole wall. The
+/// visible consequence of pretending otherwise was that every face the
+/// sun missed dropped to bare ambient in one step.
+const WRAP: f32 = 0.30;
+
+/// Wrapped lambert. Still zero on the far side, so a dark face is still
+/// a dark face; what it is not is a cliff edge at exactly square-on.
+fn wrapped(ndl: f32) -> f32 {
+    ((ndl + WRAP) * (1.0 / (1.0 + WRAP))).max(0.0)
+}
+
 /// Shadow test: march the tile height field toward the sun and ask
 /// whether anything rises above the ray. Exact for a height field, and a
 /// fraction of the cost of a shadow map at this scale. The ray climbs by
@@ -2593,13 +2609,31 @@ pub fn render(
         0.12 * sun.1 + 0.07,
         0.23 * sun.2 + 0.14,
     ];
+    // The other half of the ambient: light bounced back up off the
+    // ground rather than down out of the sky.
+    //
+    // `amb` is the sky, and the sky is strongly blue by construction.
+    // Lit only by that, a face the sun never reaches kept almost none of
+    // its own colour: the +x walls, the gable ends and the shaded side
+    // of every rock read as navy holes instead of as shaded stone. In
+    // the world they are not lit by the sky alone. Roughly half of what
+    // reaches a vertical face is bounce off the ground in front of it,
+    // and that is warm and washed out, not blue.
+    //
+    // Held at the sky term's own mean, so this moves the hue of the
+    // ambient without changing how much of it there is. Exposure still
+    // comes from the sun.
+    let amb_dn = {
+        let m = (amb[0] + amb[1] + amb[2]) * (1.0 / 3.0);
+        [m * 1.20, m * 1.00, m * 0.76]
+    };
     // How hard a shadow bites. Shadows belong to the sun, so they go
     // when it does: after dark the light is a dim blue wash off the
     // whole sky and nothing in it can cast. A small floor is kept
     // because what is left at that point is contact occlusion - the dark
     // under an eave, in the lee of a boulder - which is there at night
     // too, and without it the world after dark is a flat cutout.
-    let occ_k = 0.86 * (0.18 + 0.82 * sun_up);
+    let occ_k = 0.95 * (0.18 + 0.82 * sun_up);
     // What a cast shadow does to a lit patch of ground, as a plain
     // per-channel multiplier.
     //
@@ -2608,8 +2642,13 @@ pub fn render(
     // shadow. It comes out strongly blue because the only light left in
     // one is the sky ambient, which is exactly where a real shadow gets
     // its colour.
+    //
+    // Measured against the *same* wrapped lambert `shade` uses, or the
+    // two disagree about how much direct light a flat patch of ground
+    // was getting in the first place and a shadow comes out shallower
+    // than the geometry says it should be.
     let shadow_mul = {
-        let flat = sun_dir.y.max(0.0);
+        let flat = wrapped(sun_dir.y);
         let mut m = [1.0f32; 3];
         for k in 0..3 {
             let lit = amb[k] + sun_col[k] * flat;
@@ -2701,13 +2740,31 @@ pub fn render(
     };
 
     lap("shadow");
+    // The one lighting path in the renderer. Rocks, cliffs, trunks,
+    // walls, roofs and props all come through here, which is the only
+    // way they stay consistent with each other.
+    //
+    // Two departures from plain lambert, and both exist to stop an
+    // unlit face from collapsing to a hole:
+    //
+    //   * the diffuse term is wrapped past the terminator (`wrapped`),
+    //     so a face turning away from the sun loses the light over a
+    //     few degrees of arc rather than at a knife edge, and keeps a
+    //     trace of the sun's own colour while it does;
+    //   * the ambient is a hemisphere, not a constant. A face pointing
+    //     up sees the sky, a face pointing down sees the ground bounce,
+    //     and a wall sees half of each.
+    //
+    // Contrast is deliberately not given away: a back face still ends
+    // up around a fifth of the brightness of a lit one. What it no
+    // longer does is lose its hue on the way there.
     let shade = move |n: V3, base: [f32; 3], occ: f32| -> [f32; 3] {
-        let ndl = n.dot(sun_dir).max(0.0);
-        let lit = ndl * (1.0 - occ * occ_k);
+        let lit = wrapped(n.dot(sun_dir)) * (1.0 - occ * occ_k);
+        let sky = 0.5 + 0.5 * n.y;
         [
-            base[0] * (amb[0] + sun_col[0] * lit),
-            base[1] * (amb[1] + sun_col[1] * lit),
-            base[2] * (amb[2] + sun_col[2] * lit),
+            base[0] * (amb_dn[0] + (amb[0] - amb_dn[0]) * sky + sun_col[0] * lit),
+            base[1] * (amb_dn[1] + (amb[1] - amb_dn[1]) * sky + sun_col[1] * lit),
+            base[2] * (amb_dn[2] + (amb[2] - amb_dn[2]) * sky + sun_col[2] * lit),
         ]
     };
 
@@ -4460,14 +4517,14 @@ pub fn render(
                         let e1 = V3::new(b.0 - a.0, b.1 - a.1, b.2 - a.2);
                         let e2 = V3::new(d.0 - a.0, d.1 - a.1, d.2 - a.2);
                         let nrm = e2.cross(e1).norm();
-                        // The slope facing away from the sun takes no
-                        // direct light at all under plain lambert, and
-                        // this ambient is strongly blue, so half the
-                        // roof came out as a flat grey plane with none
-                        // of the tile colour left in it. Tilting the
-                        // normal toward the sky keeps the hue on the
-                        // shaded pitch while the lit one is unchanged.
-                        let lit = V3::new(nrm.x * 0.55, nrm.y + 0.34, nrm.z * 0.55).norm();
+                        // The shaded pitch used to be tilted toward the
+                        // sky here to keep any tile colour in it at
+                        // all. `shade` now wraps the diffuse term and
+                        // splits the ambient into sky and ground for
+                        // the whole scene, so the roof gets the same
+                        // treatment as the wall under it and does not
+                        // need a private one on top of it.
+                        let lit = nrm;
                         t.quad(
                             [
                                 p(a.0, a.1, a.2),
