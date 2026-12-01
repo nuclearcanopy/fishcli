@@ -34,7 +34,7 @@
   {
     "id": "blacksmith",
     "name": "The Blacksmith",
-    "x": -12,
+    "x": -17,
     "y": 1,
     "glyph": "B",
     "color": "lightred",
@@ -94,8 +94,8 @@
   {
     "id": "fishmonger",
     "name": "Fishmonger",
-    "x": -3,
-    "y": 3,
+    "x": -7,
+    "y": -24,
     "glyph": "$",
     "color": "yellow",
     "dialogue": [
@@ -176,8 +176,8 @@
   {
     "id": "bait-vendor",
     "name": "The Bait Vendor",
-    "x": 14,
-    "y": 0,
+    "x": 7,
+    "y": -24,
     "glyph": "B",
     "color": "lightgreen",
     "dialogue": [
@@ -192,8 +192,8 @@
   {
     "id": "lumberjack",
     "name": "The Lumberjack",
-    "x": -22,
-    "y": 3,
+    "x": -11,
+    "y": -22,
     "glyph": "L",
     "color": "lightgreen",
     "dialogue": [
@@ -206,8 +206,8 @@
   {
     "id": "chef",
     "name": "The Chef",
-    "x": 22,
-    "y": 3,
+    "x": -10,
+    "y": -27,
     "glyph": "C",
     "color": "lightmagenta",
     "dialogue": [
@@ -220,8 +220,8 @@
   {
     "id": "miner",
     "name": "The Miner",
-    "x": 12,
-    "y": 0,
+    "x": 10,
+    "y": -24,
     "glyph": "M",
     "color": "yellow",
     "dialogue": [
@@ -329,8 +329,8 @@
   {
     "id": "tut-school",
     "name": "Headmistress Lila",
-    "x": 10,
-    "y": -2,
+    "x": 7,
+    "y": -7,
     "glyph": "L",
     "color": "magenta",
     "dialogue": [
@@ -419,7 +419,7 @@
   {
     "id": "tut-blacksmith",
     "name": "Blacksmith",
-    "x": -10,
+    "x": -14,
     "y": 1,
     "glyph": "B",
     "color": "lightred",

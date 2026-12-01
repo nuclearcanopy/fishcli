@@ -1757,7 +1757,16 @@ fn stroller_at(t: Tile, wx: i32, wy: i32, dim: Dimension) -> Option<[f32; 3]> {
         return None;
     }
     let h = h2(wx, wy, 0x9A11);
-    if h % 15 != 0 {
+    // Twice as many people on the market square as on an ordinary
+    // street. One in fifteen paving cells is about right for a lane and
+    // reads as empty across a square thirty cells wide: the thing that
+    // makes a market lively is the count, not the stalls.
+    let step = if crate::world::in_market_square(wx, wy) {
+        7
+    } else {
+        15
+    };
+    if h % step != 0 {
         return None;
     }
     // Workaday colours, and deliberately duller than the roster's.
@@ -3861,6 +3870,7 @@ where
             Fitting::Bait => self.bait_bench(t, sh),
             Fitting::Lamp => self.lamp(t, sh),
             Fitting::Seat => self.seat(t, sh),
+            Fitting::Stall => self.stall(t, sh),
             Fitting::Grave => self.grave(t, sh),
             Fitting::Chest => self.chest(t, sh),
             Fitting::Curio => self.curio(t, sh),
@@ -4410,6 +4420,104 @@ where
         self.slab_shadow(sh, -0.42, -0.18, 0.42, 0.16, y + 0.05);
     }
 
+    /// A market stall: four posts, a striped awning over them, a
+    /// trestle counter under it with goods on it and crates stacked at
+    /// one end.
+    ///
+    /// The awning is the whole model. A trestle on its own is a bench
+    /// with crates next to it, and at one cell across that reads as
+    /// clutter; the sheet of colour standing a world unit and a half up
+    /// is what makes a row of these say market from the far side of the
+    /// square. The stripe colour is rolled per cell, because a row of
+    /// identical awnings reads as one long tent.
+    fn stall(&self, t: &mut Mesh, sh: &mut Mesh) {
+        let wood = jit([0.42, 0.30, 0.19], self.wx, self.wy, 0xF701, 0.08);
+        let post = [wood[0] * 0.74, wood[1] * 0.72, wood[2] * 0.72];
+        // Awning eave height. Tall enough that the cloth clears a
+        // person's head, low enough that the roof of the hall behind it
+        // is not blocked out.
+        let eave = 1.02;
+        let ridge = eave + 0.26;
+        for (lx, lz) in [(-0.40, -0.26), (0.40, -0.26), (-0.40, 0.26), (0.40, 0.26)] {
+            self.pole(
+                t,
+                [lx, 0.0, lz],
+                [lx, eave, lz],
+                Self::WIDE * 1.3,
+                Self::WIDE * 1.1,
+                post,
+            );
+        }
+        // The cloth. Two slopes off a ridge running east-west, drawn as
+        // alternating bands so it is striped rather than plain, with
+        // every band at least a pixel across on the sloping face.
+        let stripe = match (h2(self.wx, self.wy, 0x57A1) >> 7) % 4 {
+            0 => [0.62, 0.22, 0.20],
+            1 => [0.24, 0.36, 0.52],
+            2 => [0.58, 0.46, 0.18],
+            _ => [0.26, 0.44, 0.34],
+        };
+        let pale = [0.80, 0.76, 0.68];
+        // Six bands over 0.96 of a unit: 0.16 each, which is a pixel and
+        // a sixth across. Fewer, wider bands rather than the dozen a
+        // real awning has, for exactly that reason.
+        const NB: usize = 6;
+        for k in 0..NB {
+            let x0 = -0.48 + 0.96 * k as f32 / NB as f32;
+            let x1 = -0.48 + 0.96 * (k + 1) as f32 / NB as f32;
+            let c = if k % 2 == 0 { stripe } else { pale };
+            for s in [-1.0f32, 1.0] {
+                // The south slope faces the camera and the north one
+                // backs the ridge, so both are drawn: the north one is
+                // what stops the ridge opening onto the sky.
+                let zo = 0.34 * s;
+                t.quad(
+                    [
+                        self.p(x0, ridge, 0.0),
+                        self.p(x1, ridge, 0.0),
+                        self.p(x1, eave - 0.06, zo),
+                        self.p(x0, eave - 0.06, zo),
+                    ],
+                    (self.shade)(V3::new(0.0, 0.62, 0.78 * s), c, self.occ),
+                );
+            }
+        }
+        // Counter: two boards on trestles, its top low enough to read
+        // as a table under the cloth rather than as a second roof.
+        let ct = 0.40;
+        for k in 0..2 {
+            let z0 = -0.18 + 0.18 * k as f32;
+            self.bx(
+                t,
+                [-0.42, ct, z0],
+                [0.42, ct + 0.10, z0 + 0.16],
+                jit(wood, self.wx * 7 + k, self.wy, 0xF702, 0.11),
+            );
+        }
+        // What is on it, and what is under it. Small, dark and varied:
+        // the difference between a counter and a plank.
+        self.bx(t, [-0.34, ct + 0.05, -0.14], [-0.14, ct + 0.22, 0.06], [0.33, 0.27, 0.18]);
+        self.disc(t, 0.04, ct + 0.11, -0.04, 0.11, 8, [0.50, 0.47, 0.42], 1.0);
+        self.disc(t, 0.04, ct + 0.13, -0.04, 0.08, 7, [0.54, 0.36, 0.26], 1.0);
+        self.bx(t, [0.18, ct + 0.05, -0.12], [0.36, ct + 0.19, 0.08], [0.46, 0.38, 0.22]);
+        // Crates and a barrel at the shaded end, under the counter.
+        self.bx(t, [-0.40, 0.0, 0.06], [-0.18, 0.21, 0.26], [0.38, 0.28, 0.17]);
+        self.bx(t, [-0.36, 0.21, 0.09], [-0.20, 0.37, 0.24], [0.42, 0.31, 0.19]);
+        self.disc(t, 0.26, 0.30, 0.14, 0.14, 9, [0.34, 0.24, 0.16], 1.0);
+        for k in 0..3 {
+            let yy = 0.04 + 0.11 * k as f32;
+            self.pole(
+                t,
+                [0.12, yy, 0.14],
+                [0.40, yy, 0.14],
+                Self::WIDE,
+                Self::WIDE,
+                if k == 1 { [0.30, 0.28, 0.26] } else { [0.36, 0.26, 0.17] },
+            );
+        }
+        self.slab_shadow(sh, -0.48, -0.34, 0.48, 0.34, ridge);
+    }
+
     /// A tombstone in the crypt: a leaning slab over a low mound.
     fn grave(&self, t: &mut Mesh, sh: &mut Mesh) {
         let stone = jit([0.44, 0.44, 0.46], self.wx, self.wy, 0xF601, 0.08);
@@ -4515,6 +4623,7 @@ enum Fitting {
     Bait,
     Lamp,
     Seat,
+    Stall,
     Grave,
     Chest,
     Curio,
@@ -4529,6 +4638,7 @@ fn fitting_at(t: Tile) -> Option<Fitting> {
         Tile::BaitBench => Some(Fitting::Bait),
         Tile::Lamppost => Some(Fitting::Lamp),
         Tile::Bench => Some(Fitting::Seat),
+        Tile::Stall => Some(Fitting::Stall),
         Tile::Tombstone => Some(Fitting::Grave),
         Tile::Chest => Some(Fitting::Chest),
         Tile::Curio => Some(Fitting::Curio),
@@ -4590,7 +4700,7 @@ fn tile_look(t: Tile) -> (f32, [f32; 3], Surf) {
         // --- village fittings. The ring, the hearth and the frame are
         // all built by the fittings pass; what the tile owes is the
         // paving they are set into.
-        Well | Lamppost | Bench | Smelter | Forge | CookingPot | BaitBench => PAVED,
+        Well | Lamppost | Bench | Stall | Smelter | Forge | CookingPot | BaitBench => PAVED,
 
         // --- props on open country. These take the biome, because a
         // curio in a desert stands in sand and one in a wood stands on
@@ -7864,6 +7974,12 @@ pub fn render(
             let clay = jit([0.45, 0.23, 0.18], kx, kz, 0x9104, 0.06);
             let slate = jit([0.33, 0.34, 0.38], kx, kz, 0x910C, 0.06);
             let lead = jit([0.40, 0.42, 0.44], kx, kz, 0x910D, 0.05);
+            // The fishing trade's roof. Glazed blue tile, and well
+            // clear of the grey-blue slate a church gets: the whole
+            // point is that the player can tell a rod shop and a
+            // school from everything else on the street, so it has to
+            // be the most saturated roof in the town.
+            let bluetile = jit([0.16, 0.34, 0.62], kx, kz, 0x910F, 0.05);
 
             // ---- one rectangular mass -------------------------------
             //
@@ -9161,6 +9277,71 @@ pub fn render(
                         &mut nm,
                     );
                 }
+                BuildKind::RodShop => {
+                    // A shop, so it is built like the tavern: two
+                    // storeys with the upper one jettied out over the
+                    // south and east faces, which are the two the
+                    // camera sees. The roof is the slate blue the
+                    // fishing trade shares, and that plus the rod on
+                    // the bracket is what tells it from an inn.
+                    push(
+                        Mass {
+                            eave: floor + 1.40,
+                            wall: [stone[0] * 0.96, stone[1] * 0.94, stone[2] * 0.92],
+                            roof: Roof::Bare,
+                            stack: false,
+                            ..base
+                        },
+                        &mut masses,
+                        &mut nm,
+                    );
+                    push(
+                        Mass {
+                            r: (ax0, az0, ax1 + 0.22, az1 + 0.22),
+                            floor: floor + 1.36,
+                            foot: floor + 1.22,
+                            eave: floor + 2.56,
+                            wall: plank,
+                            roofc: bluetile,
+                            timber: true,
+                            band: Some(floor + 1.38),
+                            salt: 1,
+                            roof: Roof::Pitch {
+                                along_x: bw >= bd,
+                                slope: 0.78,
+                                over: 0.28,
+                            },
+                            ..base
+                        },
+                        &mut masses,
+                        &mut nm,
+                    );
+                }
+                BuildKind::FishingSchool => {
+                    // One hall, taller in the wall than a house and
+                    // hipped rather than gabled, so the ridge is short
+                    // and the rod standing on it has the whole roof to
+                    // itself. Blue tile, limewashed walls: the school
+                    // is meant to be the building you pick out of the
+                    // square first, and it cannot do that in the same
+                    // stone as its neighbours.
+                    push(
+                        Mass {
+                            eave: floor + 1.90,
+                            wall: jit([0.74, 0.73, 0.68], kx, kz, 0x910E, 0.04),
+                            roofc: bluetile,
+                            band: Some(floor + 1.12),
+                            stack: false,
+                            roof: Roof::Hip {
+                                slope: 0.74,
+                                over: 0.30,
+                            },
+                            ..base
+                        },
+                        &mut masses,
+                        &mut nm,
+                    );
+                }
                 BuildKind::MarketHall
                 | BuildKind::Lighthouse
                 | BuildKind::Watchtower
@@ -9892,6 +10073,184 @@ pub fn render(
                             shade(n, [kerb[0] * 0.8, kerb[1] * 0.79, kerb[2] * 0.76], occ * 0.6),
                         );
                     }
+                }
+                BuildKind::RodShop | BuildKind::FishingSchool => {
+                    // Both are the fishing trade, so both get the same
+                    // two things: a rod, and a sign that says which of
+                    // the two it is. The rod is the whole point. The
+                    // user asked for "a big fishing rod on top", and a
+                    // rod is a line: at its real thickness it is a
+                    // quarter of a pixel and crawls, so every member
+                    // here is sized off `PX` rather than off metres.
+                    let school = kind == BuildKind::FishingSchool;
+                    let cane = jit([0.52, 0.36, 0.19], kx, kz, 0x9270, 0.07);
+                    let iron = [0.22, 0.21, 0.20];
+                    // A tapering bar between two points, as two blades
+                    // at right angles: one facing south, one facing
+                    // east, which are the two faces the camera has. A
+                    // round limb would be nicer and is not reachable
+                    // from here, and at one pixel across there is
+                    // nothing between them to see.
+                    let bar = |t: &mut Mesh,
+                               a: (f32, f32, f32),
+                               b: (f32, f32, f32),
+                               ra: f32,
+                               rb: f32,
+                               col: [f32; 3]| {
+                        for (nx, nz) in [(0.0f32, 1.0f32), (1.0f32, 0.0f32)] {
+                            // Across the blade, in plan: perpendicular
+                            // to its own normal.
+                            let (ox, oz) = (nz, nx);
+                            t.quad(
+                                [
+                                    p(a.0 - ox * ra, a.1, a.2 - oz * ra),
+                                    p(a.0 + ox * ra, a.1, a.2 + oz * ra),
+                                    p(b.0 + ox * rb, b.1, b.2 + oz * rb),
+                                    p(b.0 - ox * rb, b.1, b.2 - oz * rb),
+                                ],
+                                shade(V3::new(nx, 0.0, nz), col, occ * 0.5),
+                            );
+                        }
+                    };
+                    // A float on the end of a line: red over white, and
+                    // the one saturated thing on the building after the
+                    // roof. Two stacked bars rather than a sphere,
+                    // which at four pixels tall is the same picture.
+                    let float = |t: &mut Mesh, cx: f32, cy: f32, cz: f32| {
+                        bar(t, (cx, cy + 0.26, cz), (cx, cy, cz), 0.055, 0.145, [0.78, 0.20, 0.16]);
+                        bar(t, (cx, cy, cz), (cx, cy - 0.24, cz), 0.145, 0.05, [0.88, 0.86, 0.82]);
+                    };
+                    if school {
+                        // The rod stands on the ridge, raked south-east
+                        // so its whole length is against the sky from
+                        // where the camera is rather than lying along
+                        // the roof it is mounted on.
+                        let along = bw >= bd;
+                        let half = (if along { bd } else { bw }) * 0.5 + 0.30;
+                        let ridge = floor + 1.90 + half * 0.74;
+                        // A saddle on the ridge, so the rod is mounted
+                        // and not growing out of the tiles.
+                        post(t, mx, mz, 0.17, ridge - 0.10, ridge + 0.22, iron);
+                        let butt = (mx, ridge + 0.14, mz);
+                        let tip = (mx + 1.05, ridge + 3.45, mz + 1.55);
+                        // Grip, then the blank. Split at a third, where
+                        // a rod's taper actually changes.
+                        let kne = (
+                            butt.0 + (tip.0 - butt.0) * 0.30,
+                            butt.1 + (tip.1 - butt.1) * 0.30,
+                            butt.2 + (tip.2 - butt.2) * 0.30,
+                        );
+                        bar(t, butt, kne, 0.115, 0.082, [0.30, 0.22, 0.14]);
+                        bar(t, kne, tip, 0.082, PX, cane);
+                        // The reel: a short fat bar across the rod just
+                        // above the grip. Smaller than this and it is
+                        // one dark pixel on the shaft.
+                        bar(
+                            t,
+                            (butt.0 - 0.17, butt.1 + 0.30, butt.2 + 0.08),
+                            (butt.0 + 0.17, butt.1 + 0.30, butt.2 + 0.08),
+                            0.155,
+                            0.155,
+                            [0.46, 0.44, 0.40],
+                        );
+                        // Line off the tip, hanging to a float that
+                        // swings a little. The line is exactly one
+                        // pixel wide, which is its floor.
+                        let sw = (wave * 0.6 + r01(kx, kz, 0x9271) * TAU).sin() * 0.16;
+                        let fy = tip.1 - 2.05;
+                        bar(t, tip, (tip.0 + sw, fy + 0.26, tip.2 + sw * 0.6), PX, PX, [0.86, 0.85, 0.80]);
+                        float(t, tip.0 + sw, fy, tip.2 + sw * 0.6);
+                    } else {
+                        // The shop's rod is a sign, not a flagpole: it
+                        // reaches out over the street from the jettied
+                        // storey, with a fish hanging off it. Mounted
+                        // on the east face, which the camera sees
+                        // square on.
+                        let ey = floor + 2.10;
+                        let root = (ax1 + 0.20, ey, az1 - bd * 0.34);
+                        let tipx = (ax1 + 2.35, ey + 0.72, root.2);
+                        post(t, root.0 - 0.10, root.2, 0.09, ey - 0.34, ey + 0.16, iron);
+                        bar(t, root, tipx, 0.10, PX, cane);
+                        // Line and a painted fish on the end, so what
+                        // the rod is for is on the sign too.
+                        let sw = (wave * 0.5 + r01(kx, kz, 0x9272) * TAU).sin() * 0.10;
+                        let fy = ey - 0.52;
+                        bar(
+                            t,
+                            tipx,
+                            (tipx.0 + sw, fy + 0.20, tipx.2),
+                            PX,
+                            PX,
+                            [0.84, 0.83, 0.78],
+                        );
+                        bar(
+                            t,
+                            (tipx.0 + sw - 0.26, fy, tipx.2),
+                            (tipx.0 + sw + 0.26, fy, tipx.2),
+                            0.17,
+                            0.055,
+                            [0.72, 0.62, 0.26],
+                        );
+                        // And a rack of rods stood against the wall
+                        // beside the door, which is what tells the shop
+                        // front from any other shop front.
+                        let dcol = bld
+                            .map(|b| ax0 + (b.door.0 - b.x0) as f32 + 0.5)
+                            .unwrap_or(mx);
+                        for k in 0..3 {
+                            let rx = (dcol + 0.9 + 0.16 * k as f32).min(ax1 - 0.2);
+                            bar(
+                                t,
+                                (rx, floor, az1 + 0.26),
+                                (rx - 0.18, floor + 1.26, az1 + 0.02),
+                                0.075,
+                                PX,
+                                jit(cane, kx * 11 + k, kz, 0x9273, 0.10),
+                            );
+                        }
+                    }
+                    // The sign on its bracket, over the street by the
+                    // door: a blue board for the trade, with a pale
+                    // panel on it that lights up after dark.
+                    let (sx, sz) = (ax1 + 0.70, az1 - bd * 0.70);
+                    let sy = floor + 1.28;
+                    let br = PX_WALL * 0.75;
+                    t.quad(
+                        [
+                            p(ax1, sy + br, sz),
+                            p(sx + 0.08, sy + br, sz),
+                            p(sx + 0.08, sy - br, sz),
+                            p(ax1, sy - br, sz),
+                        ],
+                        shade(V3::new(0.0, 0.0, 1.0), iron, occ * 0.5),
+                    );
+                    let bw2 = 0.34;
+                    t.quad(
+                        [
+                            p(sx - bw2, sy - 0.08, sz),
+                            p(sx + bw2, sy - 0.08, sz),
+                            p(sx + bw2, sy - 0.70, sz),
+                            p(sx - bw2, sy - 0.70, sz),
+                        ],
+                        shade(V3::new(0.0, 0.0, 1.0), [0.14, 0.30, 0.56], occ * 0.5),
+                    );
+                    t.quad(
+                        [
+                            p(sx - bw2 * 0.52, sy - 0.24, sz + 0.012),
+                            p(sx + bw2 * 0.52, sy - 0.24, sz + 0.012),
+                            p(sx + bw2 * 0.52, sy - 0.54, sz + 0.012),
+                            p(sx - bw2 * 0.52, sy - 0.54, sz + 0.012),
+                        ],
+                        shade(
+                            V3::new(0.0, 0.0, 1.0),
+                            if night > 0.25 {
+                                [0.88, 0.82, 0.52]
+                            } else {
+                                [0.80, 0.78, 0.62]
+                            },
+                            occ * 0.4,
+                        ),
+                    );
                 }
                 _ => {}
             }
