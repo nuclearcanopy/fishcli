@@ -197,6 +197,12 @@ fn run(terminal: &mut ratatui::DefaultTerminal) -> Result<()> {
                     // on opposite sides of the sky and throw their
                     // shadows opposite ways.
                     let hour = crate::gametime::hour_f(app.total_play_secs());
+                    // How hard it is blowing, which the renderer turns
+                    // the mill sails on. Part of the scene for the same
+                    // reason the hour is: the weather can change under
+                    // a player who is standing still, and the picture
+                    // has to follow it.
+                    let wind = app.current_weather().wind();
                     let scene_key = (app.player.x as u64 & 0xFFFF)
                         | ((app.player.y as u64 & 0xFFFF) << 16)
                         | ((cw as u64 & 0xFF) << 32)
@@ -219,7 +225,8 @@ fn run(terminal: &mut ratatui::DefaultTerminal) -> Result<()> {
                             .wrapping_mul(0xC2B2_AE35)
                         // Quantised to the game minute, which is as
                         // fine as the clock itself moves.
-                        ^ ((hour * 60.0) as u64).wrapping_mul(0x9E37_79B1);
+                        ^ ((hour * 60.0) as u64).wrapping_mul(0x9E37_79B1)
+                        ^ ((wind * 100.0) as u64).wrapping_mul(0x2545_F491);
                     if scene_key != last_scene && pw > 0 && ph > 0 {
                         last_scene = scene_key;
                         let tint = crate::world::light_mul_f32();
@@ -240,6 +247,7 @@ fn run(terminal: &mut ratatui::DefaultTerminal) -> Result<()> {
                             tint,
                             hour,
                             phase,
+                            wind,
                             marks,
                         );
                         if std::env::var_os("FISHCLI_KITTY_DEBUG").is_some() {

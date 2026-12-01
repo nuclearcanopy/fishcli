@@ -200,6 +200,46 @@ impl Weather {
             Weather::Calm => '*',
         }
     }
+
+    /// How hard the air is moving, 0 for dead still and 1 for the worst
+    /// the day can throw. Not a gameplay modifier: this is what the
+    /// renderer drives the mill sails off, and anything else that has
+    /// to be blown about should read the same number rather than
+    /// matching against the enum on its own.
+    ///
+    /// Nothing is ever zero except the All Blue, which is a sentinel
+    /// for "no weather here": a mill that stops dead reads as broken,
+    /// and a still day still turns one slowly.
+    pub fn wind(self) -> f32 {
+        match self {
+            Weather::Thunderstorm | Weather::Blizzard => 1.0,
+            Weather::Sandstorm => 0.9,
+            Weather::Windy => 0.8,
+            Weather::Rain => 0.45,
+            Weather::Snow => 0.35,
+            Weather::Cloudy => 0.25,
+            Weather::Clear => 0.15,
+            Weather::Scorching | Weather::HeatWave => 0.08,
+            Weather::Fog => 0.05,
+            Weather::Calm => 0.0,
+            // The other dimensions measure something that is not
+            // weather at all - tectonics, sulphur, how loud it is - and
+            // none of them has a windmill in it. The tier still reads
+            // as how agitated the place is, which is the closest thing
+            // to an answer there is.
+            Weather::TectonicHigh | Weather::TempHigh | Weather::PopHigh
+            | Weather::DrainHigh | Weather::SandstormActHigh | Weather::HeatHigh
+            | Weather::SulphurHigh | Weather::SupernaturalHigh | Weather::LightHigh
+            | Weather::ColdHigh | Weather::CreakingHigh | Weather::StardustHigh
+            | Weather::SoundHigh => 0.6,
+            Weather::TectonicMedium | Weather::TempMedium | Weather::PopMedium
+            | Weather::DrainMedium | Weather::SandstormActMedium | Weather::HeatMedium
+            | Weather::SulphurMedium | Weather::SupernaturalMedium | Weather::LightMedium
+            | Weather::ColdMedium | Weather::CreakingMedium | Weather::StardustMedium
+            | Weather::SoundMedium => 0.3,
+            _ => 0.12,
+        }
+    }
 }
 
 /// Stable hash of (day, dim, biome, seed) for daily-deterministic weather.

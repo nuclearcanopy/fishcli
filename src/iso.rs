@@ -5898,6 +5898,16 @@ fn vortices(world: &World, player: (i32, i32), reach: i32) -> Vec<Vortex> {
 /// two ticks instead of only on them. It is f64 because a long session
 /// accumulates a lot of ticks and an f32 would quietly stop resolving the
 /// fraction after a few hours.
+///
+/// `wind` is the day's weather as one number, 0 for still and 1 for a
+/// storm, off `Weather::wind`. The renderer has no business matching on
+/// the weather enum - a biome's chance of sleet is not a rendering
+/// concern - but it does need to know how hard the air is moving,
+/// because a windmill that turns at the same speed through a flat calm
+/// and a thunderstorm is a prop and not a machine. It sits after
+/// `phase` on purpose: `hour` is the other f32 of the three and two
+/// adjacent ones are two that can be handed over the wrong way round
+/// and still compile.
 #[allow(clippy::too_many_arguments)]
 pub fn render(
     world: &World,
@@ -5907,6 +5917,7 @@ pub fn render(
     sun: (f32, f32, f32),
     hour: f32,
     phase: f64,
+    wind: f32,
     marks: Marks,
 ) -> Canvas {
     let prof = std::env::var_os("FISHCLI_ISO_PROF").is_some();
@@ -9671,7 +9682,35 @@ pub fn render(
                         cz + TOCAM.z * (rt * 1.1),
                     );
                     let arm = 1.7f32;
-                    let spin = (wave * 0.09 + r01(kx, kz, 0x9240) * TAU) % TAU;
+                    // A mill is never not turning, and it turns faster
+                    // the harder it blows.
+                    //
+                    // The old rate was a fifty-eight second revolution,
+                    // which over a frame is a quarter of a degree: the
+                    // sails were reported as static and they may as
+                    // well have been. Still air is now about six
+                    // seconds a turn and a storm about two, which at
+                    // four sails is a shape repeating every half second
+                    // at the worst of it - fast enough to read as
+                    // driven, slow enough that the whips do not strobe
+                    // against a 60Hz redraw.
+                    //
+                    // Rate in radians per simulation tick, which is
+                    // what `phase` counts. Angle is taken in f64 and
+                    // wrapped before it is narrowed: a session's worth
+                    // of ticks times a rate this size runs an f32 out
+                    // of fraction, and a sail that quantises is worse
+                    // than one that does not move.
+                    //
+                    // Everything here is position, seed, weather and
+                    // phase and nothing else. A mill that read a
+                    // generator would shimmer, because the frame is
+                    // only rebuilt when the scene fingerprint moves and
+                    // two frames of the same scene have to agree.
+                    let rate = (0.035 + 0.125 * wind.clamp(0.0, 1.0))
+                        * (0.85 + 0.30 * r01(kx, kz, 0x9242));
+                    let spin = ((phase * rate as f64) % std::f64::consts::TAU) as f32
+                        + r01(kx, kz, 0x9240) * TAU;
                     // Screen right and screen up, as world vectors.
                     let sr = WRIGHT;
                     let su = V3::new(
@@ -13726,6 +13765,7 @@ mod tests {
             (1.0, 1.0, 1.0),
             13.0,
             110.0,
+            0.35,
             Marks {
                 hover: Some((2, 1)),
                 target: Some((-2, 4)),
@@ -13776,6 +13816,7 @@ mod tests {
                 (1.0, 1.0, 1.0),
                 13.0,
                 tick,
+                0.35,
                 Marks::default(),
             );
             let mut f = std::fs::File::create(format!("/tmp/fishcli-vortex-{n}.ppm")).unwrap();
@@ -13814,6 +13855,7 @@ mod tests {
             (1.0, 1.0, 1.0),
             13.0,
             40.0,
+            0.35,
             Marks::default(),
         );
         let mut f = std::fs::File::create("/tmp/fishcli-forest.ppm").unwrap();
@@ -13852,6 +13894,7 @@ mod tests {
                 (1.0, 1.0, 1.0),
                 13.0,
                 40.0,
+                0.35,
                 Marks::default(),
             );
             let start = std::time::Instant::now();
@@ -13865,6 +13908,7 @@ mod tests {
                     (1.0, 1.0, 1.0),
                     13.0,
                     40.0 + i as f64,
+                    0.35,
                     Marks::default(),
                 );
             }
@@ -13887,7 +13931,7 @@ mod tests {
         let world = World::new(0xDEAD_BEEF);
         let (w, h) = (1332, 940);
         let shot = |name: &str, p: (i32, i32)| {
-            let c = render(&world, p, w, h, (1.0, 1.0, 1.0), 13.0, 40.0, Marks::default());
+            let c = render(&world, p, w, h, (1.0, 1.0, 1.0), 13.0, 40.0, 0.35, Marks::default());
             let mut f = std::fs::File::create(format!("/tmp/fishcli-wall-{name}.ppm")).unwrap();
             write!(f, "P6\n{w} {h}\n255\n").unwrap();
             let rgb: Vec<u8> =
@@ -13995,6 +14039,7 @@ mod tests {
                 ),
                 21.0,
                 40.0,
+                0.35,
                 Marks::default(),
             );
             let mut f =
@@ -14027,6 +14072,7 @@ mod tests {
                 (1.0, 1.0, 1.0),
                 13.0,
                 40.0,
+                0.35,
                 Marks::default(),
             );
             let mut f =
@@ -14048,6 +14094,7 @@ mod tests {
                 (1.0, 1.0, 1.0),
                 13.0,
                 40.0,
+                0.35,
                 Marks::default(),
             );
             let mut f =
@@ -14130,7 +14177,17 @@ mod tests {
         ] {
             let mut deep = World::new(0xDEAD_BEEF);
             deep.dim = dim;
-            let c = render(&deep, (0, 0), w, h, (1.0, 1.0, 1.0), 13.0, 40.0, Marks::default());
+            let c = render(
+                &deep,
+                (0, 0),
+                w,
+                h,
+                (1.0, 1.0, 1.0),
+                13.0,
+                40.0,
+                0.35,
+                Marks::default(),
+            );
             let mut f = std::fs::File::create(format!("/tmp/fishcli-folk-{name}.ppm")).unwrap();
             write!(f, "P6\n{w} {h}\n255\n").unwrap();
             let rgb: Vec<u8> =
@@ -14158,6 +14215,7 @@ mod tests {
                 sun,
                 hour,
                 40.0,
+                0.35,
                 Marks::default(),
             );
             let mut f = std::fs::File::create(format!("/tmp/fishcli-folk-{name}.ppm")).unwrap();
@@ -14241,7 +14299,7 @@ mod tests {
             }
         }
         let shot = |name: &str, p: (i32, i32)| {
-            let c = render(&world, p, w, h, (1.0, 1.0, 1.0), 13.0, 40.0, Marks::default());
+            let c = render(&world, p, w, h, (1.0, 1.0, 1.0), 13.0, 40.0, 0.35, Marks::default());
             let mut f =
                 std::fs::File::create(format!("/tmp/fishcli-kind-{name}.ppm")).unwrap();
             write!(f, "P6\n{w} {h}\n255\n").unwrap();
@@ -14265,6 +14323,51 @@ mod tests {
         }
         println!("mix at {:?} with {} kinds", best.0, best.1);
         shot("mix", (best.0 .0 + 6, best.0 .1 + 10));
+    }
+
+    /// The mill, swept over consecutive ticks at a still wind and at a
+    /// storm.
+    ///
+    /// A still cannot show a rotation, so the only way to judge this is
+    /// a strip: the sails have to have moved between every pair of
+    /// frames, the storm strip has to have turned further than the calm
+    /// one over the same ticks, and nothing else in frame may have
+    /// moved with them.
+    #[test]
+    #[ignore]
+    fn dump_mill() {
+        let world = World::new(0xDEAD_BEEF);
+        let (w, h) = (1332, 940);
+        let mut at = None;
+        'o: for v in crate::world::villages_in_rect(-1400, -1400, 1400, 1400, world.seed) {
+            for b in crate::world::settlement_plan(&v, world.seed).builds() {
+                if b.kind == crate::world::BuildKind::Mill {
+                    at = Some(((b.x0 + b.x1) / 2 + 7, (b.y0 + b.y1) / 2 + 9));
+                    break 'o;
+                }
+            }
+        }
+        let Some(p) = at else {
+            println!("mill: NOT FOUND");
+            return;
+        };
+        println!("mill at {p:?}");
+        for (tag, wind) in [("calm", 0.05f32), ("storm", 1.0)] {
+            for n in 0..6 {
+                let c = render(
+                    &world,
+                    p,
+                    w,
+                    h,
+                    (1.0, 1.0, 1.0),
+                    13.0,
+                    40.0 + n as f64 * 2.0,
+                    wind,
+                    Marks::default(),
+                );
+                ppm(&format!("mill-{tag}-{n}"), &c, w, h);
+            }
+        }
     }
 
     /// A click anywhere on a jetty has to select jetty.
@@ -14364,6 +14467,7 @@ mod tests {
             (1.0, 1.0, 1.0),
             13.0,
             40.0,
+            0.35,
             Marks::default(),
         );
         let mut f = std::fs::File::create("/tmp/fishcli-props-sheet.ppm").unwrap();
@@ -14429,7 +14533,7 @@ mod tests {
                 g as f32 / 255.0 * gain,
                 b as f32 / 255.0 * gain,
             );
-            let c = render(&world, best.0, w, h, sun, hour, 40.0, Marks::default());
+            let c = render(&world, best.0, w, h, sun, hour, 40.0, 0.35, Marks::default());
             let name = format!("/tmp/fishcli-shadows-{:03}.ppm", (hour * 10.0) as u32);
             let mut f = std::fs::File::create(&name).unwrap();
             write!(f, "P6\n{w} {h}\n255\n").unwrap();
@@ -14523,6 +14627,7 @@ mod tests {
                 (1.0, 1.0, 1.0),
                 13.0,
                 40.0,
+                0.35,
                 Marks::default(),
             );
             let mut f = std::fs::File::create(format!("/tmp/anchor-{name}.ppm")).unwrap();
@@ -14546,7 +14651,7 @@ mod tests {
         let world = World::new(0xDEAD_BEEF);
         let (w, h) = (1184, 752);
         for (name, p) in [("fxp-stab-a", (0, 2)), ("fxp-stab-b", (1, 1))] {
-            let c = render(&world, p, w, h, (1.0, 1.0, 1.0), 13.0, 40.0, Marks::default());
+            let c = render(&world, p, w, h, (1.0, 1.0, 1.0), 13.0, 40.0, 0.35, Marks::default());
             ppm(name, &c, w, h);
         }
     }
@@ -14595,7 +14700,7 @@ mod tests {
             } else {
                 (0.34, 0.36, 0.52)
             };
-            let c = render(&world, p, w, h, sun, hour, 40.0, Marks::default());
+            let c = render(&world, p, w, h, sun, hour, 40.0, 0.35, Marks::default());
             let mut f = std::fs::File::create(format!("/tmp/fishcli-home-{name}.ppm")).unwrap();
             write!(f, "P6\n{w} {h}\n255\n").unwrap();
             let rgb: Vec<u8> =
@@ -14662,6 +14767,7 @@ mod tests {
                 (1.0, 1.0, 1.0),
                 13.0,
                 ph,
+                0.35,
                 Marks {
                     hover: None,
                     target: None,
@@ -14765,6 +14871,7 @@ mod tests {
                 (1.0, 1.0, 1.0),
                 9.5,
                 40.0,
+                0.35,
                 Marks {
                     hover: Some((*x, *y)),
                     ..Marks::default()
@@ -14919,6 +15026,7 @@ mod tests {
                     (1.0, 1.0, 1.0),
                     13.0,
                     tick,
+                    0.35,
                     Marks::default(),
                 );
                 ppm(&format!("water-{name}-{n}"), &c, w, h);
@@ -15002,6 +15110,7 @@ mod tests {
                 (1.0, 1.0, 1.0),
                 13.0,
                 40.0,
+                0.35,
                 Marks::default(),
             );
             ppm(
@@ -15036,6 +15145,7 @@ mod tests {
                 (1.0, 1.0, 1.0),
                 13.0,
                 40.0 + n as f64 * 3.0,
+                0.35,
                 Marks::default(),
             );
             ppm(&format!("desert-{n}"), &c, w, h);
@@ -15060,6 +15170,7 @@ mod tests {
                     (1.0, 1.0, 1.0),
                     13.0,
                     i as f64,
+                    0.35,
                     Marks::default(),
                 );
             }
@@ -15137,6 +15248,7 @@ mod tests {
             (1.0, 1.0, 1.0),
             13.0,
             0.0,
+            0.35,
             Marks::default(),
         );
         let start = std::time::Instant::now();
@@ -15150,6 +15262,7 @@ mod tests {
                 (1.0, 1.0, 1.0),
                 13.0,
                 i as f64,
+                0.35,
                 Marks {
                     hover: Some((3, 2)),
                     target: Some((-4, 5)),
@@ -15194,11 +15307,11 @@ mod tests {
             slide: (0.0, 0.0),
         };
         for (w, h) in [(1184, 752), (1500, 1000), (1960, 1248), (2560, 1600)] {
-            let _ = render(&world, (0, 2), w, h, (1.0, 1.0, 1.0), 13.0, 0.0, marks);
+            let _ = render(&world, (0, 2), w, h, (1.0, 1.0, 1.0), 13.0, 0.0, 0.35, marks);
             let start = std::time::Instant::now();
             const N: u32 = 20;
             for i in 0..N {
-                let _ = render(&world, (0, 2), w, h, (1.0, 1.0, 1.0), 13.0, i as f64, marks);
+                let _ = render(&world, (0, 2), w, h, (1.0, 1.0, 1.0), 13.0, i as f64, 0.35, marks);
             }
             let per = start.elapsed().as_secs_f64() * 1000.0 / N as f64;
             println!(
