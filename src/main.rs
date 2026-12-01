@@ -120,7 +120,7 @@ fn handle_mouse(app: &mut App, m: MouseEvent) -> bool {
             true
         }
         MouseEventKind::Down(MouseButton::Left) => {
-            app.cancel_walk();
+            app.cancel_input();
             true
         }
         _ => false,

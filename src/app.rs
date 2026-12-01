@@ -3134,12 +3134,23 @@ impl App {
         }
     }
 
+    /// Abandon the route only. Must not touch the cast: `tick_walk`
+    /// calls this precisely *because* a cast has started, so cancelling
+    /// the cast here reeled the line in on the tick after every throw.
     pub fn cancel_walk(&mut self) {
         self.walk_path.clear();
         self.walk_to = None;
         self.walk_stall = 0;
-        // Cancel means cancel: with the overworld on the mouse, this is
-        // also the only way to abandon a cast without the keyboard.
+    }
+
+    /// The player asking to stop whatever is in progress.
+    ///
+    /// Separate from `cancel_walk` because the overworld is driven by
+    /// the mouse and reeling in has no other binding there, so the
+    /// cancel button has to clear a cast as well as a route. Internal
+    /// callers that merely want the route dropped use `cancel_walk`.
+    pub fn cancel_input(&mut self) {
+        self.cancel_walk();
         if self.cast.is_some() {
             self.cancel_cast();
         }
