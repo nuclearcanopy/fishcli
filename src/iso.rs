@@ -29,7 +29,7 @@
 //!    vignette. The dither is doing real work: it breaks up the banding
 //!    that large flat-shaded faces produce under a gradient light.
 
-use crate::world::{Biome, Tile, World};
+use crate::world::{Biome, BuildKind, Tile, World};
 use rayon::prelude::*;
 
 // ---- camera -----------------------------------------------------------
@@ -3639,6 +3639,84 @@ where
     Some((x0, z0, x1, z1))
 }
 
+// ---- what a building is made of ---------------------------------------
+//
+// Sixteen kinds, and almost all of them are the same few parts put
+// together differently: a rectangle of coursed wall with a roof on it,
+// a round shaft, a cone, a post, a run of merlons. Writing each kind as
+// a bespoke pile of quads would have been sixteen chances to get the
+// masonry, the openings and the eaves subtly different from each other,
+// and a town is read as a group - a church only looks tall because the
+// cottage beside it is built to the same rules.
+//
+// So the common part is one builder and the kinds are a list of what to
+// feed it. What a kind adds on top - a spire, four sails, a slipway -
+// is the part that is genuinely particular to it.
+
+/// How a mass is covered.
+#[derive(Clone, Copy, PartialEq)]
+enum Roof {
+    /// Pitched, with the ridge along the given axis. `slope` is rise
+    /// over half-span and `over` is how far the eaves oversail the
+    /// wall, which is most of what separates a roof from a lid.
+    Pitch { along_x: bool, slope: f32, over: f32 },
+    /// Four pitches meeting over a short ridge. Falls out of the same
+    /// surface as `Pitch` by measuring the distance in from *all* four
+    /// eaves rather than from two.
+    Hip { slope: f32, over: f32 },
+    /// A flat deck behind a parapet standing this far above the eave.
+    Flat { parapet: f32 },
+    /// Nothing. The kind caps the mass itself, or it is the lower
+    /// storey of something taller.
+    Bare,
+}
+
+/// What a mass's walls are opened with.
+#[derive(Clone, Copy, PartialEq)]
+enum Open {
+    /// A door where the tile says and windows rolled over the rest.
+    Tiles,
+    /// A door where the tile says and nothing else.
+    Door,
+    /// Barred slits, high up and every other bay.
+    Slits,
+    /// One cart-sized opening on the door's own tile.
+    Cart,
+    /// Solid wall.
+    Blind,
+}
+
+/// A rectangle of building: coursed wall up to an eave, with a roof.
+#[derive(Clone, Copy)]
+struct Mass {
+    /// Outer face of the walls, in the object pass's local coordinates.
+    r: (f32, f32, f32, f32),
+    /// Which tiles to read the doors off, as local cell coordinates.
+    /// Not derived from `r`, because a jettied storey hangs past the
+    /// cells it belongs to.
+    tr: (i32, i32, i32, i32),
+    floor: f32,
+    /// Lowest ground any of the walls stands on, so a mass on a slope
+    /// is buried rather than floating.
+    foot: f32,
+    eave: f32,
+    roof: Roof,
+    open: Open,
+    wall: [f32; 3],
+    roofc: [f32; 3],
+    /// Courses stand on end rather than lying in beds: sawn boards
+    /// rather than stone.
+    timber: bool,
+    /// String course at this height. A tall wall with nothing on it is
+    /// a short wall that happens to be tall, and at this size the band
+    /// is the whole difference between one storey and two.
+    band: Option<f32>,
+    /// A chimney on the roof.
+    stack: bool,
+    /// Keeps two masses of one building from jittering alike.
+    salt: i32,
+}
+
 /// The one cell of a planned building that raises the whole model.
 ///
 /// First occupied cell in row-major order, not the corner of the
@@ -6399,18 +6477,25 @@ pub fn render(
             return;
         }
 
-        // ---- a house, built from its plan ---------------------------
+        // ---- a building, built from its plan ------------------------
         //
-        // See `house_plan`. One tile of the footprint gets here and
-        // raises the whole building: masonry round the outside up to an
-        // eave, and one pitched roof over the entire plan with its ridge
-        // on the long axis. Nothing inside the footprint is drawn,
-        // because nothing inside a house is visible from outside it.
+        // One cell of the plan gets here and raises the whole thing.
+        // Nothing inside the footprint is drawn, because nothing inside
+        // a building is visible from outside it.
+        //
+        // Every kind is assembled out of `Mass`es - a rectangle of
+        // coursed wall with a roof on it - plus whatever is particular
+        // to the kind: a spire, a parapet, four sails, a jetty. The L
+        // and the Roman range are the two plans that are not one
+        // rectangle, and both come out as two or four masses sharing an
+        // eave rather than as a special case in the mass builder.
         if let Some((hx0, hz0, hx1, hz1)) = plan {
+            let kind = bld.map(|b| b.kind).unwrap_or(BuildKind::Cottage);
+            let var = bld.map(|b| b.var).unwrap_or(0);
             let (ax0, az0) = (hx0 as f32, hz0 as f32);
             let (ax1, az1) = ((hx1 + 1) as f32, (hz1 + 1) as f32);
             let (bw, bd) = (ax1 - ax0, az1 - az0);
-            // Every roll the house makes is keyed on its own corner in
+            // Every roll a building makes is keyed on its own corner in
             // world space, so it keeps its shape as the player walks and
             // across runs of the game.
             let (kx, kz) = (player.0 + hx0, player.1 + hz0);
@@ -6453,65 +6538,751 @@ pub fn render(
                     sea = sea.max(ground_still(sx as f32 + 0.5, sz as f32 + 0.5).0);
                 }
             }
-            let stilt = seaward >= 2;
-            if stilt {
+            // A fisherman's hut is on posts over water by definition,
+            // and anything else that finds itself standing in one gets
+            // the same treatment rather than a flooded cellar.
+            let stilt = seaward >= 2 || kind == BuildKind::FishersHut;
+            if stilt && seaward > 0 {
                 // Level with the jetty it is tied to, which uses the
                 // same offset off the same still reference.
                 floor = sea + 0.62;
                 foot = floor;
             }
             let occ = shadowed(&occh, &at, radius, dx, dy, floor + 1.1, sun_dir);
-
-            let eave = floor + if stilt { 1.34 } else { 1.48 };
-            // Ridge on the long axis, the way a roof is actually framed.
-            let along_x = bw >= bd;
-            let half = if along_x { bd } else { bw } * 0.5;
-            // Eaves overhang. Most of what separates a roof from a lid.
-            const OH: f32 = 0.26;
-            let rise = (half + OH) * 0.66;
-            let ridge = eave + rise;
             let (mx, mz) = ((ax0 + ax1) * 0.5, (az0 + az1) * 0.5);
-            // The roof as one surface. Gables, verges, fascia and the
-            // chimney foot all read it, so none of them can disagree
-            // with the shingles about where the roof is.
-            let roof_y = |x: f32, z: f32| -> f32 {
-                let d = if along_x { (z - mz).abs() } else { (x - mx).abs() };
-                ridge - d * (rise / (half + OH))
+            let night = 1.0 - ((sun.0 + sun.1 + sun.2) / 3.0).clamp(0.0, 1.0);
+
+            // ---- the palette ----------------------------------------
+            let stone = jit([0.60, 0.55, 0.47], kx, kz, 0x9101, 0.07);
+            let plank = jit([0.47, 0.33, 0.21], kx, kz, 0x9102, 0.07);
+            let daub = jit([0.52, 0.44, 0.33], kx, kz, 0x9109, 0.09);
+            let ashlar = jit([0.66, 0.65, 0.61], kx, kz, 0x910A, 0.05);
+            let brickc = jit([0.52, 0.31, 0.25], kx, kz, 0x910B, 0.07);
+            let thatch = jit([0.58, 0.48, 0.27], kx, kz, 0x9103, 0.06);
+            let clay = jit([0.45, 0.23, 0.18], kx, kz, 0x9104, 0.06);
+            let slate = jit([0.33, 0.34, 0.38], kx, kz, 0x910C, 0.06);
+            let lead = jit([0.40, 0.42, 0.44], kx, kz, 0x910D, 0.05);
+
+            // ---- one rectangular mass -------------------------------
+            //
+            // Walls on the two faces the camera can see, laid out
+            // across the whole wall rather than tile by tile (a bond
+            // that restarts at every tile boundary leaves a mortar
+            // joint running the full height of the wall at each one),
+            // then the roof the mass asked for.
+            let bmass = |t: &mut Mesh, m: &Mass| {
+                let (ax0, az0, ax1, az1) = m.r;
+                let (bw, bd) = (ax1 - ax0, az1 - az0);
+                let (mx, mz) = ((ax0 + ax1) * 0.5, (az0 + az1) * 0.5);
+                let (floor, foot, eave) = (m.floor, m.foot, m.eave);
+                let (kx, kz) = (kx + m.salt, kz + m.salt * 7);
+                let wallc = m.wall;
+                let roofc = m.roofc;
+                // Roof geometry, as one surface. Gables, verges,
+                // fascia, parapet and the chimney foot all read it, so
+                // none of them can disagree with the shingles about
+                // where the roof is.
+                let (over, hip, along_x, slope) = match m.roof {
+                    Roof::Pitch {
+                        along_x,
+                        slope,
+                        over,
+                    } => (over, false, along_x, slope),
+                    Roof::Hip { slope, over } => (over, true, bw >= bd, slope),
+                    _ => (0.0, false, bw >= bd, 0.0),
+                };
+                let (rx0, rx1) = (ax0 - over, ax1 + over);
+                let (rz0, rz1) = (az0 - over, az1 + over);
+                // Never negative. A kind can hand over a mass with no
+                // depth at all - a Roman side range on the shallowest
+                // plan it is allowed - and a negative half-span would
+                // take the roof surface with it.
+                let half = (if hip {
+                    (rx1 - rx0).min(rz1 - rz0)
+                } else if along_x {
+                    rz1 - rz0
+                } else {
+                    rx1 - rx0
+                } * 0.5)
+                    .max(0.0);
+                let rise = half * slope;
+                let ridge = eave + rise;
+                // Height of the roof surface over a plan point. Written
+                // as "how far in from the nearest eave am I", which is
+                // a hip with no special cases and a gable by simply not
+                // asking about the two ends.
+                let roof_y = |x: f32, z: f32| -> f32 {
+                    if matches!(m.roof, Roof::Flat { .. } | Roof::Bare) {
+                        return eave;
+                    }
+                    let i = if hip {
+                        (x - rx0).min(rx1 - x).min(z - rz0).min(rz1 - z)
+                    } else if along_x {
+                        (z - rz0).min(rz1 - z)
+                    } else {
+                        (x - rx0).min(rx1 - x)
+                    };
+                    eave + slope * i.clamp(0.0, half)
+                };
+                // Where the masonry stops. A parapet carries on past
+                // the eave with nothing behind it.
+                let wall_top = |x: f32, z: f32| -> f32 {
+                    match m.roof {
+                        Roof::Flat { parapet } => eave + parapet,
+                        Roof::Bare => eave,
+                        _ => roof_y(x, z),
+                    }
+                };
+
+                // ---- the two facades the camera can see -------------
+                //
+                // The other two face away and are never built.
+                for (fe, dim) in [(true, 0.88f32), (false, 0.64f32)] {
+                    let normal = if fe {
+                        V3::new(1.0, 0.0, 0.0)
+                    } else {
+                        V3::new(0.0, 0.0, 1.0)
+                    };
+                    let len = if fe { bd } else { bw };
+                    if len < 0.2 {
+                        continue;
+                    }
+                    let fq = |a: f32, b: f32, y0: f32, y1: f32, out: f32| -> [(f32, f32, f32); 4] {
+                        if fe {
+                            let xx = ax1 + out;
+                            [
+                                p(xx, y1, az0 + a * bd),
+                                p(xx, y1, az0 + b * bd),
+                                p(xx, y0, az0 + b * bd),
+                                p(xx, y0, az0 + a * bd),
+                            ]
+                        } else {
+                            let zz = az1 + out;
+                            [
+                                p(ax0 + a * bw, y1, zz),
+                                p(ax0 + b * bw, y1, zz),
+                                p(ax0 + b * bw, y0, zz),
+                                p(ax0 + a * bw, y0, zz),
+                            ]
+                        }
+                    };
+                    // Whether the ridge runs into this facade, which is
+                    // what decides if it carries a gable above the eave.
+                    let gabled = matches!(m.roof, Roof::Pitch { .. }) && (fe == along_x);
+                    // Underside of the roof over a point along this
+                    // wall. Both the backing and the gable courses read
+                    // it, so neither can disagree with the pitch about
+                    // where the wall has to stop.
+                    let at_u = |u: f32| {
+                        if fe {
+                            wall_top(ax1, az0 + u * bd)
+                        } else {
+                            wall_top(ax0 + u * bw, az1)
+                        }
+                    };
+                    // Solid backing behind the courses, so the joints
+                    // never open onto the sky or onto the inside.
+                    //
+                    // Its top follows the roof. A single rectangle
+                    // carried up to the ridge stands proud of a pitched
+                    // roof everywhere except directly under the ridge
+                    // itself, and past the roof's silhouette that
+                    // corner showed through as a black triangular fin.
+                    const NB: i32 = 12;
+                    // Lifted from a near-black backing. Now that the
+                    // joints are actually seen, a 40% backing read as a
+                    // grid of slots cut through the wall rather than as
+                    // mortar between stones.
+                    let back = [
+                        wallc[0] * 0.54 * dim,
+                        wallc[1] * 0.52 * dim,
+                        wallc[2] * 0.52 * dim,
+                    ];
+                    for g in 0..NB {
+                        let (a, b) = (g as f32 / NB as f32, (g + 1) as f32 / NB as f32);
+                        // The lower of the two ends, so no step of the
+                        // staircase pokes out above the pitch it sits
+                        // under.
+                        t.quad_behind(
+                            fq(a, b, foot - 0.4, at_u(a).min(at_u(b)), 0.0),
+                            shade(normal, back, occ * 0.5),
+                        );
+                    }
+                    // Openings are measured out first so the courses
+                    // can be laid *around* them. Drawn over the
+                    // finished wall instead they lose the depth test to
+                    // the stones, which stand proud of the wall plane
+                    // by more than a window is recessed into it.
+                    //
+                    // Door and window go on the tiles the generator
+                    // chose, so the way in is where the game says it is.
+                    let (tx0, tz0, tx1, tz1) = m.tr;
+                    let ntile = if fe { tz1 - tz0 + 1 } else { tx1 - tx0 + 1 };
+                    let ntile = ntile.max(1);
+                    let mut holes = [(0.0f32, 0.0f32, 0.0f32, 0.0f32, false); 8];
+                    let mut nh = 0usize;
+                    for k in 0..ntile.min(8) {
+                        if m.open == Open::Blind {
+                            break;
+                        }
+                        let (ttx, ttz) = if fe { (tx1, tz0 + k) } else { (tx0 + k, tz1) };
+                        let u0 = k as f32 / ntile as f32;
+                        let u1 = (k + 1) as f32 / ntile as f32;
+                        let mid = (u0 + u1) * 0.5;
+                        let wq = u1 - u0;
+                        let door = matches!(
+                            tiles[at(ttx, ttz)],
+                            Tile::DoorHouse | Tile::DoorRod | Tile::DoorSchool
+                        );
+                        if door {
+                            // A warehouse's way in is a cart door: as
+                            // wide as the bay and up to the eave, which
+                            // is the whole reason the building reads as
+                            // a shed rather than as a long cottage.
+                            let w = if m.open == Open::Cart { 0.46 } else { 0.30 };
+                            let h = if m.open == Open::Cart { 0.94 } else { 0.78 };
+                            holes[nh] = (
+                                mid - wq * w,
+                                mid + wq * w,
+                                foot - 0.4,
+                                floor + (eave - floor) * h,
+                                true,
+                            );
+                            nh += 1;
+                        } else if m.open == Open::Slits {
+                            // A barred slit, high and narrow, every
+                            // other bay. Never narrower than a pixel on
+                            // the wall, or it is noise rather than a
+                            // slit.
+                            if k % 2 == 1 {
+                                continue;
+                            }
+                            let sw = (PX_WALL * 1.4 / len).max(wq * 0.12);
+                            holes[nh] = (
+                                mid - sw,
+                                mid + sw,
+                                floor + (eave - floor) * 0.46,
+                                floor + (eave - floor) * 0.72,
+                                false,
+                            );
+                            nh += 1;
+                        } else if m.open == Open::Tiles
+                            && r01(kx * 5 + k, kz * 5 + fe as i32, 0x9122) < 0.70
+                        {
+                            holes[nh] = (
+                                mid - wq * 0.24,
+                                mid + wq * 0.24,
+                                floor + (eave - floor) * 0.34,
+                                floor + (eave - floor) * 0.72,
+                                false,
+                            );
+                            nh += 1;
+                        }
+                    }
+                    let holes = &holes[..nh];
+                    // How far the courses can bite past an opening,
+                    // which is what the glass and the door leaf have to
+                    // cover.
+                    let (ou, oy) = (0.5 / (len * 2.6).max(3.0), (eave - floor) * 0.1);
+                    // Courses. Stone lies in beds, sawn timber stands
+                    // on end, so one grid serves both with different
+                    // counts.
+                    let (nco, ncol) = if m.timber {
+                        (1, ((len * 4.0) as i32).max(4))
+                    } else {
+                        (
+                            (((eave - floor) * 3.4) as i32).clamp(3, 9),
+                            ((len * 2.6) as i32).max(3),
+                        )
+                    };
+                    for r in 0..nco {
+                        // Bed joints wobble, but the wobble is a
+                        // function of the course and not of position
+                        // along the wall, so a joint stays one straight
+                        // line end to end.
+                        let bed = |k: i32| -> f32 {
+                            let f = k as f32 / nco as f32;
+                            let w = if k == 0 || k == nco {
+                                0.0
+                            } else {
+                                (hf(k, fe as i32 + kx, 0x9105) - 0.5) * 0.06
+                            };
+                            floor - 0.14 + (eave - floor + 0.14) * f + w
+                        };
+                        let y0 = bed(r);
+                        let y1 = bed(r + 1);
+                        let offs = 0.5 / ncol as f32 * (r % 2) as f32;
+                        for c in -1..=ncol {
+                            let a = (c as f32 / ncol as f32 + offs).clamp(0.0, 1.0);
+                            let b = ((c + 1) as f32 / ncol as f32 + offs).clamp(0.0, 1.0);
+                            if b - a < 0.3 / ncol as f32 {
+                                continue;
+                            }
+                            // Drop a stone only when the opening takes
+                            // most of it. Dropping every stone the
+                            // opening so much as touches leaves a hole
+                            // half a course wider than the window on
+                            // all four sides.
+                            if holes.iter().any(|h| {
+                                (b.min(h.1) - a.max(h.0)) > (b - a) * 0.5
+                                    && (y1.min(h.3) - y0.max(h.2)) > (y1 - y0) * 0.5
+                            }) {
+                                continue;
+                            }
+                            let key = (kx * 31 + c + fe as i32 * 7, kz * 31 + r);
+                            let mut cc = jit(wallc, key.0, key.1, 0x9106, 0.13);
+                            if hf(key.0, key.1, 0x9107) > 0.86 {
+                                cc = [cc[0] * 0.80, cc[1] * 0.78, cc[2] * 0.80];
+                            }
+                            let out = 0.006 + 0.016 * hf(key.0, key.1, 0x9108);
+                            // Bed and perpend joints, never narrower
+                            // than a pixel. They used to be a fiftieth
+                            // of a tile, which is a fifth of a rendered
+                            // pixel: the whole bond flickered as a
+                            // field of dark specks while walking.
+                            let mj = (0.004 + 0.006 / len).max(PX * 0.5);
+                            let bedj = PX * 0.5;
+                            t.quad(
+                                fq(a + mj, b - mj, y0 + bedj, y1 - bedj, out),
+                                shade(normal, [cc[0] * dim, cc[1] * dim, cc[2] * dim], occ * 0.6),
+                            );
+                        }
+                    }
+                    // Wall above the eave on whichever pair of walls
+                    // the ridge runs into, and all four of them when
+                    // there is a parapet instead of a roof. Stepped
+                    // finely so its top edge follows the slope rather
+                    // than staircasing under it.
+                    if gabled || matches!(m.roof, Roof::Flat { .. }) {
+                        let gc = [wallc[0] * 1.06, wallc[1] * 1.04, wallc[2] * 0.98];
+                        for g in 0..NB {
+                            let a = g as f32 / NB as f32;
+                            let b = (g + 1) as f32 / NB as f32;
+                            let ytop = at_u(a).min(at_u(b)) - 0.03;
+                            if ytop <= eave {
+                                continue;
+                            }
+                            t.quad(
+                                fq(a, b, eave - 0.05, ytop, 0.004),
+                                shade(normal, [gc[0] * dim, gc[1] * dim, gc[2] * dim], occ * 0.6),
+                            );
+                        }
+                    }
+                    // String course between the storeys. A two-storey
+                    // wall with nothing on it is a one-storey wall that
+                    // happens to be tall, and at this size the band is
+                    // the whole difference.
+                    if let Some(by) = m.band {
+                        let bh = PX_WALL * 1.1;
+                        t.quad(
+                            fq(0.0, 1.0, by, by + bh, 0.034),
+                            shade(
+                                V3::new(normal.x, 1.4, normal.z).norm(),
+                                [wallc[0] * 1.14 * dim, wallc[1] * 1.1 * dim, wallc[2] * dim],
+                                occ * 0.5,
+                            ),
+                        );
+                    }
+                    // Now fill the openings that were measured out
+                    // above. How far behind they may sit is not a free
+                    // choice: see `RECESS`.
+                    for (hi, &(a, b, y0, y1, door)) in holes.iter().enumerate() {
+                        let jamb = jit(
+                            [0.40, 0.33, 0.26],
+                            kx * 3 + hi as i32,
+                            kz * 3 + fe as i32,
+                            0x9120,
+                            0.10,
+                        );
+                        let wq = b - a;
+                        if door {
+                            // Reveal round the opening, then the leaf.
+                            t.quad(
+                                fq(a - wq * 0.14, b + wq * 0.14, y0, y1 + 0.07, -RECESS * 0.4),
+                                shade(
+                                    normal,
+                                    [jamb[0] * dim, jamb[1] * dim, jamb[2] * dim],
+                                    occ * 0.5,
+                                ),
+                            );
+                            let np = if m.open == Open::Cart { 6 } else { 4 };
+                            for q in 0..np {
+                                let p0 = a - ou + (wq + 2.0 * ou) * q as f32 / np as f32 + 0.003;
+                                let p1 =
+                                    a - ou + (wq + 2.0 * ou) * (q + 1) as f32 / np as f32 - 0.003;
+                                let pc = jit(
+                                    [0.33, 0.21, 0.13],
+                                    kx * 7 + q,
+                                    kz * 7 + hi as i32,
+                                    0x9121,
+                                    0.16,
+                                );
+                                t.quad(
+                                    fq(p0, p1, y0, y1 + oy, -RECESS),
+                                    shade(
+                                        normal,
+                                        [pc[0] * dim, pc[1] * dim, pc[2] * dim],
+                                        occ * 0.7,
+                                    ),
+                                );
+                            }
+                            // Lintel over the head, and a step at the
+                            // foot, so the door is a hole in a wall and
+                            // not a rectangle painted on one. Dimmed
+                            // with its own facade: lit flat out as a
+                            // horizontal surface and with no dim on top
+                            // it came out brighter than the roof.
+                            t.quad(
+                                fq(a - wq * 0.16, b + wq * 0.16, y1 + 0.02, y1 + 0.13, 0.030),
+                                shade(
+                                    V3::new(normal.x, 1.2, normal.z).norm(),
+                                    [
+                                        jamb[0] * 1.2 * dim,
+                                        jamb[1] * 1.16 * dim,
+                                        jamb[2] * 1.08 * dim,
+                                    ],
+                                    occ * 0.4,
+                                ),
+                            );
+                            let (sa, sb) = (a - wq * 0.14, b + wq * 0.14);
+                            let step = |u: f32, o: f32| -> (f32, f32) {
+                                if fe {
+                                    (ax1 + o, az0 + u * bd)
+                                } else {
+                                    (ax0 + u * bw, az1 + o)
+                                }
+                            };
+                            let (q0, q1, q2, q3) = (
+                                step(sa, 0.0),
+                                step(sb, 0.0),
+                                step(sb, 0.22),
+                                step(sa, 0.22),
+                            );
+                            t.quad(
+                                [
+                                    p(q0.0, floor, q0.1),
+                                    p(q1.0, floor, q1.1),
+                                    p(q2.0, floor, q2.1),
+                                    p(q3.0, floor, q3.1),
+                                ],
+                                shade(up, [0.54, 0.51, 0.46], occ * 0.6),
+                            );
+                        } else {
+                            // Window. After dark the pane carries a
+                            // lamp, which is what turns a cluster of
+                            // boxes into a village.
+                            //
+                            // It fills the whole hole the courses left,
+                            // not just the nominal opening: the course
+                            // rule drops any stone the opening takes
+                            // most of, and that reaches up to half a
+                            // stone further out on every side.
+                            let (pa, pb) = (a - ou, b + ou);
+                            let (py0, py1) = (y0 - oy, y1 + oy);
+                            let lamp = [0.98, 0.76, 0.38];
+                            let dark = [0.070, 0.088, 0.115];
+                            // A barred slit is not a lit room.
+                            let lv = if m.open == Open::Slits {
+                                0.0
+                            } else {
+                                night
+                            };
+                            let pane = [
+                                dark[0] + (lamp[0] - dark[0]) * lv,
+                                dark[1] + (lamp[1] - dark[1]) * lv,
+                                dark[2] + (lamp[2] - dark[2]) * lv,
+                            ];
+                            // Two bands, the upper one darker, because
+                            // the head of a reveal is in its own
+                            // shadow. That shadow is the only cue
+                            // available for "set into the wall": the
+                            // recess itself is a fortieth of a pixel of
+                            // parallax and shows nothing.
+                            let head = py1 - (py1 - py0) * 0.32;
+                            for (ya, yb, k) in [(py0, head, 1.0f32), (head, py1, 0.52)] {
+                                let c = [pane[0] * k, pane[1] * k, pane[2] * k];
+                                t.quad(
+                                    fq(pa, pb, ya, yb, -RECESS),
+                                    if lv > 0.25 {
+                                        c
+                                    } else {
+                                        shade(normal, c, occ * 0.5)
+                                    },
+                                );
+                            }
+                            // Sill, lintel and two jambs, standing
+                            // proud of the courses so the frame reads
+                            // at this size, and laid on the edges of
+                            // the pane rather than inside it so that
+                            // the four of them close. Sized off
+                            // `PX_WALL`, which is the rendered pixel on
+                            // a wall face.
+                            let fw = (PX_WALL * 1.25 / len).min(wq * 0.5);
+                            let fh = (PX_WALL * 1.25).min((py1 - py0) * 0.3);
+                            // Limewashed timber, or iron on a slit.
+                            let fbase = if m.open == Open::Slits {
+                                [0.30 * dim, 0.29 * dim, 0.30 * dim]
+                            } else {
+                                [0.72 * dim, 0.665 * dim, 0.565 * dim]
+                            };
+                            let fc = jit(
+                                fbase,
+                                kx * 3 + hi as i32,
+                                kz * 3 + fe as i32,
+                                0x9123,
+                                0.08,
+                            );
+                            let fnrm = V3::new(normal.x, 0.85, normal.z).norm();
+                            for (qa, qb, ya, yb, nrm, out) in [
+                                // Sill, a ledge, so it catches the sky.
+                                (
+                                    pa,
+                                    pb,
+                                    py0,
+                                    py0 + fh,
+                                    V3::new(normal.x, 1.5, normal.z),
+                                    0.042,
+                                ),
+                                (pa, pb, py1 - fh, py1, fnrm, 0.030),
+                                (pa, pa + fw, py0, py1, fnrm, 0.030),
+                                (pb - fw, pb, py0, py1, fnrm, 0.030),
+                            ] {
+                                t.quad(fq(qa, qb, ya, yb, out), shade(nrm.norm(), fc, occ * 0.5));
+                            }
+                        }
+                    }
+                }
+
+                // ---- the roof ---------------------------------------
+                if let Roof::Flat { parapet } = m.roof {
+                    // A deck, set down behind the parapet so the
+                    // parapet reads as standing above it.
+                    let d = [roofc[0] * 0.9, roofc[1] * 0.9, roofc[2] * 0.92];
+                    t.quad(
+                        [
+                            p(ax0, eave, az0),
+                            p(ax1, eave, az0),
+                            p(ax1, eave, az1),
+                            p(ax0, eave, az1),
+                        ],
+                        shade(up, d, occ),
+                    );
+                    // Coping along the two visible parapet tops, which
+                    // is the line that says parapet rather than a wall
+                    // that stopped early.
+                    let cop = [roofc[0] * 1.25, roofc[1] * 1.22, roofc[2] * 1.18];
+                    for (qa, qb) in [
+                        ((ax1, az0), (ax1, az1)),
+                        ((ax0, az1), (ax1, az1)),
+                    ] {
+                        let o = 0.05;
+                        let n = if qa.0 == qb.0 { (o, 0.0) } else { (0.0, o) };
+                        t.quad(
+                            [
+                                p(qa.0 - n.1, eave + parapet, qa.1 - n.0),
+                                p(qb.0 - n.1, eave + parapet, qb.1 - n.0),
+                                p(qb.0 + n.0, eave + parapet, qb.1 + n.1),
+                                p(qa.0 + n.0, eave + parapet, qa.1 + n.1),
+                            ],
+                            shade(up, cop, occ * 0.7),
+                        );
+                    }
+                } else if !matches!(m.roof, Roof::Bare) {
+                    // Pitched or hipped. Both are the same surface
+                    // sampled on a grid, and the hips fall out of
+                    // `roof_y` without a special case.
+                    let nu = ((bw.max(bd) * 2.4) as i32).max(3);
+                    const NV: i32 = 4;
+                    for side in [0i32, 1] {
+                        // v runs from the ridge out to the eave, u
+                        // along it.
+                        let rp = |u: f32, v: f32| -> (f32, f32, f32) {
+                            let (x, z) = if along_x {
+                                let e = if side == 0 { rz0 } else { rz1 };
+                                (rx0 + u * (rx1 - rx0), mz + v * (e - mz))
+                            } else {
+                                let e = if side == 0 { rx0 } else { rx1 };
+                                (mx + v * (e - mx), rz0 + u * (rz1 - rz0))
+                            };
+                            (x, roof_y(x, z), z)
+                        };
+                        for iv in 0..NV {
+                            let v0 = iv as f32 / NV as f32;
+                            let v1 = (iv + 1) as f32 / NV as f32;
+                            for iu in 0..nu {
+                                let u0 = iu as f32 / nu as f32;
+                                let u1 = (iu + 1) as f32 / nu as f32;
+                                let a = rp(u0, v0);
+                                let b = rp(u1, v0);
+                                let c = rp(u1, v1);
+                                let d = rp(u0, v1);
+                                // Alternate courses darkened, so the
+                                // roof bands even where two neighbours
+                                // jitter alike.
+                                let band = if (iu + iv) % 2 == 0 { 1.0 } else { 0.91 };
+                                let c0 =
+                                    jit(roofc, kx * 17 + iu, kz * 17 + iv + side * 5, 0x9130, 0.14);
+                                let e1 = V3::new(b.0 - a.0, b.1 - a.1, b.2 - a.2);
+                                let e2 = V3::new(d.0 - a.0, d.1 - a.1, d.2 - a.2);
+                                let nrm = e2.cross(e1).norm();
+                                t.quad(
+                                    [
+                                        p(a.0, a.1, a.2),
+                                        p(b.0, b.1, b.2),
+                                        p(c.0, c.1, c.2),
+                                        p(d.0, d.1, d.2),
+                                    ],
+                                    shade(nrm, [c0[0] * band, c0[1] * band, c0[2] * band], occ),
+                                );
+                            }
+                        }
+                        // Fascia under the eave, so the overhang has
+                        // thickness and throws a line of shade onto the
+                        // wall below it.
+                        let fa = [roofc[0] * 0.46, roofc[1] * 0.43, roofc[2] * 0.40];
+                        let (ea, eb) = (rp(0.0, 1.0), rp(1.0, 1.0));
+                        let fn2 = if along_x {
+                            V3::new(0.0, 0.0, if side == 0 { -1.0 } else { 1.0 })
+                        } else {
+                            V3::new(if side == 0 { -1.0 } else { 1.0 }, 0.0, 0.0)
+                        };
+                        t.quad(
+                            [
+                                p(ea.0, ea.1, ea.2),
+                                p(eb.0, eb.1, eb.2),
+                                p(eb.0, eb.1 - 0.10, eb.2),
+                                p(ea.0, ea.1 - 0.10, ea.2),
+                            ],
+                            shade(fn2, fa, occ * 0.8),
+                        );
+                        // Verge board down the sloping end of the roof,
+                        // the camera-facing one only, and only on a
+                        // gable: a hip has no verge.
+                        if !hip {
+                            let (va, vb) = (rp(1.0, 0.0), rp(1.0, 1.0));
+                            t.quad(
+                                [
+                                    p(va.0, va.1, va.2),
+                                    p(vb.0, vb.1, vb.2),
+                                    p(vb.0, vb.1 - 0.09, vb.2),
+                                    p(va.0, va.1 - 0.09, va.2),
+                                ],
+                                shade(
+                                    if along_x {
+                                        V3::new(1.0, 0.0, 0.0)
+                                    } else {
+                                        V3::new(0.0, 0.0, 1.0)
+                                    },
+                                    fa,
+                                    occ * 0.8,
+                                ),
+                            );
+                        }
+                    }
+                    // Ridge cap, straddling the peak. A hip's ridge is
+                    // shorter than its plan by the depth of the two
+                    // ends.
+                    {
+                        let rg = jit(
+                            [roofc[0] * 0.78, roofc[1] * 0.74, roofc[2] * 0.72],
+                            kx,
+                            kz,
+                            0x9131,
+                            0.08,
+                        );
+                        let cut = if hip { half } else { 0.0 };
+                        let (pa, pb) = if along_x {
+                            ((rx0 + cut, mz), (rx1 - cut, mz))
+                        } else {
+                            ((mx, rz0 + cut), (mx, rz1 - cut))
+                        };
+                        let (nx2, nz2) = if along_x {
+                            (0.0f32, 0.075f32)
+                        } else {
+                            (0.075f32, 0.0f32)
+                        };
+                        for sgn in [-1.0f32, 1.0] {
+                            t.quad(
+                                [
+                                    p(pa.0, ridge + 0.055, pa.1),
+                                    p(pb.0, ridge + 0.055, pb.1),
+                                    p(pb.0 + nx2 * sgn, ridge - 0.02, pb.1 + nz2 * sgn),
+                                    p(pa.0 + nx2 * sgn, ridge - 0.02, pa.1 + nz2 * sgn),
+                                ],
+                                shade(V3::new(nx2 * sgn, 0.6, nz2 * sgn).norm(), rg, occ * 0.9),
+                            );
+                        }
+                    }
+                    // Chimney, sitting on the roof rather than beside
+                    // it.
+                    if m.stack && r01(kx, kz, 0x9200) < 0.86 {
+                        let f = 0.26 + 0.46 * r01(kx, kz, 0x9201);
+                        let (cxp, czp) = if along_x {
+                            (ax0 + 0.45 + f * (bw - 0.9), mz + 0.26)
+                        } else {
+                            (mx + 0.26, az0 + 0.45 + f * (bd - 0.9))
+                        };
+                        chimney(t, cxp, czp, roof_y(cxp, czp) - 0.06, occ, kx, kz);
+                    }
+                }
             };
 
-            // ---- the house's shadow ---------------------------------
+            // ---- the shadow a mass throws ---------------------------
             //
-            // One shadow for the whole plan, because that is now how
-            // the house is built: a tile of a footprint is not a
-            // building, and a footprint per tile would throw a
+            // One shadow for the whole mass, because that is how the
+            // mass is built: a footprint per tile would throw a
             // staircase of little shadows out of the side of one house.
             //
             // A pitched roof is a prism and the box sweep only knows
             // boxes, so it is approximated by three slices of that
-            // prism: the whole roof plan at the eave, half of it at
-            // mid-pitch, a strip of it at the ridge. Each slice is laid
-            // at the roof's real height over its own edge, so the union
-            // steps up toward the ridge instead of squaring the roof
-            // off at one height - which at this sun is the difference
-            // between a house's shadow and a shipping container's.
-            //
-            // Read off the roof's own extents, overhang included, so
-            // reframing the roof above moves the shadow with it.
-            if shadow > 0.02 {
-                let (rsx0, rsx1) = (ax0 - OH, ax1 + OH);
-                let (rsz0, rsz1) = (az0 - OH, az1 + OH);
+            // prism, each laid at the roof's real height over its own
+            // edge, so the union steps up toward the ridge instead of
+            // squaring the roof off at one height. At this sun that is
+            // the difference between a house's shadow and a shipping
+            // container's.
+            let bshadow = |sh: &mut Mesh, m: &Mass| {
+                if shadow <= 0.02 {
+                    return;
+                }
+                let (ax0, az0, ax1, az1) = m.r;
+                let (mx, mz) = ((ax0 + ax1) * 0.5, (az0 + az1) * 0.5);
                 let gmid = ground(mx, mz).0;
+                let (over, along_x, slope, flat) = match m.roof {
+                    Roof::Pitch {
+                        along_x,
+                        slope,
+                        over,
+                    } => (over, along_x, slope, false),
+                    Roof::Hip { slope, over } => (over, ax1 - ax0 >= az1 - az0, slope, false),
+                    Roof::Flat { parapet } => (0.0, true, 0.0, parapet > 0.0),
+                    Roof::Bare => (0.0, true, 0.0, true),
+                };
+                let (rx0, rx1) = (ax0 - over, ax1 + over);
+                let (rz0, rz1) = (az0 - over, az1 + over);
+                let half = if along_x { rz1 - rz0 } else { rx1 - rx0 } * 0.5;
+                if flat {
+                    footprint_box(
+                        sh,
+                        &cam,
+                        &floor_at,
+                        throw,
+                        (rx0, rz0, rx1, rz1),
+                        m.eave - gmid,
+                        shadow,
+                    );
+                    return;
+                }
                 for k in 0..3 {
                     let f = k as f32 * 0.5;
                     // Narrowed across the pitch only, never along the
                     // ridge, and never quite to nothing: a degenerate
                     // quad rasterises to nothing and the tip of the
                     // shadow would simply be missing.
-                    let keep = ((1.0 - f) * (half + OH)).max(0.14);
+                    let keep = ((1.0 - f) * half).max(0.14);
                     let rect = if along_x {
-                        (rsx0, mz - keep, rsx1, mz + keep)
+                        (rx0, mz - keep, rx1, mz + keep)
                     } else {
-                        (mx - keep, rsz0, mx + keep, rsz1)
+                        (mx - keep, rz0, mx + keep, rz1)
                     };
                     footprint_box(
                         sh,
@@ -6519,24 +7290,561 @@ pub fn render(
                         &floor_at,
                         throw,
                         rect,
-                        eave + rise * f - gmid,
+                        m.eave + half * slope * f - gmid,
                         shadow,
                     );
                 }
+            };
+
+            // ---- pieces the special kinds are made of ---------------
+            //
+            // A ten-sided prism reads as round at this size and costs
+            // five visible faces; a true cylinder would cost a ring of
+            // quads per course for an outline the rasteriser cannot
+            // resolve anyway.
+            const NSIDE: i32 = 10;
+            let tau = std::f32::consts::TAU;
+            let shaft = |t: &mut Mesh,
+                         cx: f32,
+                         cz: f32,
+                         y0: f32,
+                         y1: f32,
+                         r0: f32,
+                         r1: f32,
+                         col: [f32; 3],
+                         bands: i32,
+                         alt: Option<[f32; 3]>| {
+                for s in 0..NSIDE {
+                    let a0 = s as f32 / NSIDE as f32 * tau;
+                    let a1 = (s + 1) as f32 / NSIDE as f32 * tau;
+                    let am = (a0 + a1) * 0.5;
+                    let n = V3::new(am.cos(), 0.0, am.sin());
+                    // Only the half the camera can see. The cut is a
+                    // little past ninety degrees so a silhouette edge
+                    // is never a missing face.
+                    if n.dot(TOCAM) <= -0.12 {
+                        continue;
+                    }
+                    for b in 0..bands {
+                        let f0 = b as f32 / bands as f32;
+                        let f1 = (b + 1) as f32 / bands as f32;
+                        let (yb0, yb1) = (y0 + (y1 - y0) * f0, y0 + (y1 - y0) * f1);
+                        let (rb0, rb1) = (r0 + (r1 - r0) * f0, r0 + (r1 - r0) * f1);
+                        let base = match alt {
+                            Some(c) if b % 2 == 1 => c,
+                            _ => col,
+                        };
+                        let c = jit(base, kx * 13 + s, kz * 13 + b, 0x93A0, 0.07);
+                        t.quad(
+                            [
+                                p(cx + a0.cos() * rb1, yb1, cz + a0.sin() * rb1),
+                                p(cx + a1.cos() * rb1, yb1, cz + a1.sin() * rb1),
+                                p(cx + a1.cos() * rb0, yb0, cz + a1.sin() * rb0),
+                                p(cx + a0.cos() * rb0, yb0, cz + a0.sin() * rb0),
+                            ],
+                            shade(n, c, occ * 0.6),
+                        );
+                    }
+                }
+            };
+            // A cone on the same polygon: a spire, a mill cap, a
+            // shrine's canopy.
+            let cone = |t: &mut Mesh, cx: f32, cz: f32, y0: f32, y1: f32, r: f32, sides: i32, col: [f32; 3]| {
+                for s in 0..sides {
+                    let a0 = s as f32 / sides as f32 * tau;
+                    let a1 = (s + 1) as f32 / sides as f32 * tau;
+                    let am = (a0 + a1) * 0.5;
+                    let n = V3::new(am.cos() * 0.8, 0.5, am.sin() * 0.8).norm();
+                    if n.dot(TOCAM) <= -0.12 {
+                        continue;
+                    }
+                    let c = jit(col, kx * 19 + s, kz * 19, 0x93B0, 0.09);
+                    t.v.push(Prim {
+                        a: p(cx, y1, cz),
+                        b: p(cx + a0.cos() * r, y0, cz + a0.sin() * r),
+                        c: p(cx + a1.cos() * r, y0, cz + a1.sin() * r),
+                        rgb: shade(n, c, occ * 0.7),
+                        alpha: -1.0,
+                        strict: false,
+                        bias: 0.0,
+                    });
+                }
+            };
+            // A square post, for a jetty, an arcade pier or a canopy.
+            let post = |t: &mut Mesh, x: f32, z: f32, r: f32, y0: f32, y1: f32, col: [f32; 3]| {
+                for (qx, qz, rx2, rz2, nx, nz) in [
+                    (r, -r, r, r, 1.0f32, 0.0f32),
+                    (r, r, -r, r, 0.0, 1.0),
+                ] {
+                    t.quad(
+                        [
+                            p(x + qx, y1, z + qz),
+                            p(x + rx2, y1, z + rz2),
+                            p(x + rx2, y0, z + rz2),
+                            p(x + qx, y0, z + qz),
+                        ],
+                        shade(V3::new(nx, 0.0, nz), col, occ * 0.55),
+                    );
+                }
+                t.quad(
+                    [
+                        p(x - r, y1, z - r),
+                        p(x + r, y1, z - r),
+                        p(x + r, y1, z + r),
+                        p(x - r, y1, z + r),
+                    ],
+                    shade(up, [col[0] * 1.1, col[1] * 1.09, col[2] * 1.07], occ * 0.4),
+                );
+            };
+            // Merlons round the top of a tower or a curtain, on the two
+            // runs the camera can see. The gaps between them are what
+            // reads as a battlement, so they are never narrower than a
+            // rendered pixel.
+            let crenels = |t: &mut Mesh,
+                           bx0: f32,
+                           bz0: f32,
+                           bx1: f32,
+                           bz1: f32,
+                           y: f32,
+                           h: f32,
+                           col: [f32; 3]| {
+                for along_x in [true, false] {
+                    let span = if along_x { bx1 - bx0 } else { bz1 - bz0 };
+                    let n = ((span / (PX_WALL * 3.0)) as i32).clamp(2, 6);
+                    for k in 0..n {
+                        let f0 = (k as f32 + 0.15) / n as f32;
+                        let f1 = (k as f32 + 0.85) / n as f32;
+                        let (qx0, qz0, qx1, qz1) = if along_x {
+                            (bx0 + span * f0, bz1 - 0.14, bx0 + span * f1, bz1)
+                        } else {
+                            (bx1 - 0.14, bz0 + span * f0, bx1, bz0 + span * f1)
+                        };
+                        let c = jit(col, kx * 23 + k, kz * 23 + along_x as i32, 0x93C0, 0.07);
+                        let nrm = if along_x {
+                            V3::new(0.0, 0.0, 1.0)
+                        } else {
+                            V3::new(1.0, 0.0, 0.0)
+                        };
+                        t.quad(
+                            [
+                                p(qx1, y + h, qz1),
+                                p(qx0, y + h, qz0),
+                                p(qx0, y, qz0),
+                                p(qx1, y, qz1),
+                            ],
+                            shade(nrm, c, occ * 0.6),
+                        );
+                        t.quad(
+                            [
+                                p(qx0, y + h, qz0),
+                                p(qx1, y + h, qz1),
+                                p(qx1 - 0.14 * nrm.x, y + h, qz1 - 0.14 * nrm.z),
+                                p(qx0 - 0.14 * nrm.x, y + h, qz0 - 0.14 * nrm.z),
+                            ],
+                            shade(up, [c[0] * 1.08, c[1] * 1.07, c[2] * 1.05], occ * 0.4),
+                        );
+                    }
+                }
+            };
+
+            // ---- the kinds ------------------------------------------
+            //
+            // Each one says what masses it is and what stands on them.
+            // The defaults here are a cottage; a kind changes only what
+            // makes it that kind.
+            let base = Mass {
+                r: (ax0, az0, ax1, az1),
+                tr: (hx0, hz0, hx1, hz1),
+                floor,
+                foot,
+                eave: floor + 1.48,
+                roof: Roof::Pitch {
+                    along_x: bw >= bd,
+                    slope: 0.66,
+                    over: 0.26,
+                },
+                open: Open::Tiles,
+                wall: stone,
+                roofc: clay,
+                timber: false,
+                band: None,
+                stack: true,
+                salt: 0,
+            };
+            // A building standing in water is a plank box on driven
+            // posts whatever else it is, so the platform is settled
+            // before the kind is.
+            let mut masses: [Option<Mass>; 4] = [None; 4];
+            let mut nm = 0usize;
+            let push = |m: Mass, masses: &mut [Option<Mass>; 4], nm: &mut usize| {
+                if *nm < 4 {
+                    masses[*nm] = Some(m);
+                    *nm += 1;
+                }
+            };
+
+            match kind {
+                BuildKind::Cottage | BuildKind::FishersHut => {
+                    push(
+                        Mass {
+                            eave: floor + if stilt { 1.34 } else { 1.48 },
+                            wall: if stilt { plank } else { stone },
+                            roofc: if stilt { thatch } else { clay },
+                            timber: stilt,
+                            stack: !stilt,
+                            roof: Roof::Pitch {
+                                along_x: bw >= bd,
+                                slope: if stilt { 0.78 } else { 0.66 },
+                                over: 0.26,
+                            },
+                            ..base
+                        },
+                        &mut masses,
+                        &mut nm,
+                    );
+                }
+                BuildKind::DirtHut => {
+                    // Deliberately crude: low daub walls under a shaggy
+                    // thatch that overhangs far enough to keep the rain
+                    // off them, and no chimney at all.
+                    push(
+                        Mass {
+                            eave: floor + 1.12,
+                            wall: daub,
+                            roofc: thatch,
+                            stack: false,
+                            open: Open::Door,
+                            roof: Roof::Pitch {
+                                along_x: bw >= bd,
+                                slope: 0.92,
+                                over: 0.38,
+                            },
+                            ..base
+                        },
+                        &mut masses,
+                        &mut nm,
+                    );
+                }
+                BuildKind::TwoStorey => {
+                    push(
+                        Mass {
+                            eave: floor + 2.42,
+                            band: Some(floor + 1.28),
+                            roof: Roof::Pitch {
+                                along_x: bw >= bd,
+                                slope: 0.92,
+                                over: 0.24,
+                            },
+                            ..base
+                        },
+                        &mut masses,
+                        &mut nm,
+                    );
+                }
+                BuildKind::LHouse => {
+                    // The bite is out of a back corner, so what is left
+                    // is a full-depth arm beside it and a shallow foot
+                    // under it. Two masses sharing an eave, with their
+                    // ridges crossing over the elbow, which is the
+                    // whole reason an L reads as an L from above.
+                    let b = bld.unwrap();
+                    let (nx0, _, nx1, ny1) = crate::world::l_notch(&b).unwrap_or((0, 0, 0, 0));
+                    let west = nx0 == 0;
+                    let (sx0, sx1) = if west {
+                        (ax0 + (nx1 + 1) as f32, ax1)
+                    } else {
+                        (ax0, ax0 + nx0 as f32)
+                    };
+                    let foot_z = az0 + (ny1 + 1) as f32;
+                    push(
+                        Mass {
+                            r: (sx0, az0, sx1, az1),
+                            tr: (
+                                sx0 as i32 + hx0 - ax0 as i32,
+                                hz0,
+                                sx1 as i32 + hx0 - ax0 as i32 - 1,
+                                hz1,
+                            ),
+                            roof: Roof::Pitch {
+                                along_x: false,
+                                slope: 0.70,
+                                over: 0.24,
+                            },
+                            ..base
+                        },
+                        &mut masses,
+                        &mut nm,
+                    );
+                    let (fx0, fx1) = if west { (ax0, sx0) } else { (sx1, ax1) };
+                    push(
+                        Mass {
+                            r: (fx0, foot_z, fx1, az1),
+                            tr: (
+                                fx0 as i32 + hx0 - ax0 as i32,
+                                foot_z as i32 + hz0 - az0 as i32,
+                                fx1 as i32 + hx0 - ax0 as i32 - 1,
+                                hz1,
+                            ),
+                            roof: Roof::Pitch {
+                                along_x: true,
+                                slope: 0.70,
+                                over: 0.24,
+                            },
+                            stack: false,
+                            salt: 1,
+                            ..base
+                        },
+                        &mut masses,
+                        &mut nm,
+                    );
+                }
+                BuildKind::Roman => {
+                    // A low range right round an open court, each side
+                    // leaning in toward it. The court itself is paved
+                    // ground the player walks into, so nothing is built
+                    // over it; only the bath standing in it is.
+                    let rc = [0.56, 0.31, 0.24];
+                    let low = floor + 1.26;
+                    // North range, two cells deep, carrying the house
+                    // door in its inner face.
+                    push(
+                        Mass {
+                            r: (ax0, az0, ax1, az0 + 2.0),
+                            tr: (hx0, hz0, hx1, hz0 + 1),
+                            eave: low + 0.22,
+                            roofc: rc,
+                            roof: Roof::Pitch {
+                                along_x: true,
+                                slope: 0.44,
+                                over: 0.22,
+                            },
+                            stack: false,
+                            ..base
+                        },
+                        &mut masses,
+                        &mut nm,
+                    );
+                    // South range, which the street entrance cuts
+                    // through, and the two one-cell side ranges.
+                    push(
+                        Mass {
+                            r: (ax0, az1 - 1.0, ax1, az1),
+                            tr: (hx0, hz1, hx1, hz1),
+                            eave: low,
+                            roofc: rc,
+                            roof: Roof::Pitch {
+                                along_x: true,
+                                slope: 0.44,
+                                over: 0.22,
+                            },
+                            stack: false,
+                            salt: 1,
+                            ..base
+                        },
+                        &mut masses,
+                        &mut nm,
+                    );
+                    for (k, (rx, tx)) in [(ax0, hx0), (ax1 - 1.0, hx1)].into_iter().enumerate() {
+                        push(
+                            Mass {
+                                r: (rx, az0 + 2.0, rx + 1.0, az1 - 1.0),
+                                tr: (tx, hz0 + 2, tx, hz1 - 1),
+                                eave: low,
+                                roofc: rc,
+                                open: Open::Blind,
+                                roof: Roof::Pitch {
+                                    along_x: false,
+                                    slope: 0.44,
+                                    over: 0.22,
+                                },
+                                stack: false,
+                                salt: 2 + k as i32,
+                                ..base
+                            },
+                            &mut masses,
+                            &mut nm,
+                        );
+                    }
+                }
+                BuildKind::Blacksmith => {
+                    // No pitch at all: a flat roof behind a parapet,
+                    // and a forge stack standing well above it.
+                    push(
+                        Mass {
+                            eave: floor + 1.86,
+                            wall: brickc,
+                            roofc: lead,
+                            roof: Roof::Flat { parapet: 0.30 },
+                            ..base
+                        },
+                        &mut masses,
+                        &mut nm,
+                    );
+                }
+                BuildKind::Church => {
+                    // A long low nave with a tall west tower. Which end
+                    // the tower stands on is the plan's own variant, so
+                    // two churches in one town do not face the same way.
+                    let along = bw >= bd;
+                    let tw = 2.0f32;
+                    let west = var & 1 == 0;
+                    let (nx0, nz0, nx1, nz1) = if along {
+                        if west {
+                            (ax0 + tw, az0, ax1, az1)
+                        } else {
+                            (ax0, az0, ax1 - tw, az1)
+                        }
+                    } else if west {
+                        (ax0, az0 + tw, ax1, az1)
+                    } else {
+                        (ax0, az0, ax1, az1 - tw)
+                    };
+                    push(
+                        Mass {
+                            r: (nx0, nz0, nx1, nz1),
+                            tr: (
+                                hx0 + (nx0 - ax0) as i32,
+                                hz0 + (nz0 - az0) as i32,
+                                hx0 + (nx1 - ax0) as i32 - 1,
+                                hz0 + (nz1 - az0) as i32 - 1,
+                            ),
+                            eave: floor + 1.72,
+                            wall: ashlar,
+                            roofc: slate,
+                            roof: Roof::Pitch {
+                                along_x: along,
+                                slope: 0.88,
+                                over: 0.22,
+                            },
+                            stack: false,
+                            ..base
+                        },
+                        &mut masses,
+                        &mut nm,
+                    );
+                }
+                BuildKind::Prison => {
+                    // Squat, and a whole storey of blind wall above the
+                    // eave line: the string course is where a roof
+                    // would be on anything else, and there is nothing
+                    // above it but wall and slits.
+                    push(
+                        Mass {
+                            eave: floor + 2.64,
+                            band: Some(floor + 1.52),
+                            wall: [stone[0] * 0.86, stone[1] * 0.88, stone[2] * 0.92],
+                            roofc: slate,
+                            open: Open::Slits,
+                            stack: false,
+                            roof: Roof::Hip {
+                                slope: 0.34,
+                                over: 0.14,
+                            },
+                            ..base
+                        },
+                        &mut masses,
+                        &mut nm,
+                    );
+                }
+                BuildKind::Warehouse => {
+                    // Long shed, one cart door, and vents along the
+                    // ridge rather than a chimney.
+                    push(
+                        Mass {
+                            eave: floor + 1.94,
+                            wall: plank,
+                            roofc: slate,
+                            timber: true,
+                            open: Open::Cart,
+                            stack: false,
+                            roof: Roof::Pitch {
+                                along_x: bw >= bd,
+                                slope: 0.56,
+                                over: 0.30,
+                            },
+                            ..base
+                        },
+                        &mut masses,
+                        &mut nm,
+                    );
+                }
+                BuildKind::Tavern => {
+                    // Two storeys with the upper one jettied out over
+                    // the street, which is the south and east faces:
+                    // those are the two the camera sees, so the
+                    // overhang is the silhouette.
+                    push(
+                        Mass {
+                            eave: floor + 1.44,
+                            wall: [stone[0] * 0.94, stone[1] * 0.92, stone[2] * 0.9],
+                            roof: Roof::Bare,
+                            stack: false,
+                            ..base
+                        },
+                        &mut masses,
+                        &mut nm,
+                    );
+                    push(
+                        Mass {
+                            r: (ax0, az0, ax1 + 0.30, az1 + 0.30),
+                            foot: floor + 1.44,
+                            eave: floor + 2.74,
+                            wall: plank,
+                            timber: true,
+                            band: Some(floor + 1.50),
+                            salt: 1,
+                            roof: Roof::Pitch {
+                                along_x: bw >= bd,
+                                slope: 0.80,
+                                over: 0.26,
+                            },
+                            ..base
+                        },
+                        &mut masses,
+                        &mut nm,
+                    );
+                }
+                BuildKind::Boathouse => {
+                    // Gable end open to the water. The mass is the
+                    // shed; the open end and the slipway out of it are
+                    // built below.
+                    push(
+                        Mass {
+                            eave: floor + 1.62,
+                            wall: plank,
+                            roofc: thatch,
+                            timber: true,
+                            open: Open::Blind,
+                            stack: false,
+                            roof: Roof::Pitch {
+                                along_x: bw >= bd,
+                                slope: 0.72,
+                                over: 0.28,
+                            },
+                            ..base
+                        },
+                        &mut masses,
+                        &mut nm,
+                    );
+                }
+                BuildKind::MarketHall
+                | BuildKind::Lighthouse
+                | BuildKind::Watchtower
+                | BuildKind::Mill
+                | BuildKind::Shrine => {
+                    // These have no walled mass at all: an arcade, a
+                    // round tower, a plinth under a canopy. All built
+                    // below.
+                }
             }
 
-            let stone = jit([0.60, 0.55, 0.47], kx, kz, 0x9101, 0.07);
-            let plank = jit([0.47, 0.33, 0.21], kx, kz, 0x9102, 0.07);
-            let wallc = if stilt { plank } else { stone };
-            let roofc = if stilt {
-                jit([0.58, 0.48, 0.27], kx, kz, 0x9103, 0.06)
-            } else {
-                jit([0.45, 0.23, 0.18], kx, kz, 0x9104, 0.06)
-            };
+            for m in masses.iter().flatten() {
+                bshadow(sh, m);
+            }
 
             // ---- platform and posts, over water only ----------------
             if stilt {
-                let post = [plank[0] * 0.44, plank[1] * 0.42, plank[2] * 0.40];
+                let postc = [plank[0] * 0.44, plank[1] * 0.42, plank[2] * 0.40];
                 t.quad(
                     [
                         p(ax0 - 0.18, floor, az0 - 0.18),
@@ -6554,523 +7862,555 @@ pub fn render(
                     (mx, az1 + 0.1),
                     (ax1 + 0.1, mz),
                 ] {
-                    let r = 0.075;
-                    for (qx, qz, rx2, rz2, nx, nz) in [
-                        (r, -r, r, r, 1.0f32, 0.0f32),
-                        (r, r, -r, r, 0.0, 1.0),
-                    ] {
-                        t.quad(
-                            [
-                                p(px2 + qx, floor, pz2 + qz),
-                                p(px2 + rx2, floor, pz2 + rz2),
-                                p(px2 + rx2, sea - 0.62, pz2 + rz2),
-                                p(px2 + qx, sea - 0.62, pz2 + qz),
-                            ],
-                            shade(V3::new(nx, 0.0, nz), post, occ * 0.45),
-                        );
-                    }
+                    post(t, px2, pz2, 0.075, sea - 0.62, floor, postc);
                 }
             }
 
-            // ---- the two facades the camera can see -----------------
-            //
-            // The other two face away and are never built. Both of these
-            // are laid out across the whole wall rather than tile by
-            // tile: a bond that restarts at every tile boundary leaves a
-            // mortar joint running the full height of the wall at each
-            // one, which is the black line that used to be drawn down
-            // every tile edge in the village.
-            let night = 1.0 - ((sun.0 + sun.1 + sun.2) / 3.0).clamp(0.0, 1.0);
-            for (fe, dim) in [(true, 0.88f32), (false, 0.64f32)] {
-                let normal = if fe {
-                    V3::new(1.0, 0.0, 0.0)
-                } else {
-                    V3::new(0.0, 0.0, 1.0)
-                };
-                let len = if fe { bd } else { bw };
-                let fq = |a: f32, b: f32, y0: f32, y1: f32, out: f32| -> [(f32, f32, f32); 4] {
-                    if fe {
-                        let xx = ax1 + out;
-                        [
-                            p(xx, y1, az0 + a * bd),
-                            p(xx, y1, az0 + b * bd),
-                            p(xx, y0, az0 + b * bd),
-                            p(xx, y0, az0 + a * bd),
-                        ]
-                    } else {
-                        let zz = az1 + out;
-                        [
-                            p(ax0 + a * bw, y1, zz),
-                            p(ax0 + b * bw, y1, zz),
-                            p(ax0 + b * bw, y0, zz),
-                            p(ax0 + a * bw, y0, zz),
-                        ]
-                    }
-                };
-                // Whether the ridge runs into this facade, which is what
-                // decides if it carries a gable above the eave.
-                let gabled = if fe { along_x } else { !along_x };
-                // Underside of the roof over a point along this wall.
-                // Both the backing and the gable courses read it, so
-                // neither can disagree with the pitch about where the
-                // wall has to stop.
-                let at_u = |u: f32| {
-                    if fe {
-                        roof_y(ax1, az0 + u * bd)
-                    } else {
-                        roof_y(ax0 + u * bw, az1)
-                    }
-                };
-                // Solid backing behind the courses, so the joints never
-                // open onto the sky or onto the inside of the house.
-                //
-                // Its top follows the roof. It used to be a single
-                // rectangle carried up to the *ridge*, and a rectangle
-                // at ridge height stands proud of a pitched roof
-                // everywhere except directly under the ridge itself.
-                // Past the roof's silhouette that corner of the panel
-                // showed through as a black triangular fin hanging off
-                // the end of the house, which is what made a row of
-                // houses read as a W.
-                const NB: i32 = 12;
-                let nb = if gabled { NB } else { 1 };
-                // Lifted from a near-black backing. Now that the joints
-                // are a whole pixel wide they are actually seen, and a
-                // 40% backing read as a grid of slots cut through the
-                // wall rather than as mortar between stones.
-                let back = [
-                    wallc[0] * 0.54 * dim,
-                    wallc[1] * 0.52 * dim,
-                    wallc[2] * 0.52 * dim,
-                ];
-                for g in 0..nb {
-                    let (a, b) = (g as f32 / nb as f32, (g + 1) as f32 / nb as f32);
-                    // The lower of the two ends, so no step of the
-                    // staircase pokes out above the pitch it sits under.
-                    t.quad_behind(
-                        fq(a, b, foot - 0.4, at_u(a).min(at_u(b)), 0.0),
-                        shade(normal, back, occ * 0.5),
-                    );
-                }
-                // Openings are measured out first so the courses can be
-                // laid *around* them. Drawn over the finished wall
-                // instead they lose the depth test to the stones,
-                // which stand proud of the wall plane by more than a
-                // window is recessed into it: that is why the old
-                // houses had window frames with no glass in them.
-                //
-                // Door and window go on the tiles the generator chose,
-                // so the way in is where the game says it is.
-                let ntile = if fe { hz1 - hz0 + 1 } else { hx1 - hx0 + 1 };
-                let mut holes = [(0.0f32, 0.0f32, 0.0f32, 0.0f32, false); 8];
-                let mut nh = 0usize;
-                for k in 0..ntile.min(8) {
-                    let (tx, tz) = if fe { (hx1, hz0 + k) } else { (hx0 + k, hz1) };
-                    let u0 = k as f32 / ntile as f32;
-                    let u1 = (k + 1) as f32 / ntile as f32;
-                    let mid = (u0 + u1) * 0.5;
-                    let wq = u1 - u0;
-                    let door = matches!(
-                        tiles[at(tx, tz)],
-                        Tile::DoorHouse | Tile::DoorRod | Tile::DoorSchool
-                    );
-                    if door {
-                        holes[nh] = (
-                            mid - wq * 0.30,
-                            mid + wq * 0.30,
-                            foot - 0.4,
-                            floor + (eave - floor) * 0.78,
-                            true,
+            for m in masses.iter().flatten() {
+                bmass(t, m);
+            }
+
+            // ---- what makes each kind itself ------------------------
+            match kind {
+                BuildKind::Blacksmith => {
+                    // Forge stack: square, brick, and much bigger than
+                    // a house chimney, standing at the back of the flat
+                    // roof where it clears the parapet.
+                    let (sx, sz) = (ax0 + bw * 0.28, az0 + bd * 0.32);
+                    let top = floor + 3.3;
+                    post(t, sx, sz, 0.23, floor + 1.8, top, [brickc[0] * 0.9, brickc[1] * 0.86, brickc[2] * 0.84]);
+                    post(t, sx, sz, 0.28, top - 0.14, top + 0.06, [brickc[0] * 1.1, brickc[1] * 1.05, brickc[2] * 1.0]);
+                    // Smoke off the forge, on the same drift the
+                    // chimneys use so the whole town's smoke agrees
+                    // about the wind.
+                    for k in 0..6 {
+                        let ph = (wave * 0.19 + k as f32 * 0.17 + r01(kx, kz, 0x9204)) % 1.0;
+                        let rise = ph * 1.5;
+                        let rad = 0.09 + ph * 0.26;
+                        let fade = (1.0 - ph) * 0.40 * (1.0 - occ * 0.4);
+                        if fade < 0.02 {
+                            continue;
+                        }
+                        let px2 = sx + wr.x * rise * 0.34 + (ph * 9.0 + k as f32).sin() * 0.04;
+                        let pz2 = sz + wr.z * rise * 0.34;
+                        let py2 = top + 0.1 + rise;
+                        t.quad_blend(
+                            [
+                                p(px2 - wr.x * rad, py2 + rad, pz2 - wr.z * rad),
+                                p(px2 + wr.x * rad, py2 + rad, pz2 + wr.z * rad),
+                                p(px2 + wr.x * rad, py2 - rad, pz2 + wr.z * rad),
+                                p(px2 - wr.x * rad, py2 - rad, pz2 - wr.z * rad),
+                            ],
+                            [0.46, 0.44, 0.44],
+                            fade,
                         );
-                        nh += 1;
-                    } else if r01(kx * 5 + k, kz * 5 + fe as i32, 0x9122) < 0.70 {
-                        holes[nh] = (
-                            mid - wq * 0.24,
-                            mid + wq * 0.24,
-                            floor + (eave - floor) * 0.34,
-                            floor + (eave - floor) * 0.72,
-                            false,
-                        );
-                        nh += 1;
                     }
                 }
-                let holes = &holes[..nh];
-                // How far the courses can bite past an opening, which
-                // is what the glass and the door leaf have to cover.
-                let (ou, oy) = (0.5 / (len * 2.6).max(3.0), (eave - floor) * 0.1);
-                // Courses. Stone lies in beds, sawn timber stands on
-                // end, so one grid serves both with different counts.
-                let (nco, ncol) = if stilt {
-                    (1, ((len * 4.0) as i32).max(4))
-                } else {
-                    (5, ((len * 2.6) as i32).max(3))
-                };
-                for r in 0..nco {
-                    // Bed joints wobble, but the wobble is a function of
-                    // the course and not of position along the wall, so
-                    // a joint stays one straight line end to end.
-                    let bed = |k: i32| -> f32 {
-                        let f = k as f32 / nco as f32;
-                        let w = if k == 0 || k == nco {
-                            0.0
+                BuildKind::Church => {
+                    // The tower, and the spire on it. Tall enough to be
+                    // the thing you see over the town wall, which is
+                    // what a church tower is for.
+                    let along = bw >= bd;
+                    let tw = 2.0f32;
+                    let west = var & 1 == 0;
+                    let (tx0, tz0, tx1, tz1) = if along {
+                        if west {
+                            (ax0, az0, ax0 + tw, az1)
                         } else {
-                            (hf(k, fe as i32 + kx, 0x9105) - 0.5) * 0.06
-                        };
-                        floor - 0.14 + (eave - floor + 0.14) * f + w
+                            (ax1 - tw, az0, ax1, az1)
+                        }
+                    } else if west {
+                        (ax0, az0, ax1, az0 + tw)
+                    } else {
+                        (ax0, az1 - tw, ax1, az1)
                     };
-                    let y0 = bed(r);
-                    let y1 = bed(r + 1);
-                    let offs = 0.5 / ncol as f32 * (r % 2) as f32;
-                    for c in -1..=ncol {
-                        let a = (c as f32 / ncol as f32 + offs).clamp(0.0, 1.0);
-                        let b = ((c + 1) as f32 / ncol as f32 + offs).clamp(0.0, 1.0);
-                        if b - a < 0.3 / ncol as f32 {
-                            continue;
-                        }
-                        // Drop a stone only when the opening takes most
-                        // of it. Dropping every stone the opening so
-                        // much as touches leaves a hole half a course
-                        // wider than the window on all four sides.
-                        if holes.iter().any(|h| {
-                            (b.min(h.1) - a.max(h.0)) > (b - a) * 0.5
-                                && (y1.min(h.3) - y0.max(h.2)) > (y1 - y0) * 0.5
-                        }) {
-                            continue;
-                        }
-                        let key = (kx * 31 + c + fe as i32 * 7, kz * 31 + r);
-                        let mut cc = jit(wallc, key.0, key.1, 0x9106, 0.13);
-                        if hf(key.0, key.1, 0x9107) > 0.86 {
-                            cc = [cc[0] * 0.80, cc[1] * 0.78, cc[2] * 0.80];
-                        }
-                        let out = 0.006 + 0.016 * hf(key.0, key.1, 0x9108);
-                        // Bed and perpend joints, never narrower than a
-                        // pixel. They used to be a fiftieth of a tile,
-                        // which is a fifth of a rendered pixel: the
-                        // whole bond flickered as a field of dark specks
-                        // while the player walked.
-                        let m = (0.004 + 0.006 / len).max(PX * 0.5);
-                        let bedj = PX * 0.5;
-                        t.quad(
-                            fq(a + m, b - m, y0 + bedj, y1 - bedj, out),
-                            shade(normal, [cc[0] * dim, cc[1] * dim, cc[2] * dim], occ * 0.6),
-                        );
-                    }
-                }
-                // Gable above the eave on whichever pair of walls the
-                // ridge runs into. Stepped finely so its top edge
-                // follows the slope instead of staircasing under it.
-                if gabled {
-                    let gc = [wallc[0] * 1.06, wallc[1] * 1.04, wallc[2] * 0.98];
-                    for g in 0..NB {
-                        let a = g as f32 / NB as f32;
-                        let b = (g + 1) as f32 / NB as f32;
-                        let ytop = at_u(a).min(at_u(b)) - 0.03;
-                        if ytop <= eave {
-                            continue;
-                        }
-                        t.quad(
-                            fq(a, b, eave - 0.05, ytop, 0.004),
-                            shade(normal, [gc[0] * dim, gc[1] * dim, gc[2] * dim], occ * 0.6),
-                        );
-                    }
-                }
-                // Now fill the openings that were measured out above.
-                // Each sits inside the hole the courses left for it, so
-                // a pane really is behind the wall face and a door
-                // really is recessed under its frame.
-                //
-                // How far behind is not a free choice: see `RECESS`. The
-                // courses leave a hole but the backing panel behind them
-                // does not, and anything sunk past the backing's own
-                // depth push is never drawn. Both the pane and the door
-                // leaf were, which is why a house had window frames with
-                // nothing inside them.
-                for (hi, &(a, b, y0, y1, door)) in holes.iter().enumerate() {
-                    let jamb = jit(
-                        [0.40, 0.33, 0.26],
-                        kx * 3 + hi as i32,
-                        kz * 3 + fe as i32,
-                        0x9120,
-                        0.10,
+                    // Inset, so the tower is a tower and not a thicker
+                    // bit of nave.
+                    let (ix0, iz0, ix1, iz1) = (
+                        tx0 + 0.1,
+                        tz0 + 0.1,
+                        (tx1 - 0.1).max(tx0 + 0.9),
+                        (tz1 - 0.1).max(tz0 + 0.9),
                     );
-                    let wq = b - a;
-                    if door {
-                        // Reveal round the opening, then the leaf.
+                    let top = floor + 4.3;
+                    let tower = Mass {
+                        r: (ix0, iz0, ix1, iz1),
+                        tr: (
+                            hx0 + (tx0 - ax0) as i32,
+                            hz0 + (tz0 - az0) as i32,
+                            hx0 + (tx1 - ax0) as i32 - 1,
+                            hz0 + (tz1 - az0) as i32 - 1,
+                        ),
+                        floor,
+                        foot,
+                        eave: top,
+                        roof: Roof::Bare,
+                        open: Open::Slits,
+                        wall: ashlar,
+                        roofc: slate,
+                        timber: false,
+                        band: Some(floor + 2.5),
+                        stack: false,
+                        salt: 3,
+                    };
+                    bshadow(sh, &tower);
+                    bmass(t, &tower);
+                    // Belfry openings: a tall pair under the parapet,
+                    // dark, so the top of the tower is not a blank box.
+                    let bel = [0.09, 0.10, 0.12];
+                    for (qx0, qz0, qx1, qz1, n) in [
+                        (ix1, iz0 + 0.3, ix1, iz1 - 0.3, V3::new(1.0, 0.0, 0.0)),
+                        (ix0 + 0.3, iz1, ix1 - 0.3, iz1, V3::new(0.0, 0.0, 1.0)),
+                    ] {
+                        let o = 0.02;
                         t.quad(
-                            fq(
-                                a - wq * 0.14,
-                                b + wq * 0.14,
-                                y0,
-                                y1 + 0.07,
-                                -RECESS * 0.4,
-                            ),
+                            [
+                                p(qx0 + o * n.x, top - 0.28, qz0 + o * n.z),
+                                p(qx1 + o * n.x, top - 0.28, qz1 + o * n.z),
+                                p(qx1 + o * n.x, top - 1.00, qz1 + o * n.z),
+                                p(qx0 + o * n.x, top - 1.00, qz0 + o * n.z),
+                            ],
+                            shade(n, bel, occ * 0.4),
+                        );
+                    }
+                    // Spire. Eight sides, because four reads as a tent.
+                    let (cx, cz) = ((ix0 + ix1) * 0.5, (iz0 + iz1) * 0.5);
+                    let rad = (ix1 - ix0).min(iz1 - iz0) * 0.5 + 0.1;
+                    cone(t, cx, cz, top, top + 2.3, rad, 8, slate);
+                }
+                BuildKind::Lighthouse => {
+                    // Tapering round tower, a gallery ring near the
+                    // top, a glazed lantern on it and a small cap. The
+                    // paint bands are what makes it read as a
+                    // lighthouse rather than as a chimney.
+                    let (cx, cz) = (mx, mz);
+                    let r0 = (bw.min(bd) * 0.5 - 0.2).max(0.7);
+                    let top = floor + 5.1;
+                    let r1 = r0 * 0.62;
+                    let white = [0.80, 0.78, 0.74];
+                    let red = [0.58, 0.22, 0.18];
+                    shaft(t, cx, cz, floor - 0.3, top, r0, r1, white, 5, Some(red));
+                    // Gallery: a ring standing out past the shaft, with
+                    // a rail on it.
+                    let gr = r1 * 1.45;
+                    shaft(t, cx, cz, top, top + 0.1, gr, gr, lead, 1, None);
+                    shaft(t, cx, cz, top + 0.1, top + 0.38, gr * 0.98, gr * 0.98, [0.26, 0.27, 0.28], 1, None);
+                    // Lantern. Lit at night, which at sea is the only
+                    // part of the building that matters.
+                    let ly = top + 0.38;
+                    let lamp = if night > 0.25 {
+                        [1.0, 0.92, 0.62]
+                    } else {
+                        [0.62, 0.68, 0.72]
+                    };
+                    shaft(t, cx, cz, ly, ly + 0.74, r1 * 0.92, r1 * 0.92, lamp, 1, None);
+                    cone(t, cx, cz, ly + 0.74, ly + 1.3, r1 * 1.1, 8, lead);
+                    if shadow > 0.02 {
+                        let g = ground(cx, cz).0;
+                        footprint_box(
+                            sh,
+                            &cam,
+                            &floor_at,
+                            throw,
+                            (cx - r0, cz - r0, cx + r0, cz + r0),
+                            top - g,
+                            shadow,
+                        );
+                    }
+                }
+                BuildKind::Watchtower => {
+                    // Narrow, square and stone, with a battlement and
+                    // no roof: it is a place to stand, not a room.
+                    let inset = ((bw.min(bd)) * 0.5 - 0.85).max(0.1);
+                    let (tx0, tz0, tx1, tz1) =
+                        (ax0 + inset, az0 + inset, ax1 - inset, az1 - inset);
+                    let top = floor + 4.0;
+                    let tower = Mass {
+                        r: (tx0, tz0, tx1, tz1),
+                        tr: (hx0, hz0, hx1, hz1),
+                        floor,
+                        foot,
+                        eave: top,
+                        roof: Roof::Bare,
+                        open: Open::Slits,
+                        wall: [stone[0] * 0.92, stone[1] * 0.94, stone[2] * 0.98],
+                        roofc: slate,
+                        timber: false,
+                        band: Some(floor + 2.2),
+                        stack: false,
+                        salt: 0,
+                    };
+                    bshadow(sh, &tower);
+                    bmass(t, &tower);
+                    // A deck inside the battlement, so the top is not
+                    // an open box looking down into nothing.
+                    t.quad(
+                        [
+                            p(tx0, top, tz0),
+                            p(tx1, top, tz0),
+                            p(tx1, top, tz1),
+                            p(tx0, top, tz1),
+                        ],
+                        shade(up, [0.34, 0.31, 0.28], occ),
+                    );
+                    crenels(t, tx0, tz0, tx1, tz1, top, 0.42, ashlar);
+                }
+                BuildKind::Mill => {
+                    // Round tower with a cap and four sails. The sails
+                    // face the camera, because a windmill seen edge-on
+                    // is a chimney.
+                    let (cx, cz) = (mx, mz);
+                    let r0 = (bw.min(bd) * 0.5 - 0.15).max(0.8);
+                    let top = floor + 3.2;
+                    shaft(t, cx, cz, floor - 0.3, top, r0, r0 * 0.70, stone, 4, None);
+                    cone(t, cx, cz, top, top + 0.9, r0 * 0.78, 8, thatch);
+                    // Sails, on a shaft leaning out of the cap toward
+                    // the camera. Each one is a boarded frame, built as
+                    // two quads so it has a near and a far half rather
+                    // than being a line.
+                    let hub = (cx + WRIGHT.x * 0.0 + 0.42, top + 0.52, cz + 0.42);
+                    let arm = 1.55f32;
+                    let spin = (wave * 0.08 + r01(kx, kz, 0x9240) * 6.28) % std::f32::consts::TAU;
+                    for k in 0..4 {
+                        let a = spin + k as f32 * std::f32::consts::FRAC_PI_2;
+                        let (sa, ca) = a.sin_cos();
+                        // In the plane facing the camera: right is
+                        // WRIGHT, up is world up.
+                        let ex = WRIGHT.x * ca * arm;
+                        let ez = WRIGHT.z * ca * arm;
+                        let ey = sa * arm;
+                        let (wx2, wz2) = (-WRIGHT.z * 0.09, WRIGHT.x * 0.09);
+                        let c = jit(plank, kx * 29 + k, kz * 29, 0x9241, 0.08);
+                        t.quad(
+                            [
+                                p(hub.0 + wx2, hub.1, hub.2 + wz2),
+                                p(hub.0 + ex + wx2, hub.1 + ey, hub.2 + ez + wz2),
+                                p(hub.0 + ex - wx2, hub.1 + ey, hub.2 + ez - wz2),
+                                p(hub.0 - wx2, hub.1, hub.2 - wz2),
+                            ],
+                            shade(V3::new(-WRIGHT.z, 0.3, WRIGHT.x).norm(), c, occ * 0.5),
+                        );
+                        // The boarded face, broad side to the viewer.
+                        let (bx, bz) = (-WRIGHT.z * 0.21, WRIGHT.x * 0.21);
+                        t.quad(
+                            [
+                                p(hub.0 + ex * 0.28 + bx, hub.1 + ey * 0.28, hub.2 + ez * 0.28 + bz),
+                                p(hub.0 + ex + bx, hub.1 + ey, hub.2 + ez + bz),
+                                p(hub.0 + ex - bx, hub.1 + ey, hub.2 + ez - bz),
+                                p(hub.0 + ex * 0.28 - bx, hub.1 + ey * 0.28, hub.2 + ez * 0.28 - bz),
+                            ],
                             shade(
-                                normal,
-                                [jamb[0] * dim, jamb[1] * dim, jamb[2] * dim],
+                                V3::new(0.0, 1.0, 0.0),
+                                [c[0] * 0.86, c[1] * 0.84, c[2] * 0.8],
                                 occ * 0.5,
                             ),
                         );
-                        const NP: i32 = 4;
-                        for q in 0..NP {
-                            let p0 = a - ou + (wq + 2.0 * ou) * q as f32 / NP as f32 + 0.003;
-                            let p1 = a - ou + (wq + 2.0 * ou) * (q + 1) as f32 / NP as f32 - 0.003;
-                            let pc = jit(
-                                [0.33, 0.21, 0.13],
-                                kx * 7 + q,
-                                kz * 7 + hi as i32,
-                                0x9121,
-                                0.16,
-                            );
-                            t.quad(
-                                fq(p0, p1, y0, y1 + oy, -RECESS),
-                                shade(normal, [pc[0] * dim, pc[1] * dim, pc[2] * dim], occ * 0.7),
-                            );
-                        }
-                        // Lintel over the head, and a step at the foot,
-                        // so the door is a hole in a wall and not a
-                        // rectangle painted on one.
-                        //
-                        // Dimmed with its own facade like everything
-                        // else on it. Lit flat out as a horizontal
-                        // surface with no facade dim on top, the lintel
-                        // came out brighter than the roof.
-                        t.quad(
-                            fq(a - wq * 0.16, b + wq * 0.16, y1 + 0.02, y1 + 0.13, 0.030),
-                            shade(
-                                V3::new(normal.x, 1.2, normal.z).norm(),
-                                [
-                                    jamb[0] * 1.2 * dim,
-                                    jamb[1] * 1.16 * dim,
-                                    jamb[2] * 1.08 * dim,
-                                ],
-                                occ * 0.4,
-                            ),
-                        );
-                        let (sa, sb) = (a - wq * 0.14, b + wq * 0.14);
-                        let step = |u: f32, o: f32| -> (f32, f32) {
-                            if fe {
-                                (ax1 + o, az0 + u * bd)
-                            } else {
-                                (ax0 + u * bw, az1 + o)
-                            }
-                        };
-                        let (q0, q1, q2, q3) = (
-                            step(sa, 0.0),
-                            step(sb, 0.0),
-                            step(sb, 0.22),
-                            step(sa, 0.22),
-                        );
-                        t.quad(
-                            [
-                                p(q0.0, floor, q0.1),
-                                p(q1.0, floor, q1.1),
-                                p(q2.0, floor, q2.1),
-                                p(q3.0, floor, q3.1),
-                            ],
-                            shade(up, [0.54, 0.51, 0.46], occ * 0.6),
-                        );
-                    } else {
-                        // Window. After dark the pane carries a lamp,
-                        // which is what turns a cluster of boxes into a
-                        // village.
-                        //
-                        // It fills the whole hole the courses left, not
-                        // just the nominal opening: the course rule
-                        // drops any stone the opening takes most of, and
-                        // that reaches up to half a stone further out on
-                        // every side.
-                        let (pa, pb) = (a - ou, b + ou);
-                        let (py0, py1) = (y0 - oy, y1 + oy);
-                        let lamp = [0.98, 0.76, 0.38];
-                        // Darker than it was. On a facade this deep in
-                        // shade the old value landed within a few per
-                        // cent of the mortar behind it, so even where
-                        // the pane did win the depth test there was
-                        // nothing to see.
-                        let dark = [0.070, 0.088, 0.115];
-                        let pane = [
-                            dark[0] + (lamp[0] - dark[0]) * night,
-                            dark[1] + (lamp[1] - dark[1]) * night,
-                            dark[2] + (lamp[2] - dark[2]) * night,
-                        ];
-                        // Two bands, the upper one darker, because the
-                        // head of a reveal is in its own shadow. That
-                        // shadow is the only cue available for "set into
-                        // the wall": the recess itself is a fortieth of
-                        // a pixel of parallax and shows nothing.
-                        let head = py1 - (py1 - py0) * 0.32;
-                        for (ya, yb, k) in [(py0, head, 1.0f32), (head, py1, 0.52)] {
-                            let c = [pane[0] * k, pane[1] * k, pane[2] * k];
-                            t.quad(
-                                fq(pa, pb, ya, yb, -RECESS),
-                                if night > 0.25 {
-                                    c
-                                } else {
-                                    shade(normal, c, occ * 0.5)
-                                },
-                            );
-                        }
-                        // Sill, lintel and two jambs, standing proud of
-                        // the courses so the frame reads at this size,
-                        // and laid on the edges of the pane rather than
-                        // inside it so that the four of them close.
-                        //
-                        // Sized off `PX_WALL`, which is the rendered
-                        // pixel on a wall face. The old members were
-                        // sized off `PX`, which is half of it, so the
-                        // jambs were half a pixel wide and the frame
-                        // arrived as a broken bracket.
-                        let fw = (PX_WALL * 1.25 / len).min(wq * 0.5);
-                        let fh = (PX_WALL * 1.25).min((py1 - py0) * 0.3);
-                        // Limewashed timber, carrying its own facade's
-                        // dim. Lit with `up` and with no dim on top, the
-                        // frame came out four times the brightness of
-                        // the wall it is set in and read as paint rather
-                        // than as joinery.
-                        let fc = jit(
-                            [0.72 * dim, 0.665 * dim, 0.565 * dim],
-                            kx * 3 + hi as i32,
-                            kz * 3 + fe as i32,
-                            0x9123,
-                            0.08,
-                        );
-                        let fnrm = V3::new(normal.x, 0.85, normal.z).norm();
-                        for (qa, qb, ya, yb, nrm, out) in [
-                            // Sill, a ledge, so it catches the sky.
-                            (pa, pb, py0, py0 + fh, V3::new(normal.x, 1.5, normal.z), 0.042),
-                            (pa, pb, py1 - fh, py1, fnrm, 0.030),
-                            (pa, pa + fw, py0, py1, fnrm, 0.030),
-                            (pb - fw, pb, py0, py1, fnrm, 0.030),
-                        ] {
-                            t.quad(fq(qa, qb, ya, yb, out), shade(nrm.norm(), fc, occ * 0.5));
-                        }
                     }
-                }
-            }
-
-            // ---- the roof -------------------------------------------
-            let (rx0, rx1) = (ax0 - OH, ax1 + OH);
-            let (rz0, rz1) = (az0 - OH, az1 + OH);
-            let nu = ((if along_x { bw } else { bd } * 2.4) as i32).max(3);
-            const NV: i32 = 4;
-            for side in [0i32, 1] {
-                // v runs from the ridge out to the eave, u along it.
-                let rp = |u: f32, v: f32| -> (f32, f32, f32) {
-                    let (x, z) = if along_x {
-                        let e = if side == 0 { rz0 } else { rz1 };
-                        (rx0 + u * (rx1 - rx0), mz + v * (e - mz))
-                    } else {
-                        let e = if side == 0 { rx0 } else { rx1 };
-                        (mx + v * (e - mx), rz0 + u * (rz1 - rz0))
-                    };
-                    (x, roof_y(x, z), z)
-                };
-                for iv in 0..NV {
-                    let v0 = iv as f32 / NV as f32;
-                    let v1 = (iv + 1) as f32 / NV as f32;
-                    for iu in 0..nu {
-                        let u0 = iu as f32 / nu as f32;
-                        let u1 = (iu + 1) as f32 / nu as f32;
-                        let a = rp(u0, v0);
-                        let b = rp(u1, v0);
-                        let c = rp(u1, v1);
-                        let d = rp(u0, v1);
-                        // Alternate courses darkened, so the roof bands
-                        // even where two neighbours jitter alike.
-                        let band = if (iu + iv) % 2 == 0 { 1.0 } else { 0.91 };
-                        let c0 = jit(roofc, kx * 17 + iu, kz * 17 + iv + side * 5, 0x9130, 0.14);
-                        let e1 = V3::new(b.0 - a.0, b.1 - a.1, b.2 - a.2);
-                        let e2 = V3::new(d.0 - a.0, d.1 - a.1, d.2 - a.2);
-                        let nrm = e2.cross(e1).norm();
-                        // The shaded pitch used to be tilted toward the
-                        // sky here to keep any tile colour in it at
-                        // all. `shade` now wraps the diffuse term and
-                        // splits the ambient into sky and ground for
-                        // the whole scene, so the roof gets the same
-                        // treatment as the wall under it and does not
-                        // need a private one on top of it.
-                        let lit = nrm;
-                        t.quad(
-                            [
-                                p(a.0, a.1, a.2),
-                                p(b.0, b.1, b.2),
-                                p(c.0, c.1, c.2),
-                                p(d.0, d.1, d.2),
-                            ],
-                            shade(lit, [c0[0] * band, c0[1] * band, c0[2] * band], occ),
+                    if shadow > 0.02 {
+                        let g = ground(cx, cz).0;
+                        footprint_box(
+                            sh,
+                            &cam,
+                            &floor_at,
+                            throw,
+                            (cx - r0, cz - r0, cx + r0, cz + r0),
+                            top - g,
+                            shadow,
                         );
                     }
                 }
-                // Fascia under the eave, so the overhang has thickness
-                // and throws a line of shade onto the wall below it.
-                let fa = [roofc[0] * 0.46, roofc[1] * 0.43, roofc[2] * 0.40];
-                let (ea, eb) = (rp(0.0, 1.0), rp(1.0, 1.0));
-                let fn2 = if along_x {
-                    V3::new(0.0, 0.0, if side == 0 { -1.0 } else { 1.0 })
-                } else {
-                    V3::new(if side == 0 { -1.0 } else { 1.0 }, 0.0, 0.0)
-                };
-                t.quad(
-                    [
-                        p(ea.0, ea.1, ea.2),
-                        p(eb.0, eb.1, eb.2),
-                        p(eb.0, eb.1 - 0.10, eb.2),
-                        p(ea.0, ea.1 - 0.10, ea.2),
-                    ],
-                    shade(fn2, fa, occ * 0.8),
-                );
-                // Verge board down the sloping end of the roof, the
-                // camera-facing one only.
-                let (va, vb) = (rp(1.0, 0.0), rp(1.0, 1.0));
-                t.quad(
-                    [
-                        p(va.0, va.1, va.2),
-                        p(vb.0, vb.1, vb.2),
-                        p(vb.0, vb.1 - 0.09, vb.2),
-                        p(va.0, va.1 - 0.09, va.2),
-                    ],
-                    shade(
-                        if along_x {
-                            V3::new(1.0, 0.0, 0.0)
-                        } else {
-                            V3::new(0.0, 0.0, 1.0)
+                BuildKind::MarketHall => {
+                    // An arcade: piers on the tile grid with nothing
+                    // between them, under one wide hipped roof. The
+                    // roof oversails a long way, because the shade it
+                    // throws is what a market hall is.
+                    let piers = Mass {
+                        r: (ax0, az0, ax1, az1),
+                        tr: (hx0, hz0, hx1, hz1),
+                        floor,
+                        foot,
+                        eave: floor + 2.05,
+                        roof: Roof::Hip {
+                            slope: 0.62,
+                            over: 0.52,
                         },
-                        fa,
-                        occ * 0.8,
-                    ),
-                );
-            }
-            // Ridge cap, straddling the peak.
-            {
-                let rg = jit([roofc[0] * 0.78, roofc[1] * 0.74, roofc[2] * 0.72], kx, kz, 0x9131, 0.08);
-                let (pa, pb) = if along_x {
-                    ((rx0, mz), (rx1, mz))
-                } else {
-                    ((mx, rz0), (mx, rz1))
-                };
-                let (nx2, nz2) = if along_x { (0.0f32, 0.075f32) } else { (0.075f32, 0.0f32) };
-                for sgn in [-1.0f32, 1.0] {
+                        open: Open::Blind,
+                        wall: stone,
+                        roofc: clay,
+                        timber: false,
+                        band: None,
+                        stack: false,
+                        salt: 0,
+                    };
+                    bshadow(sh, &piers);
+                    // A paved floor, a hand above the ground, so the
+                    // hall has a plinth to stand on.
                     t.quad(
                         [
-                            p(pa.0, ridge + 0.055, pa.1),
-                            p(pb.0, ridge + 0.055, pb.1),
-                            p(pb.0 + nx2 * sgn, ridge - 0.02, pb.1 + nz2 * sgn),
-                            p(pa.0 + nx2 * sgn, ridge - 0.02, pa.1 + nz2 * sgn),
+                            p(ax0, floor + 0.08, az0),
+                            p(ax1, floor + 0.08, az0),
+                            p(ax1, floor + 0.08, az1),
+                            p(ax0, floor + 0.08, az1),
                         ],
-                        shade(V3::new(nx2 * sgn, 0.6, nz2 * sgn).norm(), rg, occ * 0.9),
+                        shade(up, [0.56, 0.53, 0.48], occ * 0.8),
+                    );
+                    let eave = floor + 2.05;
+                    let pc = [stone[0] * 0.94, stone[1] * 0.93, stone[2] * 0.9];
+                    let nx = (bw as i32).max(2);
+                    let nz = (bd as i32).max(2);
+                    for i in 0..=nx {
+                        for j in 0..=nz {
+                            // Perimeter only. A pier in the middle of
+                            // the floor would stand where the stalls go.
+                            if i != 0 && i != nx && j != 0 && j != nz {
+                                continue;
+                            }
+                            // Every other one, or the arcade closes up
+                            // into a wall of columns.
+                            if (i + j) % 2 == 1 {
+                                continue;
+                            }
+                            let px2 = ax0 + i as f32 / nx as f32 * bw;
+                            let pz2 = az0 + j as f32 / nz as f32 * bd;
+                            let px2 = px2.clamp(ax0 + 0.18, ax1 - 0.18);
+                            let pz2 = pz2.clamp(az0 + 0.18, az1 - 0.18);
+                            post(t, px2, pz2, 0.17, floor, eave, pc);
+                        }
+                    }
+                    // Now the roof, with no walls under it.
+                    bmass(
+                        t,
+                        &Mass {
+                            // Pulled in to nothing so the mass builds
+                            // its roof and no facades.
+                            r: (ax0, az0, ax1, az1),
+                            eave,
+                            ..Mass {
+                                open: Open::Blind,
+                                ..piers
+                            }
+                        },
                     );
                 }
-            }
-            // Chimney, sitting on the roof rather than beside it. Thatch
-            // does not get one.
-            if !stilt && r01(kx, kz, 0x9200) < 0.86 {
-                let f = 0.26 + 0.46 * r01(kx, kz, 0x9201);
-                let (cxp, czp) = if along_x {
-                    (ax0 + 0.45 + f * (bw - 0.9), mz + 0.26)
-                } else {
-                    (mx + 0.26, az0 + 0.45 + f * (bd - 0.9))
-                };
-                chimney(t, cxp, czp, roof_y(cxp, czp) - 0.06, occ, kx, kz);
+                BuildKind::Shrine => {
+                    // A stone plinth under a small canopy on four
+                    // posts. The smallest thing in the game that is
+                    // still a building, so it is mostly silhouette.
+                    let (cx, cz) = (mx, mz);
+                    let pr = (bw.min(bd) * 0.5 - 0.55).max(0.32);
+                    // Plinth, two steps.
+                    for (r, y0, y1) in [
+                        (pr * 1.7, floor - 0.1, floor + 0.14),
+                        (pr * 1.25, floor + 0.14, floor + 0.46),
+                    ] {
+                        post(t, cx, cz, r, y0, y1, [0.60, 0.57, 0.51]);
+                    }
+                    // The thing on the plinth, small and dark, so the
+                    // canopy is sheltering something.
+                    post(t, cx, cz, pr * 0.42, floor + 0.46, floor + 0.92, [0.33, 0.30, 0.27]);
+                    // Four posts and a canopy on them.
+                    let py = floor + 1.72;
+                    let pr2 = pr * 1.55;
+                    for (sx, sz) in [(-1.0f32, -1.0f32), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
+                        post(
+                            t,
+                            cx + sx * pr2,
+                            cz + sz * pr2,
+                            0.075,
+                            floor,
+                            py,
+                            [plank[0] * 0.8, plank[1] * 0.78, plank[2] * 0.72],
+                        );
+                    }
+                    cone(t, cx, cz, py, py + 0.72, pr2 * 1.5, 4, clay);
+                    if shadow > 0.02 {
+                        let g = ground(cx, cz).0;
+                        footprint_box(
+                            sh,
+                            &cam,
+                            &floor_at,
+                            throw,
+                            (cx - pr2 * 1.5, cz - pr2 * 1.5, cx + pr2 * 1.5, cz + pr2 * 1.5),
+                            py - g,
+                            shadow,
+                        );
+                    }
+                }
+                BuildKind::Boathouse => {
+                    // The gable end facing the water is open, and a
+                    // slipway runs out of it down the bank. Which end
+                    // is open is the plan's variant, because a
+                    // boathouse has to face the water it was planned
+                    // beside.
+                    let along = bw >= bd;
+                    let far = var & 1 == 0;
+                    let eave = floor + 1.62;
+                    let mouth = [0.07, 0.08, 0.10];
+                    // The dark of the inside, cut right up into the
+                    // gable: without it the open end is a painted
+                    // rectangle on a shed.
+                    let (qa, qb, n) = if along {
+                        let x = if far { ax0 - 0.01 } else { ax1 + 0.01 };
+                        (
+                            (x, az0 + 0.22),
+                            (x, az1 - 0.22),
+                            V3::new(if far { -1.0 } else { 1.0 }, 0.0, 0.0),
+                        )
+                    } else {
+                        let z = if far { az0 - 0.01 } else { az1 + 0.01 };
+                        (
+                            (ax0 + 0.22, z),
+                            (ax1 - 0.22, z),
+                            V3::new(0.0, 0.0, if far { -1.0 } else { 1.0 }),
+                        )
+                    };
+                    t.quad(
+                        [
+                            p(qa.0, eave + 0.42, qa.1),
+                            p(qb.0, eave + 0.42, qb.1),
+                            p(qb.0, floor, qb.1),
+                            p(qa.0, floor, qa.1),
+                        ],
+                        shade(n, mouth, occ * 0.3),
+                    );
+                    // Slipway: boards running out of the mouth and down
+                    // into the water, laid on the live ground so the
+                    // ramp follows the bank.
+                    let dirn = (n.x, n.z);
+                    let plankc = [plank[0] * 1.06, plank[1] * 1.02, plank[2] * 0.96];
+                    for k in 0..6 {
+                        let f0 = k as f32 * 0.5;
+                        let f1 = f0 + 0.42;
+                        let (sx0, sz0) = (
+                            (qa.0 + qb.0) * 0.5 + dirn.0 * f0,
+                            (qa.1 + qb.1) * 0.5 + dirn.1 * f0,
+                        );
+                        let (sx1, sz1) = (
+                            (qa.0 + qb.0) * 0.5 + dirn.0 * f1,
+                            (qa.1 + qb.1) * 0.5 + dirn.1 * f1,
+                        );
+                        let hw = 0.62;
+                        let (ox, oz) = (-dirn.1 * hw, dirn.0 * hw);
+                        let y0 = ground_still(sx0, sz0).0.max(floor - 0.9) + 0.06;
+                        let y1 = ground_still(sx1, sz1).0.max(floor - 0.9) + 0.06;
+                        let y0 = y0.min(floor);
+                        let y1 = y1.min(y0);
+                        let c = jit(plankc, kx * 37 + k, kz * 37, 0x9250, 0.08);
+                        t.quad(
+                            [
+                                p(sx0 - ox, y0, sz0 - oz),
+                                p(sx0 + ox, y0, sz0 + oz),
+                                p(sx1 + ox, y1, sz1 + oz),
+                                p(sx1 - ox, y1, sz1 - oz),
+                            ],
+                            shade(up, c, occ * 0.7),
+                        );
+                    }
+                }
+                BuildKind::Tavern => {
+                    // A sign on a bracket by the door, out over the
+                    // street. The one thing on any of these buildings
+                    // that says what goes on inside it.
+                    let (sx, sz) = (ax1 + 0.34, az1 - bd * 0.28);
+                    let iron = [0.22, 0.21, 0.20];
+                    let y = floor + 1.95;
+                    t.quad(
+                        [
+                            p(ax1, y + 0.04, sz),
+                            p(sx + 0.06, y + 0.04, sz),
+                            p(sx + 0.06, y - 0.03, sz),
+                            p(ax1, y - 0.03, sz),
+                        ],
+                        shade(V3::new(0.0, 0.0, 1.0), iron, occ * 0.5),
+                    );
+                    let bw2 = 0.30;
+                    let bc = jit([0.46, 0.30, 0.16], kx, kz, 0x9260, 0.08);
+                    t.quad(
+                        [
+                            p(sx - bw2, y - 0.08, sz),
+                            p(sx + bw2, y - 0.08, sz),
+                            p(sx + bw2, y - 0.66, sz),
+                            p(sx - bw2, y - 0.66, sz),
+                        ],
+                        shade(V3::new(0.0, 0.0, 1.0), bc, occ * 0.5),
+                    );
+                    t.quad(
+                        [
+                            p(sx - bw2 * 0.5, y - 0.22, sz + 0.012),
+                            p(sx + bw2 * 0.5, y - 0.22, sz + 0.012),
+                            p(sx + bw2 * 0.5, y - 0.50, sz + 0.012),
+                            p(sx - bw2 * 0.5, y - 0.50, sz + 0.012),
+                        ],
+                        shade(
+                            V3::new(0.0, 0.0, 1.0),
+                            if night > 0.25 {
+                                [0.86, 0.66, 0.34]
+                            } else {
+                                [0.74, 0.62, 0.36]
+                            },
+                            occ * 0.4,
+                        ),
+                    );
+                }
+                BuildKind::Warehouse => {
+                    // Roof vents along the ridge, which is how a store
+                    // of fish and grain is told apart from a long house
+                    // at a glance.
+                    let along = bw >= bd;
+                    let over = 0.30;
+                    let half = (if along { bd } else { bw }) * 0.5 + over;
+                    let ridge = floor + 1.94 + half * 0.56;
+                    for k in 0..3 {
+                        let f = (k as f32 + 1.0) / 4.0;
+                        let (vx, vz) = if along {
+                            (ax0 + f * bw, mz)
+                        } else {
+                            (mx, az0 + f * bd)
+                        };
+                        post(t, vx, vz, 0.13, ridge - 0.06, ridge + 0.30, lead);
+                        cone(t, vx, vz, ridge + 0.30, ridge + 0.48, 0.20, 4, lead);
+                    }
+                }
+                BuildKind::Roman => {
+                    // The bath in the court. The water itself is a tile
+                    // the ground pass already draws, so what is built
+                    // here is the kerb round it: without one the pool
+                    // is a blue patch of ground.
+                    let b = bld.unwrap();
+                    let (w, h) = (b.w(), b.h());
+                    let (bx0, by0, bx1, by1) = (1, 2, 2, h - 2);
+                    let _ = w;
+                    let (rx0, rz0) = (ax0 + bx0 as f32, az0 + by0 as f32);
+                    let (rx1, rz1) = (ax0 + (bx1 + 1) as f32, az0 + (by1 + 1) as f32);
+                    let kerb = [0.72, 0.70, 0.65];
+                    for (qx0, qz0, qx1, qz1, n) in [
+                        (rx0, rz0, rx1, rz0, V3::new(0.0, 0.0, -1.0)),
+                        (rx0, rz1, rx1, rz1, V3::new(0.0, 0.0, 1.0)),
+                        (rx0, rz0, rx0, rz1, V3::new(-1.0, 0.0, 0.0)),
+                        (rx1, rz0, rx1, rz1, V3::new(1.0, 0.0, 0.0)),
+                    ] {
+                        let (ox, oz) = (n.x * 0.09, n.z * 0.09);
+                        t.quad(
+                            [
+                                p(qx0 - ox, floor + 0.20, qz0 - oz),
+                                p(qx1 - ox, floor + 0.20, qz1 - oz),
+                                p(qx1 + ox, floor + 0.20, qz1 + oz),
+                                p(qx0 + ox, floor + 0.20, qz0 + oz),
+                            ],
+                            shade(up, kerb, occ * 0.7),
+                        );
+                        t.quad(
+                            [
+                                p(qx0 + ox, floor + 0.20, qz0 + oz),
+                                p(qx1 + ox, floor + 0.20, qz1 + oz),
+                                p(qx1 + ox, floor - 0.05, qz1 + oz),
+                                p(qx0 + ox, floor - 0.05, qz0 + oz),
+                            ],
+                            shade(n, [kerb[0] * 0.8, kerb[1] * 0.79, kerb[2] * 0.76], occ * 0.6),
+                        );
+                    }
+                }
+                _ => {}
             }
             return;
         }
