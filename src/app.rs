@@ -3004,7 +3004,17 @@ impl App {
         if self.cast.is_some() {
             return;
         }
-        const BASE_COOLDOWN_H_MS: f32 = 69.0;
+        // Equal on both axes.
+        //
+        // These were 69 and 126, almost exactly the 2:1 shape of a
+        // terminal cell. That was right when the world was glyphs: a
+        // step north covered twice the screen distance of a step east,
+        // so it had to take twice as long to look like one speed. The
+        // isometric view has square ground tiles, so the compensation
+        // now reads as the player being sluggish north-south. Both take
+        // the slower of the two, because matching the faster one would
+        // quietly make the whole game quicker than it has ever been.
+        const BASE_COOLDOWN_H_MS: f32 = 126.0;
         const BASE_COOLDOWN_V_MS: f32 = 126.0;
         let mult = self.player.gear.combined_perks().move_speed_mult.max(0.2);
         let base = if dy != 0 {
