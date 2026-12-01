@@ -7747,10 +7747,29 @@ pub fn render(
         // backwards, and it only started showing when the trees grew
         // tall enough to reach past it: a conifer based just below the
         // viewport was culled with its top half still on screen.
-        if cxp < -tile_px * 3.0
-            || cxp > lw as f32 + tile_px * 3.0
-            || cyp < -tile_px * 4.0
-            || cyp > lh as f32 + tile_px * 14.0
+        //
+        // The margin also has to grow with the thing being tested,
+        // because the test is on the *centre* of the plan. A nine-wide
+        // building covers about nine tiles of picture, so its centre
+        // sits four and a half tiles outside the frame while a third of
+        // it is still on screen, against a side margin of three. It was
+        // culled while visible and popped back in as the camera moved,
+        // which is exactly what a house appearing out of empty ground
+        // looks like.
+        let (hx, hz) = match plan {
+            Some((a, b, c, d)) => (
+                (c - a + 1) as f32 * 0.5,
+                (d - b + 1) as f32 * 0.5,
+            ),
+            None => (0.5, 0.5),
+        };
+        // Both ground axes contribute to the screen footprint, so the
+        // reach is their sum rather than the larger of the two.
+        let reach = (hx + hz) * tile_px;
+        if cxp < -tile_px * 3.0 - reach
+            || cxp > lw as f32 + tile_px * 3.0 + reach
+            || cyp < -tile_px * 4.0 - reach
+            || cyp > lh as f32 + tile_px * 14.0 + reach
         {
             return;
         }
