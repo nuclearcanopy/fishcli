@@ -1798,6 +1798,19 @@ pub fn pick(world: &World, player: (i32, i32), w: i32, h: i32, px: f32, py: f32)
 /// fill cost of all the detail geometry.
 const RES_DIV: i32 = 3;
 
+/// One rendered pixel, measured in tiles.
+///
+/// The smallest thing the rasteriser can represent. A feature thinner
+/// than this is not a thin feature, it is noise: whether any given pixel
+/// centre lands inside it depends on where the camera happens to be
+/// between two samples, and the camera slides continuously, so the
+/// answer flips every frame and the detail crawls. Mortar joints at a
+/// fifth of a pixel and grass blades at two thirds of one were the worst
+/// of it. Anything the eye is meant to read as a line is widened to at
+/// least this and its contrast dropped to suit, which trades a crisp
+/// line nobody can see for a soft one that holds still.
+const PX: f32 = RES_DIV as f32 / TILE_PX;
+
 // ---- the sun ----------------------------------------------------------
 //
 // One sun vector drives the whole frame: the diffuse term, the height
@@ -3717,8 +3730,11 @@ pub fn render(
             let rh = r01(wxk, wyk, 0x1A6);
             let hgt2 = 0.10 + rh * 0.20;
             let g = jit([0.27, 0.41, 0.18], wxk, wyk, 0x1A7, 0.26);
-            let hwx = wr2.x * 0.045;
-            let hwz = wr2.z * 0.045;
+            // A blade narrower than a pixel is a dot that winks on and
+            // off as the camera slides, so the tuft is widened to read
+            // as a tuft instead.
+            let hwx = wr2.x * PX;
+            let hwz = wr2.z * PX;
             t.tri(
                 cam.project(V3::new(fx - hwx, hh, fz - hwz)),
                 cam.project(V3::new(fx + hwx, hh, fz + hwz)),
@@ -3734,9 +3750,9 @@ pub fn render(
                 ];
                 let fc = pal[(h2(wxk, wyk, 0x1A8) % 4) as usize];
                 t.tri(
-                    cam.project(V3::new(fx - 0.035, hh + hgt2, fz - 0.035)),
-                    cam.project(V3::new(fx + 0.035, hh + hgt2, fz + 0.035)),
-                    cam.project(V3::new(fx, hh + hgt2 + 0.05, fz)),
+                    cam.project(V3::new(fx - PX * 0.8, hh + hgt2, fz - PX * 0.8)),
+                    cam.project(V3::new(fx + PX * 0.8, hh + hgt2, fz + PX * 0.8)),
+                    cam.project(V3::new(fx, hh + hgt2 + PX * 1.2, fz)),
                     shade(up, fc, occ * 0.5),
                 );
             }
@@ -4235,10 +4251,14 @@ pub fn render(
                 // houses read as a W.
                 const NB: i32 = 12;
                 let nb = if gabled { NB } else { 1 };
+                // Lifted from a near-black backing. Now that the joints
+                // are a whole pixel wide they are actually seen, and a
+                // 40% backing read as a grid of slots cut through the
+                // wall rather than as mortar between stones.
                 let back = [
-                    wallc[0] * 0.40 * dim,
-                    wallc[1] * 0.40 * dim,
-                    wallc[2] * 0.42 * dim,
+                    wallc[0] * 0.54 * dim,
+                    wallc[1] * 0.52 * dim,
+                    wallc[2] * 0.52 * dim,
                 ];
                 for g in 0..nb {
                     let (a, b) = (g as f32 / nb as f32, (g + 1) as f32 / nb as f32);
@@ -4340,9 +4360,15 @@ pub fn render(
                             cc = [cc[0] * 0.80, cc[1] * 0.78, cc[2] * 0.80];
                         }
                         let out = 0.006 + 0.016 * hf(key.0, key.1, 0x9108);
-                        let m = 0.004 + 0.006 / len;
+                        // Bed and perpend joints, never narrower than a
+                        // pixel. They used to be a fiftieth of a tile,
+                        // which is a fifth of a rendered pixel: the
+                        // whole bond flickered as a field of dark specks
+                        // while the player walked.
+                        let m = (0.004 + 0.006 / len).max(PX * 0.5);
+                        let bedj = PX * 0.5;
                         t.quad(
-                            fq(a + m, b - m, y0 + 0.012, y1 - 0.012, out),
+                            fq(a + m, b - m, y0 + bedj, y1 - bedj, out),
                             shade(normal, [cc[0] * dim, cc[1] * dim, cc[2] * dim], occ * 0.6),
                         );
                     }
@@ -4455,7 +4481,10 @@ pub fn render(
                         );
                         // Sill, lintel and two jambs, standing proud of
                         // the courses so the frame reads at this size.
-                        let fr = 0.045;
+                        // Wide enough to survive the sample grid: a
+                        // mullion under a pixel wide is the detail the
+                        // flicker was most visible on.
+                        let fr = PX * 1.1;
                         for (qa, qb, ya, yb) in [
                             (a - wq * 0.10, b + wq * 0.10, y0 - fr, y0 + 0.012),
                             (a - wq * 0.10, b + wq * 0.10, y1 - 0.012, y1 + fr),
@@ -6843,6 +6872,22 @@ mod tests {
                     .flat_map(|p| [p[0], p[1], p[2]])
                     .collect();
             f.write_all(&rgb).unwrap();
+        }
+    }
+
+    /// Moving the camera by (+1, -1) tiles is an exact 44 output pixel
+    /// horizontal translation and nothing else, so two frames a step
+    /// apart must agree pixel for pixel once one is slid over. Anything
+    /// that does not is keyed on the camera rather than on the world,
+    /// which is what crawls and flickers while the player walks.
+    #[test]
+    #[ignore]
+    fn dump_stability() {
+        let world = World::new(0xDEAD_BEEF);
+        let (w, h) = (1184, 752);
+        for (name, p) in [("fxp-stab-a", (0, 2)), ("fxp-stab-b", (1, 1))] {
+            let c = render(&world, p, w, h, (1.0, 1.0, 1.0), 13.0, 40.0, Marks::default());
+            ppm(name, &c, w, h);
         }
     }
 
