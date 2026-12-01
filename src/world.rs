@@ -4581,6 +4581,17 @@ impl WallTier {
             WallTier::Castle => 2,
         }
     }
+    /// How tall the curtain is built, in tile units. The renderer reads
+    /// this rather than `tile_look`, because a log fence and a castle
+    /// curtain are the same `Tile::Wall` and have no business being the
+    /// same height.
+    pub fn curtain(self) -> f32 {
+        match self {
+            WallTier::Palisade => 1.44,
+            WallTier::Stone => 1.62,
+            WallTier::Castle => 2.15,
+        }
+    }
     /// Cells between piers along a run.
     fn pier_step(self) -> i32 {
         match self {
@@ -4603,6 +4614,47 @@ pub enum WallPart {
     Pier,
     /// Watchtower, 3x3 and well above the curtain.
     Tower,
+}
+
+/// One cell of a settlement's perimeter, answered for the renderer.
+///
+/// The generator already decides this structure: `ring_wall_part` is
+/// what says which cells are wall at all, so collision and geometry
+/// are two readings of the same answer and cannot drift apart.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WallCell {
+    pub tier: WallTier,
+    pub part: WallPart,
+    /// 0 on the outer face, growing inward through the thickness.
+    pub depth: i32,
+    /// How far along the run this cell sits. Crenellation and log
+    /// spacing are keyed on this and not on the tile, so the pattern
+    /// carries over a tile boundary instead of restarting at every one
+    /// of them.
+    pub along: i32,
+    /// True where the run travels along world x.
+    pub along_x: bool,
+    /// For `Tower`: the low corner of the turret's footprint in world
+    /// cells, and its size. Only the cell at that corner raises the
+    /// turret; the rest of the footprint builds nothing, or the thing
+    /// comes out once per cell it stands on.
+    pub tower: Option<(i32, i32, i32, i32)>,
+}
+
+impl WallCell {
+    /// Everything this cell puts in the sky, including the pier head or
+    /// the battlement that is stacked on the curtain rather than built
+    /// into it. The renderer throws the shadow off this; the masonry
+    /// itself only ever reaches `tier.curtain()`, so a run of it has
+    /// one flat top and no seam where two tiles of unequal height meet.
+    pub fn height(&self) -> f32 {
+        let c = self.tier.curtain();
+        match self.part {
+            WallPart::Panel => c + 0.14,
+            WallPart::Pier => c + 0.46,
+            WallPart::Tower => c * 1.62 + 0.60,
+        }
+    }
 }
 
 /// Perimeter wall tier for a town, off the same bucket as its extents
@@ -4653,7 +4705,7 @@ fn ring_wall_part(
     tier: WallTier,
     gate: i32,
     towers: bool,
-) -> Option<(WallPart, i32)> {
+) -> Option<WallCell> {
     let tn = tier.thickness();
     let step = tier.pier_step();
     if towers {
@@ -4665,20 +4717,27 @@ fn ring_wall_part(
                 let over_gate = (tx.abs() == hw && dy.abs() <= gate)
                     || (ty.abs() == hh && dx.abs() <= gate);
                 if !over_gate {
-                    return Some((WallPart::Tower, 0));
+                    return Some(WallCell {
+                        tier,
+                        part: WallPart::Tower,
+                        depth: 0,
+                        along: if ty.abs() == hh { dx } else { dy },
+                        along_x: ty.abs() == hh,
+                        tower: Some((tx - 1, ty - 1, 3, 3)),
+                    });
                 }
             }
         }
     }
     // Each run in turn: depth inward from its line, position along it.
     let runs = [
-        (dy + hh, dx, hw),
-        (hh - dy, dx, hw),
-        (dx + hw, dy, hh),
-        (hw - dx, dy, hh),
+        (dy + hh, dx, hw, true),
+        (hh - dy, dx, hw, true),
+        (dx + hw, dy, hh, false),
+        (hw - dx, dy, hh, false),
     ];
-    let mut best: Option<(WallPart, i32)> = None;
-    for (depth, along, along_max) in runs {
+    let mut best: Option<WallCell> = None;
+    for (depth, along, along_max, along_x) in runs {
         if along.abs() > along_max || along.abs() <= gate || depth < 0 {
             continue;
         }
@@ -4687,61 +4746,119 @@ fn ring_wall_part(
         if depth >= lim {
             continue;
         }
-        let cand = (
-            if pier { WallPart::Pier } else { WallPart::Panel },
+        let cand = WallCell {
+            tier,
+            part: if pier { WallPart::Pier } else { WallPart::Panel },
             depth,
-        );
+            along,
+            along_x,
+            tower: None,
+        };
         // A corner cell is claimed by two runs; the pier wins so the
         // corner reads as one mass and not as two panels meeting.
         best = match best {
-            Some((WallPart::Pier, d)) => Some((WallPart::Pier, d.min(cand.1))),
+            Some(b) if b.part == WallPart::Pier => Some(WallCell {
+                depth: b.depth.min(cand.depth),
+                ..b
+            }),
             _ => Some(cand),
         };
     }
     best
 }
 
+/// Turret footprints on the home village's hand-placed rampart, each
+/// the low corner of a 2x2 block of cells.
+///
+/// Two cells rather than the procedural three, because this rampart is
+/// two thick and no more: every cell listed here is already wall, so a
+/// turret covers nothing the player could otherwise walk on and cannot
+/// seal the village or stand in a gateway. `village_turrets_are_wall`
+/// is the test that keeps that true.
+const VILLAGE_TURRETS: &[(i32, i32)] = &[
+    // The four corners.
+    (WALL_L_OUT, WALL_TOP_EDGE),
+    (WALL_R_IN, WALL_TOP_EDGE),
+    (WALL_L_OUT, WALL_BOT_CAP),
+    (WALL_R_IN, WALL_BOT_CAP),
+    // Quarter points of the two long runs. Well clear of the north
+    // gate at x -2..2 and of the dock gap at x -3..4.
+    (-26, WALL_TOP_SHADOW),
+    (24, WALL_TOP_SHADOW),
+    (-26, WALL_BOT_CAP),
+    (24, WALL_BOT_CAP),
+    // Midpoints of the two short runs, south of the side gates.
+    (WALL_L_OUT, -3),
+    (WALL_R_IN, -3),
+];
+
 /// Perimeter wall at a world cell, for the renderer. `None` where the
 /// cell is not part of a settlement's ring.
 ///
-/// The home village's hand-placed rampart is reported as `Stone` with
-/// piers worked out from position: its tiles are fixed and hand-tuned,
-/// so the piers there are a look and not a change to the layout.
-pub fn village_wall_at(x: i32, y: i32, seed: u32) -> Option<(WallTier, WallPart, i32)> {
+/// The home village's hand-placed rampart is read as `Castle`: it is
+/// the largest settlement in the world and two cells thick all the way
+/// round, so a curtain with turrets on it is what the layout already
+/// describes. Its tiles are fixed and hand-tuned, so the piers and the
+/// turrets are worked out from position and change nothing underfoot.
+pub fn village_wall_at(x: i32, y: i32, seed: u32) -> Option<WallCell> {
     if in_village_zone(x, y) {
-        if village_perimeter(x, y).is_none() {
-            return None;
-        }
+        village_perimeter(x, y)?;
         // Along the top and bottom runs the pier spacing is read off x,
         // down the sides off y.
-        let along = if y <= WALL_TOP_EDGE + 1 || y >= WALL_BOT_CAP - 1 {
-            x
-        } else {
-            y
-        };
-        let part = if along.rem_euclid(6) == 0 {
+        let along_x = y <= WALL_TOP_EDGE + 1 || y >= WALL_BOT_CAP - 1;
+        let along = if along_x { x } else { y };
+        for &(tx, ty) in VILLAGE_TURRETS {
+            if (x == tx || x == tx + 1) && (y == ty || y == ty + 1) {
+                return Some(WallCell {
+                    tier: WallTier::Castle,
+                    part: WallPart::Tower,
+                    depth: 0,
+                    along,
+                    along_x,
+                    tower: Some((tx, ty, 2, 2)),
+                });
+            }
+        }
+        let part = if along.rem_euclid(5) == 0 {
             WallPart::Pier
         } else {
             WallPart::Panel
         };
         let depth = i32::from(x > WALL_L_OUT && x < WALL_R_OUT && y > WALL_TOP_EDGE);
-        return Some((WallTier::Stone, part, depth));
+        return Some(WallCell {
+            tier: WallTier::Castle,
+            part,
+            depth,
+            along,
+            along_x,
+            tower: None,
+        });
     }
     let v = village_anchor_for(x, y, seed)?;
     let (dx, dy) = (x - v.ax, y - v.ay);
-    match v.kind {
+    let cell = match v.kind {
         VillageKind::Town => {
             let (hw, hh) = town_half_extents(v.hash);
             let tier = town_wall_tier(v.hash);
             ring_wall_part(dx, dy, hw, hh, tier, 2, tier == WallTier::Castle)
-                .map(|(p, d)| (tier, p, d))
         }
-        VillageKind::Hamlet => {
-            ring_wall_part(dx, dy, HAMLET_RING_W, HAMLET_RING_H, WallTier::Palisade, 1, false)
-                .map(|(p, d)| (WallTier::Palisade, p, d))
-        }
+        VillageKind::Hamlet => ring_wall_part(
+            dx,
+            dy,
+            HAMLET_RING_W,
+            HAMLET_RING_H,
+            WallTier::Palisade,
+            1,
+            false,
+        ),
         VillageKind::Floating => None,
-    }
+    }?;
+    // Towers come out of the ring in settlement-local cells; the
+    // renderer wants world ones.
+    Some(WallCell {
+        tower: cell.tower.map(|(tx, ty, w, h)| (v.ax + tx, v.ay + ty, w, h)),
+        ..cell
+    })
 }
 
 /// Hamlet palisade ring. Wide enough to clear every hut (the furthest
@@ -8738,9 +8855,11 @@ mod tests {
                 let mut piers = 0;
                 let mut panels = 0;
                 for dx in -hw..=hw {
-                    match ring_wall_part(dx, -hh, hw, hh, tier, 2, tier == WallTier::Castle) {
-                        Some((WallPart::Pier, _)) => piers += 1,
-                        Some((WallPart::Panel, _)) => panels += 1,
+                    match ring_wall_part(dx, -hh, hw, hh, tier, 2, tier == WallTier::Castle)
+                        .map(|c| c.part)
+                    {
+                        Some(WallPart::Pier) => piers += 1,
+                        Some(WallPart::Panel) => panels += 1,
                         _ => {}
                     }
                 }
@@ -8754,6 +8873,62 @@ mod tests {
                         ring_wall_part(-hw, d, hw, hh, tier, 2, true).is_none(),
                         "west gate blocked at {d}"
                     );
+                }
+            }
+        }
+    }
+
+    /// A turret is rendered geometry over cells the tiles already call
+    /// wall. If one of its cells were open ground the player would walk
+    /// into a solid-looking tower, and if one were a gateway the turret
+    /// would appear to seal the village.
+    #[test]
+    fn village_turrets_are_wall() {
+        for &(tx, ty) in VILLAGE_TURRETS {
+            for (x, y) in [(tx, ty), (tx + 1, ty), (tx, ty + 1), (tx + 1, ty + 1)] {
+                assert_eq!(
+                    village_perimeter(x, y),
+                    Some(Tile::Wall),
+                    "turret at {:?} covers {:?}, which is not rampart",
+                    (tx, ty),
+                    (x, y)
+                );
+            }
+        }
+    }
+
+    /// A procedural turret has to sit entirely on its own ring, for the
+    /// same reason, and the ring has to stay open at all four gates.
+    #[test]
+    fn town_turrets_are_wall() {
+        for seed in SEEDS {
+            for v in towns(seed) {
+                let (hw, hh) = town_half_extents(v.hash);
+                let tier = town_wall_tier(v.hash);
+                if tier != WallTier::Castle {
+                    continue;
+                }
+                for dx in -hw..=hw {
+                    for dy in -hh..=hh {
+                        let Some(c) = ring_wall_part(dx, dy, hw, hh, tier, 2, true) else {
+                            continue;
+                        };
+                        let Some((tx, ty, tw, th)) = c.tower else {
+                            continue;
+                        };
+                        for ox in 0..tw {
+                            for oy in 0..th {
+                                assert!(
+                                    ring_wall_part(tx + ox, ty + oy, hw, hh, tier, 2, true)
+                                        .is_some(),
+                                    "turret {:?} of the town at {:?} overhangs open ground at {:?}",
+                                    (tx, ty),
+                                    (v.ax, v.ay),
+                                    (tx + ox, ty + oy)
+                                );
+                            }
+                        }
+                    }
                 }
             }
         }
