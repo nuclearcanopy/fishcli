@@ -8114,6 +8114,7 @@ fn map_glyph_for(world: &World, x: i32, y: i32) -> (char, Style) {
         Tile::Path => ('.', Color::Rgb(195, 170, 130)),
         Tile::Lamppost => ('i', Color::Rgb(240, 215, 130)),
         Tile::Bench => ('=', Color::Rgb(170, 115, 70)),
+        Tile::Stall => ('n', Color::Rgb(205, 110, 80)),
         Tile::Cactus => ('Y', Color::Rgb(130, 180, 100)),
         Tile::Pebble => ('.', Color::Rgb(170, 160, 130)),
         Tile::Flower => ('*', Color::Rgb(210, 190, 180)),

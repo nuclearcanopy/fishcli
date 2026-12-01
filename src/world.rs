@@ -540,6 +540,11 @@ pub enum Tile {
     /// menu so the player can convert bugs / worms / fish into curated
     /// pool-pull lures.
     BaitBench,
+    /// Market stall: a trestle under a striped awning, with crates and
+    /// barrels under it. Non-walkable, and hand-placed in rows across
+    /// the home village's market square. Decoration only · what is for
+    /// sale is sold by the people standing at it.
+    Stall,
     /// Sparse inspectable curio. The specific curio (id + glyph + color)
     /// is derived from `curio_at(x, y, dim, seed)` so the same cell always
     /// hosts the same object. Non-walkable · players stand adjacent and
@@ -664,6 +669,7 @@ impl Tile {
             Tile::Forge => "Forge",
             Tile::CookingPot => "CookingPot",
             Tile::BaitBench => "BaitBench",
+            Tile::Stall => "Stall",
             Tile::Curio => "Curio",
             Tile::Chest => "Chest",
             Tile::Mountain => "Mountain",
@@ -1880,6 +1886,12 @@ impl World {
                 '=',
                 Style::default()
                     .fg(Color::Rgb(140, 95, 55))
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Tile::Stall => (
+                'n',
+                Style::default()
+                    .fg(Color::Rgb(205, 110, 80))
                     .add_modifier(Modifier::BOLD),
             ),
             Tile::MineEntrance => {
@@ -3760,7 +3772,7 @@ fn find_tree_anchor(x: i32, y: i32, seed: u32) -> Option<(i32, i32, TreeSpecies,
 }
 
 fn in_village_zone(x: i32, y: i32) -> bool {
-    x.abs() <= 50 && (-18..=5).contains(&y)
+    x.abs() <= 33 && (-62..=5).contains(&y)
 }
 
 // procedural village system: coarse grid of anchors, three village kinds.
@@ -4057,11 +4069,15 @@ pub fn curio_at(x: i32, y: i32, dim: Dimension, seed: u32) -> Option<(&'static C
     None
 }
 
-/// Cooking pot tile: anchored one cell north of the Chef NPC at (22, 3)
-/// so it shows as a warm orange 'O' atop the village path right next to
-/// the chef. Interacting with `f` opens the cookbook menu directly.
+/// Cooking pot tile: anchored one cell north of the Chef NPC so it
+/// shows as a warm orange 'O' atop the village paving right next to the
+/// chef. Interacting with `f` opens the cookbook menu directly.
+///
+/// The chef now stands on the market square rather than off the end of
+/// the old terrace: a cook selling hot food is market furniture, and
+/// the square is where the crowd is.
 pub fn cooking_pot_at(x: i32, y: i32) -> Option<Tile> {
-    const CHEF: (i32, i32) = (22, 3);
+    const CHEF: (i32, i32) = (-10, -27);
     if (x, y) == (CHEF.0, CHEF.1 - 1) {
         return Some(Tile::CookingPot);
     }
@@ -4083,8 +4099,9 @@ pub fn bait_bench_at(x: i32, y: i32) -> Option<Tile> {
 /// templated smith). The smelter sits one cell north of the smith, the
 /// forge one cell south. `f` on either opens the matching minigame.
 pub fn blacksmith_station_at(x: i32, y: i32, seed: u32) -> Option<Tile> {
-    // Static home-village smith at (-12, 1). Cheapest check first.
-    const HOME_SMITH: (i32, i32) = (-12, 1);
+    // Static home-village smith, on the high street directly in front
+    // of the smithy's door. Cheapest check first.
+    const HOME_SMITH: (i32, i32) = (-17, 1);
     if (x, y) == (HOME_SMITH.0, HOME_SMITH.1 - 1) {
         return Some(Tile::Smelter);
     }
@@ -4400,6 +4417,21 @@ pub enum BuildKind {
     Tavern,
     /// Stone plinth under a small canopy on four posts.
     Shrine,
+    // ---- the fishing trade -------------------------------------------
+    //
+    // Two kinds rather than one, because a shop and a school are
+    // different buildings, but they share a blue roof so the player can
+    // pick the fishing trade out of a street at a glance. The door tile
+    // is not what makes one: `DoorSchool` is also a church's door, so a
+    // school has to be a kind of its own or the renderer is guessing.
+    /// Jettied shop front under a blue roof, a rod and a hanging fish on
+    /// a bracket over the door, rods racked against the wall.
+    RodShop,
+    /// Blue-roofed hall with a lantern over the entrance and a fishing
+    /// rod the length of the ridge standing over it, line and float
+    /// hanging off the tip. The one building in the village meant to be
+    /// recognised from the far side of the square.
+    FishingSchool,
 }
 
 impl BuildKind {
@@ -4440,6 +4472,10 @@ impl BuildKind {
             Boathouse => &[(6, 4), (5, 3)],
             Tavern => &[(7, 4), (6, 4), (5, 3)],
             Shrine => &[(3, 3)],
+            RodShop => &[(7, 5), (6, 4), (5, 3)],
+            // The rod on the ridge is as long as the ridge, so the
+            // school needs a roof worth standing one on.
+            FishingSchool => &[(8, 5), (7, 5), (6, 4)],
         }
     }
 }
@@ -4785,21 +4821,37 @@ fn ring_wall_part(
 /// turret covers nothing the player could otherwise walk on and cannot
 /// seal the village or stand in a gateway. `village_turrets_are_wall`
 /// is the test that keeps that true.
+// Spaced about eleven cells apart, which is close enough that each
+// tower is in sight of its neighbours: the circuit is meant to read as
+// something a guard walks, and a square ring of this size needs
+// twenty-odd towers for that rather than the ten the old ribbon took.
 const VILLAGE_TURRETS: &[(i32, i32)] = &[
     // The four corners.
     (WALL_L_OUT, WALL_TOP_EDGE),
     (WALL_R_IN, WALL_TOP_EDGE),
     (WALL_L_OUT, WALL_BOT_CAP),
     (WALL_R_IN, WALL_BOT_CAP),
-    // Quarter points of the two long runs. Well clear of the north
-    // gate at x -2..2 and of the dock gap at x -3..4.
-    (-26, WALL_TOP_SHADOW),
-    (24, WALL_TOP_SHADOW),
-    (-26, WALL_BOT_CAP),
-    (24, WALL_BOT_CAP),
-    // Midpoints of the two short runs, south of the side gates.
-    (WALL_L_OUT, -3),
-    (WALL_R_IN, -3),
+    // Along the two long runs. Clear of the north gate at x -3..3 and
+    // of the dock gap at x -3..4.
+    (-24, WALL_TOP_SHADOW),
+    (-12, WALL_TOP_SHADOW),
+    (10, WALL_TOP_SHADOW),
+    (22, WALL_TOP_SHADOW),
+    (-24, WALL_BOT_CAP),
+    (-12, WALL_BOT_CAP),
+    (10, WALL_BOT_CAP),
+    (22, WALL_BOT_CAP),
+    // Down the two side runs, clear of the side gates at y -2..2.
+    (WALL_L_OUT, -54),
+    (WALL_L_OUT, -43),
+    (WALL_L_OUT, -32),
+    (WALL_L_OUT, -21),
+    (WALL_L_OUT, -10),
+    (WALL_R_IN, -54),
+    (WALL_R_IN, -43),
+    (WALL_R_IN, -32),
+    (WALL_R_IN, -21),
+    (WALL_R_IN, -10),
 ];
 
 /// Perimeter wall at a world cell, for the renderer. `None` where the
@@ -4968,10 +5020,12 @@ fn regular_kind(h: u32) -> BuildKind {
 /// want a shoreline, the rest get the civic buildings.
 fn special_kind(h: u32, wet_near: bool) -> BuildKind {
     if wet_near {
-        return match h % 4 {
+        return match h % 6 {
             0 => BuildKind::Lighthouse,
             1 => BuildKind::Boathouse,
             2 => BuildKind::Warehouse,
+            3 => BuildKind::RodShop,
+            4 => BuildKind::FishingSchool,
             _ => BuildKind::Mill,
         };
     }
@@ -5001,7 +5055,11 @@ fn build_door_tile(kind: BuildKind, h: u32) -> Tile {
             _ => Tile::DoorHouse,
         },
         Tavern => Tile::DoorRod,
-        Church => Tile::DoorSchool,
+        // `DoorSchool` is the school's door and nothing else's. A church
+        // used to carry it too, which meant the tile could not say what
+        // the building was and the renderer had to guess.
+        RodShop => Tile::DoorRod,
+        FishingSchool => Tile::DoorSchool,
         _ => Tile::DoorHouse,
     }
 }
@@ -5661,75 +5719,100 @@ pub fn build_at(x: i32, y: i32, seed: u32) -> Option<Build> {
     None
 }
 
-/// The home village's terrace, as buildings. Kinds are assigned by
-/// position rather than rolled: this village is hand-placed and the
-/// player knows it, so the rod shop stays the rod shop.
+/// The home village, as one table of `(kind, x0, y0, x1, y1)`.
+///
+/// This used to be three tables: one for the renderer's `Build` records,
+/// one for the tiles the world serves and one for the per-house palette
+/// seed. They drifted, which is how the L-shaped house ended up with the
+/// notch in its silhouette and not in its collision map. Now the table
+/// is the only statement of the plan; the tiles come from `build_tile`
+/// and the door from `build_door`, exactly as a procedural town's do, so
+/// there is nothing left for the three to disagree about.
+///
+/// Kinds are placed rather than rolled: the player learns this town, so
+/// the rod shop stays the rod shop and the school stays the school.
+///
+/// The plan. Every footprint used to be 5 wide by 3 deep, squashed that
+/// way so a 2:1 glyph cell would make it look square; the isometric
+/// view draws square ground, so the compensation only made every
+/// building a squat box. Footprints here are square or nearly so, and
+/// they vary, because they no longer have to agree.
+///
+/// Reading south to north:
+///
+/// - the quay yard just inside the south gate, where the player spawns
+///   and the tutorial stands about, with the well in it;
+/// - the high street running gate to gate across it;
+/// - the rod shop and the fishing school either side of the spine's
+///   mouth, so the two buildings the player has to learn are the two
+///   you are looking at from the moment you spawn;
+/// - the market square at the middle of the town, the market hall
+///   standing in the middle of that, and buildings closing it on all
+///   four sides;
+/// - two more streets of housing north of the square, up to the north
+///   gate.
+const HOME_BUILDS: &[(BuildKind, i32, i32, i32, i32)] = &[
+    // ---- the high street, either side of the quay yard -------------
+    (BuildKind::Roman, -28, -11, -22, -3),
+    (BuildKind::Blacksmith, -20, -10, -14, -3),
+    (BuildKind::Warehouse, 12, -10, 18, -3),
+    (BuildKind::Tavern, 20, -11, 26, -3),
+    // ---- the head of the quay yard --------------------------------
+    (BuildKind::RodShop, -11, -16, -5, -8),
+    (BuildKind::FishingSchool, 5, -16, 11, -8),
+    // ---- the market hall, dead centre of the square ---------------
+    (BuildKind::MarketHall, -4, -33, 4, -25),
+    // ---- the square's west and east sides -------------------------
+    (BuildKind::Church, -28, -40, -21, -33),
+    (BuildKind::TwoStorey, -28, -29, -21, -21),
+    (BuildKind::Prison, 21, -40, 28, -33),
+    (BuildKind::LHouse, 21, -29, 28, -21),
+    // ---- the square's north side ----------------------------------
+    (BuildKind::Cottage, -28, -50, -21, -44),
+    (BuildKind::LHouse, -19, -50, -12, -44),
+    (BuildKind::DirtHut, -9, -49, -4, -44),
+    (BuildKind::Cottage, 4, -49, 9, -44),
+    (BuildKind::TwoStorey, 12, -50, 19, -44),
+    (BuildKind::Warehouse, 21, -50, 28, -44),
+    // ---- the north street, up to the gate -------------------------
+    (BuildKind::Cottage, -28, -60, -21, -54),
+    (BuildKind::Roman, -19, -60, -12, -54),
+    (BuildKind::Watchtower, -8, -57, -5, -54),
+    (BuildKind::Mill, 5, -58, 9, -54),
+    (BuildKind::LHouse, 12, -60, 19, -54),
+    (BuildKind::Shrine, 22, -57, 25, -54),
+];
+
+/// Which door the home village's buildings get. Off the kind alone,
+/// never rolled: a procedural town may hand a cottage a shop door to
+/// vary its economy, but there is exactly one rod shop and one school
+/// here and the player is being taught which is which.
+fn home_door_tile(kind: BuildKind) -> Tile {
+    match kind {
+        BuildKind::RodShop => Tile::DoorRod,
+        BuildKind::FishingSchool => Tile::DoorSchool,
+        _ => Tile::DoorHouse,
+    }
+}
+
+/// The home village's buildings, built from `HOME_BUILDS`.
 fn home_build_at(x: i32, y: i32) -> Option<Build> {
-    const HOMES: &[((i32, i32), (i32, i32), (i32, i32), Tile, BuildKind)] = &[
-        (
-            (-37, -33),
-            (-1, 1),
-            (-35, 1),
-            Tile::DoorHouse,
-            BuildKind::Cottage,
-        ),
-        (
-            (-20, -16),
-            (-1, 1),
-            (-18, 1),
-            Tile::DoorRod,
-            BuildKind::Tavern,
-        ),
-        (
-            (-2, 2),
-            (-5, -3),
-            (0, -3),
-            Tile::DoorHouse,
-            BuildKind::TwoStorey,
-        ),
-        (
-            (-25, -21),
-            (-7, -5),
-            (-23, -5),
-            Tile::DoorHouse,
-            BuildKind::LHouse,
-        ),
-        (
-            (21, 25),
-            (-7, -5),
-            (23, -5),
-            Tile::DoorHouse,
-            BuildKind::Cottage,
-        ),
-        (
-            (16, 20),
-            (-1, 1),
-            (18, 1),
-            Tile::DoorSchool,
-            BuildKind::Church,
-        ),
-        (
-            (33, 37),
-            (-1, 1),
-            (35, 1),
-            Tile::DoorHouse,
-            BuildKind::Cottage,
-        ),
-    ];
-    for &((xa, xb), (ya, yb), door, dt, kind) in HOMES {
-        if (xa..=xb).contains(&x) && (ya..=yb).contains(&y) {
-            let key = hash2(xa, ya, 0x8171_D005);
-            return Some(Build {
+    for &(kind, x0, y0, x1, y1) in HOME_BUILDS {
+        if (x0..=x1).contains(&x) && (y0..=y1).contains(&y) {
+            let key = hash2(x0, y0, 0x8171_D005);
+            let mut b = Build {
                 kind,
-                x0: xa,
-                y0: ya,
-                x1: xb,
-                y1: yb,
-                door,
-                door_tile: dt,
+                x0,
+                y0,
+                x1,
+                y1,
+                door: (0, 0),
+                door_tile: home_door_tile(kind),
                 key,
                 var: key >> 11,
-            });
+            };
+            b.door = build_door(&b);
+            return Some(b);
         }
     }
     None
@@ -6741,28 +6824,12 @@ fn village_tile(x: i32, y: i32) -> Option<Tile> {
         return Some(t);
     }
 
-    // house definitions: (x_range, y_range, door_xy, door_kind)
-    // each house is 5 wide x 3 tall (visual ~5 wide x 3 tall = ~5x6 since cells are 2:1)
-    type DoorKind = Tile;
-    let houses: &[((i32, i32), (i32, i32), (i32, i32), DoorKind)] = &[
-        ((-37, -33), (-1, 1), (-35, 1), Tile::DoorHouse),
-        ((-20, -16), (-1, 1), (-18, 1), Tile::DoorRod), // rod shop
-        ((-2, 2), (-5, -3), (0, -3), Tile::DoorHouse),
-        ((-25, -21), (-7, -5), (-23, -5), Tile::DoorHouse),
-        ((21, 25), (-7, -5), (23, -5), Tile::DoorHouse),
-        ((16, 20), (-1, 1), (18, 1), Tile::DoorSchool), // fishing school
-        ((33, 37), (-1, 1), (35, 1), Tile::DoorHouse),
-    ];
-
-    for &((xa, xb), (ya, yb), (dx, dy), dkind) in houses {
-        if (xa..=xb).contains(&x) && (ya..=yb).contains(&y) {
-            if (x, y) == (dx, dy) {
-                return Some(dkind);
-            }
-            if y == ya {
-                return Some(Tile::Roof);
-            }
-            return Some(Tile::Wall);
+    // The buildings, straight off the one table. An L-shaped house's
+    // notch and a Roman court come back as `None` and as paving
+    // respectively, so the yard inside the plan reads as yard.
+    if let Some(b) = home_build_at(x, y) {
+        if let Some(t) = build_tile(&b, x, y) {
+            return Some(t);
         }
     }
 
@@ -6789,11 +6856,20 @@ fn village_tile(x: i32, y: i32) -> Option<Tile> {
     None
 }
 
-// Four hand-placed oaks at non-colinear positions so the home village
-// reads as planted, not regimented. The 4-tall canopy (dy=-4) stays
-// clear of the top wall (y=-17) and the trunks stay clear of houses,
-// gates, smithy, and the fishing-school footprint.
-const VILLAGE_OAKS: &[(i32, i32)] = &[(-40, -11), (40, -8), (-12, -10), (28, -13)];
+// Hand-placed oaks. Four stand on the market square, two at each end,
+// which is what a town square has trees for: they break up a very large
+// area of paving and give the strollers something to walk round. The
+// rest fill the yards behind the high street. The canopy runs four rows
+// north of the trunk and three columns east of it, so every anchor here
+// is checked against the footprints by `village_oaks_stand_clear`.
+const VILLAGE_OAKS: &[(i32, i32)] = &[
+    (-14, -20),
+    (-14, -26),
+    (-14, -32),
+    (12, -20),
+    (12, -26),
+    (12, -32),
+];
 
 fn village_oak_at(x: i32, y: i32) -> Option<Tile> {
     for &(ax, ay) in VILLAGE_OAKS {
@@ -6823,21 +6899,85 @@ fn village_oak_at(x: i32, y: i32) -> Option<Tile> {
 }
 
 const VILLAGE_LAMPS: &[(i32, i32)] = &[
-    (-3, -5),
-    (3, -5),
-    (-3, 3),
-    (3, 3),
-    (-15, -2),
-    (15, -2),
-    (-15, 2),
-    (15, 2),
-    (-30, -2),
-    (30, -2),
-    (-30, 2),
-    (30, 2),
+    // The quay yard, where the player spawns.
+    (-8, 2),
+    (8, 2),
+    (-9, -6),
+    (9, -6),
+    // The spine, between the rod shop and the school.
+    (-3, -12),
+    (3, -12),
+    // The market square: its four corners, then a pair on each side of
+    // the hall so the stalls are lit from both ends of the aisle.
+    (-13, -19),
+    (13, -19),
+    (-13, -39),
+    (13, -39),
+    (-6, -23),
+    (6, -23),
+    (-6, -35),
+    (6, -35),
+    // Street junctions, and the inside of each of the three gates.
+    (-5, -52),
+    (5, -52),
+    (-3, -58),
+    (3, -58),
+    (-29, 0),
+    (29, 0),
+    (-20, 0),
+    (20, 0),
 ];
 
-const VILLAGE_BENCHES: &[(i32, i32)] = &[(-4, 0), (4, 0), (-4, 1), (4, 1)];
+const VILLAGE_BENCHES: &[(i32, i32)] = &[
+    // Round the well in the quay yard.
+    (-4, 0),
+    (4, 0),
+    (-4, 1),
+    (4, 1),
+    // Facing the market hall from both ends of the square.
+    (-7, -22),
+    (-6, -22),
+    (6, -22),
+    (7, -22),
+    (-7, -36),
+    (-6, -36),
+    (6, -36),
+    (7, -36),
+];
+
+// Market stalls: two aisles running up either flank of the hall and a
+// row across each end of it, so the square is a market and not a very
+// large yard with one building in it. Three cells apart, which leaves
+// two clear cells between every pair for people to walk through - the
+// stall itself blocks, and a solid row would wall the square in half.
+const VILLAGE_STALLS: &[(i32, i32)] = &[
+    // West aisle.
+    (-8, -33),
+    (-8, -31),
+    (-8, -29),
+    (-8, -27),
+    (-8, -25),
+    // East aisle.
+    (8, -33),
+    (8, -31),
+    (8, -29),
+    (8, -27),
+    (8, -25),
+    // South row, in front of the hall door.
+    (-8, -21),
+    (-5, -21),
+    (-2, -21),
+    (1, -21),
+    (4, -21),
+    (7, -21),
+    // North row.
+    (-8, -37),
+    (-5, -37),
+    (-2, -37),
+    (1, -37),
+    (4, -37),
+    (7, -37),
+];
 
 fn village_decor(x: i32, y: i32) -> Option<Tile> {
     if VILLAGE_LAMPS.contains(&(x, y)) {
@@ -6846,22 +6986,45 @@ fn village_decor(x: i32, y: i32) -> Option<Tile> {
     if VILLAGE_BENCHES.contains(&(x, y)) {
         return Some(Tile::Bench);
     }
+    if VILLAGE_STALLS.contains(&(x, y)) {
+        return Some(Tile::Stall);
+    }
     None
 }
 
-// village wall geometry (matches the user's model):
-//   y = -9       shadow row of underscores (no corners)
-//   y = -8       top edge: / _____ \
-//   y = -7..=3   side columns: || on each side, interior empty
-//   y =  4       bottom cap row: || ___ ||
-//   y =  5       bottom edge: \ _____ /
-// dock gap punches a hole in the bottom two rows for x in [-6, 5]
-const WALL_L_OUT: i32 = -50;
-const WALL_L_IN: i32 = -49;
-const WALL_R_IN: i32 = 49;
-const WALL_R_OUT: i32 = 50;
-const WALL_TOP_SHADOW: i32 = -18;
-const WALL_TOP_EDGE: i32 = -17;
+/// True inside the market square's paving, which is where the crowd is.
+/// The renderer reads this to put more strollers here than on an
+/// ordinary street: a market with the same thin scatter of people as a
+/// back lane is not a market.
+pub fn in_market_square(x: i32, y: i32) -> bool {
+    (MARKET_X0..=MARKET_X1).contains(&x) && (MARKET_Y0..=MARKET_Y1).contains(&y)
+}
+
+const MARKET_X0: i32 = -15;
+const MARKET_X1: i32 = 15;
+const MARKET_Y0: i32 = -40;
+const MARKET_Y1: i32 = -17;
+
+// Village wall geometry. Two cells thick all the way round, which is
+// what the wall code reads as `Castle` tier.
+//
+//   y = TOP_SHADOW   outer face of the north run
+//   y = TOP_EDGE     inner face of the north run
+//   y in between     side columns, two each side, interior empty
+//   y = BOT_CAP      inner face of the south run
+//   y = BOT_EDGE     outer face of the south run
+//
+// The ring is square on purpose: 67 by 68 cells. It used to be 101 by
+// 24, which read as a ribbon of houses rather than as a town, and a
+// curtain you are meant to believe a guard patrols cannot be four times
+// longer in one direction than the other. The south run is pinned at
+// y = 4/5 because the shore is there, so all the growth is northward.
+const WALL_L_OUT: i32 = -33;
+const WALL_L_IN: i32 = -32;
+const WALL_R_IN: i32 = 32;
+const WALL_R_OUT: i32 = 33;
+const WALL_TOP_SHADOW: i32 = -62;
+const WALL_TOP_EDGE: i32 = -61;
 const WALL_BOT_CAP: i32 = 4;
 const WALL_BOT_EDGE: i32 = 5;
 
@@ -6888,11 +7051,15 @@ fn pier_cell(x: i32, y: i32) -> bool {
 }
 
 fn north_gate_x(x: i32) -> bool {
-    (-2..=2).contains(&x)
+    (-3..=3).contains(&x)
 }
 
+// On the high street, so the road runs gate to gate. The side gates
+// used to sit eight cells north of the only paving that reached them,
+// which left two paved runs dead-ending into the curtain and two
+// gateways you found by walking over grass.
 fn side_gate_y(y: i32) -> bool {
-    (-9..=-7).contains(&y)
+    (-2..=2).contains(&y)
 }
 
 fn village_perimeter(x: i32, y: i32) -> Option<Tile> {
@@ -6924,33 +7091,48 @@ fn village_perimeter(x: i32, y: i32) -> Option<Tile> {
     None
 }
 
+/// The home village's paving, as inclusive rectangles. One contiguous
+/// network: every rectangle touches another, so there is no paved run
+/// that dead-ends into the curtain and no door whose step is on grass
+/// the paving never reached.
+const VILLAGE_PAVING: &[(i32, i32, i32, i32)] = &[
+    // The market square, at the middle of the town.
+    (MARKET_X0, MARKET_Y0, MARKET_X1, MARKET_Y1),
+    // The quay yard, just inside the south gate: the spawn, the well,
+    // the benches and most of the tutorial.
+    (-9, -7, 9, 3),
+    // The spine, north gate to the dock, through both squares.
+    (-3, -60, 3, 4),
+    // The high street, side gate to side gate.
+    (-31, -2, 31, 2),
+    // The lane behind the high street's two rows of buildings. Stops
+    // short of the rod shop and the school, which stand in the way.
+    (-31, -14, -12, -12),
+    (12, -14, 31, -12),
+    // Roads down the market square's west and east sides.
+    (-20, MARKET_Y0, -16, MARKET_Y1),
+    (16, MARKET_Y0, 20, MARKET_Y1),
+    // The two lanes serving the buildings that close the square east
+    // and west, one north of each pair and one in front of it.
+    (-31, -32, -16, -30),
+    (16, -32, 31, -30),
+    (-28, -20, -16, -18),
+    (16, -20, 28, -18),
+    // The road across the square's north side, which is also what the
+    // row of houses behind it opens onto.
+    (-31, -43, 31, -41),
+    // The north lane, between that row and the last street of housing.
+    (-31, -53, 31, -51),
+    // Back lanes down both flanks, tying every cross lane to the high
+    // street so the circuit closes.
+    (-31, -59, -29, 2),
+    (29, -59, 31, 2),
+];
+
 fn village_path(x: i32, y: i32) -> bool {
-    // central square (paved area around the well)
-    if (-4..=4).contains(&x) && (-3..=2).contains(&y) {
-        return true;
-    }
-    // north corridor: from gate down to square
-    if (-2..=2).contains(&x) && (-16..=-3).contains(&y) {
-        return true;
-    }
-    // south corridor: from square to dock gap
-    if (-3..=3).contains(&x) && (3..=4).contains(&y) {
-        return true;
-    }
-    // east corridor: from gate to square
-    if (5..=48).contains(&x) && (-1..=1).contains(&y) {
-        return true;
-    }
-    // west corridor: from gate to square
-    if (-48..=-5).contains(&x) && (-1..=1).contains(&y) {
-        return true;
-    }
-    // small spurs to each house door
-    // rod shop door (-33, 1) -> west corridor connects already
-    // school door (33, 1) -> east corridor connects
-    // inn door (-18, 1), cottage (18, 1): connected via central corridors
-    // bakery (0, -3) spur from north corridor
-    false
+    VILLAGE_PAVING
+        .iter()
+        .any(|&(x0, y0, x1, y1)| (x0..=x1).contains(&x) && (y0..=y1).contains(&y))
 }
 
 fn perimeter_glyph(x: i32, y: i32) -> Option<(char, Style)> {
@@ -7255,20 +7437,11 @@ fn chimney_glyph(_x: i32, _y: i32, door: (i32, i32)) -> (char, Style) {
 /// Early-outs aggressively: most surface tiles aren't in a house, so we
 /// fast-fail before doing the village_anchor_for hash sweep.
 pub fn house_seed_at(qx: i32, qy: i32, seed: u32) -> Option<(i32, i32)> {
-    // Home-village houses, mirroring village_tile's table.
-    const HOME_HOUSES: &[((i32, i32, i32, i32), (i32, i32))] = &[
-        ((-37, -33, -1, 1), (-35, 1)),
-        ((-20, -16, -1, 1), (-18, 1)),
-        ((-2, 2, -5, -3), (0, -3)),
-        ((-25, -21, -7, -5), (-23, -5)),
-        ((21, 25, -7, -5), (23, -5)),
-        ((16, 20, -1, 1), (18, 1)),
-        ((33, 37, -1, 1), (35, 1)),
-    ];
-    for &((xa, xb, ya, yb), door) in HOME_HOUSES {
-        if (xa..=xb).contains(&qx) && (ya..=yb).contains(&qy) {
-            return Some(door);
-        }
+    // Home-village houses, off the one table they are declared in.
+    // This used to be a third copy of that table, and the three copies
+    // disagreed.
+    if let Some(b) = home_build_at(qx, qy) {
+        return Some(b.door);
     }
     // Procedural villages · only relevant when qy is within reach of any
     // proc village. Anchors are at ay <= -8 with radius <= 35, so houses
@@ -8920,6 +9093,221 @@ mod tests {
         }
     }
 
+    /// The home village's plan has to hold together as data before any
+    /// of it is worth rendering. Four things, all of which have been
+    /// broken by hand at some point: footprints that overlap, a door
+    /// whose step is inside another building, a fitting or an NPC
+    /// standing inside a wall, and a tree whose trunk is in a house.
+    #[test]
+    fn the_home_village_plan_holds_together() {
+        let w = World::new(0xDEAD_BEEF);
+        // No two footprints share a cell.
+        for (i, a) in HOME_BUILDS.iter().enumerate() {
+            for b in &HOME_BUILDS[i + 1..] {
+                let hit = a.1 <= b.3 && b.1 <= a.3 && a.2 <= b.4 && b.2 <= a.4;
+                assert!(!hit, "{:?} overlaps {:?}", a, b);
+            }
+        }
+        // Every footprint is inside the curtain, and squarer than the
+        // 5x3 every one of them used to be: nothing may be more than
+        // twice as wide as it is deep, or the other way round.
+        for &(kind, x0, y0, x1, y1) in HOME_BUILDS {
+            assert!(
+                x0 > WALL_L_IN && x1 < WALL_R_IN && y0 > WALL_TOP_EDGE && y1 < WALL_BOT_CAP,
+                "{kind:?} at {:?} crosses the curtain",
+                (x0, y0, x1, y1)
+            );
+            let (bw, bh) = (x1 - x0 + 1, y1 - y0 + 1);
+            assert!(
+                bw * 100 / bh <= 200 && bh * 100 / bw <= 200,
+                "{kind:?} is {bw}x{bh}, which is still a squashed box"
+            );
+        }
+        // Every door is a door, and the cell in front of it is ground
+        // the player can stand on.
+        for &(kind, x0, y0, _, _) in HOME_BUILDS {
+            let b = home_build_at(x0, y0).expect("its own corner");
+            let (dx, dy) = b.door;
+            assert!(
+                matches!(
+                    w.get(dx, dy),
+                    Tile::DoorHouse | Tile::DoorRod | Tile::DoorSchool
+                ),
+                "{kind:?}'s door at {:?} is {:?}",
+                b.door,
+                w.get(dx, dy)
+            );
+            assert!(
+                w.get(dx, dy + 1).walkable(),
+                "{kind:?}'s doorstep at {:?} is {:?}",
+                (dx, dy + 1),
+                w.get(dx, dy + 1)
+            );
+        }
+        // The shops the tutorial names are still there, and still one
+        // each: `DoorRod` and `DoorSchool` open the two menus, so a
+        // second of either would be a second rod shop.
+        let mut rods = Vec::new();
+        let mut schools = Vec::new();
+        for &(kind, x0, y0, _, _) in HOME_BUILDS {
+            let b = home_build_at(x0, y0).unwrap();
+            match b.door_tile {
+                Tile::DoorRod => rods.push((kind, b.door)),
+                Tile::DoorSchool => schools.push((kind, b.door)),
+                _ => {}
+            }
+        }
+        assert_eq!(rods.len(), 1, "rod shops: {rods:?}");
+        assert_eq!(schools.len(), 1, "schools: {schools:?}");
+        assert_eq!(rods[0].0, BuildKind::RodShop);
+        assert_eq!(schools[0].0, BuildKind::FishingSchool);
+        // Fittings and trees stand on open ground, not in masonry.
+        for &(x, y) in VILLAGE_LAMPS
+            .iter()
+            .chain(VILLAGE_BENCHES)
+            .chain(VILLAGE_STALLS)
+            .chain(VILLAGE_OAKS)
+        {
+            assert!(
+                home_build_at(x, y).is_none(),
+                "the fitting at {:?} is inside a building",
+                (x, y)
+            );
+        }
+        // And every person in the village is somewhere a person can be.
+        for n in crate::npc::npcs() {
+            if n.dim != Dimension::Surface || !in_village_zone(n.x, n.y) {
+                continue;
+            }
+            assert!(
+                w.get(n.x, n.y).walkable(),
+                "{} stands at {:?}, which is {:?}",
+                n.name,
+                (n.x, n.y),
+                w.get(n.x, n.y)
+            );
+        }
+        // The spawn, which is the one cell the game cannot start
+        // without.
+        let sp = crate::player::Player::spawn();
+        assert!(
+            w.get(sp.x, sp.y).walkable(),
+            "the spawn at {:?} is {:?}",
+            (sp.x, sp.y),
+            w.get(sp.x, sp.y)
+        );
+    }
+
+    /// The village's paving is one network, and every door opens onto
+    /// it. Walks out from the spawn over walkable ground and insists on
+    /// reaching every doorstep and all three gateways · the hand-placed
+    /// twin of `every_door_in_a_town_is_reachable`, which only ever
+    /// looked at procedural towns.
+    #[test]
+    fn every_door_in_the_home_village_is_reachable() {
+        let w = World::new(0xDEAD_BEEF);
+        let (x0, x1) = (WALL_L_OUT - 2, WALL_R_OUT + 2);
+        let (y0, y1) = (WALL_TOP_SHADOW - 2, WALL_BOT_EDGE + 10);
+        let span = x1 - x0 + 1;
+        let idx = |x: i32, y: i32| ((y - y0) * span + (x - x0)) as usize;
+        let mut seen = vec![false; (span * (y1 - y0 + 1)) as usize];
+        let sp = crate::player::Player::spawn();
+        let mut queue = vec![(sp.x, sp.y)];
+        seen[idx(sp.x, sp.y)] = true;
+        while let Some((x, y)) = queue.pop() {
+            for (ex, ey) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+                let (nx, ny) = (x + ex, y + ey);
+                if nx < x0 || nx > x1 || ny < y0 || ny > y1 || seen[idx(nx, ny)] {
+                    continue;
+                }
+                if !w.get(nx, ny).walkable() {
+                    continue;
+                }
+                seen[idx(nx, ny)] = true;
+                queue.push((nx, ny));
+            }
+        }
+        for &(kind, bx0, by0, _, _) in HOME_BUILDS {
+            let b = home_build_at(bx0, by0).unwrap();
+            let (dx, dy) = b.door;
+            assert!(
+                seen[idx(dx, dy + 1)],
+                "{kind:?}'s door at {:?} is walled in",
+                b.door
+            );
+        }
+        // All four gateways, both cells of each: the curtain is two
+        // thick, so a gate half open is a gate shut. Outside them is
+        // open world and may hold a tree, which is not this test's
+        // business.
+        for (gx, gy) in [
+            (0, WALL_TOP_SHADOW),
+            (0, WALL_TOP_EDGE),
+            (WALL_L_OUT, 0),
+            (WALL_L_IN, 0),
+            (WALL_R_IN, 0),
+            (WALL_R_OUT, 0),
+            (0, WALL_BOT_CAP),
+            (0, WALL_BOT_EDGE),
+        ] {
+            assert!(seen[idx(gx, gy)], "the gate at {:?} is sealed", (gx, gy));
+        }
+        // And every paved cell: a paved run the player cannot reach is
+        // a street drawn through a building.
+        for &(px0, py0, px1, py1) in VILLAGE_PAVING {
+            for y in py0..=py1 {
+                for x in px0..=px1 {
+                    if w.get(x, y) != Tile::Path {
+                        continue;
+                    }
+                    assert!(seen[idx(x, y)], "the paving at {:?} is cut off", (x, y));
+                }
+            }
+        }
+    }
+
+    /// Prints the home village as one character map, so the plan
+    /// can be read as a plan.
+    #[test]
+    #[ignore]
+    fn dump_map() {
+        let w = World::new(0xDEAD_BEEF);
+        for y in -80..=16 {
+            let mut s = String::new();
+            for x in -52..=52 {
+                let t = w.get(x, y);
+                s.push(match t {
+                    Tile::Wall => '#',
+                    Tile::Roof => '^',
+                    Tile::DoorHouse => 'd',
+                    Tile::DoorRod => 'R',
+                    Tile::DoorSchool => 'S',
+                    Tile::Path => '.',
+                    Tile::Dock => '=',
+                    Tile::Well => 'W',
+                    Tile::Lamppost => 'l',
+                    Tile::Bench => 'b',
+                    Tile::Stall => 'n',
+                    Tile::BathWater => 'o',
+                    Tile::TreeTrunk => 'T',
+                    Tile::TreeCanopy => 't',
+                    Tile::Smelter => 'M',
+                    Tile::Forge => 'F',
+                    Tile::CookingPot => 'P',
+                    Tile::BaitBench => 'B',
+                    Tile::DimPortal => '@',
+                    Tile::Water | Tile::DeepWater => '~',
+                    Tile::Sand => ',',
+                    _ => if t.walkable() { ' ' } else { 'X' },
+                });
+            }
+            println!("{y:4} {s}");
+        }
+        let mut s = String::new();
+        for x in -52..=52 { s.push(if x % 10 == 0 { '|' } else { ' ' }); }
+        println!("     {s}");
+    }
+
     /// A procedural turret has to sit entirely on its own ring, for the
     /// same reason, and the ring has to stay open at all four gates.
     #[test]
@@ -8988,6 +9376,8 @@ mod tests {
                         BuildKind::Boathouse => "Boathouse",
                         BuildKind::Tavern => "Tavern",
                         BuildKind::Shrine => "Shrine",
+                        BuildKind::RodShop => "RodShop",
+                        BuildKind::FishingSchool => "FishingSchool",
                     });
                 }
             }
@@ -8995,7 +9385,7 @@ mod tests {
         for want in [
             "Cottage", "LHouse", "TwoStorey", "DirtHut", "Roman", "Blacksmith", "FishersHut",
             "Church", "Prison", "Lighthouse", "Warehouse", "MarketHall", "Watchtower", "Mill",
-            "Boathouse", "Tavern", "Shrine",
+            "Boathouse", "Tavern", "Shrine", "RodShop", "FishingSchool",
         ] {
             assert!(seen.contains(want), "{want} is never built; got {seen:?}");
         }
