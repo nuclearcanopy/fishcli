@@ -213,21 +213,21 @@ impl Target {
         self.whole().quad_behind(p, rgb);
     }
 
-    /// Fill an ordered primitive list across the pool, by band.
+    /// Split the framebuffer into row bands and bin the primitives by
+    /// the bands they touch.
     ///
-    /// Primitives are binned by row range first. Letting every band scan
-    /// the whole list instead costs bands times primitives comparisons,
-    /// which at forty thousand primitives and forty bands is more than
-    /// the fill the split is meant to pay for.
-    fn fill(&mut self, prims: &[Prim]) {
-        if self.h <= 0 {
-            return;
-        }
-        // Several bands per worker, so the pool can steal: the geometry is
-        // not spread evenly down the screen - a stand of trees or a wall
-        // puts most of a frame's triangles in a few rows - and one band
-        // per worker leaves most of them waiting on it.
-        let want = rayon::current_num_threads().max(1) * 8;
+    /// Letting every band scan the whole list instead costs bands times
+    /// primitives comparisons, which at forty thousand primitives and
+    /// forty bands is more than the fill the split is meant to pay for.
+    /// `per_worker` bands per worker, so the pool can steal: the
+    /// geometry is not spread evenly down the screen - a stand of trees
+    /// or a wall puts most of a frame's triangles in a few rows - and
+    /// one band per worker leaves most of them waiting on it. It is a
+    /// parameter because the right answer depends on how big the
+    /// primitives are: binning is serial and a primitive pays for every
+    /// band it crosses, so a pass made of large ones wants few.
+    fn bands(&self, prims: &[Prim], per_worker: usize) -> (usize, Vec<Vec<u32>>) {
+        let want = rayon::current_num_threads().max(1) * per_worker;
         let rows = (self.h as usize).div_ceil(want).max(1);
         let nb = (self.h as usize).div_ceil(rows);
         let mut bins: Vec<Vec<u32>> = vec![Vec::new(); nb];
@@ -241,6 +241,15 @@ impl Target {
                 bin.push(k as u32);
             }
         }
+        (rows, bins)
+    }
+
+    /// Fill an ordered primitive list across the pool, by band.
+    fn fill(&mut self, prims: &[Prim]) {
+        if self.h <= 0 {
+            return;
+        }
+        let (rows, bins) = self.bands(prims, 8);
         let w = self.w;
         let chunk = rows * w as usize;
         self.col
@@ -265,6 +274,182 @@ impl Target {
                     }
                 }
             });
+    }
+
+    /// Lay the projected prop shadows over whatever has been drawn so
+    /// far.
+    ///
+    /// Shadows are *unioned*, not composited. Two trees whose shadows
+    /// cross throw one shadow, not a black hole where they meet, and a
+    /// run of wall throws one shadow rather than one per tile. Alpha
+    /// blending cannot say that, because every overlap compounds, so
+    /// the footprints go into a coverage mask with a max first and the
+    /// mask is folded into the frame once.
+    ///
+    /// That pays for itself twice over: it also frees a footprint from
+    /// having to be one tidy non-overlapping polygon, which is what
+    /// lets a building's shadow be a run of overlapping squares and a
+    /// penumbra be a second ring laid over the umbra.
+    ///
+    /// Called between the ground and the props on purpose. The props
+    /// are opaque and drawn afterwards, so they paint over any shadow
+    /// that reaches them and a wall is never seen wearing its own.
+    fn shadow(&mut self, prims: &[Prim], mul: [f32; 3]) {
+        if self.h <= 0 || prims.is_empty() {
+            return;
+        }
+        // Two bands a worker, not the eight the opaque fill uses. A
+        // shadow is one of the largest primitives in the frame and
+        // every band it crosses is another entry in the bin; at the
+        // fill's band height a single tree shadow landed in a dozen of
+        // them, and binning them - which is serial - cost more than the
+        // whole rasterisation it was arranging.
+        let (rows, bins) = self.bands(prims, 2);
+        let w = self.w;
+        let chunk = rows * w as usize;
+        let mut mask = vec![0.0f32; (self.w * self.h) as usize];
+        mask.par_chunks_mut(chunk)
+            .zip(self.depth.par_chunks(chunk))
+            .zip(self.col.par_chunks_mut(chunk))
+            .zip(bins.par_iter())
+            .enumerate()
+            .for_each(|(bi, (((mask, depth), col), bin))| {
+                if bin.is_empty() {
+                    return;
+                }
+                let y0 = (bi * rows) as i32;
+                let h = (mask.len() / w as usize) as i32;
+                // Columns this band's footprints can reach. The fold
+                // below is a pass over the band and most bands have
+                // shadows in a part of their width, not all of it.
+                let (mut lo, mut hi) = (w, 0i32);
+                for &k in bin {
+                    let p = &prims[k as usize];
+                    tri_mask(mask, depth, w, y0, h, p.a, p.b, p.c, p.alpha);
+                    lo = lo.min(p.a.0.min(p.b.0).min(p.c.0).floor().max(0.0) as i32);
+                    hi = hi.max((p.a.0.max(p.b.0).max(p.c.0).ceil() as i32).min(w - 1));
+                }
+                if lo > hi {
+                    return;
+                }
+                // Folded in band by band while the mask is still hot in
+                // cache, rather than as a second pass over the frame.
+                let (lo, span) = (lo as usize, (hi - lo + 1) as usize);
+                for r in 0..h as usize {
+                    let row = r * w as usize + lo;
+                    for (c, m) in col[row..row + span]
+                        .iter_mut()
+                        .zip(mask[row..row + span].iter())
+                    {
+                        if *m > 0.002 {
+                            for k in 0..3 {
+                                c[k] *= 1.0 + (mul[k] - 1.0) * *m;
+                            }
+                        }
+                    }
+                }
+            });
+    }
+}
+
+/// How much nearer than the surface it lands on a shadow footprint may
+/// be before it is treated as floating in front of it, in depth units.
+///
+/// The footprint is a coarse polygon dropped onto the same ground the
+/// terrain mesh is built from, so the two agree to within the relief
+/// between their vertices and no closer. Too tight and a shadow breaks
+/// up into holes over rough ground; too loose and it climbs the front of
+/// anything short standing in it.
+const SHADOW_SLACK: f32 = 0.16;
+
+/// Max-union rasterisation of one shadow footprint triangle.
+///
+/// Same half-space walk as `Band::tri_bias` and the same incremental
+/// stepping, but it writes coverage rather than colour and takes the
+/// larger of what is there, so the order shadows arrive in does not
+/// matter and overlapping ones do not compound.
+#[allow(clippy::too_many_arguments)]
+fn tri_mask(
+    mask: &mut [f32],
+    depth: &[f32],
+    w: i32,
+    y0: i32,
+    h: i32,
+    a: (f32, f32, f32),
+    b: (f32, f32, f32),
+    c: (f32, f32, f32),
+    amount: f32,
+) {
+    let min_x = a.0.min(b.0).min(c.0).floor().max(0.0) as i32;
+    let max_x = (a.0.max(b.0).max(c.0).ceil() as i32).min(w - 1);
+    let min_y = (a.1.min(b.1).min(c.1).floor() as i32).max(y0);
+    let max_y = (a.1.max(b.1).max(c.1).ceil() as i32).min(y0 + h - 1);
+    if min_x > max_x || min_y > max_y {
+        return;
+    }
+    let area = (b.0 - a.0) * (c.1 - a.1) - (b.1 - a.1) * (c.0 - a.0);
+    if area.abs() < 1e-6 {
+        return;
+    }
+    let inv = 1.0 / area;
+    let ed = [
+        (b.0 - a.0, b.1 - a.1, a.0, a.1),
+        (c.0 - b.0, c.1 - b.1, b.0, b.1),
+        (a.0 - c.0, a.1 - c.1, c.0, c.1),
+    ];
+    let gx = [-ed[0].1 * inv, -ed[1].1 * inv, -ed[2].1 * inv];
+    let gy = [ed[0].0 * inv, ed[1].0 * inv, ed[2].0 * inv];
+    let px0 = min_x as f32 + 0.5;
+    let py0 = min_y as f32 + 0.5;
+    let mut w_row = [0.0f32; 3];
+    for k in 0..3 {
+        w_row[k] = (ed[k].0 * (py0 - ed[k].3) - ed[k].1 * (px0 - ed[k].2)) * inv;
+    }
+    let dgx = a.2 * gx[1] + b.2 * gx[2] + c.2 * gx[0];
+    let dgy = a.2 * gy[1] + b.2 * gy[2] + c.2 * gy[0];
+    let mut d_row = a.2 * w_row[1] + b.2 * w_row[2] + c.2 * w_row[0] - SHADOW_SLACK;
+    for y in min_y..=max_y {
+        let mut lo = min_x;
+        let mut hi = max_x;
+        for k in 0..3 {
+            if gx[k] > 1e-9 {
+                lo = lo.max(min_x + (-w_row[k] / gx[k]).floor() as i32 - 1);
+            } else if gx[k] < -1e-9 {
+                hi = hi.min(min_x + (-w_row[k] / gx[k]).ceil() as i32 + 1);
+            } else if w_row[k] < 0.0 {
+                lo = max_x + 1;
+            }
+        }
+        if lo <= hi {
+            let skip = (lo - min_x) as f32;
+            let mut e = [
+                w_row[0] + gx[0] * skip,
+                w_row[1] + gx[1] * skip,
+                w_row[2] + gx[2] * skip,
+            ];
+            let mut d = d_row + dgx * skip;
+            let row = ((y - y0) * w) as usize;
+            for x in lo..=hi {
+                if e[0] >= 0.0 && e[1] >= 0.0 && e[2] >= 0.0 {
+                    let i = row + x as usize;
+                    // Only onto the surface the footprint was dropped
+                    // on. Anything standing in front of it - the wall
+                    // that cast it, a boulder, the player - owns the
+                    // pixel and keeps its own lighting.
+                    if d <= depth[i] && mask[i] < amount {
+                        mask[i] = amount;
+                    }
+                }
+                for k in 0..3 {
+                    e[k] += gx[k];
+                }
+                d += dgx;
+            }
+        }
+        for k in 0..3 {
+            w_row[k] += gy[k];
+        }
+        d_row += dgy;
     }
 }
 
@@ -1071,6 +1256,135 @@ fn boulder<S: Sink>(
     }
 }
 
+/// How far clear of the ground a shadow footprint is laid, in world
+/// units. Just enough to win the depth tie with the surface it is lying
+/// on without reading as a sheet hovering over it.
+const SHADOW_LIFT: f32 = 0.03;
+
+/// Drop a prop's shadow onto the ground along the sun.
+///
+/// The caster is stood in for by two balls on a vertical line - a foot
+/// and a crown, a base and a cap - and the shadow is roughly the hull of
+/// where the sun puts the two of them on the floor: a lozenge that
+/// starts under the prop and runs away downsun, as long as the sun is
+/// low. That is the whole trick, and it is why the shadow lengthens and
+/// swings round on its own over the day: nothing here is keyed on
+/// anything but the sun vector and the prop's own size.
+///
+/// Why not a shadow map: at this canvas a useful one is another few
+/// hundred thousand depth samples a frame, for props whose silhouette is
+/// already a handful of lumps. A lozenge per lump is a hundredth of the
+/// cost and, once the edges are soft, hard to tell apart.
+///
+/// The floor is not flat, so the lozenge is not laid flat. Every rim
+/// point is dropped onto the real ground at its own position - over
+/// water, onto the live swell - so a shadow bends over a bank and rides
+/// a wave instead of hovering across them.
+///
+/// Two rings, a wide faint one and a tight dark one, which is the
+/// penumbra. They overlap each other and they overlap the neighbours,
+/// and neither matters: shadows are unioned with a max, not composited.
+#[allow(clippy::too_many_arguments)]
+fn footprint<G: Fn(f32, f32) -> f32>(
+    m: &mut Mesh,
+    cam: &Cam,
+    ground: &G,
+    throw: Throw,
+    foot: (f32, f32),
+    foot_r: f32,
+    top_y: f32,
+    top_r: f32,
+    strength: f32,
+    near: bool,
+) {
+    use std::f32::consts::TAU;
+    if strength < 0.02 || top_y < 0.02 {
+        return;
+    }
+    // Where the sun puts the crown on the floor. The second term is the
+    // stretch a ball's shadow gets from being lit from the side, folded
+    // into the length rather than carried as a separate axis: the
+    // lozenge stays a lozenge and the silhouette is within a few per
+    // cent of the real ellipse.
+    let len = top_y * throw.reach + top_r * (throw.stretch - 1.0) * 0.5;
+    let (ux, uz) = (throw.dx, throw.dz);
+    let (vx, vz) = (-throw.dz, throw.dx);
+    let mid = (foot.0 + ux * len * 0.5, foot.1 + uz * len * 0.5);
+    let my = ground(mid.0, mid.1) + SHADOW_LIFT;
+    // Penumbra, carried as a pad on the radius. It widens with the
+    // length of the shadow because a real one does: the further the
+    // floor is from the thing blocking the light, the softer the edge.
+    let pad = 0.10 + 0.085 * len;
+    // Rim points at even angles, with the centre they are measured from
+    // sliding between the foot and the crown as the angle sweeps. At
+    // zero that is the crown's far side, at a half turn the foot's near
+    // side, and at the quarter turns it is the middle of one flank - so
+    // the long sides of the lozenge get points of their own rather than
+    // being one straight chord each. Both the silhouette and the way it
+    // follows the ground depend on that: a chord a tile and a half long
+    // cuts corners off the shape and bridges every dip under it.
+    let n = if near { 10usize } else { 6 };
+    let mut out = [(0.0f32, 0.0f32, 0.0f32); 10];
+    let mut ins = [(0.0f32, 0.0f32, 0.0f32); 10];
+    for (i, (o, ip)) in out.iter_mut().zip(ins.iter_mut()).take(n).enumerate() {
+        let th = TAU * i as f32 / n as f32;
+        let (s, c) = th.sin_cos();
+        let f = (c + 1.0) * 0.5;
+        let (ex, ez) = (ux * c + vx * s, uz * c + vz * s);
+        let (cx, cz) = (foot.0 + ux * len * f, foot.1 + uz * len * f);
+        let r = foot_r + (top_r - foot_r) * f;
+        let (ox, oz) = (cx + ex * (r + pad), cz + ez * (r + pad));
+        // One ground read per rim point, shared by both rings: the two
+        // are a tenth of a tile apart and the ground does not move that
+        // fast. Sampling it twice doubled the most expensive call here.
+        let oy = ground(ox, oz) + SHADOW_LIFT;
+        *o = (ox, oy, oz);
+        *ip = (cx + ex * r, oy, cz + ez * r);
+    }
+    let pr = |p: (f32, f32, f32)| cam.project(V3::new(p.0, p.1, p.2));
+    // Far off, the penumbra is a pixel or two wide and not worth a
+    // second pass, so the whole thing is the wide ring at a strength
+    // between the two.
+    let core = if near { &ins } else { &out };
+    let mc = pr((mid.0, my, mid.1));
+    for i in 0..n {
+        let j = (i + 1) % n;
+        // The umbra, as a fan off the middle.
+        m.tri_blend(
+            mc,
+            pr(core[i]),
+            pr(core[j]),
+            [0.0; 3],
+            if near { strength } else { strength * 0.80 },
+            false,
+        );
+        if !near {
+            continue;
+        }
+        // The penumbra, as the band *between* the two rings rather than
+        // as a second disc under the first. The disc is the obvious way
+        // to write it and costs the whole area of the shadow over
+        // again, for a result the max throws away everywhere except the
+        // rim.
+        m.tri_blend(
+            pr(ins[i]),
+            pr(out[i]),
+            pr(out[j]),
+            [0.0; 3],
+            strength * 0.40,
+            false,
+        );
+        m.tri_blend(
+            pr(ins[i]),
+            pr(out[j]),
+            pr(ins[j]),
+            [0.0; 3],
+            strength * 0.40,
+            false,
+        );
+    }
+}
+
 /// What kind of surface a tile presents, which decides how its top and
 /// sides are broken up.
 #[derive(Clone, Copy, PartialEq)]
@@ -1290,12 +1604,137 @@ fn tile_h(tl: Tile, wx: i32, wy: i32) -> f32 {
 }
 
 /// Top of whatever occupies the tile, ground plus anything standing on
-/// it. Only the shadow march wants this: a rampart still has to throw a
-/// rampart's shadow after `tile_h` stopped calling it terrain.
+/// it. Only the *objects* march this one: a tree beside a rampart still
+/// has to stand in the rampart's shade after `tile_h` stopped calling
+/// the rampart terrain. The ground does not march it, because what a
+/// rampart throws on the ground is a projected footprint instead, and a
+/// tile that gave both would darken the ground beside it twice.
 #[inline]
 fn solid_h(tl: Tile, wx: i32, wy: i32) -> f32 {
     let (th, _, _) = tile_look(tl);
     tile_h(tl, wx, wy) + if stands_on_ground(tl) { th } else { 0.0 }
+}
+
+// ---- what stands on a tile, as the sun sees it ------------------------
+//
+// There are two ways to shadow something that rises out of the ground,
+// and a tile must give exactly one of them.
+//
+// The march over a height field takes a shape of any size for nothing
+// but can only see what the field carries, and the field is
+// tile-resolution, so what it throws is soft and quantised. A projected
+// footprint is crisp and can be any shape, but it costs fill in
+// proportion to the area of the shadow.
+//
+// So: landforms, which are tens of tiles across and carried by the
+// terrain mesh anyway, go in the field. Everything the object pass
+// builds as a *thing* - masonry, a boulder, a tree, a jetty, the player
+// - is kept out of it and gets a footprint.
+
+/// Height of natural rock the object pass stacks on top of the mound the
+/// terrain mesh has already raised under it: cliff, cave wall, mountain,
+/// stalagmite.
+///
+/// `stands_on_ground` tiles are flat plots in the height field, so what
+/// they add is theirs alone. Crags are the other case: the field carries
+/// their full height and the object pass then raises a mass of about the
+/// same height again on top of it, so a mountain's crest stands about
+/// twice as high as the field says and a shadow worked out from the
+/// field alone came out half as long as the thing that threw it.
+fn crag_h(t: Tile) -> f32 {
+    use Tile::*;
+    match t {
+        CaveWall | Mountain | MountainSnow | Stalagmite => tile_look(t).0,
+        _ => 0.0,
+    }
+}
+
+/// Height of masonry the object pass stands on the ground: a wall, a
+/// door. A tile or two across, straight-edged, and close enough to the
+/// eye to want a crisp shadow, so these get a projected footprint.
+///
+/// Zero for a crag, which the march handles, and zero for a roof,
+/// because a roof tile is only ever part of a house plan and a house
+/// throws one shadow for the whole of itself.
+fn wall_h(t: Tile) -> f32 {
+    use Tile::*;
+    match t {
+        Wall | LandmarkWall | DoorHouse | DoorRod | DoorSchool | LandmarkDoor => tile_look(t).0,
+        _ => 0.0,
+    }
+}
+
+/// Drop a box's shadow on the ground along the sun.
+///
+/// A wall is a box, not a ball, so `footprint` is the wrong shape for
+/// it: a building wants a straight edge and a square corner. The
+/// footprint of a box swept along the sun is a hexagon, but it does not
+/// have to be *solved* as one. A run of overlapping copies of the box's
+/// own plan, laid along the sweep, unions to exactly the same region and
+/// costs two triangles a step. Neighbouring tiles of one rampart overlap
+/// in the same way, so a run of wall throws one shadow and not one per
+/// tile.
+///
+/// `rect` is the plan as local tile coordinates, `(x0, z0, x1, z1)`, and
+/// `top_y` is its height above the ground under its own centre.
+///
+/// Height comes from the plan's own four corners, carried along the
+/// sweep by how the ground under the centre line rises and falls. The
+/// obvious alternative, interpolating between the near and the far end,
+/// bridges straight over whatever is in between - and the one place a
+/// building reliably stands is the lip of a cliff. A quad that spans
+/// the drop in one piece hangs out over the beach, loses the depth test
+/// in patches, and lands as a scatter of triangles down the rock face.
+/// Both reads are clamped for the same reason.
+#[allow(clippy::too_many_arguments)]
+fn footprint_box<G: Fn(f32, f32) -> f32>(
+    m: &mut Mesh,
+    cam: &Cam,
+    ground: &G,
+    throw: Throw,
+    rect: (f32, f32, f32, f32),
+    top_y: f32,
+    strength: f32,
+    near: bool,
+) {
+    if strength < 0.02 || top_y < 0.02 {
+        return;
+    }
+    let len = top_y * throw.reach;
+    let (ox, oz) = (throw.dx * len, throw.dz * len);
+    // A hair proud of the plan, so two tiles of one wall overlap rather
+    // than leaving a lit seam between their shadows.
+    const PAD: f32 = 0.07;
+    let (x0, z0, x1, z1) = rect;
+    let (mx, mz) = ((x0 + x1) * 0.5, (z0 + z1) * 0.5);
+    let g0 = ground(mx, mz);
+    let mut a = [(0.0f32, 0.0f32, 0.0f32); 4];
+    for (k, p) in a.iter_mut().enumerate() {
+        let cx = if k == 1 || k == 2 { x1 + PAD } else { x0 - PAD };
+        let cz = if k >= 2 { z1 + PAD } else { z0 - PAD };
+        let gy = ground(cx, cz).clamp(g0 - 0.45, g0 + 0.45);
+        *p = (cx, gy + SHADOW_LIFT, cz);
+    }
+    // Short enough a step that consecutive copies always overlap. The
+    // plan being swept is at least a tile across, so two thirds of a
+    // tile is comfortable, and every step past that is the area of the
+    // shadow rasterised again for nothing.
+    let steps = if near {
+        ((len / 0.68).ceil() as i32).clamp(1, 6)
+    } else {
+        2
+    };
+    for s in 0..=steps {
+        let t = s as f32 / steps as f32;
+        let rise = (ground(mx + ox * t, mz + oz * t) - g0).clamp(-1.2, 1.2);
+        let q = [0, 1, 2, 3].map(|k| {
+            let p = a[k];
+            cam.project(V3::new(p.0 + ox * t, p.1 + rise, p.2 + oz * t))
+        });
+        // Softer toward the tip, because the further the floor is from
+        // the thing blocking the light the more of the sky reaches it.
+        m.quad_blend(q, [0.0; 3], strength * (1.0 - 0.34 * t));
+    }
 }
 
 /// A cast in progress, as the renderer needs to see it. The game owns the
@@ -1368,6 +1807,172 @@ pub fn pick(world: &World, player: (i32, i32), w: i32, h: i32, px: f32, py: f32)
 /// chunky and readable rather than merely small, and it buys back the
 /// fill cost of all the detail geometry.
 const RES_DIV: i32 = 3;
+
+// ---- the sun ----------------------------------------------------------
+//
+// One sun vector drives the whole frame: the diffuse term, the height
+// field's own shadow march, and the footprint every prop throws on the
+// ground. They cannot be allowed to disagree, which is why the sun is
+// solved once here from the clock and then only ever read.
+
+/// Game hours the sun is above the horizon.
+const SUN_RISE: f32 = 5.5;
+const SUN_SET: f32 = 18.5;
+/// Azimuth at sunrise and at sunset, in radians from world east toward
+/// world south.
+///
+/// Not the full half circle, and not centred on it either, because the
+/// camera does not turn. A sun at 45 degrees sits over the viewer's
+/// shoulder: the scene is flatly front lit and every shadow in it runs
+/// straight up the screen, hidden behind the thing that threw it. The
+/// swept range puts the sun across the view instead, so a shadow always
+/// runs somewhere the camera can see it: up and to the right first
+/// thing, square across the picture at midday, and down toward the
+/// camera as the light goes.
+const SUN_AZ_RISE: f32 = 0.96;
+const SUN_AZ_SET: f32 = 3.40;
+/// Elevation at the ends of the day and at noon, in radians. The low end
+/// is where the old fixed sun sat, so first and last light are lit
+/// exactly as the whole day used to be and only the middle of the day
+/// gains a higher sun with shorter shadows.
+const SUN_EL_LOW: f32 = 0.345;
+const SUN_EL_HIGH: f32 = 0.70;
+
+/// Direction *toward* the sun at this hour, and how far it is above the
+/// horizon as a 0..1 fade.
+///
+/// Azimuth sweeps east to west across the daylight hours and carries on
+/// round through the night, so it is continuous at both ends of the day
+/// and at midnight; elevation arcs with it, lowest at the ends and
+/// highest at noon. Between them that is the whole day cycle: shadows
+/// swing round from pointing up-left at breakfast to down-right at
+/// supper, and stretch out as the sun drops.
+///
+/// The second return is the only thing standing between this and a
+/// midnight full of shadows cast by a sun that is not there. It is zero
+/// at night, and everything that depends on the sun *having* a
+/// direction is scaled by it, so the shadows thin out over the hour
+/// around dusk rather than snapping off or swinging through their own
+/// casters as the sun crosses the horizon.
+fn sun_arc(hour: f32) -> (V3, f32) {
+    use std::f32::consts::PI;
+    let h = hour.rem_euclid(24.0);
+    let day = SUN_SET - SUN_RISE;
+    let (az, el) = if (SUN_RISE..=SUN_SET).contains(&h) {
+        let t = (h - SUN_RISE) / day;
+        (
+            SUN_AZ_RISE + (SUN_AZ_SET - SUN_AZ_RISE) * t,
+            SUN_EL_LOW + (SUN_EL_HIGH - SUN_EL_LOW) * (PI * t).sin(),
+        )
+    } else {
+        // Below the horizon the elevation is held at the low end rather
+        // than allowed to go negative. A negative elevation would invert
+        // every shadow in the frame - each one swinging through its own
+        // caster to the lit side - over the minutes either side of
+        // sunset, which is far worse than no shadow at all.
+        let n = if h > SUN_SET {
+            h - SUN_SET
+        } else {
+            h + 24.0 - SUN_SET
+        };
+        let t = n / (24.0 - day);
+        (
+            SUN_AZ_SET + (SUN_AZ_RISE + 2.0 * PI - SUN_AZ_SET) * t,
+            SUN_EL_LOW,
+        )
+    };
+    let up =
+        smoothab(SUN_RISE - 0.3, SUN_RISE + 1.3, h).min(smoothab(SUN_SET + 0.3, SUN_SET - 1.3, h));
+    let (se, ce) = el.sin_cos();
+    (V3::new(az.cos() * ce, se, az.sin() * ce), up)
+}
+
+/// How the sun turns a point in the air into a patch of shade on the
+/// floor. Solved once a frame, because every prop in the view needs it
+/// and it depends on nothing but the sun.
+#[derive(Clone, Copy)]
+struct Throw {
+    /// Unit horizontal direction a shadow runs, i.e. away from the sun.
+    dx: f32,
+    dz: f32,
+    /// Tiles of shadow per unit of height, `1/tan(elevation)`.
+    reach: f32,
+    /// How much longer than it is wide the shadow of a sphere comes out,
+    /// `1/sin(elevation)`.
+    stretch: f32,
+}
+
+impl Throw {
+    fn new(sun_dir: V3) -> Self {
+        let horiz = (sun_dir.x * sun_dir.x + sun_dir.z * sun_dir.z)
+            .sqrt()
+            .max(1e-3);
+        // Capped. The exact answer at a sun on the horizon is a shadow
+        // several screens long, which costs real fill and reads as a
+        // smear rather than as a shadow.
+        const MAX_REACH: f32 = 3.4;
+        let reach = (horiz / sun_dir.y.max(1e-3)).min(MAX_REACH);
+        Self {
+            dx: -sun_dir.x / horiz,
+            dz: -sun_dir.z / horiz,
+            reach,
+            stretch: (1.0 + reach * reach).sqrt(),
+        }
+    }
+}
+
+/// Shadow test: march the tile height field toward the sun and ask
+/// whether anything rises above the ray. Exact for a height field, and a
+/// fraction of the cost of a shadow map at this scale. The ray climbs by
+/// the sun's real slope, so a wall's shadow is as long as the sun is low
+/// - which is where almost all of the relief in the picture comes from.
+///
+/// The march runs *up* the sun vector, not down it. It used to run down
+/// it, which put every bank's and every wall's shadow on the lit side of
+/// the thing casting it; at the fixed sun the renderer used to have that
+/// was merely odd, but with a sun that moves it would read as the
+/// shadows sliding the wrong way round over the day.
+fn shadowed<F: Fn(i32, i32) -> usize>(
+    hgt: &[f32],
+    at: &F,
+    radius: i32,
+    dx0: i32,
+    dy0: i32,
+    top: f32,
+    sun_dir: V3,
+) -> f32 {
+    let horiz = (sun_dir.x * sun_dir.x + sun_dir.z * sun_dir.z)
+        .sqrt()
+        .max(1e-3);
+    let slope = sun_dir.y / horiz;
+    let sx_step = sun_dir.x / horiz;
+    let sz_step = sun_dir.z / horiz;
+    let mut occ = 0.0f32;
+    for s in 1..=16 {
+        let d = s as f32 * 0.8;
+        let sx = (dx0 as f32 + sx_step * d).round() as i32;
+        let sz = (dy0 as f32 + sz_step * d).round() as i32;
+        if sx < -radius || sx > radius || sz < -radius || sz > radius {
+            break;
+        }
+        // Never let a column shadow itself. The field carries the top of
+        // whatever stands on a tile, and the first couple of steps still
+        // round back onto the tile the ray left, which put every rampart
+        // and every crag inside its own shadow.
+        if sx == dx0 && sz == dy0 {
+            continue;
+        }
+        let ray = top + slope * d;
+        let blocker = hgt[at(sx, sz)];
+        if blocker > ray {
+            // Softer with distance: a far blocker gives a diffuse
+            // penumbra, a near one a hard edge.
+            let hardness = 1.0 - (d / 14.0).min(0.75);
+            occ = occ.max(hardness * ((blocker - ray) * 3.0).min(1.0));
+        }
+    }
+    occ
+}
 
 // ---- the sea's direction ---------------------------------------------
 //
@@ -1592,6 +2197,13 @@ fn vortices(world: &World, player: (i32, i32), reach: i32) -> Vec<Vortex> {
 /// `sun` is the world light as a plain multiplier, so the existing day
 /// cycle drives the diorama's lighting without a second source of truth.
 ///
+/// `hour` is the hour of day, 0..24 and fractional. The colour of the
+/// light already comes from `sun`, but the *direction* cannot be recovered
+/// from a colour (dawn and dusk are nearly the same tint, and weather dims
+/// it), so the clock is handed over separately and `sun_arc` turns it into
+/// a position in the sky. That is what makes a shadow swing round and
+/// stretch out over the day instead of being painted on at a fixed angle.
+///
 /// `phase` is animation time, measured in simulation ticks but
 /// *continuous*: the integer part is the tick and the fraction is how far
 /// through it this frame falls. Everything that moves was written against
@@ -1600,12 +2212,14 @@ fn vortices(world: &World, player: (i32, i32), reach: i32) -> Vec<Vortex> {
 /// two ticks instead of only on them. It is f64 because a long session
 /// accumulates a lot of ticks and an f32 would quietly stop resolving the
 /// fraction after a few hours.
+#[allow(clippy::too_many_arguments)]
 pub fn render(
     world: &World,
     player: (i32, i32),
     w: i32,
     h: i32,
     sun: (f32, f32, f32),
+    hour: f32,
     phase: f64,
     marks: Marks,
 ) -> Canvas {
@@ -1645,6 +2259,11 @@ pub fn render(
     // shadow march reads this one so a rampart keeps casting a
     // rampart's shadow even though the terrain under it is now flat.
     let mut occh = vec![0.0f32; span * span];
+    // Third field, terrain plus the crags the object pass stacks on top
+    // of it. This is the one the *ground* marches: see `crag_h`. It
+    // deliberately does not carry buildings or boulders, because those
+    // throw a projected footprint on the ground instead.
+    let mut cragh = vec![0.0f32; span * span];
     let mut col = vec![[0.0f32; 3]; span * span];
     let mut surf = vec![Surf::Plain; span * span];
     let mut tiles = vec![Tile::Grass; span * span];
@@ -1654,13 +2273,14 @@ pub fn render(
     (
         hgt.par_chunks_mut(span),
         occh.par_chunks_mut(span),
+        cragh.par_chunks_mut(span),
         col.par_chunks_mut(span),
         surf.par_chunks_mut(span),
         tiles.par_chunks_mut(span),
     )
         .into_par_iter()
         .enumerate()
-        .for_each(|(j, (hgt, occh, col, surf, tiles))| {
+        .for_each(|(j, (hgt, occh, cragh, col, surf, tiles))| {
             let wy = player.1 - radius + j as i32;
             for dx in 0..span {
                 let wx = player.0 - radius + dx as i32;
@@ -1668,6 +2288,7 @@ pub fn render(
                 let (_, c, sf) = tile_look(tl);
                 hgt[dx] = tile_h(tl, wx, wy);
                 occh[dx] = solid_h(tl, wx, wy);
+                cragh[dx] = hgt[dx] + crag_h(tl);
                 col[dx] = jit(c, wx, wy, 0xA11C, 0.09);
                 surf[dx] = sf;
                 tiles[dx] = tl;
@@ -1962,16 +2583,41 @@ pub fn render(
     };
 
     lap("dist+expo+fetch");
-    // Sun. Low in the sky so shadows are long and raking, which is what
-    // makes the relief read.
-    let ang = 2.35f32;
-    let sun_dir = V3::new(ang.cos() * 0.94, 0.34, ang.sin() * 0.94).norm();
+    // Sun. Low in the sky, which is what makes the relief read, and in a
+    // different place every hour: see `sun_arc`.
+    let (sun_dir, sun_up) = sun_arc(hour);
+    let throw = Throw::new(sun_dir);
     let sun_col = [sun.0 * 1.70, sun.1 * 1.42, sun.2 * 1.00];
     let amb = [
         0.09 * sun.0 + 0.05,
         0.12 * sun.1 + 0.07,
         0.23 * sun.2 + 0.14,
     ];
+    // How hard a shadow bites. Shadows belong to the sun, so they go
+    // when it does: after dark the light is a dim blue wash off the
+    // whole sky and nothing in it can cast. A small floor is kept
+    // because what is left at that point is contact occlusion - the dark
+    // under an eave, in the lee of a boulder - which is there at night
+    // too, and without it the world after dark is a flat cutout.
+    let occ_k = 0.86 * (0.18 + 0.82 * sun_up);
+    // What a cast shadow does to a lit patch of ground, as a plain
+    // per-channel multiplier.
+    //
+    // Derived from `shade` rather than picked, so a shadow thrown by a
+    // tree and a shadow thrown by the height field are the same depth of
+    // shadow. It comes out strongly blue because the only light left in
+    // one is the sky ambient, which is exactly where a real shadow gets
+    // its colour.
+    let shadow_mul = {
+        let flat = sun_dir.y.max(0.0);
+        let mut m = [1.0f32; 3];
+        for k in 0..3 {
+            let lit = amb[k] + sun_col[k] * flat;
+            let dark = amb[k] + sun_col[k] * flat * (1.0 - occ_k);
+            m[k] = if lit > 1e-5 { dark / lit } else { 1.0 };
+        }
+        m
+    };
 
     // Camera, offset by the walk animation. Its height is interpolated
     // between the tile being left and the one being entered: snapping to
@@ -2009,54 +2655,6 @@ pub fn render(
     // Phase of everything that moves: the swell, the surf and the smoke.
     let wave = (phase * 0.06) as f32;
 
-    /// Shadow test: march the tile height field toward the sun and ask
-    /// whether anything rises above the ray. Exact for a height field,
-    /// and a fraction of the cost of a shadow map at this scale. The ray
-    /// climbs by the sun's real slope, so a wall's shadow is as long as
-    /// the sun is low - which is where almost all of the relief in the
-    /// picture comes from.
-    fn shadowed<F: Fn(i32, i32) -> usize>(
-        hgt: &[f32],
-        at: &F,
-        radius: i32,
-        dx0: i32,
-        dy0: i32,
-        top: f32,
-        sun_dir: V3,
-    ) -> f32 {
-        let horiz = (sun_dir.x * sun_dir.x + sun_dir.z * sun_dir.z)
-            .sqrt()
-            .max(1e-3);
-        let slope = sun_dir.y / horiz;
-        let sx_step = -sun_dir.x / horiz;
-        let sz_step = -sun_dir.z / horiz;
-        let mut occ = 0.0f32;
-        for s in 1..=16 {
-            let d = s as f32 * 0.8;
-            let sx = (dx0 as f32 + sx_step * d).round() as i32;
-            let sz = (dy0 as f32 + sz_step * d).round() as i32;
-            if sx < -radius || sx > radius || sz < -radius || sz > radius {
-                break;
-            }
-            // Never let a column shadow itself. The field now carries
-            // the top of the building standing on a tile, and the first
-            // couple of steps still round back onto the tile the ray
-            // left, which put every rampart inside its own shadow.
-            if sx == dx0 && sz == dy0 {
-                continue;
-            }
-            let ray = top + slope * d;
-            let blocker = hgt[at(sx, sz)];
-            if blocker > ray {
-                // Softer with distance: a far blocker gives a diffuse
-                // penumbra, a near one a hard edge.
-                let hardness = 1.0 - (d / 14.0).min(0.75);
-                occ = occ.max(hardness * ((blocker - ray) * 3.0).min(1.0));
-            }
-        }
-        occ
-    }
-
     // Shadow, solved once per tile and then sampled.
     //
     // The ray march is cheap per call but the ground is tens of thousands
@@ -2082,7 +2680,13 @@ pub fn render(
                 {
                     continue;
                 }
-                *o = shadowed(&occh, &at, radius, dx, dy, hgt[at(dx, dy)], sun_dir);
+                // Marched over `cragh`, not `occh`: a cliff is the one
+                // caster the ground gets from the march, because it is
+                // the one too big to project. Everything the object
+                // pass builds lays a footprint instead, and marching a
+                // field that carried those as well would darken the
+                // ground beside every wall twice over.
+                *o = shadowed(&cragh, &at, radius, dx, dy, hgt[at(dx, dy)], sun_dir);
             }
         });
         v
@@ -2099,7 +2703,7 @@ pub fn render(
     lap("shadow");
     let shade = move |n: V3, base: [f32; 3], occ: f32| -> [f32; 3] {
         let ndl = n.dot(sun_dir).max(0.0);
-        let lit = ndl * (1.0 - occ * 0.86);
+        let lit = ndl * (1.0 - occ * occ_k);
         [
             base[0] * (amb[0] + sun_col[0] * lit),
             base[1] * (amb[1] + sun_col[1] * lit),
@@ -3194,7 +3798,11 @@ pub fn render(
 
     // `mut` because the prop builders are generic over the sink and the
     // call sites pass `&mut t`, which needs a mutable binding to reborrow.
-    let object = |mut t: &mut Mesh, dx: i32, dy: i32| {
+    //
+    // `sh` collects the shadows the tile throws, kept apart from the
+    // geometry because the two are rasterised differently and in that
+    // order: see `Target::shadow`.
+    let object = |mut t: &mut Mesh, sh: &mut Mesh, dx: i32, dy: i32| {
         let i = at(dx, dy);
         let wx = player.0 + dx;
         let wy = player.1 + dy;
@@ -3306,6 +3914,31 @@ pub fn render(
         let detail = dx * dx + dy * dy < 15 * 15;
         let base = jit(base, wx, wy, 0xA11C, 0.07);
 
+        // ---- the shadow this tile throws ----------------------------
+        //
+        // Only for the things the march cannot see, which since
+        // structures came out of the height field is everything the
+        // object pass builds: masonry, a boulder, a tree, a jetty. A
+        // cliff is the exception and keeps the march, because it is the
+        // one caster too big to be worth projecting.
+        //
+        // `shadow` is already faded for the hour, so at night this is
+        // zero and the footprint builders return without building
+        // anything at all.
+        let shadow = sun_up * 0.95;
+        // Same idea as `detail`: past this the penumbra and the step
+        // count stop buying anything the eye can resolve, and shadows
+        // are the widest thing in the frame so they are the ones that
+        // can least afford the fill.
+        let coarse = dx * dx + dy * dy >= 17 * 17;
+        // The live ground, which is what a shadow lands on: over water
+        // that is the swell, so a shadow rides it instead of lying flat
+        // across it.
+        let floor_at = |x: f32, z: f32| ground(x, z).0;
+        let cast_lozenge = |sh: &mut Mesh, fx: f32, fz: f32, fr: f32, ty: f32, tr: f32, s: f32| {
+            footprint(sh, &cam, &floor_at, throw, (fx, fz), fr, ty, tr, s, !coarse);
+        };
+
         // ---- a house, built from its plan ---------------------------
         //
         // See `house_plan`. One tile of the footprint gets here and
@@ -3385,6 +4018,53 @@ pub fn render(
                 let d = if along_x { (z - mz).abs() } else { (x - mx).abs() };
                 ridge - d * (rise / (half + OH))
             };
+
+            // ---- the house's shadow ---------------------------------
+            //
+            // One shadow for the whole plan, because that is now how
+            // the house is built: a tile of a footprint is not a
+            // building, and a footprint per tile would throw a
+            // staircase of little shadows out of the side of one house.
+            //
+            // A pitched roof is a prism and the box sweep only knows
+            // boxes, so it is approximated by three slices of that
+            // prism: the whole roof plan at the eave, half of it at
+            // mid-pitch, a strip of it at the ridge. Each slice is laid
+            // at the roof's real height over its own edge, so the union
+            // steps up toward the ridge instead of squaring the roof
+            // off at one height - which at this sun is the difference
+            // between a house's shadow and a shipping container's.
+            //
+            // Read off the roof's own extents, overhang included, so
+            // reframing the roof above moves the shadow with it.
+            if shadow > 0.02 {
+                let (rsx0, rsx1) = (ax0 - OH, ax1 + OH);
+                let (rsz0, rsz1) = (az0 - OH, az1 + OH);
+                let gmid = ground(mx, mz).0;
+                for k in 0..3 {
+                    let f = k as f32 * 0.5;
+                    // Narrowed across the pitch only, never along the
+                    // ridge, and never quite to nothing: a degenerate
+                    // quad rasterises to nothing and the tip of the
+                    // shadow would simply be missing.
+                    let keep = ((1.0 - f) * (half + OH)).max(0.14);
+                    let rect = if along_x {
+                        (rsx0, mz - keep, rsx1, mz + keep)
+                    } else {
+                        (mx - keep, rsz0, mx + keep, rsz1)
+                    };
+                    footprint_box(
+                        sh,
+                        &cam,
+                        &floor_at,
+                        throw,
+                        rect,
+                        eave + rise * f - gmid,
+                        shadow,
+                        !coarse,
+                    );
+                }
+            }
 
             let stone = jit([0.60, 0.55, 0.47], kx, kz, 0x9101, 0.07);
             let plank = jit([0.47, 0.33, 0.21], kx, kz, 0x9102, 0.07);
@@ -3861,6 +4541,27 @@ pub fn render(
             let dressed = matches!(tl, Tile::LandmarkWall | Tile::LandmarkDoor);
             let hvar = 0.88 + 0.26 * fbm(wx as f32 * 0.17, wy as f32 * 0.17, 0x8801, 2);
             let top = gy + th * hvar;
+            // Masonry that is not a house: a village rampart, a
+            // landmark's curtain wall, a door standing on its own. One
+            // box sweep per tile, which is right for these because they
+            // are written tile by tile and the sweeps of a run overlap
+            // into the single shadow the run throws. Keyed on the same
+            // `hvar` the courses are, so the shadow is as tall as the
+            // stone actually came out. Crags fall out here with a zero
+            // height: they are the march's business.
+            let built = wall_h(tl) * hvar;
+            if built > 0.0 && shadow > 0.02 {
+                footprint_box(
+                    sh,
+                    &cam,
+                    &floor_at,
+                    throw,
+                    (x0, z0, x0 + 1.0, z0 + 1.0),
+                    built,
+                    shadow,
+                    !coarse,
+                );
+            }
             // Inset only where the wall actually ends. Insetting every
             // side left a gap between neighbouring wall tiles, so a run
             // of them read as a row of separate teeth rather than one
@@ -4174,6 +4875,24 @@ pub fn render(
         // dropping into the water. Nothing about it is terrain.
         if is_deck {
             let deck = gy + 0.62;
+            // The deck is a square slab, so it takes the box sweep
+            // rather than the lozenge - and a jetty is tens of tiles
+            // long, which makes it the one caster in the frame where
+            // six triangles against thirty is worth having. It is also
+            // the shadow that most obviously has to ride the swell
+            // rather than lie flat across it.
+            if shadow > 0.02 {
+                footprint_box(
+                    sh,
+                    &cam,
+                    &floor_at,
+                    throw,
+                    (x0, z0, x0 + 1.0, z0 + 1.0),
+                    0.62,
+                    shadow,
+                    !coarse,
+                );
+            }
             // Shadow must be sampled at the deck's own height. Testing
             // it at the water line put the whole pier in the bank's
             // shadow and rendered it almost black.
@@ -4550,6 +5269,18 @@ pub fn render(
             } else {
                 (r01(wx, wy, 0x5105) * 1.35 - 0.12).clamp(0.0, 1.0)
             };
+            // One lozenge for the whole outcrop, including the second
+            // mass and the chips: they sit inside the main hull's own
+            // shadow at any sun this world has, and a shadow per lump
+            // would be three times the fill for an edge nobody can
+            // pick out.
+            //
+            // Not for a stalagmite, which is the one loose stone the
+            // terrain still raises a mound under, so the march already
+            // throws its shadow: see `crag_h`.
+            if !stal {
+                cast_lozenge(sh, cx, cz, rad * 0.86, tall * 0.55, rad * 0.70, shadow);
+            }
             let sides = if detail { 7 } else { 5 };
             boulder(
                 &mut t,
@@ -4653,6 +5384,29 @@ pub fn render(
             // stump - except near the edge of the sampled window, where
             // the shadow ray marched out of bounds and gave up.
             let occ_leaf = shadowed(&occh, &at, radius, dx, dy, gy + tall * 0.85, sun_dir);
+            // What the crown looks like to the sun: one ball standing
+            // in for the whole canopy, at the height of its mass rather
+            // than of its tip, and leaning the way the tree leans. A
+            // bare tree lets most of the light past, so its shadow is
+            // a hint rather than a hole.
+            let (crown_y, crown_r, thick) = match kind {
+                Tree::Conifer => (tall * 0.56, 0.46 * rs, 1.0),
+                Tree::Broadleaf => (tall * 0.80, 0.70 * rs, 1.0),
+                Tree::Birch => (tall * 0.76, 0.50 * rs, 0.92),
+                Tree::Dead => (tall * 0.62, 0.34 * rs, 0.50),
+                Tree::Palm => (tall * 0.98, 0.76 * rs, 0.72),
+                Tree::Bush => (tall * 0.68, 0.40 * rs, 1.0),
+            };
+            let cf = (crown_y / tall) * (crown_y / tall);
+            cast_lozenge(
+                sh,
+                cx + lx * cf,
+                cz + lz * cf,
+                0.20 * rs,
+                crown_y,
+                crown_r,
+                shadow * thick,
+            );
             let bark = match kind {
                 Tree::Birch => jit([0.80, 0.75, 0.63], wx, wy, 0x6004, 0.07),
                 Tree::Dead => jit([0.37, 0.31, 0.25], wx, wy, 0x6004, 0.14),
@@ -5124,18 +5878,51 @@ pub fn render(
             );
         }
     };
-    let omeshes: Vec<Mesh> = oorder
+    let built: Vec<(Mesh, Mesh)> = oorder
         .par_chunks(BLOCK)
         .map(|blk| {
             let mut m = Mesh::default();
+            let mut sh = Mesh::default();
             for &(dx, dy) in blk {
-                object(&mut m, dx, dy);
+                object(&mut m, &mut sh, dx, dy);
             }
-            m
+            (m, sh)
         })
         .collect();
     lap("obuild");
+    let (omeshes, shmeshes): (Vec<Mesh>, Vec<Mesh>) = built.into_iter().unzip();
+    // Shadows go down after the ground and the scatter and before the
+    // props, which is what keeps a shadow off the thing that threw it:
+    // the props are opaque and drawn afterwards, so the rule costs
+    // nothing but the ordering.
+    t.shadow(&concat(&shmeshes), shadow_mul);
+
+    lap("castshadow");
     t.fill(&concat(&omeshes));
+
+    // The player's shadow goes down *after* the props rather than with
+    // them, and it is the one exception worth the second pass. The only
+    // surface in the game that someone stands on which is an object
+    // rather than terrain is a jetty deck, and a jetty is where a
+    // fishing game is played: thrown with the rest, their shadow landed
+    // on the water under the planks and the planks were drawn over it.
+    if sun_up > 0.02 {
+        let (pcx, pcz) = (0.5 + slx, 0.5 + slz);
+        let mut sh = Mesh::default();
+        footprint(
+            &mut sh,
+            &cam,
+            &|x, z| stand(x, z, x.floor() as i32, z.floor() as i32),
+            throw,
+            (pcx, pcz),
+            0.15,
+            0.52,
+            0.12,
+            sun_up * 0.9,
+            true,
+        );
+        t.shadow(&sh.v, shadow_mul);
+    }
 
     lap("objects");
     // ---- rod, line and bobber -----------------------------------------
@@ -5550,6 +6337,7 @@ mod tests {
             w,
             h,
             (1.0, 1.0, 1.0),
+            13.0,
             110.0,
             Marks {
                 hover: Some((2, 1)),
@@ -5591,7 +6379,16 @@ mod tests {
         );
         let (w, h) = (1332, 940);
         for (n, tick) in [(0u32, 0.0f64), (1, 13.0), (2, 26.0), (3, 39.0)] {
-            let c = render(&world, p, w, h, (1.0, 1.0, 1.0), tick, Marks::default());
+            let c = render(
+                &world,
+                p,
+                w,
+                h,
+                (1.0, 1.0, 1.0),
+                13.0,
+                tick,
+                Marks::default(),
+            );
             let mut f = std::fs::File::create(format!("/tmp/fishcli-vortex-{n}.ppm")).unwrap();
             write!(f, "P6\n{w} {h}\n255\n").unwrap();
             let rgb: Vec<u8> =
@@ -5620,7 +6417,16 @@ mod tests {
         }
         println!("forest at {best:?}");
         let (w, h) = (1332, 940);
-        let c = render(&world, best, w, h, (1.0, 1.0, 1.0), 40.0, Marks::default());
+        let c = render(
+            &world,
+            best,
+            w,
+            h,
+            (1.0, 1.0, 1.0),
+            13.0,
+            40.0,
+            Marks::default(),
+        );
         let mut f = std::fs::File::create("/tmp/fishcli-forest.ppm").unwrap();
         write!(f, "P6\n{w} {h}\n255\n").unwrap();
         let rgb: Vec<u8> =
@@ -5639,11 +6445,29 @@ mod tests {
         let world = World::new(0xDEAD_BEEF);
         let (w, h) = (1184, 752);
         for p in [(0, -8), (-30, -4), (-20, -14)] {
-            let _ = render(&world, p, w, h, (1.0, 1.0, 1.0), 40.0, Marks::default());
+            let _ = render(
+                &world,
+                p,
+                w,
+                h,
+                (1.0, 1.0, 1.0),
+                13.0,
+                40.0,
+                Marks::default(),
+            );
             let start = std::time::Instant::now();
             const N: u32 = 40;
             for i in 0..N {
-                let _ = render(&world, p, w, h, (1.0, 1.0, 1.0), 40.0 + i as f64, Marks::default());
+                let _ = render(
+                    &world,
+                    p,
+                    w,
+                    h,
+                    (1.0, 1.0, 1.0),
+                    13.0,
+                    40.0 + i as f64,
+                    Marks::default(),
+                );
             }
             println!(
                 "{p:?}: {:.2} ms/frame",
@@ -5692,7 +6516,16 @@ mod tests {
         {
             let mut sea = World::new(0xDEAD_BEEF);
             sea.dim = crate::world::Dimension::Atlantis;
-            let c = render(&sea, (6, 10), w, h, (1.0, 1.0, 1.0), 40.0, Marks::default());
+            let c = render(
+                &sea,
+                (6, 10),
+                w,
+                h,
+                (1.0, 1.0, 1.0),
+                13.0,
+                40.0,
+                Marks::default(),
+            );
             let mut f =
                 std::fs::File::create("/tmp/fishcli-houses-village-landmark.ppm").unwrap();
             write!(f, "P6\n{w} {h}\n255\n").unwrap();
@@ -5704,7 +6537,16 @@ mod tests {
         }
         for (name, p) in shots {
             println!("{name} at {p:?}");
-            let c = render(&world, p, w, h, (1.0, 1.0, 1.0), 40.0, Marks::default());
+            let c = render(
+                &world,
+                p,
+                w,
+                h,
+                (1.0, 1.0, 1.0),
+                13.0,
+                40.0,
+                Marks::default(),
+            );
             let mut f =
                 std::fs::File::create(format!("/tmp/fishcli-houses-village-{name}.ppm")).unwrap();
             write!(f, "P6\n{w} {h}\n255\n").unwrap();
@@ -5750,7 +6592,16 @@ mod tests {
         }
         println!("props at {:?} score {}", best.0, best.1);
         let (w, h) = (1332, 940);
-        let c = render(&world, best.0, w, h, (1.0, 1.0, 1.0), 40.0, Marks::default());
+        let c = render(
+            &world,
+            best.0,
+            w,
+            h,
+            (1.0, 1.0, 1.0),
+            13.0,
+            40.0,
+            Marks::default(),
+        );
         let mut f = std::fs::File::create("/tmp/fishcli-props-sheet.ppm").unwrap();
         write!(f, "P6\n{w} {h}\n255\n").unwrap();
         let rgb: Vec<u8> =
@@ -5758,6 +6609,72 @@ mod tests {
                 .flat_map(|p| [p[0], p[1], p[2]])
                 .collect();
         f.write_all(&rgb).unwrap();
+    }
+
+    /// The same scene at six times of day, which is the only way to see
+    /// whether the shadows really follow the sun: a single still cannot
+    /// tell a cast shadow from a painted-on smudge, and the thing that
+    /// gives the technique away is a shadow pointing the same way at
+    /// breakfast and at sunset. Lit with the real day curve as well, so
+    /// the night frames show the shadows faded out rather than merely
+    /// recoloured.
+    #[test]
+    #[ignore]
+    fn dump_shadows() {
+        use std::io::Write;
+        let world = World::new(0xDEAD_BEEF);
+        // Somewhere with trees, stone and masonry in one frame, so one
+        // sheet covers every caster.
+        let mut best = ((0, 2), -1i32);
+        for cy in (-240..240).step_by(5) {
+            for cx in (-240..240).step_by(5) {
+                let mut n = 0;
+                for dy in -8..=8 {
+                    for dx in -8..=8 {
+                        let t = world.get_cached(cx + dx, cy + dy);
+                        if is_tree(t) {
+                            n += 2;
+                        }
+                        if is_boulder(t) {
+                            n += 2;
+                        }
+                        if matches!(t, Tile::Roof | Tile::Wall) {
+                            n += 6;
+                        }
+                        if matches!(t, Tile::Dock) {
+                            n += 5;
+                        }
+                    }
+                }
+                if n > best.1 {
+                    best = ((cx, cy), n);
+                }
+            }
+        }
+        println!("shadow sheet at {:?} score {}", best.0, best.1);
+        let (w, h) = (1332, 940);
+        for hour in [6.5f32, 9.0, 12.0, 15.0, 17.5, 21.0] {
+            // Real day curve, so the frames differ in colour and in
+            // shadow length exactly as the game's own clock makes them.
+            // Six real seconds to the game minute, so an hour of game
+            // clock is 360 seconds of play.
+            let secs = (hour * 360.0) as u64;
+            let ((r, g, b), _amount, gain) = crate::gametime::sun_light(secs);
+            let sun = (
+                r as f32 / 255.0 * gain,
+                g as f32 / 255.0 * gain,
+                b as f32 / 255.0 * gain,
+            );
+            let c = render(&world, best.0, w, h, sun, hour, 40.0, Marks::default());
+            let name = format!("/tmp/fishcli-shadows-{:03}.ppm", (hour * 10.0) as u32);
+            let mut f = std::fs::File::create(&name).unwrap();
+            write!(f, "P6\n{w} {h}\n255\n").unwrap();
+            let rgb: Vec<u8> =
+                c.px.chunks_exact(4)
+                    .flat_map(|p| [p[0], p[1], p[2]])
+                    .collect();
+            f.write_all(&rgb).unwrap();
+        }
     }
 
     /// Flood-fill the ground the player can actually reach on foot, and
@@ -5834,7 +6751,16 @@ mod tests {
         let world = World::new(0xDEAD_BEEF);
         let (w, h) = (1332, 940);
         for (name, px) in [("a", 0), ("b", 4)] {
-            let c = render(&world, (px, 2), w, h, (1.0, 1.0, 1.0), 40.0, Marks::default());
+            let c = render(
+                &world,
+                (px, 2),
+                w,
+                h,
+                (1.0, 1.0, 1.0),
+                13.0,
+                40.0,
+                Marks::default(),
+            );
             let mut f = std::fs::File::create(format!("/tmp/anchor-{name}.ppm")).unwrap();
             write!(f, "P6\n{w} {h}\n255\n").unwrap();
             let rgb: Vec<u8> =
@@ -5958,7 +6884,16 @@ mod tests {
             ("ocean", (0, 13)),
         ] {
             for (n, tick) in [(0u32, 0.0f64), (1, 17.0), (2, 34.0)] {
-                let c = render(&world, p, w, h, (1.0, 1.0, 1.0), tick, Marks::default());
+                let c = render(
+                    &world,
+                    p,
+                    w,
+                    h,
+                    (1.0, 1.0, 1.0),
+                    13.0,
+                    tick,
+                    Marks::default(),
+                );
                 ppm(&format!("water-{name}-{n}"), &c, w, h);
             }
         }
@@ -5974,8 +6909,76 @@ mod tests {
         let world = World::new(0xDEAD_BEEF);
         for p in [(0, 13), (140, -110)] {
             for i in 0..12 {
-                let _ = render(&world, p, 1184, 752, (1.0, 1.0, 1.0), i as f64, Marks::default());
+                let _ = render(
+                    &world,
+                    p,
+                    1184,
+                    752,
+                    (1.0, 1.0, 1.0),
+                    13.0,
+                    i as f64,
+                    Marks::default(),
+                );
             }
+        }
+    }
+
+    /// The march has to run *up* the sun vector. Run down it and every
+    /// shadow in the world lands on the lit side of the thing that cast
+    /// it, which with a fixed sun merely looks odd and with a moving one
+    /// looks like the shadows are sliding the wrong way round the day.
+    #[test]
+    fn a_shadow_falls_away_from_the_sun() {
+        let radius = 5;
+        let span = (radius * 2 + 1) as usize;
+        let at = |dx: i32, dy: i32| -> usize {
+            ((dy.clamp(-radius, radius) + radius) as usize) * span
+                + (dx.clamp(-radius, radius) + radius) as usize
+        };
+        let mut hgt = vec![0.0f32; span * span];
+        hgt[at(0, 0)] = 2.0;
+        // Sun low in the east, so the shadow runs west.
+        let sun = V3::new(0.94, 0.34, 0.0).norm();
+        let west = shadowed(&hgt, &at, radius, -2, 0, 0.0, sun);
+        let east = shadowed(&hgt, &at, radius, 2, 0, 0.0, sun);
+        assert!(west > 0.5, "west of the blocker is shaded, got {west}");
+        assert!(east == 0.0, "east of it faces the sun, got {east}");
+        // And the other way round when the sun crosses over.
+        let sun = V3::new(-0.94, 0.34, 0.0).norm();
+        assert!(shadowed(&hgt, &at, radius, -2, 0, 0.0, sun) == 0.0);
+        assert!(shadowed(&hgt, &at, radius, 2, 0, 0.0, sun) > 0.5);
+    }
+
+    /// The sun has to cross the sky, stay above the horizon while it is
+    /// up, and be switched off rather than turned upside down at night.
+    #[test]
+    fn the_sun_crosses_the_sky() {
+        // Full daylight at noon, nothing at midnight, and the fade in
+        // between rather than a step.
+        assert!(sun_arc(12.0).1 > 0.99);
+        assert_eq!(sun_arc(0.0).1, 0.0);
+        assert_eq!(sun_arc(3.0).1, 0.0);
+        let dusk = sun_arc(18.2).1;
+        assert!(dusk > 0.0 && dusk < 1.0, "dusk should be mid-fade: {dusk}");
+        // Morning and evening are on opposite sides of the sky, so the
+        // shadows they throw point opposite ways.
+        let (dawn, _) = sun_arc(7.0);
+        let (eve, _) = sun_arc(17.0);
+        assert!(dawn.x > 0.0 && eve.x < 0.0, "sun must cross over");
+        // Highest at noon, so shadows are shortest then and rake out at
+        // either end of the day.
+        let (noon, _) = sun_arc(12.0);
+        assert!(noon.y > dawn.y && noon.y > eve.y);
+        assert!(Throw::new(dawn).reach > Throw::new(noon).reach * 1.3);
+        // Never below the horizon at any hour: a sun underground
+        // inverts every shadow in the frame.
+        for i in 0..2400 {
+            let (d, _) = sun_arc(i as f32 * 0.01);
+            assert!(
+                d.y > 0.01,
+                "sun below the horizon at hour {}",
+                i as f32 * 0.01
+            );
         }
     }
 
@@ -5989,6 +6992,7 @@ mod tests {
             1500,
             1000,
             (1.0, 1.0, 1.0),
+            13.0,
             0.0,
             Marks::default(),
         );
@@ -6001,6 +7005,7 @@ mod tests {
                 1500,
                 1000,
                 (1.0, 1.0, 1.0),
+                13.0,
                 i as f64,
                 Marks {
                     hover: Some((3, 2)),
@@ -6042,11 +7047,11 @@ mod tests {
             slide: (0.0, 0.0),
         };
         for (w, h) in [(1184, 752), (1500, 1000), (1960, 1248), (2560, 1600)] {
-            let _ = render(&world, (0, 2), w, h, (1.0, 1.0, 1.0), 0.0, marks);
+            let _ = render(&world, (0, 2), w, h, (1.0, 1.0, 1.0), 13.0, 0.0, marks);
             let start = std::time::Instant::now();
             const N: u32 = 20;
             for i in 0..N {
-                let _ = render(&world, (0, 2), w, h, (1.0, 1.0, 1.0), i as f64, marks);
+                let _ = render(&world, (0, 2), w, h, (1.0, 1.0, 1.0), 13.0, i as f64, marks);
             }
             let per = start.elapsed().as_secs_f64() * 1000.0 / N as f64;
             println!(

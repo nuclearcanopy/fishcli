@@ -190,6 +190,14 @@ fn run(terminal: &mut ratatui::DefaultTerminal) -> Result<()> {
                         }
                         None => 0,
                     };
+                    // Hour of the game clock, fractional. The renderer
+                    // puts the sun where this says, so it is part of
+                    // the scene: two hours with the same light colour
+                    // (dawn and dusk nearly match) still have the sun
+                    // on opposite sides of the sky and throw their
+                    // shadows opposite ways.
+                    let hour = crate::gametime::hour_of_day(app.total_play_secs()) as f32
+                        + crate::gametime::minute_of_hour(app.total_play_secs()) as f32 / 60.0;
                     let scene_key = (app.player.x as u64 & 0xFFFF)
                         | ((app.player.y as u64 & 0xFFFF) << 16)
                         | ((cw as u64 & 0xFF) << 32)
@@ -209,7 +217,10 @@ fn run(terminal: &mut ratatui::DefaultTerminal) -> Result<()> {
                         ^ marks
                             .cast
                             .map_or(0, |c| mark_key(Some(c.bobber)) ^ (c.biting as u64) << 40)
-                            .wrapping_mul(0xC2B2_AE35);
+                            .wrapping_mul(0xC2B2_AE35)
+                        // Quantised to the game minute, which is as
+                        // fine as the clock itself moves.
+                        ^ ((hour * 60.0) as u64).wrapping_mul(0x9E37_79B1);
                     if scene_key != last_scene && pw > 0 && ph > 0 {
                         last_scene = scene_key;
                         let tint = crate::world::light_mul_f32();
@@ -228,6 +239,7 @@ fn run(terminal: &mut ratatui::DefaultTerminal) -> Result<()> {
                             pw,
                             ph,
                             tint,
+                            hour,
                             phase,
                             marks,
                         );
