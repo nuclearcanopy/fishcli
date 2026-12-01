@@ -197,12 +197,21 @@ fn run(terminal: &mut ratatui::DefaultTerminal) -> Result<()> {
                     // on opposite sides of the sky and throw their
                     // shadows opposite ways.
                     let hour = crate::gametime::hour_f(app.total_play_secs());
-                    // How hard it is blowing, which the renderer turns
-                    // the mill sails on. Part of the scene for the same
-                    // reason the hour is: the weather can change under
-                    // a player who is standing still, and the picture
-                    // has to follow it.
-                    let wind = app.current_weather().wind();
+                    // What the weather is doing, as the four numbers the
+                    // renderer draws from: see `iso::Air`. Assembled
+                    // here rather than handed over as the enum, so the
+                    // renderer never learns what a biome's chance of
+                    // sleet is. Part of the scene for the same reason
+                    // the hour is: the weather can change under a player
+                    // who is standing still, and the picture has to
+                    // follow it.
+                    let wx = app.current_weather();
+                    let air = crate::iso::Air {
+                        wind: wx.wind(),
+                        rain: wx.rain(),
+                        snow: wx.snow(),
+                        haze: 0.0,
+                    };
                     let scene_key = (app.player.x as u64 & 0xFFFF)
                         | ((app.player.y as u64 & 0xFFFF) << 16)
                         | ((cw as u64 & 0xFF) << 32)
@@ -226,7 +235,14 @@ fn run(terminal: &mut ratatui::DefaultTerminal) -> Result<()> {
                         // Quantised to the game minute, which is as
                         // fine as the clock itself moves.
                         ^ ((hour * 60.0) as u64).wrapping_mul(0x9E37_79B1)
-                        ^ ((wind * 100.0) as u64).wrapping_mul(0x2545_F491);
+                        // Every number the weather hands the renderer,
+                        // not just the wind. Rain wets the ground and
+                        // puts streaks across the whole frame, so a
+                        // shower starting while the player stands still
+                        // has to count as the scene changing.
+                        ^ ((air.wind * 100.0) as u64).wrapping_mul(0x2545_F491)
+                        ^ ((air.rain * 100.0) as u64).wrapping_mul(0x1656_67B1)
+                        ^ ((air.snow * 100.0) as u64).wrapping_mul(0x9E37_79B9);
                     if scene_key != last_scene && pw > 0 && ph > 0 {
                         last_scene = scene_key;
                         let tint = crate::world::light_mul_f32();
@@ -247,7 +263,7 @@ fn run(terminal: &mut ratatui::DefaultTerminal) -> Result<()> {
                             tint,
                             hour,
                             phase,
-                            wind,
+                            air,
                             marks,
                         );
                         if std::env::var_os("FISHCLI_KITTY_DEBUG").is_some() {
