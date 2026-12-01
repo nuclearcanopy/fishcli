@@ -3001,38 +3001,39 @@ impl App {
     /// house-interior step depending on the current scene. Throttled: the
     /// tick clock is faster than a step, and interior keys under autorepeat
     /// would otherwise blur the player across the map at 30+ cells/sec. The
-    /// cooldown is axis-aware to match the 2:1 cell aspect (vertical cells
-    /// are twice as tall as horizontal cells are wide, so a vertical step
-    /// covers ~2x the visual distance and needs ~2x the cooldown to feel
-    /// even) and is scaled by boot perks via move_speed_mult. A diagonal
-    /// pays the vertical cooldown and no more, so it covers both axes in
-    /// the time a plain vertical step takes · deliberately, that is the
-    /// point of clicking a diagonal.
+    /// cooldown is one value on both axes, because isometric ground tiles
+    /// are square, and is scaled by boot perks via move_speed_mult. A
+    /// diagonal pays sqrt(2) of it, which is the ground it actually
+    /// covers, so no direction is faster than any other.
     fn step_dispatch(&mut self, dx: i32, dy: i32) {
         // Lines and feet stay where you cast them: no walking while a cast
         // is live (waiting for bite or hooked).
         if self.cast.is_some() {
             return;
         }
-        // Equal on both axes.
+        // One speed over the ground, in every direction.
         //
-        // These were 69 and 126, almost exactly the 2:1 shape of a
-        // terminal cell. That was right when the world was glyphs: a
-        // step north covered twice the screen distance of a step east,
-        // so it had to take twice as long to look like one speed. The
-        // isometric view has square ground tiles, so the compensation
-        // now reads as the player being sluggish north-south. Both take
-        // the slower of the two, because matching the faster one would
-        // quietly make the whole game quicker than it has ever been.
-        const BASE_COOLDOWN_H_MS: f32 = 126.0;
-        const BASE_COOLDOWN_V_MS: f32 = 126.0;
+        // The cooldown was 69 horizontal and 126 vertical, almost
+        // exactly the 2:1 shape of a terminal cell. That was right when
+        // the world was glyphs: a step north covered twice the screen
+        // distance of a step east, so it had to take twice as long to
+        // look like one speed. The isometric view has square ground
+        // tiles, so both are now the same, and the slower of the two
+        // was kept because matching the faster one would quietly make
+        // the whole game run at nearly double its tuned pace.
+        const BASE_COOLDOWN_MS: f32 = 126.0;
         let mult = self.player.gear.combined_perks().move_speed_mult.max(0.2);
-        let base = if dy != 0 {
-            BASE_COOLDOWN_V_MS
+        // A diagonal crosses sqrt(2) tiles of ground, so it costs
+        // sqrt(2) of the time. Charging it one step's worth made
+        // diagonal travel 41% faster than straight travel, which is
+        // not a movement option so much as an instruction: every
+        // optimal path becomes a staircase.
+        let diag = if dx != 0 && dy != 0 {
+            std::f32::consts::SQRT_2
         } else {
-            BASE_COOLDOWN_H_MS
+            1.0
         };
-        let cd = std::time::Duration::from_millis((base * mult) as u64);
+        let cd = std::time::Duration::from_millis((BASE_COOLDOWN_MS * mult * diag) as u64);
         if self.last_step_at.elapsed() < cd {
             return;
         }
