@@ -3957,6 +3957,52 @@ const RES_DIV: i32 = 3;
 /// line nobody can see for a soft one that holds still.
 const PX: f32 = RES_DIV as f32 / TILE_PX;
 
+/// One rendered pixel across a member lying on a wall face, in world
+/// units.
+///
+/// `PX` is not that, and the difference is a factor of two. `TILE_PX` is
+/// the width of a tile *diamond*, and a diamond is that wide because its
+/// two sides are a step in x and a step in z; one world unit of travel
+/// along a single axis is only half of it. The same falls out for the
+/// vertical, by a different route: a world unit of height is shorter on
+/// screen than a world unit on the ground, but a horizontal member on a
+/// wall is measured across its slope rather than straight down, and the
+/// two corrections very nearly cancel.
+///
+/// So a feature on a wall needs about twice `PX` whichever way it runs.
+/// The window frames asked for `PX` and came out at half a pixel: what
+/// reached the screen was a broken bracket and a scatter of loose dots,
+/// which is exactly the sub-pixel crawl `PX` exists to prevent.
+const PX_WALL: f32 = 2.0 * PX;
+
+/// The depth axis's own component along a horizontal world axis.
+///
+/// Useful because it converts the other way round from how it looks. Two
+/// parallel wall planes a distance `d` apart are `d / RAY_H` apart *in
+/// depth*, not `d * RAY_H`: a view ray crosses them obliquely, so
+/// sinking something into a wall costs almost twice as much depth as the
+/// recess is thick. Reading that backwards is how the window panes came
+/// to be three times over the budget below.
+const RAY_H: f32 = 0.586;
+
+/// How far an opening may sink into a wall and still be seen.
+///
+/// The courses leave a hole for a window, but the solid backing behind
+/// them runs straight across, so a recessed pane is drawn against that
+/// backing and has to win the depth test with it. `quad_behind` pushes
+/// the backing away by `BACKING_BIAS`, and that push is the whole budget
+/// a recess has to spend. Every window in the game was sunk about three
+/// times past it and simply was not drawn, which is why a facade read as
+/// unbroken masonry with a few stray frame pixels on it. Half the budget
+/// is taken here, so the margin survives whatever the backing does next.
+///
+/// Spending less costs the look nothing, because the recess is not a
+/// visible cue in the first place: a centimetre of depth is a fortieth
+/// of a pixel of parallax at this camera. What says "set into the wall"
+/// is the frame standing proud of the courses and the shadow painted
+/// across the head of the opening, both of which are below.
+const RECESS: f32 = BACKING_BIAS * RAY_H * 0.5;
+
 // ---- the sun ----------------------------------------------------------
 //
 // One sun vector drives the whole frame: the diffuse term, the height
@@ -6676,6 +6722,13 @@ pub fn render(
                 // Each sits inside the hole the courses left for it, so
                 // a pane really is behind the wall face and a door
                 // really is recessed under its frame.
+                //
+                // How far behind is not a free choice: see `RECESS`. The
+                // courses leave a hole but the backing panel behind them
+                // does not, and anything sunk past the backing's own
+                // depth push is never drawn. Both the pane and the door
+                // leaf were, which is why a house had window frames with
+                // nothing inside them.
                 for (hi, &(a, b, y0, y1, door)) in holes.iter().enumerate() {
                     let jamb = jit(
                         [0.40, 0.33, 0.26],
@@ -6688,7 +6741,13 @@ pub fn render(
                     if door {
                         // Reveal round the opening, then the leaf.
                         t.quad(
-                            fq(a - wq * 0.14, b + wq * 0.14, y0, y1 + 0.07, -0.004),
+                            fq(
+                                a - wq * 0.14,
+                                b + wq * 0.14,
+                                y0,
+                                y1 + 0.07,
+                                -RECESS * 0.4,
+                            ),
                             shade(
                                 normal,
                                 [jamb[0] * dim, jamb[1] * dim, jamb[2] * dim],
@@ -6707,16 +6766,29 @@ pub fn render(
                                 0.16,
                             );
                             t.quad(
-                                fq(p0, p1, y0, y1 + oy, -0.018),
+                                fq(p0, p1, y0, y1 + oy, -RECESS),
                                 shade(normal, [pc[0] * dim, pc[1] * dim, pc[2] * dim], occ * 0.7),
                             );
                         }
                         // Lintel over the head, and a step at the foot,
                         // so the door is a hole in a wall and not a
                         // rectangle painted on one.
+                        //
+                        // Dimmed with its own facade like everything
+                        // else on it. Lit flat out as a horizontal
+                        // surface with no facade dim on top, the lintel
+                        // came out brighter than the roof.
                         t.quad(
                             fq(a - wq * 0.16, b + wq * 0.16, y1 + 0.02, y1 + 0.13, 0.030),
-                            shade(up, [jamb[0] * 1.2, jamb[1] * 1.16, jamb[2] * 1.08], occ * 0.4),
+                            shade(
+                                V3::new(normal.x, 1.2, normal.z).norm(),
+                                [
+                                    jamb[0] * 1.2 * dim,
+                                    jamb[1] * 1.16 * dim,
+                                    jamb[2] * 1.08 * dim,
+                                ],
+                                occ * 0.4,
+                            ),
                         );
                         let (sa, sb) = (a - wq * 0.14, b + wq * 0.14);
                         let step = |u: f32, o: f32| -> (f32, f32) {
@@ -6745,41 +6817,76 @@ pub fn render(
                         // Window. After dark the pane carries a lamp,
                         // which is what turns a cluster of boxes into a
                         // village.
+                        //
+                        // It fills the whole hole the courses left, not
+                        // just the nominal opening: the course rule
+                        // drops any stone the opening takes most of, and
+                        // that reaches up to half a stone further out on
+                        // every side.
+                        let (pa, pb) = (a - ou, b + ou);
+                        let (py0, py1) = (y0 - oy, y1 + oy);
                         let lamp = [0.98, 0.76, 0.38];
-                        let dark = [0.10, 0.13, 0.17];
+                        // Darker than it was. On a facade this deep in
+                        // shade the old value landed within a few per
+                        // cent of the mortar behind it, so even where
+                        // the pane did win the depth test there was
+                        // nothing to see.
+                        let dark = [0.070, 0.088, 0.115];
                         let pane = [
                             dark[0] + (lamp[0] - dark[0]) * night,
                             dark[1] + (lamp[1] - dark[1]) * night,
                             dark[2] + (lamp[2] - dark[2]) * night,
                         ];
-                        t.quad(
-                            fq(a - ou, b + ou, y0 - oy, y1 + oy, -0.020),
-                            if night > 0.25 {
-                                pane
-                            } else {
-                                shade(normal, pane, occ * 0.5)
-                            },
-                        );
-                        // Sill, lintel and two jambs, standing proud of
-                        // the courses so the frame reads at this size.
-                        // Wide enough to survive the sample grid: a
-                        // mullion under a pixel wide is the detail the
-                        // flicker was most visible on.
-                        let fr = PX * 1.1;
-                        for (qa, qb, ya, yb) in [
-                            (a - wq * 0.10, b + wq * 0.10, y0 - fr, y0 + 0.012),
-                            (a - wq * 0.10, b + wq * 0.10, y1 - 0.012, y1 + fr),
-                            (a - wq * 0.10, a + 0.004, y0, y1),
-                            (b - 0.004, b + wq * 0.10, y0, y1),
-                        ] {
+                        // Two bands, the upper one darker, because the
+                        // head of a reveal is in its own shadow. That
+                        // shadow is the only cue available for "set into
+                        // the wall": the recess itself is a fortieth of
+                        // a pixel of parallax and shows nothing.
+                        let head = py1 - (py1 - py0) * 0.32;
+                        for (ya, yb, k) in [(py0, head, 1.0f32), (head, py1, 0.52)] {
+                            let c = [pane[0] * k, pane[1] * k, pane[2] * k];
                             t.quad(
-                                fq(qa, qb, ya, yb, 0.030),
-                                shade(
-                                    up,
-                                    [jamb[0] * 1.15, jamb[1] * 1.12, jamb[2] * 1.05],
-                                    occ * 0.5,
-                                ),
+                                fq(pa, pb, ya, yb, -RECESS),
+                                if night > 0.25 {
+                                    c
+                                } else {
+                                    shade(normal, c, occ * 0.5)
+                                },
                             );
+                        }
+                        // Sill, lintel and two jambs, standing proud of
+                        // the courses so the frame reads at this size,
+                        // and laid on the edges of the pane rather than
+                        // inside it so that the four of them close.
+                        //
+                        // Sized off `PX_WALL`, which is the rendered
+                        // pixel on a wall face. The old members were
+                        // sized off `PX`, which is half of it, so the
+                        // jambs were half a pixel wide and the frame
+                        // arrived as a broken bracket.
+                        let fw = (PX_WALL * 1.25 / len).min(wq * 0.5);
+                        let fh = (PX_WALL * 1.25).min((py1 - py0) * 0.3);
+                        // Limewashed timber, carrying its own facade's
+                        // dim. Lit with `up` and with no dim on top, the
+                        // frame came out four times the brightness of
+                        // the wall it is set in and read as paint rather
+                        // than as joinery.
+                        let fc = jit(
+                            [0.72 * dim, 0.665 * dim, 0.565 * dim],
+                            kx * 3 + hi as i32,
+                            kz * 3 + fe as i32,
+                            0x9123,
+                            0.08,
+                        );
+                        let fnrm = V3::new(normal.x, 0.85, normal.z).norm();
+                        for (qa, qb, ya, yb, nrm, out) in [
+                            // Sill, a ledge, so it catches the sky.
+                            (pa, pb, py0, py0 + fh, V3::new(normal.x, 1.5, normal.z), 0.042),
+                            (pa, pb, py1 - fh, py1, fnrm, 0.030),
+                            (pa, pa + fw, py0, py1, fnrm, 0.030),
+                            (pb - fw, pb, py0, py1, fnrm, 0.030),
+                        ] {
+                            t.quad(fq(qa, qb, ya, yb, out), shade(nrm.norm(), fc, occ * 0.5));
                         }
                     }
                 }
@@ -9122,6 +9229,34 @@ mod tests {
             .find(|v| matches!(v.kind, crate::world::VillageKind::Town))
         {
             shots.push(("town".into(), (v.ax + 6, v.ay + 10)));
+            // The same town after dark. A window is the one part of a
+            // house that is meant to look different at night, and a
+            // noon sheet cannot say whether the lamp behind the pane
+            // ever reaches the screen.
+            let secs = (21.0f32 * 360.0) as u64;
+            let ((r, g, b), _amount, gain) = crate::gametime::sun_light(secs);
+            let c = render(
+                &world,
+                (v.ax + 6, v.ay + 10),
+                w,
+                h,
+                (
+                    r as f32 / 255.0 * gain,
+                    g as f32 / 255.0 * gain,
+                    b as f32 / 255.0 * gain,
+                ),
+                21.0,
+                40.0,
+                Marks::default(),
+            );
+            let mut f =
+                std::fs::File::create("/tmp/fishcli-houses-village-town-night.ppm").unwrap();
+            write!(f, "P6\n{w} {h}\n255\n").unwrap();
+            let rgb: Vec<u8> =
+                c.px.chunks_exact(4)
+                    .flat_map(|p| [p[0], p[1], p[2]])
+                    .collect();
+            f.write_all(&rgb).unwrap();
         }
         // Nearest floating village, where the huts stand over water and
         // have to be built on posts.
