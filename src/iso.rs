@@ -3617,12 +3617,24 @@ where
     // these are built from a handful of chunky masses and not from
     // staves and nails: see `PX`.
 
-    /// Minimum radius for anything round and thin, half a rendered
-    /// pixel, so the thing comes out a whole pixel wide. A rope or a
-    /// hammer haft at its true thickness is a quarter of a pixel and
-    /// flickers in and out as the camera slides, which is the one
-    /// artefact this renderer has been bitten by most often.
-    const THIN: f32 = PX * 0.55;
+    /// Minimum radius for anything round and thin.
+    ///
+    /// `PX` is half a rendered pixel across at this projection: one
+    /// world unit along x or z is 7.33 rendered pixels, so a pixel is
+    /// 0.136 of a unit and half of that is `PX`. A radius of `PX` is
+    /// therefore a limb exactly one pixel wide, which is the floor. A
+    /// rope or a hammer haft at its true thickness is a quarter of a
+    /// pixel, and a quarter-pixel feature covers a pixel centre only
+    /// for some camera positions, so it flickers in and out as the
+    /// camera slides. That is the artefact this renderer has been
+    /// bitten by most often.
+    const THIN: f32 = PX;
+
+    /// Half-extents that come out one rendered pixel. `WIDE` across,
+    /// `HIGH` up: height is foreshortened less than the ground plane
+    /// at this pitch, so a slab needs less of it to survive.
+    const WIDE: f32 = PX;
+    const HIGH: f32 = PX * 0.86;
 
     /// The same site with most of the shade taken off it.
     ///
@@ -3733,7 +3745,11 @@ where
                     y(0.20),
                     oz + f.face.0 * sg * 0.075 * s + f.face.1 * sw,
                 ],
-                [0.048 * s, 0.20 * s, 0.055 * s],
+                [
+                    (0.052 * s).max(Self::WIDE),
+                    0.20 * s,
+                    (0.060 * s).max(Self::WIDE),
+                ],
                 f.face,
                 f.trouser,
             );
@@ -3744,14 +3760,22 @@ where
         self.blk(
             t,
             [ox, y(0.50), oz],
-            [0.125 * s, 0.11 * s, 0.085 * s],
+            [
+                (0.125 * s).max(Self::WIDE),
+                0.11 * s,
+                (0.085 * s).max(Self::WIDE),
+            ],
             f.face,
             f.tunic,
         );
         self.blk(
             t,
             [ox, y(0.68), oz],
-            [0.135 * s, 0.075 * s, 0.09 * s],
+            [
+                (0.135 * s).max(Self::WIDE),
+                (0.075 * s).max(Self::HIGH),
+                (0.09 * s).max(Self::WIDE),
+            ],
             f.face,
             [f.tunic[0] * 1.06, f.tunic[1] * 1.05, f.tunic[2] * 1.04],
         );
@@ -3761,11 +3785,15 @@ where
             self.blk(
                 t,
                 [
-                    ox + -f.face.1 * sg * 0.152 * s + f.face.0 * sw,
+                    ox + -f.face.1 * sg * 0.160 * s + f.face.0 * sw,
                     y(0.56),
-                    oz + f.face.0 * sg * 0.152 * s + f.face.1 * sw,
+                    oz + f.face.0 * sg * 0.160 * s + f.face.1 * sw,
                 ],
-                [0.034 * s, 0.130 * s, 0.044 * s],
+                [
+                    (0.036 * s).max(Self::WIDE),
+                    0.130 * s,
+                    (0.046 * s).max(Self::WIDE),
+                ],
                 f.face,
                 [f.tunic[0] * 0.94, f.tunic[1] * 0.94, f.tunic[2] * 0.96],
             );
@@ -3776,7 +3804,11 @@ where
         self.blk(
             t,
             [ox, y(0.855), oz],
-            [0.085 * s, 0.078 * s, 0.078 * s],
+            [
+                (0.088 * s).max(Self::WIDE),
+                (0.078 * s).max(Self::HIGH),
+                (0.080 * s).max(Self::WIDE),
+            ],
             f.face,
             f.skin,
         );
@@ -3784,7 +3816,11 @@ where
             self.blk(
                 t,
                 [ox, y(0.945), oz],
-                [0.105 * s, 0.028 * s, 0.100 * s],
+                [
+                    (0.108 * s).max(Self::WIDE),
+                    (0.030 * s).max(Self::HIGH),
+                    (0.104 * s).max(Self::WIDE),
+                ],
                 f.face,
                 hc,
             );
@@ -3892,8 +3928,8 @@ where
             t,
             [-rim - post, head, 0.0],
             [rim + post, head, 0.0],
-            0.055,
-            0.055,
+            0.070,
+            0.070,
             [timber[0] * 1.15, timber[1] * 1.1, timber[2] * 1.05],
         );
         // A little pitched roof over the lot, in the village's own roof
@@ -4022,7 +4058,7 @@ where
         self.bx(
             t,
             [-0.46, hy, -0.48],
-            [0.46, hy + 0.07, 0.0],
+            [0.46, hy + 0.12, 0.0],
             [brick[0] * 1.30, brick[1] * 1.34, brick[2] * 1.40],
         );
         // The coal bed. Three discs: a dull outer bed, a bright core,
@@ -4067,7 +4103,7 @@ where
         self.bx(
             t,
             [-0.21, hy + 1.08, -0.45],
-            [0.21, hy + 1.16, -0.15],
+            [0.21, hy + 1.20, -0.15],
             [brick[0] * 1.25, brick[1] * 1.28, brick[2] * 1.32],
         );
         self.plume(t, 0.0, hy + 1.20, -0.30, 5, 1.2, [0.40, 0.38, 0.38], 0.38, 0x13);
@@ -4105,8 +4141,8 @@ where
             t,
             [ax - 0.08, 0.44, az - 0.02],
             [ax + 0.20, 0.46, az + 0.14],
-            0.04,
-            0.04,
+            Self::THIN,
+            Self::THIN,
             [0.52, 0.37, 0.22],
         );
         self.bx(
@@ -4216,8 +4252,8 @@ where
                 t,
                 [a.cos() * 0.20, 0.0, a.sin() * 0.20],
                 [-a.cos() * 0.16, 0.05, -a.sin() * 0.16],
-                0.045,
-                0.035,
+                0.048,
+                Self::THIN,
                 [0.26, 0.19, 0.13],
             );
         }
@@ -4233,8 +4269,8 @@ where
                 t,
                 [a.cos() * 0.30, 0.0, a.sin() * 0.30],
                 [0.0, y + 0.30, 0.0],
-                0.04,
-                0.035,
+                0.048,
+                Self::THIN,
                 [0.28, 0.27, 0.29],
             );
         }
@@ -4280,7 +4316,7 @@ where
             self.bx(
                 t,
                 [-0.38, y, z0],
-                [0.38, y + 0.055, z0 + 0.105],
+                [0.38, y + 0.12, z0 + 0.105],
                 jit(wood, self.wx * 5 + k, self.wy, 0xF402, 0.12),
             );
         }
@@ -4297,7 +4333,7 @@ where
                 t,
                 [x, 0.0, 0.22],
                 [x - 0.08, y + 0.55, -0.02],
-                0.035,
+                Self::THIN,
                 Self::THIN,
                 [0.40, 0.29, 0.18],
             );
@@ -4315,7 +4351,7 @@ where
         self.pole(t, [0.0, 0.0, 0.0], [0.0, h, 0.0], 0.055, 0.040, iron);
         // Lantern, hung on the south side where the camera sees it.
         let (lz, ly) = (0.10, h - 0.10);
-        self.pole(t, [0.0, h - 0.02, 0.0], [0.0, h - 0.02, lz], 0.03, 0.03, iron);
+        self.pole(t, [0.0, h - 0.02, 0.0], [0.0, h - 0.02, lz], Self::THIN, Self::THIN, iron);
         self.bx(t, [-0.085, ly - 0.17, lz - 0.085], [0.085, ly, lz + 0.085], iron);
         // The light itself. Two blended discs, the inner one pulsing a
         // little: a flame that holds perfectly still reads as a decal.
@@ -4330,7 +4366,7 @@ where
         self.bx(
             t,
             [-0.10, ly, lz - 0.10],
-            [0.10, ly + 0.07, lz + 0.10],
+            [0.10, ly + 0.12, lz + 0.10],
             [iron[0] * 1.4, iron[1] * 1.4, iron[2] * 1.4],
         );
         self.lozenge(sh, 0.0, 0.0, 0.10, h, 0.08, 0.7);
@@ -4359,13 +4395,18 @@ where
             self.bx(
                 t,
                 [-0.42, y, z0],
-                [0.42, y + 0.05, z0 + 0.14],
+                [0.42, y + 0.12, z0 + 0.14],
                 jit(wood, self.wx * 3 + k, self.wy, 0xF502, 0.10),
             );
         }
         // Backrest, raked back a little. Flat upright boards read as a
         // wall at this size; the rake is what says "seat".
-        self.bx(t, [-0.42, y + 0.05, -0.18], [0.42, y + 0.30, -0.10], [wood[0] * 0.9, wood[1] * 0.88, wood[2] * 0.88]);
+        self.bx(
+            t,
+            [-0.42, y + 0.12, -0.19],
+            [0.42, y + 0.34, -0.07],
+            [wood[0] * 0.9, wood[1] * 0.88, wood[2] * 0.88],
+        );
         self.slab_shadow(sh, -0.42, -0.18, 0.42, 0.16, y + 0.05);
     }
 
@@ -4374,12 +4415,17 @@ where
         let stone = jit([0.44, 0.44, 0.46], self.wx, self.wy, 0xF601, 0.08);
         let lean = (self.r(0x51) - 0.5) * 0.10;
         let h = 0.42 + 0.18 * self.r(0x52);
-        self.bx(t, [-0.20, 0.0, -0.10], [0.20, 0.07, 0.12], [stone[0] * 0.8, stone[1] * 0.8, stone[2] * 0.82]);
-        self.bx(t, [-0.15 + lean, 0.05, -0.06], [0.15 + lean, h, 0.04], stone);
+        self.bx(
+            t,
+            [-0.20, 0.0, -0.10],
+            [0.20, 0.12, 0.12],
+            [stone[0] * 0.8, stone[1] * 0.8, stone[2] * 0.82],
+        );
+        self.bx(t, [-0.15 + lean, 0.10, -0.07], [0.15 + lean, h, 0.05], stone);
         // Rounded head, as three narrowing courses. A semicircle costs
         // more geometry than the two pixels it would occupy are worth.
-        self.bx(t, [-0.12 + lean, h, -0.055], [0.12 + lean, h + 0.05, 0.035], stone);
-        self.bx(t, [-0.07 + lean, h + 0.05, -0.05], [0.07 + lean, h + 0.09, 0.03], stone);
+        self.bx(t, [-0.12 + lean, h, -0.06], [0.12 + lean, h + 0.12, 0.04], stone);
+        self.bx(t, [-0.07 + lean, h + 0.12, -0.05], [0.07 + lean, h + 0.24, 0.03], stone);
         self.slab_shadow(sh, -0.20, -0.10, 0.20, 0.12, h);
     }
 
@@ -4389,14 +4435,29 @@ where
         let brass = [0.72, 0.56, 0.22];
         self.bx(t, [-0.26, 0.0, -0.17], [0.26, 0.24, 0.17], wood);
         // Lid, two steps of it, which at this size is a dome.
-        self.bx(t, [-0.27, 0.24, -0.18], [0.27, 0.31, 0.18], [wood[0] * 1.15, wood[1] * 1.12, wood[2] * 1.1]);
-        self.bx(t, [-0.21, 0.31, -0.13], [0.21, 0.35, 0.13], [wood[0] * 1.25, wood[1] * 1.2, wood[2] * 1.15]);
+        self.bx(
+            t,
+            [-0.27, 0.24, -0.18],
+            [0.27, 0.36, 0.18],
+            [wood[0] * 1.15, wood[1] * 1.12, wood[2] * 1.1],
+        );
+        self.bx(
+            t,
+            [-0.21, 0.36, -0.13],
+            [0.21, 0.46, 0.13],
+            [wood[0] * 1.25, wood[1] * 1.2, wood[2] * 1.15],
+        );
         // Bands and lock. Proud of the box by a pixel so they are not
         // z-fighting with the face they are strapped to.
         for s in [-1.0f32, 1.0] {
-            self.bx(t, [s * 0.17 - 0.035, 0.0, -0.185], [s * 0.17 + 0.035, 0.33, 0.185], brass);
+            self.bx(t, [s * 0.17 - 0.07, 0.0, -0.185], [s * 0.17 + 0.07, 0.40, 0.185], brass);
         }
-        self.bx(t, [-0.05, 0.14, 0.17], [0.05, 0.26, 0.20], [brass[0] * 1.2, brass[1] * 1.1, brass[2] * 0.9]);
+        self.bx(
+            t,
+            [-0.07, 0.14, 0.17],
+            [0.07, 0.28, 0.21],
+            [brass[0] * 1.2, brass[1] * 1.1, brass[2] * 0.9],
+        );
         self.slab_shadow(sh, -0.27, -0.18, 0.27, 0.18, 0.35);
     }
 
@@ -4431,7 +4492,7 @@ where
             [0.0, 0.10, 0.0],
             [a.cos() * 0.06, h, a.sin() * 0.06],
             0.075,
-            0.055,
+            Self::THIN,
             [0.28, 0.26, 0.28],
         );
         self.disc(t, a.cos() * 0.06, h + 0.01, a.sin() * 0.06, 0.09, 7, [0.70, 0.68, 0.58], 1.0);
