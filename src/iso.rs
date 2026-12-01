@@ -283,8 +283,20 @@ impl Target {
     /// cross throw one shadow, not a black hole where they meet, and a
     /// run of wall throws one shadow rather than one per tile. Alpha
     /// blending cannot say that, because every overlap compounds, so
-    /// the footprints go into a coverage mask with a max first and the
-    /// mask is folded into the frame once.
+    /// the footprints go into a coverage mask first and the mask is
+    /// folded into the frame once.
+    ///
+    /// The mask carries two numbers per pixel: how much shadow has
+    /// landed on it, and the strongest single footprint that reached
+    /// it. Coverage accumulates and is capped at that strongest one,
+    /// which is what a plain max cannot do. A footprint arrives as
+    /// triangles - a fan for a blob, two per quad for a box - and with
+    /// partial edge coverage the two halves of a pixel on a seam
+    /// *inside* a footprint each report about half of it. A max would
+    /// leave that pixel at half strength, which draws every one of
+    /// those internal seams as a pale line through the shadow; adding
+    /// them puts the pixel back at full. The cap is what keeps the
+    /// union a union, so two whole shadows crossing still make one.
     ///
     /// That pays for itself twice over: it also frees a footprint from
     /// having to be one tidy non-overlapping polygon, which is what
@@ -307,7 +319,9 @@ impl Target {
         let (rows, bins) = self.bands(prims, 2);
         let w = self.w;
         let chunk = rows * w as usize;
-        let mut mask = vec![0.0f32; (self.w * self.h) as usize];
+        // Coverage and cap interleaved, because every write touches
+        // both: two buffers would be two cache lines per pixel.
+        let mut mask = vec![(0.0f32, 0.0f32); (self.w * self.h) as usize];
         mask.par_chunks_mut(chunk)
             .zip(self.depth.par_chunks(chunk))
             .zip(self.col.par_chunks_mut(chunk))
@@ -341,9 +355,9 @@ impl Target {
                         .iter_mut()
                         .zip(mask[row..row + span].iter())
                     {
-                        if *m > 0.002 {
+                        if m.0 > 0.002 {
                             for k in 0..3 {
-                                c[k] *= 1.0 + (mul[k] - 1.0) * *m;
+                                c[k] *= 1.0 + (mul[k] - 1.0) * m.0;
                             }
                         }
                     }
@@ -362,15 +376,28 @@ impl Target {
 /// anything short standing in it.
 const SHADOW_SLACK: f32 = 0.16;
 
-/// Max-union rasterisation of one shadow footprint triangle.
+/// Antialiased union rasterisation of one shadow footprint triangle.
 ///
 /// Same half-space walk as `Band::tri_bias` and the same incremental
-/// stepping, but it writes coverage rather than colour and takes the
-/// larger of what is there, so the order shadows arrive in does not
-/// matter and overlapping ones do not compound.
+/// stepping, but it writes coverage rather than colour, and it writes
+/// *partial* coverage along the edges.
+///
+/// A binary mask is what made every shadow edge that is not axis
+/// aligned a staircase. The step is one rendered pixel, and at
+/// `RES_DIV` that is a three-pixel jump on screen, which on the long
+/// shallow diagonal a low sun gives is the most visible edge in the
+/// frame. So each edge pixel takes the fraction of its square that
+/// falls inside the triangle: the three edge functions are already
+/// being carried, and dividing one by the length of its edge turns it
+/// into the pixel distance a box filter wants.
+///
+/// The fraction is the narrowest of the three half-planes rather than
+/// the exact area, which is exact wherever one edge crosses the pixel
+/// and a little generous at the corners. Nothing here is a thin sliver
+/// where that would show.
 #[allow(clippy::too_many_arguments)]
 fn tri_mask(
-    mask: &mut [f32],
+    mask: &mut [(f32, f32)],
     depth: &[f32],
     w: i32,
     y0: i32,
@@ -399,6 +426,17 @@ fn tri_mask(
     ];
     let gx = [-ed[0].1 * inv, -ed[1].1 * inv, -ed[2].1 * inv];
     let gy = [ed[0].0 * inv, ed[1].0 * inv, ed[2].0 * inv];
+    // Edge function to pixels of perpendicular distance. `w_k` is the
+    // sub-triangle's share of the whole area, so the area over the
+    // edge's own length is the height of that sub-triangle standing on
+    // it, which is the distance wanted. `half` is the same half pixel
+    // of slack in edge-function units, for the span clip below.
+    let mut sc = [0.0f32; 3];
+    let mut half = [0.0f32; 3];
+    for k in 0..3 {
+        sc[k] = area.abs() / ed[k].0.hypot(ed[k].1).max(1e-6);
+        half[k] = 0.5 / sc[k].max(1e-6);
+    }
     let px0 = min_x as f32 + 0.5;
     let py0 = min_y as f32 + 0.5;
     let mut w_row = [0.0f32; 3];
@@ -411,12 +449,15 @@ fn tri_mask(
     for y in min_y..=max_y {
         let mut lo = min_x;
         let mut hi = max_x;
+        // The clip now has to keep the half pixel outside each edge
+        // that still takes some coverage, or the fade would be cut off
+        // on the outside and the edge would move in by a pixel.
         for k in 0..3 {
             if gx[k] > 1e-9 {
-                lo = lo.max(min_x + (-w_row[k] / gx[k]).floor() as i32 - 1);
+                lo = lo.max(min_x + ((-w_row[k] - half[k]) / gx[k]).floor() as i32 - 1);
             } else if gx[k] < -1e-9 {
-                hi = hi.min(min_x + (-w_row[k] / gx[k]).ceil() as i32 + 1);
-            } else if w_row[k] < 0.0 {
+                hi = hi.min(min_x + ((-w_row[k] - half[k]) / gx[k]).ceil() as i32 + 1);
+            } else if w_row[k] < -half[k] {
                 lo = max_x + 1;
             }
         }
@@ -430,14 +471,28 @@ fn tri_mask(
             let mut d = d_row + dgx * skip;
             let row = ((y - y0) * w) as usize;
             for x in lo..=hi {
-                if e[0] >= 0.0 && e[1] >= 0.0 && e[2] >= 0.0 {
+                // Whole pixels are the common case by a long way - a
+                // shadow is an area, its edge is a line - so they skip
+                // the coverage arithmetic entirely.
+                let cov = if e[0] >= half[0] && e[1] >= half[1] && e[2] >= half[2] {
+                    1.0
+                } else {
+                    let mut f = 1.0f32;
+                    for k in 0..3 {
+                        f = f.min((e[k] * sc[k] + 0.5).clamp(0.0, 1.0));
+                    }
+                    f
+                };
+                if cov > 0.0 {
                     let i = row + x as usize;
                     // Only onto the surface the footprint was dropped
                     // on. Anything standing in front of it - the wall
                     // that cast it, a boulder, the player - owns the
                     // pixel and keeps its own lighting.
-                    if d <= depth[i] && mask[i] < amount {
-                        mask[i] = amount;
+                    if d <= depth[i] {
+                        let m = &mut mask[i];
+                        m.1 = m.1.max(amount);
+                        m.0 = (m.0 + amount * cov).min(m.1);
                     }
                 }
                 for k in 0..3 {
