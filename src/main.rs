@@ -196,8 +196,7 @@ fn run(terminal: &mut ratatui::DefaultTerminal) -> Result<()> {
                     // (dawn and dusk nearly match) still have the sun
                     // on opposite sides of the sky and throw their
                     // shadows opposite ways.
-                    let hour = crate::gametime::hour_of_day(app.total_play_secs()) as f32
-                        + crate::gametime::minute_of_hour(app.total_play_secs()) as f32 / 60.0;
+                    let hour = crate::gametime::hour_f(app.total_play_secs());
                     let scene_key = (app.player.x as u64 & 0xFFFF)
                         | ((app.player.y as u64 & 0xFFFF) << 16)
                         | ((cw as u64 & 0xFF) << 32)

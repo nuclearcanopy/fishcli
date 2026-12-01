@@ -29,6 +29,33 @@ pub fn minute_of_hour(total_play_secs: u64) -> u32 {
     (game_minutes(total_play_secs) % 60) as u32
 }
 
+/// Pin the clock for testing, as `FISHCLI_HOUR=13.5`.
+///
+/// A full day is 2.4 real hours and night is 66 real minutes of it, so
+/// waiting for the right light to look at something is not a reasonable
+/// way to work on the renderer.
+fn hour_override() -> Option<f32> {
+    static H: std::sync::OnceLock<Option<f32>> = std::sync::OnceLock::new();
+    *H.get_or_init(|| {
+        std::env::var("FISHCLI_HOUR")
+            .ok()
+            .and_then(|v| v.parse::<f32>().ok())
+            .map(|h| h.rem_euclid(24.0))
+    })
+}
+
+/// Hour of day as a fraction, honouring the debug override.
+///
+/// The single source for "what time is it" as far as anything visual is
+/// concerned. The sun's colour and the direction it throws shadows are
+/// read in different places, and if they derived the hour separately an
+/// override would move one and not the other.
+pub fn hour_f(total_play_secs: u64) -> f32 {
+    hour_override().unwrap_or_else(|| {
+        hour_of_day(total_play_secs) as f32 + minute_of_hour(total_play_secs) as f32 / 60.0
+    })
+}
+
 pub const DAYS_PER_MONTH: u64 = 28;
 pub const MONTHS_PER_YEAR: u64 = 10;
 
@@ -166,19 +193,19 @@ pub fn time_of_day(total_play_secs: u64) -> TimeOfDay {
 pub fn sun_light(total_play_secs: u64) -> ((u8, u8, u8), f32, f32) {
     // (hour, tint, amount, gain)
     const KEYS: &[(f32, (u8, u8, u8), f32, f32)] = &[
-        (0.0, (86, 116, 196), 0.70, 0.52),
-        (4.0, (92, 124, 198), 0.66, 0.56),
-        (6.0, (255, 158, 118), 0.46, 0.68),
+        (0.0, (74, 104, 190), 0.82, 0.24),
+        (4.0, (80, 112, 192), 0.80, 0.26),
+        (5.5, (168, 130, 150), 0.60, 0.40),
+        (6.5, (255, 158, 118), 0.46, 0.66),
         (8.0, (255, 224, 188), 0.18, 0.93),
         (12.0, (255, 250, 240), 0.05, 1.00),
         (16.0, (255, 234, 200), 0.15, 0.96),
-        (18.5, (255, 168, 110), 0.40, 0.80),
-        (20.0, (232, 126, 104), 0.54, 0.68),
-        (22.0, (92, 124, 198), 0.68, 0.56),
-        (24.0, (86, 116, 196), 0.70, 0.52),
+        (18.5, (255, 168, 110), 0.40, 0.78),
+        (19.5, (232, 126, 104), 0.56, 0.52),
+        (21.0, (86, 114, 194), 0.78, 0.30),
+        (24.0, (74, 104, 190), 0.82, 0.24),
     ];
-    let h = hour_of_day(total_play_secs) as f32
-        + minute_of_hour(total_play_secs) as f32 / 60.0;
+    let h = hour_f(total_play_secs);
     let mut i = 0;
     while i + 1 < KEYS.len() && KEYS[i + 1].0 <= h {
         i += 1;
