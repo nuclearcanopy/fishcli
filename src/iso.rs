@@ -8311,8 +8311,26 @@ pub fn render(
                     // Courses. Stone lies in beds, sawn timber stands
                     // on end, so one grid serves both with different
                     // counts.
+                    //
+                    // Timber gets more than one row all the same. A
+                    // board is one piece of wood from sill to eave, but
+                    // the colour on it cannot be: at one row the key
+                    // below has nothing in it that varies upward, so
+                    // every board came out a single flat value its
+                    // whole height and the facade read as a
+                    // one-dimensional texture cloned down the wall.
+                    // The rows are bands of grain here rather than
+                    // joints, so nothing is cut between them.
+                    //
+                    // A board is also never thinner than two rendered
+                    // pixels: at `len * 4.0` a long shed asked for
+                    // boards under one pixel wide, and what reached the
+                    // screen was one colour per pixel column.
                     let (nco, ncol) = if m.timber {
-                        (1, ((len * 4.0) as i32).max(4))
+                        (
+                            (((eave - floor) / 0.46) as i32).clamp(2, 6),
+                            ((len / (PX_WALL * 2.0)) as i32).max(3),
+                        )
                     } else {
                         (
                             (((eave - floor) * 3.4) as i32).clamp(3, 9),
@@ -8335,7 +8353,15 @@ pub fn render(
                         };
                         let y0 = bed(r);
                         let y1 = bed(r + 1);
-                        let offs = 0.5 / ncol as f32 * (r % 2) as f32;
+                        // Boards run the full height of the wall, so
+                        // they never stagger: half a board of offset
+                        // per row would jog every board sideways at
+                        // each band of grain.
+                        let offs = if m.timber {
+                            0.0
+                        } else {
+                            0.5 / ncol as f32 * (r % 2) as f32
+                        };
                         for c in -1..=ncol {
                             let a = (c as f32 / ncol as f32 + offs).clamp(0.0, 1.0);
                             let b = ((c + 1) as f32 / ncol as f32 + offs).clamp(0.0, 1.0);
@@ -8354,18 +8380,68 @@ pub fn render(
                                 continue;
                             }
                             let key = (kx * 31 + c + fe as i32 * 7, kz * 31 + r);
-                            let mut cc = jit(wallc, key.0, key.1, 0x9106, 0.13);
-                            if hf(key.0, key.1, 0x9107) > 0.86 {
+                            // The board key, which holds down a whole
+                            // board where the stone key is per stone.
+                            let bkey = (key.0, kz * 31);
+                            let mut cc = if m.timber {
+                                // Value only, and more of it along the
+                                // board than across it. `jit` pulls the
+                                // hue about as well, and a wall whose
+                                // every board had its own hue read as a
+                                // painted palette rather than as sawn
+                                // wood off one stack: the same trap the
+                                // wall-walk flags hit.
+                                let v = 1.0
+                                    + (r01(bkey.0, bkey.1, 0x9106) - 0.5) * 0.11
+                                    + (r01(key.0, key.1, 0x9109) - 0.5) * 0.09;
+                                [wallc[0] * v, wallc[1] * v, wallc[2] * v]
+                            } else {
+                                jit(wallc, key.0, key.1, 0x9106, 0.13)
+                            };
+                            // One stone in seven is a darker one. Not
+                            // on boards: a dark band part way up a
+                            // board is a stain, and a dark whole board
+                            // is the column this was reported for.
+                            if !m.timber && hf(key.0, key.1, 0x9107) > 0.86 {
                                 cc = [cc[0] * 0.80, cc[1] * 0.78, cc[2] * 0.80];
                             }
-                            let out = 0.006 + 0.016 * hf(key.0, key.1, 0x9108);
+                            // A board stands proud as one piece; a
+                            // stone stands proud on its own account.
+                            let ok = if m.timber { bkey } else { key };
+                            let out = 0.006 + 0.016 * hf(ok.0, ok.1, 0x9108);
                             // Bed and perpend joints, never narrower
                             // than a pixel. They used to be a fiftieth
                             // of a tile, which is a fifth of a rendered
                             // pixel: the whole bond flickered as a
                             // field of dark specks while walking.
-                            let mj = (0.004 + 0.006 / len).max(PX * 0.5);
-                            let bedj = PX * 0.5;
+                            //
+                            // `a` and `b` are fractions of the face, so
+                            // a width wanted in world units has to be
+                            // divided by the face's length to get
+                            // there. It was not, and past about five
+                            // tiles of wall the two margins crossed in
+                            // the middle: every stone came out an
+                            // inverted sub-pixel sliver and the facade
+                            // was whatever the depth test happened to
+                            // pick per pixel. Capped against the stone
+                            // as well, so no count of courses can bring
+                            // that back.
+                            //
+                            // Boards butt instead. A board is two
+                            // pixels wide, so any gap between two of
+                            // them is under one and would crawl; what
+                            // separates them is the step in value
+                            // across the joint, which is what a plank
+                            // wall actually shows at this size.
+                            let mj = if m.timber {
+                                0.0
+                            } else {
+                                (0.004 + 0.006 / len).max(PX * 0.5)
+                            };
+                            // Grain is not a joint: a bed cut between
+                            // two bands would saw the boards into
+                            // bricks.
+                            let bedj = if m.timber { 0.0 } else { PX * 0.5 };
                             t.quad(
                                 fq(a + mj, b - mj, y0 + bedj, y1 - bedj, out),
                                 shade(normal, [cc[0] * dim, cc[1] * dim, cc[2] * dim], occ * 0.6),
