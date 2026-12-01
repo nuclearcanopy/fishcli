@@ -5973,30 +5973,52 @@ const CREST_DIR: (f32, f32) = (-0.9397, 0.3420);
 /// what read as "clear sine waves". Five with incommensurate wavenumbers
 /// never come back into step.
 ///
-/// The ratios are deliberately not harmonic: harmonics phase-lock into one
-/// repeating steep shape instead of wandering. The third row sits a long
-/// way off the first, as if it had arrived from a different storm, and
-/// where the two cross they stack into the short peaky lumps a real sea is
-/// full of. Amplitudes fall away faster than the wavenumbers climb, which
-/// is what a saturated wind sea does: the short trains contribute chop and
-/// steepness rather than height.
+/// What the five are *for* is the part that was wrong before. Put a
+/// quarter of the energy out at up to forty-nine degrees off the run and
+/// the sum is a saturated wind sea: steep, short-crested, every crest
+/// broken within a couple of tiles of where it started. Open ocean is
+/// not that. It is groundswell, made by a storm a long way off, and what
+/// survives the trip is long, low and very nearly unidirectional.
+///
+/// So the table is read as two parts. The first three rows are the swell
+/// proper: all but a fortieth of the energy, none of it more than ten
+/// degrees off the run, and the first two beat against each other over
+/// about seventeen tiles, which is what makes the sea arrive in sets
+/// instead of as one endless corrugation. The last two are chop, fanned
+/// wide on purpose and held to an eighth of the amplitude and less: they
+/// ride on the swell as texture and are never the thing the eye follows.
+///
+/// The ratios are deliberately not harmonic: harmonics phase-lock into
+/// one repeating steep shape instead of wandering.
 ///
 /// Nothing shorter than this belongs in the table. The terrain lattice is
 /// half a tile, so a train with a wavelength under about one and a third
 /// tiles cannot be carried by the mesh, and painting it into the colour
-/// alone would put foam where there is no crest.
+/// alone would put foam where there is no crest. Against `SWELL_K` below
+/// the five come out at 7.3, 5.1, 3.2, 2.1 and 1.4 tiles.
 const SWELL_SPEC: [(f32, f32, f32); 5] = [
-    (0.00, 1.00, 1.00),
-    (0.26, 1.63, 0.44),
-    (-0.85, 2.10, 0.32),
-    (0.58, 2.95, 0.22),
-    (-0.40, 4.40, 0.13),
+    (0.000, 1.00, 1.00),
+    (0.105, 1.42, 0.44),
+    (-0.165, 2.27, 0.26),
+    (0.620, 3.46, 0.150),
+    (-0.980, 5.21, 0.095),
 ];
 
 /// Wavenumber and angular frequency of the main train. Everything in
 /// `SWELL_SPEC` is relative to these.
-const SWELL_K: f32 = 1.15;
-const SWELL_W: f32 = 1.55;
+///
+/// A wavelength of seven and a third tiles, against five and a half
+/// before. Crest spacing is most of what separates a swell from chop,
+/// and at the old figure the dominant train was itself short enough to
+/// read as wind sea however the rest of the table was weighted.
+///
+/// The frequency falls with it rather than staying put. In deep water
+/// omega goes as the square root of the wavenumber, so a longer wave is a
+/// longer *period* as well: holding omega while the wave grew would have
+/// given a long swell running at the speed of chop, which is the one
+/// thing that would have given the retune away in motion.
+const SWELL_K: f32 = 0.86;
+const SWELL_W: f32 = 1.34;
 
 /// Scale from the raw spectrum sum to the -1..1 the crest profile wants,
 /// and the mean of that profile at each end of its range.
@@ -7031,7 +7053,7 @@ pub fn render(
         // on it so they vary *along* a wave rather than across it, which
         // is what keeps one crest one crest from end to end.
         let along = wxf * CREST_DIR.0 + wzf * CREST_DIR.1;
-        let sets = (0.55 + 1.00 * fbm(along * 0.12, wave * 0.11, 0x5F07, 3)).clamp(0.0, 1.5);
+        let sets = (0.55 + 1.00 * fbm(along * 0.075, wave * 0.09, 0x5F07, 3)).clamp(0.0, 1.5);
 
         // Whirlpools drag the water round with them, so swell crossing
         // one is bent into the spiral instead of marching through it
@@ -7078,7 +7100,7 @@ pub fn render(
         // break the sea into unrelated lumps instead. Keyed mostly on
         // position along the crest and only weakly across it, for the same
         // reason.
-        let wob = (fbm(along * 0.085, run * 0.03, 0x5F01, 2) - 0.5) * 1.00;
+        let wob = (fbm(along * 0.055, run * 0.022, 0x5F01, 2) - 0.5) * 1.05;
         let (qx, qz) = (px + SWELL_DIR.0 * wob, pz + SWELL_DIR.1 * wob);
         // And they do not arrive on the beat. Warping the clock rather
         // than the phase keeps the trains consistent with each other while
@@ -7148,12 +7170,21 @@ pub fn render(
         // of water with no fetch has no chop either: a lake wants to be
         // almost a mirror, and only almost.
         //
+        // The deep-water figure is most of what separates a groundswell
+        // from a ripple: a long wave at the old amplitude is a very wide
+        // very shallow hump and reads as flat water. The shoaling term
+        // is cut by as much as the deep one gained, so the total at the
+        // break is where it was. That is not tidiness. Foam is gated on
+        // the mesh height, to keep it off the cliff behind the water,
+        // and a taller nearshore crest pushes itself up through that
+        // gate and takes its own foam off with it.
+        //
         // The whirlpool term is the one deliberate exception to the
         // centring, and it is a hole rather than a lift: the eye of a
         // vortex is a funnel in the water, so it gets real geometry
         // instead of a painted ring. It is local, so away from a vortex
         // `swirl` is zero and the sea term is exactly as it was.
-        let sea = (0.105 + 0.185 * s.shoal) * s.strength * (s.h - s.mid)
+        let sea = (0.185 + 0.105 * s.shoal) * s.strength * (s.h - s.mid)
             + ((wxf * 0.9 - wzf * 0.7) * 0.85 + wave * 0.62).sin()
                 * 0.016
                 * (0.30 + 0.70 * s.strength.min(1.0))
@@ -7515,11 +7546,17 @@ pub fn render(
             // the crest shape varies, so where "mid height" sits varies
             // with it, and a fixed figure would wash a whole stretch of
             // sea pale or dark as the shape drifted.
+            //
+            // The gain is up with the swell's wavelength. A long wave
+            // changes height slowly from one tile to the next, so the
+            // same tint range spread over twice the distance is half the
+            // contrast per tile, and the sea goes quiet even though its
+            // crest and trough are further apart than before.
             let tone = w - s.mid;
-            let rim = smoothab(0.62, 0.96, w);
+            let rim = smoothab(0.56, 0.93, w);
             let sky_rim = [0.46, 0.62, 0.74];
             for k in 0..3 {
-                cc[k] *= 1.0 + 0.80 * tone * wetgate;
+                cc[k] *= 1.0 + 1.15 * tone * wetgate;
                 cc[k] += (sky_rim[k] - cc[k]) * rim * wetgate * 0.38;
             }
 
