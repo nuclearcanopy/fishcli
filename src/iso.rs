@@ -1295,7 +1295,6 @@ fn footprint<G: Fn(f32, f32) -> f32>(
     top_y: f32,
     top_r: f32,
     strength: f32,
-    near: bool,
 ) {
     use std::f32::consts::TAU;
     if strength < 0.02 || top_y < 0.02 {
@@ -1323,11 +1322,11 @@ fn footprint<G: Fn(f32, f32) -> f32>(
     // being one straight chord each. Both the silhouette and the way it
     // follows the ground depend on that: a chord a tile and a half long
     // cuts corners off the shape and bridges every dip under it.
-    let n = if near { 10usize } else { 6 };
+    const N: usize = 10;
     let mut out = [(0.0f32, 0.0f32, 0.0f32); 10];
     let mut ins = [(0.0f32, 0.0f32, 0.0f32); 10];
-    for (i, (o, ip)) in out.iter_mut().zip(ins.iter_mut()).take(n).enumerate() {
-        let th = TAU * i as f32 / n as f32;
+    for (i, (o, ip)) in out.iter_mut().zip(ins.iter_mut()).take(N).enumerate() {
+        let th = TAU * i as f32 / N as f32;
         let (s, c) = th.sin_cos();
         let f = (c + 1.0) * 0.5;
         let (ex, ez) = (ux * c + vx * s, uz * c + vz * s);
@@ -1342,25 +1341,21 @@ fn footprint<G: Fn(f32, f32) -> f32>(
         *ip = (cx + ex * r, oy, cz + ez * r);
     }
     let pr = |p: (f32, f32, f32)| cam.project(V3::new(p.0, p.1, p.2));
-    // Far off, the penumbra is a pixel or two wide and not worth a
-    // second pass, so the whole thing is the wide ring at a strength
-    // between the two.
-    let core = if near { &ins } else { &out };
+    // The tight ring is the umbra; the band out to the wide one is the
+    // penumbra.
+    let core = &ins;
     let mc = pr((mid.0, my, mid.1));
-    for i in 0..n {
-        let j = (i + 1) % n;
+    for i in 0..N {
+        let j = (i + 1) % N;
         // The umbra, as a fan off the middle.
         m.tri_blend(
             mc,
             pr(core[i]),
             pr(core[j]),
             [0.0; 3],
-            if near { strength } else { strength * 0.80 },
+            strength,
             false,
         );
-        if !near {
-            continue;
-        }
         // The penumbra, as the band *between* the two rings rather than
         // as a second disc under the first. The disc is the obvious way
         // to write it and costs the whole area of the shadow over
@@ -1695,7 +1690,6 @@ fn footprint_box<G: Fn(f32, f32) -> f32>(
     rect: (f32, f32, f32, f32),
     top_y: f32,
     strength: f32,
-    near: bool,
 ) {
     if strength < 0.02 || top_y < 0.02 {
         return;
@@ -1719,11 +1713,7 @@ fn footprint_box<G: Fn(f32, f32) -> f32>(
     // plan being swept is at least a tile across, so two thirds of a
     // tile is comfortable, and every step past that is the area of the
     // shadow rasterised again for nothing.
-    let steps = if near {
-        ((len / 0.68).ceil() as i32).clamp(1, 6)
-    } else {
-        2
-    };
+    let steps = ((len / 0.68).ceil() as i32).clamp(1, 6);
     for s in 0..=steps {
         let t = s as f32 / steps as f32;
         let rise = (ground(mx + ox * t, mz + oz * t) - g0).clamp(-1.2, 1.2);
@@ -1750,7 +1740,21 @@ pub struct CastView {
     pub charge: Option<f32>,
     /// True while a fish is worrying the bait.
     pub biting: bool,
+    /// Animation tick the line was released on, and the one the fish
+    /// took the bait on, on the same continuous clock `render` is handed
+    /// as `phase`. Subtracting gives the age of the throw and of the
+    /// bite in ticks, fraction included, so neither animation needs a
+    /// clock of its own and neither can drift out of step with the game.
+    pub flew_at: f64,
+    pub bit_at: f64,
 }
+
+/// Ticks the bobber spends in the air. A fifth of a second: long enough
+/// to read as a throw, short enough that the player is not waiting for
+/// the renderer before the line is fishing.
+const FLIGHT: f64 = 5.0;
+/// Ticks the splash and its crown last after the bobber lands.
+const SPLASH: f64 = 9.0;
 
 /// Things the game wants drawn over the world. Pure UI: the renderer
 /// draws them, it never decides them.
@@ -1807,6 +1811,19 @@ pub fn pick(world: &World, player: (i32, i32), w: i32, h: i32, px: f32, py: f32)
 /// chunky and readable rather than merely small, and it buys back the
 /// fill cost of all the detail geometry.
 const RES_DIV: i32 = 3;
+
+/// One rendered pixel, measured in tiles.
+///
+/// The smallest thing the rasteriser can represent. A feature thinner
+/// than this is not a thin feature, it is noise: whether any given pixel
+/// centre lands inside it depends on where the camera happens to be
+/// between two samples, and the camera slides continuously, so the
+/// answer flips every frame and the detail crawls. Mortar joints at a
+/// fifth of a pixel and grass blades at two thirds of one were the worst
+/// of it. Anything the eye is meant to read as a line is widened to at
+/// least this and its contrast dropped to suit, which trades a crisp
+/// line nobody can see for a soft one that holds still.
+const PX: f32 = RES_DIV as f32 / TILE_PX;
 
 // ---- the sun ----------------------------------------------------------
 //
@@ -3727,8 +3744,11 @@ pub fn render(
             let rh = r01(wxk, wyk, 0x1A6);
             let hgt2 = 0.10 + rh * 0.20;
             let g = jit([0.27, 0.41, 0.18], wxk, wyk, 0x1A7, 0.26);
-            let hwx = wr2.x * 0.045;
-            let hwz = wr2.z * 0.045;
+            // A blade narrower than a pixel is a dot that winks on and
+            // off as the camera slides, so the tuft is widened to read
+            // as a tuft instead.
+            let hwx = wr2.x * PX;
+            let hwz = wr2.z * PX;
             t.tri(
                 cam.project(V3::new(fx - hwx, hh, fz - hwz)),
                 cam.project(V3::new(fx + hwx, hh, fz + hwz)),
@@ -3744,9 +3764,9 @@ pub fn render(
                 ];
                 let fc = pal[(h2(wxk, wyk, 0x1A8) % 4) as usize];
                 t.tri(
-                    cam.project(V3::new(fx - 0.035, hh + hgt2, fz - 0.035)),
-                    cam.project(V3::new(fx + 0.035, hh + hgt2, fz + 0.035)),
-                    cam.project(V3::new(fx, hh + hgt2 + 0.05, fz)),
+                    cam.project(V3::new(fx - PX * 0.8, hh + hgt2, fz - PX * 0.8)),
+                    cam.project(V3::new(fx + PX * 0.8, hh + hgt2, fz + PX * 0.8)),
+                    cam.project(V3::new(fx, hh + hgt2 + PX * 1.2, fz)),
                     shade(up, fc, occ * 0.5),
                 );
             }
@@ -3979,8 +3999,16 @@ pub fn render(
             gy + if stands_on_ground(tl) { th * 0.8 } else { 0.0 },
             sun_dir,
         );
-        let detail = dx * dx + dy * dy < 15 * 15;
         let base = jit(base, wx, wy, 0xA11C, 0.07);
+
+        // Everything here is built at full detail however far away it
+        // is. There used to be a distance switch that dropped bough
+        // tiers, prism sides and shadow rings past fifteen tiles, and
+        // the view reaches fifty: almost all of the screen was the
+        // cheap version, and because the switch was a circle centred on
+        // the player it drew a visible ring that walked around with
+        // them. Any threshold does that, wherever it is put, so there
+        // is no longer one.
 
         // ---- the shadow this tile throws ----------------------------
         //
@@ -3994,17 +4022,12 @@ pub fn render(
         // zero and the footprint builders return without building
         // anything at all.
         let shadow = sun_up * 0.95;
-        // Same idea as `detail`: past this the penumbra and the step
-        // count stop buying anything the eye can resolve, and shadows
-        // are the widest thing in the frame so they are the ones that
-        // can least afford the fill.
-        let coarse = dx * dx + dy * dy >= 17 * 17;
         // The live ground, which is what a shadow lands on: over water
         // that is the swell, so a shadow rides it instead of lying flat
         // across it.
         let floor_at = |x: f32, z: f32| ground(x, z).0;
         let cast_lozenge = |sh: &mut Mesh, fx: f32, fz: f32, fr: f32, ty: f32, tr: f32, s: f32| {
-            footprint(sh, &cam, &floor_at, throw, (fx, fz), fr, ty, tr, s, !coarse);
+            footprint(sh, &cam, &floor_at, throw, (fx, fz), fr, ty, tr, s);
         };
 
         // ---- a house, built from its plan ---------------------------
@@ -4129,7 +4152,6 @@ pub fn render(
                         rect,
                         eave + rise * f - gmid,
                         shadow,
-                        !coarse,
                     );
                 }
             }
@@ -4243,10 +4265,14 @@ pub fn render(
                 // houses read as a W.
                 const NB: i32 = 12;
                 let nb = if gabled { NB } else { 1 };
+                // Lifted from a near-black backing. Now that the joints
+                // are a whole pixel wide they are actually seen, and a
+                // 40% backing read as a grid of slots cut through the
+                // wall rather than as mortar between stones.
                 let back = [
-                    wallc[0] * 0.40 * dim,
-                    wallc[1] * 0.40 * dim,
-                    wallc[2] * 0.42 * dim,
+                    wallc[0] * 0.54 * dim,
+                    wallc[1] * 0.52 * dim,
+                    wallc[2] * 0.52 * dim,
                 ];
                 for g in 0..nb {
                     let (a, b) = (g as f32 / nb as f32, (g + 1) as f32 / nb as f32);
@@ -4348,9 +4374,15 @@ pub fn render(
                             cc = [cc[0] * 0.80, cc[1] * 0.78, cc[2] * 0.80];
                         }
                         let out = 0.006 + 0.016 * hf(key.0, key.1, 0x9108);
-                        let m = 0.004 + 0.006 / len;
+                        // Bed and perpend joints, never narrower than a
+                        // pixel. They used to be a fiftieth of a tile,
+                        // which is a fifth of a rendered pixel: the
+                        // whole bond flickered as a field of dark specks
+                        // while the player walked.
+                        let m = (0.004 + 0.006 / len).max(PX * 0.5);
+                        let bedj = PX * 0.5;
                         t.quad(
-                            fq(a + m, b - m, y0 + 0.012, y1 - 0.012, out),
+                            fq(a + m, b - m, y0 + bedj, y1 - bedj, out),
                             shade(normal, [cc[0] * dim, cc[1] * dim, cc[2] * dim], occ * 0.6),
                         );
                     }
@@ -4463,7 +4495,10 @@ pub fn render(
                         );
                         // Sill, lintel and two jambs, standing proud of
                         // the courses so the frame reads at this size.
-                        let fr = 0.045;
+                        // Wide enough to survive the sample grid: a
+                        // mullion under a pixel wide is the detail the
+                        // flicker was most visible on.
+                        let fr = PX * 1.1;
                         for (qa, qb, ya, yb) in [
                             (a - wq * 0.10, b + wq * 0.10, y0 - fr, y0 + 0.012),
                             (a - wq * 0.10, b + wq * 0.10, y1 - 0.012, y1 + fr),
@@ -4646,7 +4681,6 @@ pub fn render(
                     (x0, z0, x0 + 1.0, z0 + 1.0),
                     built,
                     shadow,
-                    !coarse,
                 );
             }
             // Inset only where the wall actually ends. Insetting every
@@ -4977,7 +5011,6 @@ pub fn render(
                     (x0, z0, x0 + 1.0, z0 + 1.0),
                     0.62,
                     shadow,
-                    !coarse,
                 );
             }
             // Shadow must be sampled at the deck's own height. Testing
@@ -5368,7 +5401,7 @@ pub fn render(
             if !stal {
                 cast_lozenge(sh, cx, cz, rad * 0.86, tall * 0.55, rad * 0.70, shadow);
             }
-            let sides = if detail { 7 } else { 5 };
+            let sides = 7;
             boulder(
                 &mut t,
                 &cam,
@@ -5395,16 +5428,15 @@ pub fn render(
                     rad * 0.62,
                     tall * (0.45 + 0.28 * r01(wx, wy, 0x5109)),
                     (sharp + 0.25).min(1.0),
-                    if detail { 6 } else { 4 },
+                    6,
                     h2(wx, wy, 0x5111),
                     [base[0] * 0.93, base[1] * 0.94, base[2] * 0.97],
                     occ,
                     &shade,
                 );
             }
-            // Spalled chips around the foot. Near only: at a distance
-            // they are a pixel each and all they buy is fill.
-            if detail && !stal {
+            // Spalled chips around the foot.
+            if !stal {
                 for k in 0..3 {
                     if r01(wx * 7 + k, wy * 7, 0x510A) < 0.55 {
                         continue;
@@ -5564,7 +5596,7 @@ pub fn render(
                         occ,
                         &shade,
                     );
-                    let nt = if detail { 5 } else { 3 };
+                    let nt = 5;
                     let dark = [0.11 + hue * 0.3, 0.27 + hue, 0.14 - hue * 0.3];
                     for k in 0..nt {
                         let f = k as f32 / (nt - 1) as f32;
@@ -5578,11 +5610,11 @@ pub fn render(
                             c0,
                             rad,
                             tall * (0.30 - 0.11 * f),
-                            if detail { 6 } else { 5 },
+                            6,
                             h2(wx, wy, 0x6110 + k as u32),
                             tint(k, [dark[0] * lit, dark[1] * lit, dark[2] * lit]),
                             occ_leaf * (1.0 - 0.22 * f),
-                            detail,
+                            true,
                             &shade,
                         );
                     }
@@ -5617,7 +5649,7 @@ pub fn render(
                     // carrying its own mass of leaves, so the crown is
                     // attached to the tree instead of balanced on it.
                     let fk = ax(fkf);
-                    let nb = if detail { 3 } else { 2 };
+                    let nb = 3;
                     let green = [0.16 + hue * 0.5, 0.36 + hue, 0.15 - hue * 0.4];
                     for k in 0..nb {
                         let a = (k as f32 / nb as f32 + r01(wx, wy, 0x600A)) * TAU;
@@ -5645,7 +5677,7 @@ pub fn render(
                             V3::new(tip.x, tip.y + 0.13 * rs, tip.z),
                             0.52 * rs * (0.82 + 0.36 * hf(wx + k, wy + k, 0x600D)),
                             0.36 * rs,
-                            if detail { 6 } else { 5 },
+                            6,
                             h2(wx, wy, 0x6120 + k as u32),
                             tint(k, green),
                             occ_leaf,
@@ -5660,7 +5692,7 @@ pub fn render(
                         V3::new(fk.x + lx * 0.4, gy + tall * 0.94, fk.z + lz * 0.4),
                         0.46 * rs,
                         0.30 * rs,
-                        if detail { 6 } else { 4 },
+                        6,
                         h2(wx, wy, 0x6124),
                         tint(7, [green[0] * 1.14, green[1] * 1.12, green[2] * 1.10]),
                         occ_leaf * 0.8,
@@ -5707,7 +5739,7 @@ pub fn render(
                     // which is what gives a birch its slim read next to
                     // the broadleaf beside it.
                     let green = [0.27 + hue, 0.45 + hue, 0.17 - hue * 0.4];
-                    let nm = if detail { 3 } else { 2 };
+                    let nm = 3;
                     for k in 0..nm {
                         let c0 = ax(0.60 + 0.18 * k as f32);
                         blob(
@@ -5720,7 +5752,7 @@ pub fn render(
                             ),
                             0.42 * rs * (1.16 - 0.22 * k as f32),
                             0.28 * rs,
-                            if detail { 6 } else { 5 },
+                            6,
                             h2(wx, wy, 0x6130 + k as u32),
                             tint(k, green),
                             occ_leaf * (1.0 - 0.1 * k as f32),
@@ -5769,7 +5801,7 @@ pub fn render(
                         &shade,
                     );
                     let fk = ax(fkf);
-                    let nb = if detail { 4 } else { 2 };
+                    let nb = 4;
                     for k in 0..nb {
                         let a = (k as f32 / nb as f32 + r01(wx, wy, 0x6012)) * TAU;
                         let out = 0.44 * rs * (0.55 + 0.85 * hf(wx + k, wy, 0x6013));
@@ -5805,7 +5837,7 @@ pub fn render(
                             occ,
                             &shade,
                         );
-                        if detail && k % 2 == 0 {
+                        if k % 2 == 0 {
                             let twig = V3::new(
                                 mid.x - sa * out * 0.40,
                                 mid.y + rise * 0.30,
@@ -5833,7 +5865,7 @@ pub fn render(
                     let bend = 0.34 + 0.26 * r01(wx, wy, 0x6016);
                     let (bx, bz) = (ba.cos() * bend, ba.sin() * bend);
                     let seg = |f: f32| V3::new(cx + bx * f * f, gy + tall * f, cz + bz * f * f);
-                    let ns = if detail { 4 } else { 2 };
+                    let ns = 4;
                     for k in 0..ns {
                         let f0 = k as f32 / ns as f32;
                         let f1 = (k + 1) as f32 / ns as f32;
@@ -5853,7 +5885,7 @@ pub fn render(
                         );
                     }
                     let crown = seg(1.0);
-                    let nf = if detail { 8 } else { 5 };
+                    let nf = 8;
                     let green = [0.22 + hue, 0.43 + hue, 0.17 - hue * 0.4];
                     for k in 0..nf {
                         let a = (k as f32 / nf as f32 + r01(wx, wy, 0x6018)) * TAU;
@@ -5902,7 +5934,7 @@ pub fn render(
                         &shade,
                     );
                     let green = [0.19 + hue, 0.38 + hue, 0.15 - hue * 0.4];
-                    let nm = if detail { 3 } else { 1 };
+                    let nm = 3;
                     for k in 0..nm {
                         let a = (k as f32 / nm as f32 + r01(wx, wy, 0x601A)) * TAU;
                         let d = if nm == 1 { 0.0 } else { 0.20 * rs };
@@ -5916,7 +5948,7 @@ pub fn render(
                             ),
                             0.38 * rs,
                             0.22 * rs,
-                            if detail { 6 } else { 5 },
+                            6,
                             h2(wx, wy, 0x6140 + k as u32),
                             tint(k, green),
                             occ_leaf,
@@ -6006,7 +6038,6 @@ pub fn render(
             0.52,
             0.12,
             sun_up * 0.9,
-            true,
         );
         t.shadow(&sh.v, shadow_mul);
     }
@@ -6054,12 +6085,25 @@ pub fn render(
             .max(1.0);
         let (fdx, fdz) = (cv.facing.0 as f32 / fl, cv.facing.1 as f32 / fl);
 
+        // How long ago the line was released, in ticks. Zero and below
+        // while winding up, because nothing has been thrown yet.
+        let age = (phase - cv.flew_at).max(0.0);
+        // How far through the throw the bobber is, 0 at the rod tip and
+        // 1 the moment it hits the water.
+        let fly = (age / FLIGHT).clamp(0.0, 1.0) as f32;
+
         // Wind-up pulls the tip back over the shoulder and the release
         // whips it forward, so the rod reads as loaded rather than as a
         // stick glued to the player.
+        //
+        // The whip is the back half of that: at the instant of release
+        // the rod is still unloading, so it carries on past where it
+        // rests and springs back over the flight. Without it the tip
+        // snaps to the resting angle on the frame the line goes out and
+        // the throw looks like the bobber was dropped.
         let ang = match cv.charge {
             Some(c) => -0.50 + 1.70 * c,
-            None => 0.78,
+            None => 0.78 + 0.46 * (1.0 - fly) * (1.0 - fly),
         };
         let (sa, ca) = ang.sin_cos();
         // Held out to one side, the way anyone actually holds a rod.
@@ -6155,13 +6199,51 @@ pub fn render(
             } else {
                 0.0
             };
-            let by = bw + 0.045 - dip;
-            let bob = (bl_x, by, bl_z);
+            // Where the float sits once it is fishing.
+            let rest = (bl_x, bw + 0.045 - dip, bl_z);
+
+            // The throw.
+            //
+            // The bobber used to simply exist at its destination the
+            // frame the line went out. It now leaves the rod tip and
+            // flies there: horizontal travel linear, because nothing
+            // slows it down, and height the straight line between the
+            // two ends plus a parabola, which is what a thrown weight
+            // does. The arc grows with the distance, so a long cast is
+            // lobbed and a flick at the next tile is not.
+            //
+            // Timed off `cv.flew_at` against the renderer's own
+            // continuous clock, so this is the picture catching up with
+            // the fishing rules rather than the rules waiting on the
+            // picture: the line is already fishing while it is in the
+            // air, exactly as it was before.
+            let reach =
+                ((rest.0 - tip.0) * (rest.0 - tip.0) + (rest.2 - tip.2) * (rest.2 - tip.2)).sqrt();
+            let bob = if fly < 1.0 {
+                let arc = (0.26 + 0.30 * reach) * 4.0 * fly * (1.0 - fly);
+                (
+                    tip.0 + (rest.0 - tip.0) * fly,
+                    tip.1 + (rest.1 - tip.1) * fly + arc,
+                    tip.2 + (rest.2 - tip.2) * fly,
+                )
+            } else {
+                rest
+            };
+            let (bx3, by, bz3) = bob;
 
             // Line, sagging between tip and float. A straight segment
             // reads as a wire; the sag is what makes it monofilament.
+            // In the air there is almost none of it: line running off a
+            // reel behind a weight is pulled straight, and the belly
+            // only forms once the bobber has landed.
             const NL: i32 = 9;
-            let sag = if cv.biting { 0.07 } else { 0.17 };
+            let sag = if fly < 1.0 {
+                0.02 + 0.15 * fly
+            } else if cv.biting {
+                0.07
+            } else {
+                0.17
+            };
             let lp = |k: i32| {
                 let u = k as f32 / NL as f32;
                 (
@@ -6188,37 +6270,31 @@ pub fn render(
                     (-rad, rad, -rad, -rad, -1.0, 0.0),
                 ] {
                     t.tri(
-                        pr(bl_x + ax * 0.55, y0, bl_z + az * 0.55),
-                        pr(bl_x + bx2 * 0.55, y0, bl_z + bz2 * 0.55),
-                        pr(bl_x + (ax + bx2) * 0.5, y1, bl_z + (az + bz2) * 0.5),
+                        pr(bx3 + ax * 0.55, y0, bz3 + az * 0.55),
+                        pr(bx3 + bx2 * 0.55, y0, bz3 + bz2 * 0.55),
+                        pr(bx3 + (ax + bx2) * 0.5, y1, bz3 + (az + bz2) * 0.5),
                         shade(V3::new(nx, 0.5, nz).norm(), col, 0.0),
                     );
                 }
             }
             strut(
                 &mut t,
-                (bl_x, by + br * 1.1, bl_z),
-                (bl_x, by + br * 2.1, bl_z),
+                (bx3, by + br * 1.1, bz3),
+                (bx3, by + br * 2.1, bz3),
                 0.70,
                 [0.20, 0.20, 0.22],
             );
 
-            // Ripples spreading from the float. Blended, so they lie on
-            // the water rather than painting over it.
-            for k in 0..3 {
-                let ph = ((phase * 0.035 + k as f64 * 0.34) % 1.0).max(0.02) as f32;
-                let rad = 0.18 + ph * (if cv.biting { 0.70 } else { 0.46 });
-                let a = (1.0 - ph) * if cv.biting { 0.34 } else { 0.20 };
-                if a < 0.015 {
-                    continue;
-                }
+            // One ring lying on the water around the point of impact.
+            // Shared by the splash and by the ripples that follow it so
+            // the two cannot disagree about where the water is.
+            let ring = |t: &mut Target, rad: f32, w: f32, col: [f32; 3], a: f32| {
                 const NR: i32 = 10;
                 for s in 0..NR {
                     let (t0, t1) = (
-                        s as f32 / NR as f32 * std::f32::consts::TAU,
-                        (s + 1) as f32 / NR as f32 * std::f32::consts::TAU,
+                        s as f32 / NR as f32 * TAU,
+                        (s + 1) as f32 / NR as f32 * TAU,
                     );
-                    let w = 0.075;
                     let q = [
                         (rad * t0.cos(), rad * t0.sin()),
                         (rad * t1.cos(), rad * t1.sin()),
@@ -6229,7 +6305,173 @@ pub fn render(
                         let (lx, lz) = (bl_x + ox, bl_z + oz);
                         pr(lx, ground(lx, lz).0 + 0.015, lz)
                     });
-                    t.quad_blend(q, [0.80, 0.86, 0.88], a);
+                    t.quad_blend(q, col, a);
+                }
+            };
+
+            // The splash, for the few ticks after the bobber arrives: a
+            // crown of droplets thrown up and falling back, over a white
+            // ring running out from under it. Keyed on the age of the
+            // throw, so it happens where and when the float lands rather
+            // than on a clock that has been running since the game
+            // started.
+            let sp = ((age - FLIGHT) / SPLASH) as f32;
+            if (0.0..1.0).contains(&sp) {
+                ring(
+                    &mut t,
+                    0.12 + sp * 0.70,
+                    0.13,
+                    [0.97, 0.99, 1.00],
+                    0.85 * (1.0 - sp) * (1.0 - sp),
+                );
+                // The crown, over in the first half of the splash: water
+                // thrown up by the hit is back down long before the ring
+                // has finished running out.
+                let cs = (sp * 2.2).min(1.0);
+                for k in 0..8 {
+                    let a = k as f32 * (TAU / 8.0) + 0.4;
+                    let (sa2, ca2) = a.sin_cos();
+                    // Thrown out at a fixed speed and pulled back down,
+                    // so a droplet is a real little parabola and the
+                    // crown opens as it rises.
+                    let up = (0.22 + 0.16 * hf(k, 1, 0x4B0B)) * cs * (1.0 - cs) * 4.0;
+                    let out = 0.06 + (0.26 + 0.18 * hf(k, 0, 0x4B0B)) * cs;
+                    let (dx3, dz3) = (ca2 * out, sa2 * out);
+                    strut(
+                        &mut t,
+                        (bl_x + dx3, rest.1 + up, bl_z + dz3),
+                        (bl_x + dx3, rest.1 + up + 0.07 + 0.05 * (1.0 - cs), bl_z + dz3),
+                        1.15,
+                        [0.95, 0.98, 0.99],
+                    );
+                }
+            }
+
+            // The bite mark: a solid exclamation point standing over the
+            // float, turning on the spot.
+            //
+            // Built as real boxes rather than painted as a sprite, so it
+            // has thickness and the spin reads: at a quarter turn you
+            // see the edge of the stem and at a half turn its back. It
+            // bounces in on an overshoot rather than sliding, because a
+            // mark that arrives at its resting height is a mark the eye
+            // does not catch, and it pulses toward white, which is the
+            // part that carries at this pixel size.
+            //
+            // Lit by its own key light, not by the sun. It is a signal
+            // to the player, and a signal that goes dark at night or
+            // turns its unlit side to the camera every half second is
+            // not doing its job.
+            if cv.biting {
+                let bite = (phase - cv.bit_at).max(0.0) as f32;
+                // Critically damped overshoot: 0 at the instant of the
+                // bite, past 1 a fifth of a second later, settled soon
+                // after. Drives the height and the size together so the
+                // mark springs out of the float.
+                let pop = 1.0 - (-0.30 * bite).exp() * (0.70 * bite).cos();
+                let sz = pop.max(0.05);
+                // Idle bob once the bounce has run out, so it never sits
+                // perfectly still.
+                let lift = 0.52 + 0.50 * pop + 0.03 * (bite * 0.30).sin();
+                let (spin_s, spin_c) = (bite * 0.26).sin_cos();
+                // Red, pulsing toward white and back about every three
+                // seconds. Not all the way to white: the mark is often
+                // over foam, and a white glyph on a breaker is a glyph
+                // nobody can find.
+                let w = (0.5 - 0.5 * (bite * 0.46).cos()) * 0.82;
+                let col = [
+                    0.93 + 0.07 * w,
+                    0.15 + 0.80 * w,
+                    0.11 + 0.82 * w,
+                ];
+                const KEY: V3 = V3 {
+                    x: 0.42,
+                    y: 0.74,
+                    z: -0.52,
+                };
+                let lamp = |n: V3, c: [f32; 3], _occ: f32| -> [f32; 3] {
+                    let k = 0.62 + 0.38 * n.dot(KEY).max(0.0);
+                    [c[0] * k, c[1] * k, c[2] * k]
+                };
+                // One box of the glyph, turned about the vertical by the
+                // spin. `hx0`/`hx1` taper it, which is what makes the
+                // stem a stem and not a post.
+                let mut bar = |y0: f32, y1: f32, hx0: f32, hx1: f32, hz: f32, c: [f32; 3]| {
+                    let ctr = V3::new(bx3, (y0 + y1) * 0.5, bz3);
+                    let v = |ox: f32, oy: f32, oz: f32| {
+                        V3::new(
+                            bx3 + ox * spin_c - oz * spin_s,
+                            oy,
+                            bz3 + ox * spin_s + oz * spin_c,
+                        )
+                    };
+                    let p8 = [
+                        v(-hx0, y0, -hz),
+                        v(hx0, y0, -hz),
+                        v(hx0, y0, hz),
+                        v(-hx0, y0, hz),
+                        v(-hx1, y1, -hz),
+                        v(hx1, y1, -hz),
+                        v(hx1, y1, hz),
+                        v(-hx1, y1, hz),
+                    ];
+                    for f in [
+                        [0, 1, 2, 3],
+                        [4, 7, 6, 5],
+                        [0, 4, 5, 1],
+                        [1, 5, 6, 2],
+                        [2, 6, 7, 3],
+                        [3, 7, 4, 0],
+                    ] {
+                        // Path-qualified: the ground pass further up
+                        // binds its own `facet`.
+                        crate::iso::facet(
+                            &mut t,
+                            &cam,
+                            &[p8[f[0]], p8[f[1]], p8[f[2]], p8[f[3]]],
+                            ctr,
+                            c,
+                            0.0,
+                            &lamp,
+                        );
+                    }
+                };
+                let foot = by + br * 1.5 + lift;
+                // A slab, not a post. The glyph is an extruded `!`:
+                // wide across, thin through. That is what makes the
+                // spin read, because a box with a square plan looks the
+                // same from every quarter turn and a flat one does not.
+                // Sized against the rendered pixel, so the thin edge is
+                // still over a pixel wide when it turns side on.
+                let hz = (0.072 * sz).max(PX * 0.8);
+                let dot_h = 0.17 * sz;
+                let dr = (0.125 * sz).max(PX * 0.9);
+                // Dot at the bottom, then a gap, then the tapered stem.
+                bar(foot, foot + dot_h, dr, dr, hz, col);
+                let s0 = foot + dot_h + 0.16 * sz;
+                bar(
+                    s0,
+                    s0 + 0.58 * sz,
+                    (0.098 * sz).max(PX * 0.8),
+                    (0.175 * sz).max(PX * 1.0),
+                    hz,
+                    col,
+                );
+            }
+
+            // Ripples spreading from the float. Blended, so they lie on
+            // the water rather than painting over it. Nothing before the
+            // bobber has landed: a float in the air is not disturbing
+            // anything.
+            if fly >= 1.0 {
+                for k in 0..3 {
+                    let ph = (((age - FLIGHT) * 0.035 + k as f64 * 0.34) % 1.0).max(0.02) as f32;
+                    let rad = 0.18 + ph * (if cv.biting { 0.70 } else { 0.46 });
+                    let a = (1.0 - ph) * if cv.biting { 0.34 } else { 0.20 };
+                    if a < 0.015 {
+                        continue;
+                    }
+                    ring(&mut t, rad, 0.075, [0.80, 0.86, 0.88], a);
                 }
             }
         }
@@ -6434,6 +6676,8 @@ mod tests {
                     facing: (0, 1),
                     charge: None,
                     biting: true,
+                    flew_at: 0.0,
+                    bit_at: 0.0,
                 }),
                 slide: (0.0, 0.0),
             },
@@ -6858,6 +7102,96 @@ mod tests {
         }
     }
 
+    /// Moving the camera by (+1, -1) tiles is an exact 44 output pixel
+    /// horizontal translation and nothing else, so two frames a step
+    /// apart must agree pixel for pixel once one is slid over. Anything
+    /// that does not is keyed on the camera rather than on the world,
+    /// which is what crawls and flickers while the player walks.
+    #[test]
+    #[ignore]
+    fn dump_stability() {
+        let world = World::new(0xDEAD_BEEF);
+        let (w, h) = (1184, 752);
+        for (name, p) in [("fxp-stab-a", (0, 2)), ("fxp-stab-b", (1, 1))] {
+            let c = render(&world, p, w, h, (1.0, 1.0, 1.0), 13.0, 40.0, Marks::default());
+            ppm(name, &c, w, h);
+        }
+    }
+
+    /// The cast, frame by frame: the wind-up, the bobber in the air, the
+    /// splash and the bite. A still cannot tell you whether a throw
+    /// reads as a throw, so this sweeps the whole thing.
+    #[test]
+    #[ignore]
+    fn dump_cast() {
+        let world = World::new(0xDEAD_BEEF);
+        let (w, h) = (1184, 752);
+        // Somewhere the cast is not immediately shunted sideways: dry
+        // land with a clear run of open water straight ahead, which is
+        // what the throw has to be judged on.
+        let mut stand = (0, 2);
+        'f: for r in 2..40 {
+            for dx in -r..=r {
+                for dz in -r..=r {
+                    let (x, z) = (dx, 2 + dz);
+                    if tile_h(world.get_cached(x, z), x, z) < 0.2 {
+                        continue;
+                    }
+                    if (1..=6).all(|d| {
+                        matches!(world.get_cached(x, z + d), Tile::Water | Tile::DeepWater)
+                    }) && !matches!(
+                        world.get_cached(x, z),
+                        Tile::Wall | Tile::Roof | Tile::Dock | Tile::Bench
+                    ) {
+                        stand = (x, z);
+                        break 'f;
+                    }
+                }
+            }
+        }
+        println!("cast from {stand:?}");
+        let flew = 100.0f64;
+        // Wind-up at three charges, then every tick of the flight and
+        // the splash, then the bite well after it starts.
+        let mut shots: Vec<(String, f64, Option<f32>, bool)> = vec![
+            ("wind0".into(), flew - 20.0, Some(0.15), false),
+            ("wind1".into(), flew - 10.0, Some(0.60), false),
+            ("wind2".into(), flew - 1.0, Some(0.98), false),
+        ];
+        for k in 0..12 {
+            let t = k as f64 * 1.25;
+            shots.push((format!("fly{k:02}"), flew + t, None, false));
+        }
+        for k in 0..8 {
+            shots.push((format!("bite{k:02}"), flew + 40.0 + k as f64 * 1.5, None, true));
+        }
+        for (name, ph, charge, biting) in shots {
+            let c = render(
+                &world,
+                stand,
+                w,
+                h,
+                (1.0, 1.0, 1.0),
+                13.0,
+                ph,
+                Marks {
+                    hover: None,
+                    target: None,
+                    cast: Some(CastView {
+                        bobber: (stand.0, stand.1 + 4),
+                        facing: (0, 1),
+                        charge,
+                        biting,
+                        flew_at: flew,
+                        bit_at: flew + 40.0,
+                    }),
+                    slide: (0.0, 0.0),
+                },
+            );
+            ppm(&format!("fxp-cast-{name}"), &c, w, h);
+        }
+    }
+
     /// Write a canvas out as a PPM. Shared by the dumps below.
     fn ppm(name: &str, c: &Canvas, w: i32, h: i32) {
         use std::io::Write;
@@ -7102,6 +7436,8 @@ mod tests {
                         facing: (-1, 0),
                         charge: None,
                         biting: true,
+                        flew_at: 0.0,
+                        bit_at: 0.0,
                     }),
                     slide: (0.0, 0.0),
                 },
@@ -7130,6 +7466,8 @@ mod tests {
                 facing: (-1, 0),
                 charge: None,
                 biting: true,
+                flew_at: 0.0,
+                bit_at: 0.0,
             }),
             slide: (0.0, 0.0),
         };

@@ -429,6 +429,12 @@ pub struct CastState {
     pub cast_strength: f32,
     pub wait_ticks_left: u32,
     pub bite_ticks_left: u32,
+    /// `anim_tick` the line was released on, and the one the fish took
+    /// the bait on. The renderer animates the throw and the bite mark
+    /// off these; it has a continuous clock in the same units, so a
+    /// stamp is all it needs and the animation is not a second clock.
+    pub flew_at: u64,
+    pub bit_at: u64,
     /// True when the bobber landed inside an active hotspot patch.
     /// Boosts catch speed and zeroes out the trash gate.
     pub hotspot: bool,
@@ -2468,6 +2474,7 @@ impl App {
     }
 
     fn tick_cast(&mut self) {
+        let now = self.anim_tick;
         let Some(c) = self.cast.as_mut() else {
             return;
         };
@@ -2488,6 +2495,7 @@ impl App {
                     c.wait_ticks_left -= 1;
                 } else {
                     c.phase = CastPhase::Biting;
+                    c.bit_at = now;
                     c.bite_ticks_left = 40;
                 }
             }
@@ -2517,6 +2525,7 @@ impl App {
         let scales_bite_speed = self.scales_bonus("bite_speed");
         let pre_weather = self.current_weather();
         let pre_total_secs = self.total_play_secs();
+        let now = self.anim_tick;
         let Some(c) = self.cast.as_mut() else {
             return;
         };
@@ -2590,6 +2599,7 @@ impl App {
                 let scaled =
                     secs * (1.0 - c.cast_strength * 0.5) * self.buffs.wait_mult() * bite_mult;
                 c.wait_ticks_left = (scaled * 20.0).max(20.0) as u32;
+                c.flew_at = now;
                 c.phase = CastPhase::Waiting;
                 self.narrator
                     .say(format!("Cast lands {} tiles out. Waiting...", bd));
@@ -3081,6 +3091,8 @@ impl App {
                 charge: matches!(c.phase, CastPhase::Casting)
                     .then(|| c.cast_pos.clamp(0.0, 1.0)),
                 biting: matches!(c.phase, CastPhase::Biting),
+                flew_at: c.flew_at as f64,
+                bit_at: c.bit_at as f64,
             }),
             slide: self.view_slide(),
         }
@@ -5996,6 +6008,8 @@ impl App {
                     cast_strength: 0.0,
                     wait_ticks_left: 0,
                     bite_ticks_left: 0,
+                    flew_at: 0,
+                    bit_at: 0,
                     hotspot: false,
                 });
             }
@@ -6037,6 +6051,8 @@ impl App {
                         cast_strength: 0.0,
                         wait_ticks_left: 0,
                         bite_ticks_left: 0,
+                        flew_at: 0,
+                        bit_at: 0,
                         hotspot: false,
                     });
                 } else {
