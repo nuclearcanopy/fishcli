@@ -10039,7 +10039,17 @@ pub fn render(
             for (ry, rh) in [(gy + 0.52, 0.11), (gy + 1.02, 0.11)] {
                 let (nx, nz) = if rc.along_x { (0.0, 1.0) } else { (1.0, 0.0) };
                 let n = V3::new(nx, 0.0, nz);
-                let o = 0.175;
+                // Pegged on the face the attacker is on. These used to
+                // be nailed to whichever side pointed at the camera,
+                // which put them inside the fence on half the runs,
+                // and now that the fighting platform is hung there as
+                // well they came up through its deck.
+                let o = 0.175
+                    * if rc.along_x {
+                        rc.out.1 as f32
+                    } else {
+                        rc.out.0 as f32
+                    };
                 let (qx0, qz0, qx1, qz1) = if rc.along_x {
                     (x0, z0 + 0.5 + o, x0 + 1.0, z0 + 0.5 + o)
                 } else {
@@ -10054,6 +10064,100 @@ pub fn render(
                     ],
                     shade(n, rail, occ * 0.65),
                 );
+            }
+            // ---- the fighting platform -----------------------------
+            //
+            // A palisade's wall-walk is carpentry too: a plank deck
+            // hung on the inside of the stakes, with a handrail along
+            // its open edge. The stakes themselves are the outer
+            // parapet, which is why the deck sits below their tops.
+            //
+            // Like the masonry walk, every member spans the cell's
+            // whole length along the run and butts into its
+            // neighbour's, so the platform is one route and not a line
+            // of separate landings. Across the run it is measured from
+            // the stakes' own centreline, never from anything that
+            // changes at a pier.
+            let os = if rc.along_x { rc.out.1 } else { rc.out.0 } as f32;
+            let into = -os;
+            // Set clear of the stakes' inner face rather than tucked
+            // behind it. A deck lying this close to edge-on covers
+            // about twenty-one final pixels per world unit across the
+            // run, so the half of it the stakes stood in front of was
+            // the half that would have read, and what reached the
+            // screen was a dotted line of board ends. Hung on brackets
+            // it oversails the cell behind by a fifth, which is how
+            // one of these was built anyway.
+            let (dv0, dv1) = (0.5 + into * 0.17, 0.5 + into * 0.70);
+            let deck = gy + 0.92;
+            let plank = [0.64, 0.54, 0.39];
+            let vq = |t: &mut Mesh, a: f32, b: f32, y0: f32, y1: f32, v: f32, c: [f32; 3]| {
+                let (nx, nz) = if rc.along_x { (0.0, 1.0) } else { (1.0, 0.0) };
+                let (qx0, qz0, qx1, qz1) = if rc.along_x {
+                    (x0 + a, z0 + v, x0 + b, z0 + v)
+                } else {
+                    (x0 + v, z0 + a, x0 + v, z0 + b)
+                };
+                t.quad(
+                    [
+                        p(qx0, y1, qz0),
+                        p(qx1, y1, qz1),
+                        p(qx1, y0, qz1),
+                        p(qx0, y0, qz0),
+                    ],
+                    shade(V3::new(nx, 0.0, nz), c, occ * 0.65),
+                );
+            };
+            // Decking, two boards wide, running along the walk. Keyed
+            // off the run so two cells never lay the same board twice
+            // nor leave a gap where they meet.
+            for j in 0..2 {
+                let a = dv0 + (dv1 - dv0) * j as f32 / 2.0;
+                let b = dv0 + (dv1 - dv0) * (j + 1) as f32 / 2.0;
+                let c = jit(plank, rc.along * 5 + j, rc.along_x as i32, 0x5A16, 0.11);
+                let (qx0, qz0, qx1, qz1) = if rc.along_x {
+                    (x0, z0 + a.min(b), x0 + 1.0, z0 + a.max(b))
+                } else {
+                    (x0 + a.min(b), z0, x0 + a.max(b), z0 + 1.0)
+                };
+                t.quad(
+                    [
+                        p(qx0, deck, qz0),
+                        p(qx1, deck, qz0),
+                        p(qx1, deck, qz1),
+                        p(qx0, deck, qz1),
+                    ],
+                    shade(up, [c[0] * 1.18, c[1] * 1.16, c[2] * 1.12], occ * 0.5),
+                );
+            }
+            // The deck's own thickness, which is what stops it reading
+            // as a painted stripe down the inside of the fence.
+            vq(
+                &mut *t,
+                0.0,
+                1.0,
+                deck - 0.10,
+                deck,
+                dv1,
+                [plank[0] * 0.40, plank[1] * 0.40, plank[2] * 0.44],
+            );
+            // Handrail: two bars the length of the cell, and posts on
+            // the run's own index so a post never lands on a joint.
+            //
+            // Sawn and weathered rather than barked, which is the one
+            // thing that stops the rail reading as another row of
+            // stakes: at this size a member is told apart from its
+            // neighbour by value long before it is told apart by
+            // shape.
+            let hand = jit([0.56, 0.47, 0.35], rc.along, 1, 0x5A18, 0.08);
+            for (ry, rh) in [(deck + 0.22, 0.14), (deck + 0.50, 0.15)] {
+                vq(&mut *t, 0.0, 1.0, ry, ry + rh, dv1 + into * 0.02, hand);
+            }
+            for k in 0..2 {
+                let g = rc.along * 2 + k;
+                let a = 0.22 + 0.5 * k as f32;
+                let c = jit([0.44, 0.36, 0.26], g, 1, 0x5A17, 0.10);
+                vq(&mut *t, a, a + 0.18, deck, deck + 0.65, dv1 + into * 0.05, c);
             }
         };
 
@@ -13229,6 +13333,13 @@ mod tests {
             };
             println!("{name} at {:?}", (v.ax, v.ay));
             shot(name, (v.ax + 8, v.ay + 14));
+            // A palisade's fighting platform hangs on the inside of
+            // the stakes, so from outside the ring it is correctly
+            // invisible and the south-west view says nothing about
+            // whether it came out right.
+            if cell.tier == WallTier::Palisade {
+                shot(&format!("{name}-inside"), (v.ax + 8, v.ay - 14));
+            }
             want.remove(i);
             if want.is_empty() {
                 break;
