@@ -8920,6 +8920,46 @@ mod tests {
         }
     }
 
+    /// Prints the home village as one character per cell, so the plan
+    /// can be read as a plan.
+    #[test]
+    #[ignore]
+    fn dump_map() {
+        let w = World::new(0xDEAD_BEEF);
+        for y in -26..=16 {
+            let mut s = String::new();
+            for x in -56..=56 {
+                let t = w.get(x, y);
+                s.push(match t {
+                    Tile::Wall => '#',
+                    Tile::Roof => '^',
+                    Tile::DoorHouse => 'd',
+                    Tile::DoorRod => 'R',
+                    Tile::DoorSchool => 'S',
+                    Tile::Path => '.',
+                    Tile::Dock => '=',
+                    Tile::Well => 'W',
+                    Tile::Lamppost => 'l',
+                    Tile::Bench => 'b',
+                    Tile::TreeTrunk => 'T',
+                    Tile::TreeCanopy => 't',
+                    Tile::Smelter => 'M',
+                    Tile::Forge => 'F',
+                    Tile::CookingPot => 'P',
+                    Tile::BaitBench => 'B',
+                    Tile::DimPortal => '@',
+                    Tile::Water | Tile::DeepWater => '~',
+                    Tile::Sand => ',',
+                    _ => if t.walkable() { ' ' } else { 'X' },
+                });
+            }
+            println!("{y:4} {s}");
+        }
+        let mut s = String::new();
+        for x in -56..=56 { s.push(if x % 10 == 0 { '|' } else { ' ' }); }
+        println!("     {s}");
+    }
+
     /// A procedural turret has to sit entirely on its own ring, for the
     /// same reason, and the ring has to stay open at all four gates.
     #[test]
