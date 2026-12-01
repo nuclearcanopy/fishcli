@@ -4438,15 +4438,12 @@ where
         // is not blocked out.
         let eave = 1.02;
         let ridge = eave + 0.26;
+        // Square timber, as boxes rather than round limbs: a market
+        // post is sawn, and three quads apiece instead of ten matters
+        // when twenty-eight of these stand in one frame.
         for (lx, lz) in [(-0.40, -0.26), (0.40, -0.26), (-0.40, 0.26), (0.40, 0.26)] {
-            self.pole(
-                t,
-                [lx, 0.0, lz],
-                [lx, eave, lz],
-                Self::WIDE * 1.3,
-                Self::WIDE * 1.1,
-                post,
-            );
+            let r = Self::WIDE * 1.2;
+            self.bx(t, [lx - r, 0.0, lz - r], [lx + r, eave, lz + r], post);
         }
         // The cloth. Two slopes off a ridge running east-west, drawn as
         // alternating bands so it is striped rather than plain, with
@@ -4503,17 +4500,13 @@ where
         // Crates and a barrel at the shaded end, under the counter.
         self.bx(t, [-0.40, 0.0, 0.06], [-0.18, 0.21, 0.26], [0.38, 0.28, 0.17]);
         self.bx(t, [-0.36, 0.21, 0.09], [-0.20, 0.37, 0.24], [0.42, 0.31, 0.19]);
-        self.disc(t, 0.26, 0.30, 0.14, 0.14, 9, [0.34, 0.24, 0.16], 1.0);
+        // A barrel on its side, as three staved bands. Boxes again, for
+        // the same reason the posts are.
         for k in 0..3 {
             let yy = 0.04 + 0.11 * k as f32;
-            self.pole(
-                t,
-                [0.12, yy, 0.14],
-                [0.40, yy, 0.14],
-                Self::WIDE,
-                Self::WIDE,
-                if k == 1 { [0.30, 0.28, 0.26] } else { [0.36, 0.26, 0.17] },
-            );
+            let c = if k == 1 { [0.30, 0.28, 0.26] } else { [0.36, 0.26, 0.17] };
+            let r = Self::WIDE * (if k == 1 { 1.1 } else { 1.0 });
+            self.bx(t, [0.12, yy - r, 0.14 - r], [0.40, yy + r, 0.14 + r], c);
         }
         self.slab_shadow(sh, -0.48, -0.34, 0.48, 0.34, ridge);
     }
@@ -10117,79 +10110,147 @@ pub fn render(
                     // roof. Two stacked bars rather than a sphere,
                     // which at four pixels tall is the same picture.
                     let float = |t: &mut Mesh, cx: f32, cy: f32, cz: f32| {
-                        bar(t, (cx, cy + 0.26, cz), (cx, cy, cz), 0.055, 0.145, [0.78, 0.20, 0.16]);
-                        bar(t, (cx, cy, cz), (cx, cy - 0.24, cz), 0.145, 0.05, [0.88, 0.86, 0.82]);
+                        bar(t, (cx, cy + 0.34, cz), (cx, cy, cz), 0.07, 0.21, [0.84, 0.18, 0.14]);
+                        bar(t, (cx, cy, cz), (cx, cy - 0.32, cz), 0.21, 0.06, [0.93, 0.91, 0.86]);
                     };
                     if school {
-                        // The rod stands on the ridge, raked south-east
-                        // so its whole length is against the sky from
-                        // where the camera is rather than lying along
-                        // the roof it is mounted on.
+                        // The rod stands on the ridge and rakes north
+                        // and east, which is the direction that buys
+                        // the most screen: at this camera, travel north
+                        // and travel up both climb the frame, so a rod
+                        // leaning that way reads as long where one
+                        // leaning towards the viewer reads as a mast.
+                        // Everything above the ridge is sky whichever
+                        // way it leans, the ridge being the high point.
                         let along = bw >= bd;
                         let half = (if along { bd } else { bw }) * 0.5 + 0.30;
                         let ridge = floor + 1.90 + half * 0.74;
                         // A saddle on the ridge, so the rod is mounted
                         // and not growing out of the tiles.
-                        post(t, mx, mz, 0.17, ridge - 0.10, ridge + 0.22, iron);
-                        let butt = (mx, ridge + 0.14, mz);
-                        let tip = (mx + 1.05, ridge + 3.45, mz + 1.55);
-                        // Grip, then the blank. Split at a third, where
-                        // a rod's taper actually changes.
-                        let kne = (
-                            butt.0 + (tip.0 - butt.0) * 0.30,
-                            butt.1 + (tip.1 - butt.1) * 0.30,
-                            butt.2 + (tip.2 - butt.2) * 0.30,
-                        );
-                        bar(t, butt, kne, 0.115, 0.082, [0.30, 0.22, 0.14]);
-                        bar(t, kne, tip, 0.082, PX, cane);
-                        // The reel: a short fat bar across the rod just
-                        // above the grip. Smaller than this and it is
-                        // one dark pixel on the shaft.
+                        post(t, mx, mz, 0.19, ridge - 0.12, ridge + 0.26, iron);
+                        let butt = (mx, ridge + 0.18, mz);
+                        let tip = (mx + 0.32, ridge + 4.45, mz - 1.55);
+                        // Grip, then the blank, split at a third where
+                        // a rod's taper actually changes. Both are
+                        // well over a pixel for most of their length:
+                        // a rod at its true thickness is a quarter of
+                        // one, and that crawls rather than reads.
+                        let lerp = |f: f32| {
+                            (
+                                butt.0 + (tip.0 - butt.0) * f,
+                                butt.1 + (tip.1 - butt.1) * f,
+                                butt.2 + (tip.2 - butt.2) * f,
+                            )
+                        };
+                        let kne = lerp(0.26);
+                        bar(t, butt, kne, 0.175, 0.135, [0.28, 0.20, 0.13]);
+                        // Pale cane, not the brown a rod really is: the
+                        // rod has to tell against both the sky behind
+                        // it and the blue roof under it, and a dark
+                        // brown line does neither.
+                        bar(t, kne, tip, 0.135, 0.075, [0.74, 0.58, 0.31]);
+                        // Line guides. Three bumps down the blank, each
+                        // two pixels across, which is what stops the
+                        // taper reading as a flagpole.
+                        for k in 0..3 {
+                            let g = lerp(0.40 + 0.20 * k as f32);
+                            bar(
+                                t,
+                                (g.0 - 0.13, g.1 - 0.05, g.2 + 0.05),
+                                (g.0 + 0.13, g.1 + 0.05, g.2 - 0.05),
+                                0.105,
+                                0.105,
+                                [0.30, 0.28, 0.26],
+                            );
+                        }
+                        // The reel: a short fat drum across the rod
+                        // just above the grip, and the one part of a
+                        // rod anybody recognises from a distance.
+                        let r = lerp(0.18);
                         bar(
                             t,
-                            (butt.0 - 0.17, butt.1 + 0.30, butt.2 + 0.08),
-                            (butt.0 + 0.17, butt.1 + 0.30, butt.2 + 0.08),
-                            0.155,
-                            0.155,
-                            [0.46, 0.44, 0.40],
+                            (r.0 - 0.30, r.1 - 0.06, r.2 + 0.14),
+                            (r.0 + 0.30, r.1 + 0.06, r.2 - 0.14),
+                            0.185,
+                            0.185,
+                            [0.52, 0.50, 0.46],
                         );
                         // Line off the tip, hanging to a float that
                         // swings a little. The line is exactly one
                         // pixel wide, which is its floor.
-                        let sw = (wave * 0.6 + r01(kx, kz, 0x9271) * TAU).sin() * 0.16;
-                        let fy = tip.1 - 2.05;
-                        bar(t, tip, (tip.0 + sw, fy + 0.26, tip.2 + sw * 0.6), PX, PX, [0.86, 0.85, 0.80]);
+                        let sw = (wave * 0.6 + r01(kx, kz, 0x9271) * TAU).sin() * 0.22;
+                        let fy = tip.1 - 2.60;
+                        bar(
+                            t,
+                            tip,
+                            (tip.0 + sw, fy + 0.36, tip.2 + sw * 0.6),
+                            PX,
+                            PX,
+                            [0.90, 0.88, 0.82],
+                        );
                         float(t, tip.0 + sw, fy, tip.2 + sw * 0.6);
                     } else {
-                        // The shop's rod is a sign, not a flagpole: it
-                        // reaches out over the street from the jettied
-                        // storey, with a fish hanging off it. Mounted
-                        // on the east face, which the camera sees
-                        // square on.
-                        let ey = floor + 2.10;
-                        let root = (ax1 + 0.20, ey, az1 - bd * 0.34);
-                        let tipx = (ax1 + 2.35, ey + 0.72, root.2);
-                        post(t, root.0 - 0.10, root.2, 0.09, ey - 0.34, ey + 0.16, iron);
-                        bar(t, root, tipx, 0.10, PX, cane);
-                        // Line and a painted fish on the end, so what
-                        // the rod is for is on the sign too.
-                        let sw = (wave * 0.5 + r01(kx, kz, 0x9272) * TAU).sin() * 0.10;
-                        let fy = ey - 0.52;
+                        // The shop's rod is a trade sign, not a
+                        // flagpole: it reaches out over the street on a
+                        // bracket with a fish hanging off it.
+                        //
+                        // Mounted above the eave rather than on the
+                        // wall under it. On the wall it was a brown
+                        // line on a brown shaded face and disappeared;
+                        // the jettied storey's roof overhangs half a
+                        // cell past the wall, so anything lower than
+                        // this is under it as well as against it.
+                        let ey = floor + 2.72;
+                        let zz = az1 - bd * 0.30;
+                        let root = (ax1 + 0.58, ey, zz);
+                        // Raked well up rather than held out level. At
+                        // this camera a world unit east is seven pixels
+                        // across and four down, and a unit of height is
+                        // nearly nine up: a rod carried level reads as
+                        // a six-pixel kink in the eave line, and only
+                        // the height buys it any length on screen.
+                        let tipx = (ax1 + 2.10, ey + 2.75, zz - 0.85);
+                        // The bracket back to the gable, under the rod.
+                        bar(t, (ax1 + 0.10, ey - 0.46, zz), root, 0.075, 0.075, iron);
+                        bar(t, (ax1 + 0.10, ey - 0.46, zz), (ax1 + 0.10, ey + 0.30, zz), 0.075, 0.075, iron);
+                        bar(t, root, tipx, 0.145, 0.075, [0.74, 0.58, 0.31]);
+                        bar(
+                            t,
+                            (root.0 - 0.10, root.1 + 0.16, root.2 + 0.12),
+                            (root.0 + 0.30, root.1 + 0.28, root.2 - 0.12),
+                            0.155,
+                            0.155,
+                            [0.52, 0.50, 0.46],
+                        );
+                        // Line off the tip, and a gilded fish on the
+                        // end of it: the shop sign proper, and the one
+                        // thing here that says what the rod is for.
+                        let sw = (wave * 0.5 + r01(kx, kz, 0x9272) * TAU).sin() * 0.12;
+                        let fy = tipx.1 - 1.42;
                         bar(
                             t,
                             tipx,
-                            (tipx.0 + sw, fy + 0.20, tipx.2),
+                            (tipx.0 + sw, fy + 0.28, tipx.2),
                             PX,
                             PX,
-                            [0.84, 0.83, 0.78],
+                            [0.90, 0.88, 0.82],
+                        );
+                        let gold = [0.86, 0.70, 0.24];
+                        bar(
+                            t,
+                            (tipx.0 + sw - 0.62, fy - 0.08, tipx.2),
+                            (tipx.0 + sw + 0.26, fy, tipx.2),
+                            0.08,
+                            0.30,
+                            gold,
                         );
                         bar(
                             t,
-                            (tipx.0 + sw - 0.26, fy, tipx.2),
                             (tipx.0 + sw + 0.26, fy, tipx.2),
-                            0.17,
-                            0.055,
-                            [0.72, 0.62, 0.26],
+                            (tipx.0 + sw + 0.64, fy + 0.04, tipx.2),
+                            0.30,
+                            0.10,
+                            [gold[0] * 0.80, gold[1] * 0.78, gold[2] * 0.72],
                         );
                         // And a rack of rods stood against the wall
                         // beside the door, which is what tells the shop
@@ -10198,14 +10259,14 @@ pub fn render(
                             .map(|b| ax0 + (b.door.0 - b.x0) as f32 + 0.5)
                             .unwrap_or(mx);
                         for k in 0..3 {
-                            let rx = (dcol + 0.9 + 0.16 * k as f32).min(ax1 - 0.2);
+                            let rx = (dcol + 0.9 + 0.22 * k as f32).min(ax1 - 0.2);
                             bar(
                                 t,
-                                (rx, floor, az1 + 0.26),
-                                (rx - 0.18, floor + 1.26, az1 + 0.02),
-                                0.075,
+                                (rx, floor, az1 + 0.34),
+                                (rx - 0.22, floor + 1.42, az1 + 0.04),
+                                0.10,
                                 PX,
-                                jit(cane, kx * 11 + k, kz, 0x9273, 0.10),
+                                jit([0.70, 0.55, 0.30], kx * 11 + k, kz, 0x9273, 0.08),
                             );
                         }
                     }
@@ -13250,7 +13311,10 @@ mod tests {
         // The home village, and then the nearest procedural town. Only
         // the town carries the special building kinds, so it is the
         // only view that measures what they cost.
-        let mut spots = vec![(0, -8), (-30, -4), (-20, -14)];
+        // The spawn, the market square (the busiest view in the game:
+        // a square of paving, two rows of stalls and the crowd they
+        // bring), the two shops, and a run of curtain wall.
+        let mut spots = vec![(0, 2), (0, -19), (0, -27), (0, -8), (-27, -4)];
         if let Some(v) = crate::world::villages_in_rect(-600, -1200, 600, -60, world.seed)
             .into_iter()
             .find(|v| matches!(v.kind, crate::world::VillageKind::Town))
@@ -13889,6 +13953,61 @@ mod tests {
         for (name, p) in [("fxp-stab-a", (0, 2)), ("fxp-stab-b", (1, 1))] {
             let c = render(&world, p, w, h, (1.0, 1.0, 1.0), 13.0, 40.0, Marks::default());
             ppm(name, &c, w, h);
+        }
+    }
+
+    /// The home village from the places the player actually stands in
+    /// it. At 1184x752, which is the window the frame cost is measured
+    /// at, and never zoomed: the question these answer is what the
+    /// player sees, and a zoomed crop has flattered this renderer
+    /// before.
+    #[test]
+    #[ignore]
+    fn dump_home() {
+        use std::io::Write;
+        let world = World::new(0xDEAD_BEEF);
+        let (w, h) = (1184, 752);
+        let sp = crate::player::Player::spawn();
+        let shots: Vec<(&str, (i32, i32), f32)> = vec![
+            // The spawn, which is the first thing anyone sees of this
+            // game and the only view that is the same in every run.
+            ("spawn", (sp.x, sp.y), 13.0),
+            ("spawn-dusk", (sp.x, sp.y), 20.5),
+            // Walking north up the spine: the rod shop and the school
+            // either side of it.
+            ("shops", (0, -4), 13.0),
+            // On the rod shop's doorstep and the school's, so the sign
+            // and the rod on the ridge are judged close to.
+            ("rodshop", (-8, -5), 13.0),
+            ("school", (8, -5), 13.0),
+            // Into the market square from its south entrance, which is
+            // where the hall and both stall rows are in one frame.
+            ("market", (0, -19), 13.0),
+            ("market-dusk", (0, -19), 20.5),
+            // Beside the hall, down an aisle.
+            ("aisle", (-10, -24), 13.0),
+            // The square's north side, looking back down it.
+            ("square-north", (0, -43), 13.0),
+            // The north end of the town, and a corner of the curtain
+            // with two turrets on it.
+            ("north", (0, -52), 13.0),
+            ("corner", (-27, -4), 13.0),
+        ];
+        for (name, p, hour) in shots {
+            println!("{name} at {p:?} at {hour}h");
+            let sun = if (6.0..19.0).contains(&hour) {
+                (1.0, 1.0, 1.0)
+            } else {
+                (0.34, 0.36, 0.52)
+            };
+            let c = render(&world, p, w, h, sun, hour, 40.0, Marks::default());
+            let mut f = std::fs::File::create(format!("/tmp/fishcli-home-{name}.ppm")).unwrap();
+            write!(f, "P6\n{w} {h}\n255\n").unwrap();
+            let rgb: Vec<u8> =
+                c.px.chunks_exact(4)
+                    .flat_map(|p| [p[0], p[1], p[2]])
+                    .collect();
+            f.write_all(&rgb).unwrap();
         }
     }
 
