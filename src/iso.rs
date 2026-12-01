@@ -4550,12 +4550,13 @@ fn tile_look(t: Tile) -> (f32, [f32; 3], Surf) {
         CaveFloor | MineExit => (0.52, [0.30, 0.26, 0.22], Surf::Stone),
         // A tombstone stands on the crypt's floor, which is cave floor.
         Tombstone => (0.52, [0.30, 0.26, 0.22], Surf::Stone),
-        // Hangs from a ceiling the diorama does not draw, so the tile
-        // itself is only ever the floor under it.
-        Stalactite => (0.52, [0.30, 0.26, 0.22], Surf::Stone),
-        // Ore is a boulder with metal in it: boulder height, and the
-        // glint is the object pass's business.
-        OreRock => (1.05, [0.34, 0.31, 0.30], Surf::Stone),
+        // Ore and dripstone are not things standing on a cave floor:
+        // the generator cuts both out of the *wall* mass, replacing a
+        // CaveWall cell. Given a floor's height they punched
+        // man-shaped holes through the rock face. Ore keeps a cooler,
+        // harder grey so a seam is visible in the wall it is in.
+        OreRock => (1.65, [0.35, 0.36, 0.40], Surf::Stone),
+        Stalactite => (1.65, [0.31, 0.30, 0.32], Surf::Stone),
 
         // --- the inferno. Charred basalt and cracked hot floor.
         InfernoWall => (1.65, [0.22, 0.12, 0.10], Surf::Stone),
@@ -4908,7 +4909,7 @@ fn solid_h(tl: Tile, wx: i32, wy: i32) -> f32 {
 fn crag_h(t: Tile) -> f32 {
     use Tile::*;
     match t {
-        CaveWall | Mountain | MountainSnow | Stalagmite => tile_look(t).0,
+        CaveWall | OreRock | Stalactite | Mountain | MountainSnow | Stalagmite => tile_look(t).0,
         _ => 0.0,
     }
 }
@@ -7267,6 +7268,8 @@ pub fn render(
                 | Tile::Mountain
                 | Tile::MountainSnow
                 | Tile::CaveWall
+                | Tile::OreRock
+                | Tile::Stalactite
                 | Tile::DoorHouse
                 | Tile::DoorRod
                 | Tile::DoorSchool
@@ -10484,6 +10487,25 @@ mod tests {
             (-4, -1),
         ] {
             println!("tile at ({x}, {y}) = {:?}", world.get_cached(x, y).id_str());
+        }
+        // Underground, where the tile table used to hand the floor the
+        // same green it gives a meadow and the ore seams were holes in
+        // the wall. No biomes down here, so the hour only moves the
+        // lamp a little.
+        for (name, dim) in [
+            ("mines", crate::world::Dimension::Mines),
+            ("inferno", crate::world::Dimension::Inferno),
+        ] {
+            let mut deep = World::new(0xDEAD_BEEF);
+            deep.dim = dim;
+            let c = render(&deep, (0, 0), w, h, (1.0, 1.0, 1.0), 13.0, 40.0, Marks::default());
+            let mut f = std::fs::File::create(format!("/tmp/fishcli-folk-{name}.ppm")).unwrap();
+            write!(f, "P6\n{w} {h}\n255\n").unwrap();
+            let rgb: Vec<u8> =
+                c.px.chunks_exact(4)
+                    .flat_map(|p| [p[0], p[1], p[2]])
+                    .collect();
+            f.write_all(&rgb).unwrap();
         }
         for (name, p, hour) in shots {
             println!("{name} at {p:?} at {hour}h");
