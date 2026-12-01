@@ -10319,8 +10319,8 @@ pub fn render(
                 };
                 if reach {
                     let walk = gy + rc.tier.curtain() + 0.13;
-                    // Wide and tall enough to read: about three
-                    // rendered pixels across the opening and five up,
+                    // Wide and tall enough to read: the opening comes
+                    // to about six rendered pixels across and six up,
                     // with jambs that clear a pixel in their own
                     // right.
                     let dw = (PX_WALL * 3.0 / span).min(0.34);
@@ -10334,7 +10334,7 @@ pub fn render(
                     // disappeared: these two faces of a turret come out
                     // near black at this sun, so a shadow cut into one
                     // of them is a shadow on a shadow. What reads is
-                    // the pale surround around it.
+                    // the pale stone around the hole.
                     for (a, b) in [(cu - dw - jw, cu - dw), (cu + dw, cu + dw + jw)] {
                         t.quad(
                             q(a, b, walk - 0.05, walk + 0.86, 0.05),
