@@ -10132,20 +10132,34 @@ pub fn render(
                     }
                 }
                 BuildKind::MarketHall => {
-                    // An arcade: piers on the tile grid with nothing
-                    // between them, under one wide hipped roof. The
-                    // roof oversails a long way, because the shade it
-                    // throws is what a market hall is.
+                    // An arcade: piers round the edge with nothing
+                    // between them, open floor under the lot, and a
+                    // wide hipped roof over it. The shade it throws is
+                    // what a market hall is.
+                    //
+                    // Where the piers stand is the generator's answer,
+                    // not the renderer's: `market_pier` is the same
+                    // call the tile mask makes, so a column the player
+                    // bumps into is a column they can see and the open
+                    // bays are ground they can actually walk through.
+                    //
+                    // The rise is held to about a storey instead of
+                    // being scaled off the span. A house's pitch over a
+                    // nine-cell hall is a three-unit pyramid: it stood
+                    // taller than the church, it hid the far side of
+                    // the square, and a triangle is all the building
+                    // read as from the one spot every player stands in.
+                    let over = 0.62;
+                    let half = ((bw.min(bd) + over * 2.0) * 0.5).max(0.5);
+                    let slope = (1.30 / half).clamp(0.20, 0.46);
+                    let eave = floor + 2.62;
                     let piers = Mass {
                         r: (ax0, az0, ax1, az1),
                         tr: (hx0, hz0, hx1, hz1),
                         floor,
                         foot,
-                        eave: floor + 2.05,
-                        roof: Roof::Hip {
-                            slope: 0.62,
-                            over: 0.52,
-                        },
+                        eave,
+                        roof: Roof::Hip { slope, over },
                         open: Open::Arcade,
                         wall: stone,
                         roofc: clay,
@@ -10156,38 +10170,112 @@ pub fn render(
                         salt: 0,
                     };
                     bshadow(sh, &piers);
-                    // A paved floor, a hand above the ground, so the
-                    // hall has a plinth to stand on.
-                    t.quad(
-                        [
-                            p(ax0, floor + 0.08, az0),
-                            p(ax1, floor + 0.08, az0),
-                            p(ax1, floor + 0.08, az1),
-                            p(ax0, floor + 0.08, az1),
-                        ],
-                        shade(up, [0.56, 0.53, 0.48], occ * 0.8),
-                    );
-                    let eave = floor + 2.05;
+                    // No floor is laid under it. There used to be a
+                    // paved slab a hand above the ground, and now that
+                    // the cells are walkable it was doing two kinds of
+                    // harm: it is a step the player walks through, and
+                    // being an object quad it sat on top of the hall's
+                    // own shadow and lit the inside of the arcade as
+                    // if the roof were not there. The square's paving
+                    // runs under the hall, in the shade the hall
+                    // throws, which is what an arcade is for.
                     let pc = [stone[0] * 0.94, stone[1] * 0.93, stone[2] * 0.9];
-                    let nx = (bw as i32).max(2);
-                    let nz = (bd as i32).max(2);
-                    for i in 0..=nx {
-                        for j in 0..=nz {
-                            // Perimeter only. A pier in the middle of
-                            // the floor would stand where the stalls go.
-                            if i != 0 && i != nx && j != 0 && j != nz {
+                    let cap = [stone[0] * 1.06, stone[1] * 1.04, stone[2] * 1.0];
+                    let b = bld.unwrap();
+                    for iz in 0..=(hz1 - hz0) {
+                        for ix in 0..=(hx1 - hx0) {
+                            if !crate::world::market_pier(&b, ix, iz) {
                                 continue;
                             }
-                            // Every other one, or the arcade closes up
-                            // into a wall of columns.
-                            if (i + j) % 2 == 1 {
-                                continue;
-                            }
-                            let px2 = ax0 + i as f32 / nx as f32 * bw;
-                            let pz2 = az0 + j as f32 / nz as f32 * bd;
-                            let px2 = px2.clamp(ax0 + 0.18, ax1 - 0.18);
-                            let pz2 = pz2.clamp(az0 + 0.18, az1 - 0.18);
-                            post(t, px2, pz2, 0.17, floor, eave, pc);
+                            let px2 = ax0 + ix as f32 + 0.5;
+                            let pz2 = az0 + iz as f32 + 0.5;
+                            // Base, shaft, capital. A bare square
+                            // column reads as a fence post; the two
+                            // wider courses are what make it masonry
+                            // carrying a roof.
+                            post(t, px2, pz2, 0.24, floor - 0.1, floor + 0.20, pc);
+                            post(t, px2, pz2, 0.19, floor + 0.20, eave - 0.18, pc);
+                            post(t, px2, pz2, 0.25, eave - 0.18, eave, cap);
+                        }
+                    }
+                    // A beam from capital to capital along the two
+                    // faces the camera sees. Without it the roof
+                    // floats: the eye wants one line carrying it, and
+                    // the gaps between piers only read as bays once
+                    // something spans them.
+                    let bm = [plank[0] * 0.72, plank[1] * 0.66, plank[2] * 0.56];
+                    let bh = 0.22;
+                    for fe in [true, false] {
+                        let (q0, q1) = if fe {
+                            ((ax1 - 0.5, az0 + 0.5), (ax1 - 0.5, az1 - 0.5))
+                        } else {
+                            ((ax0 + 0.5, az1 - 0.5), (ax1 - 0.5, az1 - 0.5))
+                        };
+                        let (nx2, nz2) = if fe { (0.2f32, 0.0f32) } else { (0.0, 0.2) };
+                        t.quad(
+                            [
+                                p(q0.0 + nx2, eave, q0.1 + nz2),
+                                p(q1.0 + nx2, eave, q1.1 + nz2),
+                                p(q1.0 + nx2, eave - bh, q1.1 + nz2),
+                                p(q0.0 + nx2, eave - bh, q0.1 + nz2),
+                            ],
+                            shade(V3::new(nx2, 0.0, nz2).norm(), bm, occ * 0.6),
+                        );
+                    }
+                    // Trestles under the roof. The hall is open ground
+                    // now, so what says it is a market and not a
+                    // bandstand is that there is something standing in
+                    // the shade of it.
+                    //
+                    // Kept to the near bays. The camera never turns,
+                    // so the far half of the floor is roof from every
+                    // position the player can stand in, and a trestle
+                    // built there is fill nobody ever sees.
+                    for k in 0..3i32 {
+                        let f = (k as f32 + 0.5) / 3.0;
+                        let tx = ax0 + 1.1 + f * (bw - 2.2);
+                        let tz = az1 - 1.1 - r01(kx + k, kz, 0x9260) * (bd * 0.25).min(1.1);
+                        let ty = floor + 0.78;
+                        let (hw2, hd2) = (0.62, 0.30);
+                        for (lx, lz) in [(-hw2 + 0.12, 0.0f32), (hw2 - 0.12, 0.0)] {
+                            post(t, tx + lx, tz + lz, 0.055, floor, ty, [0.34, 0.25, 0.17]);
+                        }
+                        let bd2 = jit([0.52, 0.40, 0.27], kx + k, kz, 0x9261, 0.08);
+                        t.quad(
+                            [
+                                p(tx - hw2, ty, tz - hd2),
+                                p(tx + hw2, ty, tz - hd2),
+                                p(tx + hw2, ty, tz + hd2),
+                                p(tx - hw2, ty, tz + hd2),
+                            ],
+                            shade(up, bd2, occ * 0.7),
+                        );
+                        t.quad(
+                            [
+                                p(tx - hw2, ty, tz + hd2),
+                                p(tx + hw2, ty, tz + hd2),
+                                p(tx + hw2, ty - 0.07, tz + hd2),
+                                p(tx - hw2, ty - 0.07, tz + hd2),
+                            ],
+                            shade(
+                                V3::new(0.0, 0.0, 1.0),
+                                [bd2[0] * 0.7, bd2[1] * 0.66, bd2[2] * 0.6],
+                                occ * 0.7,
+                            ),
+                        );
+                        // A crate on one trestle in three, so the row
+                        // is not three of the same thing.
+                        if r01(kx + k, kz, 0x9262) < 0.55 {
+                            let cr = 0.17;
+                            post(
+                                t,
+                                tx + (r01(kx + k, kz, 0x9263) - 0.5) * 0.5,
+                                tz,
+                                cr,
+                                ty,
+                                ty + cr * 1.7,
+                                jit([0.46, 0.34, 0.22], kx + k, kz, 0x9264, 0.07),
+                            );
                         }
                     }
                     // Now the roof, which the arcade carries.
@@ -14357,6 +14445,11 @@ mod tests {
             // Along the north curtain, so a long run of wall and three
             // turrets fill the view.
             ("rampart".into(), (-10, -56)),
+            // The market hall, from the square's south-east corner.
+            // It is the one building standing on its own with sky
+            // behind it, so it is the only frame that shows whether
+            // the arcade is open under the roof.
+            ("market".into(), (7, -20)),
         ];
         // Nearest procedural town, which is where the generated
         // footprints (up to 8x5) actually live.
