@@ -598,16 +598,42 @@ impl Fishing {
         let gx = wx + water_w + 2; // catch meter column
 
         let in_rect = self.fish_y >= self.rect_y && self.fish_y <= self.rect_y + self.rect_h;
-        let band = if in_rect {
-            Color::Rgb(34, 92, 76)
-        } else {
-            Color::Rgb(40, 62, 96)
+
+        // Ease between the two states rather than snapping.
+        //
+        // The fish crosses the lip constantly, and a hard cut made the
+        // whole column strobe green/blue on every crossing, which is
+        // both ugly and harder to read than the thing it is signalling.
+        // Smoothstep in and out over a fifth of a second: fast enough
+        // to still feel like feedback, slow enough to stop flicker.
+        // Wall time, not ticks, so it is the same at any refresh rate.
+        static HOLD: std::sync::Mutex<Option<(std::time::Instant, f32)>> =
+            std::sync::Mutex::new(None);
+        let warm = {
+            let now = std::time::Instant::now();
+            match HOLD.lock() {
+                Ok(mut h) => {
+                    let (last, mut v) = h.unwrap_or((now, if in_rect { 1.0 } else { 0.0 }));
+                    let dt = now.duration_since(last).as_secs_f32().min(0.25);
+                    let target = if in_rect { 1.0 } else { 0.0 };
+                    // Approach at a fixed rate, then shape it, so the
+                    // easing is symmetric regardless of direction.
+                    let step = (dt / 0.20).min(1.0);
+                    v += (target - v) * step;
+                    *h = Some((now, v));
+                    v.clamp(0.0, 1.0)
+                }
+                Err(_) => {
+                    if in_rect {
+                        1.0
+                    } else {
+                        0.0
+                    }
+                }
+            }
         };
-        let band_edge = if in_rect {
-            theme::GREEN
-        } else {
-            theme::ACCENT2
-        };
+        let eased = warm * warm * (3.0 - 2.0 * warm);
+        let band = theme::mix(Color::Rgb(40, 62, 96), Color::Rgb(34, 92, 76), eased);
 
         let sc = scale as f32;
         let rect_top = (self.rect_y * sc).floor() as i32;
@@ -636,26 +662,9 @@ impl Fishing {
                         .bg(bg),
                 );
             }
-            // Band edges read as the lip of the reel's window.
-            if inside {
-                let edge = r < rect_top + scale as i32 || r >= rect_bot - scale as i32;
-                let rail = if edge { '\u{2501}' } else { '\u{2503}' };
-                for c in [0u16, water_w - 1] {
-                    buf[(wx + c, y)].set_char(rail).set_style(
-                        Style::default()
-                            .fg(band_edge)
-                            .bg(bg)
-                            .add_modifier(Modifier::BOLD),
-                    );
-                }
-                if edge {
-                    for c in 1..water_w - 1 {
-                        buf[(wx + c, y)]
-                            .set_char('\u{2501}')
-                            .set_style(Style::default().fg(theme::mix(band_edge, bg, 0.45)).bg(bg));
-                    }
-                }
-            }
+            // No rails. The block of colour is the window; drawing a box
+            // round it only competed with the one thing the player is
+            // actually tracking.
             // The fish: a three-cell silhouette that flips as it thrashes.
             if r == fish_row {
                 let thrash = ((anim_tick / 3) % 4) as usize;
@@ -664,11 +673,13 @@ impl Fishing {
                     1 => ['-', '<', '>'],
                     _ => ['>', '<', '-'],
                 };
-                let fc = if in_rect {
-                    Color::Rgb(190, 255, 200)
-                } else {
-                    Color::Rgb(255, 190, 160)
-                };
+                // Rides the same easing as the band, so the fish warms
+                // and cools with the window rather than flicking.
+                let fc = theme::mix(
+                    Color::Rgb(255, 190, 160),
+                    Color::Rgb(190, 255, 200),
+                    eased,
+                );
                 let fish_x = wx + water_w.saturating_sub(3) / 2;
                 for (i, g) in glyphs.iter().enumerate() {
                     let cx = fish_x + i as u16;
