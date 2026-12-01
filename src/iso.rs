@@ -12551,17 +12551,22 @@ pub fn render(
                 // same from every quarter turn and a flat one does not.
                 // Sized against the rendered pixel, so the thin edge is
                 // still over a pixel wide when it turns side on.
-                let hz = (0.072 * sz).max(PX * 0.8);
-                let dot_h = 0.17 * sz;
-                let dr = (0.125 * sz).max(PX * 0.9);
+                // Scaled up about twofold from the first version, which
+                // stood eight rendered pixels tall and one or two
+                // across. It is the one mark the player has to catch
+                // out of the corner of an eye, often over moving foam,
+                // so it has to be legible before it is tasteful.
+                let hz = (0.150 * sz).max(PX * 0.8);
+                let dot_h = 0.34 * sz;
+                let dr = (0.260 * sz).max(PX * 0.9);
                 // Dot at the bottom, then a gap, then the tapered stem.
                 bar(foot, foot + dot_h, dr, dr, hz, col);
-                let s0 = foot + dot_h + 0.16 * sz;
+                let s0 = foot + dot_h + 0.30 * sz;
                 bar(
                     s0,
-                    s0 + 0.58 * sz,
-                    (0.098 * sz).max(PX * 0.8),
-                    (0.175 * sz).max(PX * 1.0),
+                    s0 + 1.16 * sz,
+                    (0.200 * sz).max(PX * 0.8),
+                    (0.350 * sz).max(PX * 1.0),
                     hz,
                     col,
                 );

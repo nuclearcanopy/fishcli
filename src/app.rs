@@ -8479,6 +8479,17 @@ fn render_cast_overlay(
     c: &CastState,
     anim_tick: u64,
 ) {
+    // The glyph renderer's overlay only.
+    //
+    // The isometric renderer builds the same readouts in the world: a
+    // block gauge standing over the player while winding up, and a
+    // solid exclamation over the float on a bite. This draws into the
+    // text layer, which the terminal composites *above* the bitmap, so
+    // leaving it on did not add a second opinion, it painted an ASCII
+    // box straight over the model.
+    if crate::kitty::enabled() {
+        return;
+    }
     let half_w = (area.width as i32) / 2;
     let half_h = (area.height as i32) / 2;
     let player_sx = area.x as i32 + half_w;
