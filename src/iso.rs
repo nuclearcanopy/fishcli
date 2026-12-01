@@ -4970,7 +4970,9 @@ fn solid_h(tl: Tile, wx: i32, wy: i32) -> f32 {
 fn crag_h(t: Tile) -> f32 {
     use Tile::*;
     match t {
-        CaveWall | OreRock | Stalactite | Mountain | MountainSnow | Stalagmite => tile_look(t).0,
+        CaveWall | OreRock | Stalactite | InfernoWall | Mountain | MountainSnow | Stalagmite => {
+            tile_look(t).0
+        }
         _ => 0.0,
     }
 }
@@ -7331,6 +7333,11 @@ pub fn render(
                 | Tile::CaveWall
                 | Tile::OreRock
                 | Tile::Stalactite
+                // Basalt is rock like the rest of them. Left out, the
+                // inferno's walls were a colour on the floor with no
+                // mass: the strata builder is what makes a cave wall a
+                // wall rather than a tint.
+                | Tile::InfernoWall
                 | Tile::DoorHouse
                 | Tile::DoorRod
                 | Tile::DoorSchool
