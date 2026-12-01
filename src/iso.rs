@@ -1658,16 +1658,24 @@ fn footprint<G: Fn(f32, f32) -> f32>(
 /// it is twice the budget; it also halves the size of a pixel, which
 /// is the one thing the look is not allowed to lose. Spending the
 /// existing pixels better helps and is done below, but a beard is
-/// still one pixel. So the figure grows, and the ceiling is not taste:
-/// a doorway is cut to 0.78 of the wall above its floor, about 1.21,
-/// and anyone taller walks around town too big for the holes they are
-/// meant to walk through. 1.14, times the 1.03 top of the height
-/// jitter, times the 1.02 a hat adds, is 1.197. It clears.
+/// still one pixel. So the figure grows.
 ///
-/// What that buys is ten rendered pixels instead of eight, which is
-/// not much; the rest comes from spending them differently. See
-/// `person`: the proportions below are deliberately not a human's.
-const FOLK_H: f32 = 1.14;
+/// The ceiling is not taste, it is the door head. A cottage's eave is
+/// 1.48 above its floor and the opening is cut to 0.78 of that, so
+/// the lintel is at 1.154 and anyone over it walks around town too
+/// big for the holes they are meant to walk through. 1.08, times the
+/// 1.03 top of the height jitter, times the 1.026 a hat adds, comes
+/// to 1.141. It clears, and `a_villager_clears_their_own_front_door`
+/// is there so the next person to raise this has to do the sum.
+///
+/// That is a fifth more height than 0.95 and it buys about two
+/// rendered pixels, which is not much on its own; the rest of the
+/// gain comes from spending them differently. See `person`: the
+/// proportions below are deliberately not a human's. The honest cost
+/// is that a villager now stands at nine tenths of their own doorway
+/// rather than four fifths of it, which is a slightly dollish world,
+/// and that is the trade.
+const FOLK_H: f32 = 1.08;
 
 /// One person, at one instant: where they are standing relative to the
 /// cell they belong to, which way they are looking, and how they are
@@ -1763,7 +1771,13 @@ fn folk_at(wx: i32, wy: i32, wave: f32, tint: [f32; 3]) -> Folk {
     // figure-of-eight rather than a circle: a circle at this size is a
     // wobble, and the eight has two reversals in it, which is what
     // makes the walk read as a walk and not as a drift.
-    let t = wave * 0.55 + k(0x9002) * TAU;
+    // 0.8 rather than the 0.55 it was. The loop was traversed slowly
+    // enough that, now the legs are paced off ground covered, a
+    // villager took one pace every second and a half: honest, and it
+    // looked like wading. At 0.8 the cadence is a little under two
+    // paces a second, which is a stroll, and the loop still takes six
+    // seconds so nobody is sprinting round their own tile.
+    let t = wave * 0.8 + k(0x9002) * TAU;
     let (ax, az) = (0.26 * (0.6 + 0.4 * k(0x9003)), 0.22 * (0.6 + 0.4 * k(0x9004)));
     let ph = k(0x9005) * TAU;
     let (off, vel) = if roams {
@@ -1801,31 +1815,53 @@ fn folk_at(wx: i32, wy: i32, wave: f32, tint: [f32; 3]) -> Folk {
     // loudest single tell that these are boxes being animated rather
     // than people walking.
     //
-    // So integrate the path and let distance drive the phase. The path
-    // is periodic in `t` with period TAU, so one closed loop is
-    // measured once and the whole-loop count multiplied by it; only
-    // the remainder of the current loop needs integrating. The same
-    // sample count is used for both, which is what makes the two agree
-    // exactly at the seam: get that wrong and the legs jerk once every
-    // time round.
-    //
-    // The whole-loop part is reduced modulo the stride in f64. The
-    // game clock runs for hours, `t` reaches five figures, and an f32
-    // phase that large has lost the fraction of a radian the sine
-    // actually needs.
+    // So integrate the path and let distance drive the phase. The
+    // path is periodic in `t` with period TAU, so the circuit is
+    // measured once and the whole-circuit count multiplied by it, and
+    // only the part of the current circuit already walked has to be
+    // integrated. Both come out of the one pass below, which is what
+    // makes them agree exactly at the seam: get that wrong and the
+    // legs jerk once every time round.
     let speed_at = |u: f32| {
         let a = ax * u.cos();
         let b = 2.0 * az * (2.0 * u + ph).cos();
         (a * a + b * b).sqrt()
     };
-    let arc = |to: f32| {
-        const N: usize = 24;
-        let h = to / N as f32;
-        let mut acc = 0.0;
-        for i in 0..N {
-            acc += speed_at(h * (i as f32 + 0.5));
+    // Simpson, on a grid fixed to the loop rather than to the
+    // interval being measured.
+    //
+    // This is the part that had to be got right twice. A rule whose
+    // panel width grows with the interval has an error that grows
+    // with it too, and what lands in the phase is the *derivative* of
+    // that error. Where the figure is crawling round a reversal the
+    // derivative of the error and the speed itself are the same size,
+    // so the legs ticked over at whatever the quadrature felt like,
+    // which is the moonwalk again wearing a hat. On a fixed grid the
+    // error per panel is a constant and cancels out of the
+    // derivative; only the one part-panel at the near end varies, and
+    // it is a ninety-sixth of a circuit wide.
+    //
+    // One pass returns both the length of the whole circuit, which
+    // the loop count is multiplied by, and how far round it the
+    // figure has walked.
+    let walked = |to: f32| -> (f32, f32) {
+        const N: usize = 48;
+        let h = TAU / (2.0 * N as f32);
+        let (mut total, mut part) = (0.0f32, 0.0f32);
+        let mut u = 0.0f32;
+        for _ in 0..N {
+            let panel =
+                (speed_at(u) + 4.0 * speed_at(u + h) + speed_at(u + 2.0 * h)) * (h * (1.0 / 3.0));
+            if to >= u + 2.0 * h {
+                part += panel;
+            } else if to > u {
+                let r = to - u;
+                part += (speed_at(u) + 4.0 * speed_at(u + r * 0.5) + speed_at(to)) * (r / 6.0);
+            }
+            total += panel;
+            u += 2.0 * h;
         }
-        acc * h
+        (total, part)
     };
     let tall = FOLK_H * (0.93 + 0.10 * k(0x9009));
     // One gait cycle is two paces, and a pace is a little over half
@@ -1834,8 +1870,13 @@ fn folk_at(wx: i32, wy: i32, wave: f32, tint: [f32; 3]) -> Folk {
     let stride = 0.46 * tall;
     let step = if roams {
         let loops = (t / TAU).floor();
-        let whole = (loops as f64 * arc(TAU) as f64) % stride as f64;
-        (whole as f32 + arc(t - loops * TAU)) / stride * TAU
+        let (circuit, part) = walked(t - loops * TAU);
+        // The whole-circuit part is reduced modulo the stride in f64.
+        // The game clock runs for hours, `t` reaches five figures,
+        // and an f32 phase that large has lost the fraction of a
+        // radian the sine actually needs.
+        let whole = (loops as f64 * circuit as f64) % stride as f64;
+        (whole as f32 + part) / stride * TAU
     } else {
         0.0
     };
@@ -1859,11 +1900,15 @@ fn folk_at(wx: i32, wy: i32, wave: f32, tint: [f32; 3]) -> Folk {
             0.18 + 0.09 * k(0x900B),
             0.17 + 0.11 * k(0x900C),
         ],
+        // Taken down about a tenth from what they were. The head
+        // used to be one eighth of the figure and is now a third, so
+        // the same albedo is three times the area of near-white and a
+        // street of them reads as a crowd of lightbulbs.
         skin: match (k(0x900D) * 4.0) as u32 {
-            0 => [0.88, 0.72, 0.56],
-            1 => [0.74, 0.56, 0.40],
-            2 => [0.56, 0.40, 0.28],
-            _ => [0.80, 0.64, 0.48],
+            0 => [0.78, 0.64, 0.50],
+            1 => [0.66, 0.50, 0.36],
+            2 => [0.50, 0.36, 0.25],
+            _ => [0.71, 0.57, 0.43],
         },
         // Hair is the strongest mark a person has at this size, and
         // it is strong precisely because the head is now a third of
@@ -1909,10 +1954,17 @@ fn folk_at(wx: i32, wy: i32, wave: f32, tint: [f32; 3]) -> Folk {
                 },
             )
         }),
-        hat: (k(0x900E) > 0.55).then(|| {
+        // Down from better than half the village to about a third.
+        // A hat is now a brim five pixels across sitting on a head
+        // four across, which is a much louder mark than it was when
+        // it was a slab on a two-pixel skull, and at the old rate the
+        // market read as a hat shop.
+        hat: (k(0x900E) > 0.66).then(|| {
             if k(0x900F) > 0.5 {
-                // Straw, which half the village would be wearing.
-                [0.76, 0.66, 0.38]
+                // Straw, and duller than real straw. Lit, the honest
+                // colour came out a pixel off white and was the
+                // brightest thing in a village of browns.
+                [0.60, 0.52, 0.30]
             } else {
                 [tint[0] * 0.55, tint[1] * 0.55, tint[2] * 0.58]
             }
@@ -4191,14 +4243,14 @@ where
             self.blk(
                 t,
                 at(0.0, 0.952, 0.0),
-                [ax(0.168), Self::HIGH, ax(0.158)],
+                [ax(0.150), Self::HIGH, ax(0.142)],
                 f.face,
                 [hc[0] * 0.94, hc[1] * 0.94, hc[2] * 0.96],
             );
             self.blk(
                 t,
                 at(0.0, 0.988, 0.0),
-                [ax(0.112), up(0.038), ax(0.105)],
+                [ax(0.100), up(0.038), ax(0.095)],
                 f.face,
                 hc,
             );
@@ -14573,6 +14625,44 @@ mod tests {
         }
     }
 
+    /// One walk cycle, eight frames apart in phase, in a view with a
+    /// crowd in it.
+    ///
+    /// A still cannot show a gait, and the gait is most of what makes
+    /// a four-pixel figure read as a person: every claim about it has
+    /// to be checked against a strip, not a frame. Phase is the game
+    /// tick, the amble carries a figure through one two-pace cycle in
+    /// about forty of them, so the frames below are a cycle divided
+    /// into eight.
+    #[test]
+    #[ignore]
+    fn dump_folk_walk() {
+        use std::io::Write;
+        let world = World::new(0xDEAD_BEEF);
+        let (w, h) = (1332, 940);
+        for i in 0..8 {
+            let c = render(
+                &world,
+                (0, -19),
+                w,
+                h,
+                (1.0, 1.0, 1.0),
+                13.0,
+                40.0 + i as f64 * 5.4,
+                0.35,
+                Marks::default(),
+            );
+            let mut f =
+                std::fs::File::create(format!("/tmp/fishcli-folk-walk-{i}.ppm")).unwrap();
+            write!(f, "P6\n{w} {h}\n255\n").unwrap();
+            let rgb: Vec<u8> =
+                c.px.chunks_exact(4)
+                    .flat_map(|p| [p[0], p[1], p[2]])
+                    .collect();
+            f.write_all(&rgb).unwrap();
+        }
+    }
+
     /// One frame per building kind, each centred on a real instance of
     /// it found in a real town.
     ///
@@ -15520,6 +15610,114 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// A walker's legs have to turn over at the rate the walker is
+    /// actually travelling, and a stander's must not turn over at all.
+    ///
+    /// This is the one property of the gait a still cannot show and
+    /// the eye catches instantly. The figure-of-eight runs fast down
+    /// its middle and nearly stops at each end, so a stride paced off
+    /// the clock paces out the slow parts at full speed, which is a
+    /// moonwalk. Checked as a ratio rather than a rate: how far the
+    /// phase advanced over how far the figure moved, which has to
+    /// hold across the whole loop including the reversals.
+    #[test]
+    fn a_stride_is_paced_off_the_ground_covered() {
+        // Windowed, not sample by sample. The ruler here is a sum of
+        // chords standing in for an arc, and at the tight reversals
+        // of the eight one chord is a fraction of the arc it
+        // replaces: that is a defect of the ruler. Over a hundred
+        // samples the one bad chord is lost in ninety-nine good ones,
+        // and a window is still short enough that a slow stretch and
+        // a fast one land in different windows, which is the whole
+        // point of the test. The sweep is finely sampled for the same
+        // reason: the chord's error against the arc goes as the
+        // square of the step, and at the cusps it is the only error
+        // that matters.
+        const WIN: usize = 400;
+        let mut walkers = 0;
+        let mut standers = 0;
+        for cell in [(3, 7), (-11, 4), (0, -19), (21, -3), (-6, -22), (8, 8)] {
+            let mut prev: Option<(f32, (f32, f32))> = None;
+            let (mut ad, mut as_) = (0.0f32, 0.0f32);
+            let (mut lo, mut hi) = (f32::MAX, 0.0f32);
+            let mut moved = 0.0f32;
+            for i in 0..10000 {
+                let f = folk_at(cell.0, cell.1, i as f32 * 0.0008, [0.5, 0.5, 0.5]);
+                if let Some((ps, po)) = prev {
+                    let d = ((f.off.0 - po.0).powi(2) + (f.off.1 - po.1).powi(2)).sqrt();
+                    // The phase only ever runs forwards; a backwards
+                    // jump is the seam between two turns of the
+                    // integral, not a pace taken in reverse.
+                    let ds = f.step - ps;
+                    ad += d;
+                    as_ += if (0.0..0.5).contains(&ds) { ds } else { d * 0.0 };
+                    moved += d;
+                }
+                prev = Some((f.step, f.off));
+                if i % WIN == WIN - 1 && ad > 1e-4 && as_ > 0.0 {
+                    let r = as_ / ad;
+                    lo = lo.min(r);
+                    hi = hi.max(r);
+                    ad = 0.0;
+                    as_ = 0.0;
+                }
+            }
+            if moved < 0.5 {
+                // A stander, who must not be pacing on the spot.
+                standers += 1;
+                let f = folk_at(cell.0, cell.1, 7.3, [0.5, 0.5, 0.5]);
+                assert_eq!(f.step, 0.0, "a stander at {cell:?} is walking on the spot");
+                assert_eq!(f.gait, 0.0, "a stander at {cell:?} has a stride");
+                continue;
+            }
+            walkers += 1;
+            assert!(
+                hi < lo * 1.05,
+                "stride at {cell:?} runs {lo} to {hi} radians a tile covered"
+            );
+            // And the rate is the one the stride length asks for.
+            let want = std::f32::consts::TAU
+                / (0.46 * folk_at(cell.0, cell.1, 1.0, [0.5; 3]).tall);
+            assert!(
+                (lo - want).abs() < want * 0.06,
+                "stride at {cell:?} is {lo} radians a tile, wanted {want}"
+            );
+        }
+        assert!(walkers >= 2 && standers >= 1, "need both kinds in the sample");
+    }
+
+    /// Nobody, however tall the jitter makes them and whatever they
+    /// have on their head, is taller than the hole they walk through.
+    ///
+    /// `FOLK_H` is set against this and nothing else, so the moment
+    /// somebody raises the figure or the crown of a hat without doing
+    /// the sum, this is the thing that says so.
+    #[test]
+    fn a_villager_clears_their_own_front_door() {
+        // From the wall model: the opening runs to 0.78 of the way
+        // from the floor to the eave, and the eave is `wall_h`.
+        // From the house model: a cottage's eave is 1.48 above its
+        // floor and the opening is cut to 0.78 of the way up. The
+        // crude `DirtHut` is lower than this and has been since
+        // before there were people to stand in it; it is a hovel, and
+        // not the thing to size the whole population against.
+        let door = 1.48 * 0.78;
+        let mut tallest = 0.0f32;
+        for x in 0..64 {
+            for y in 0..64 {
+                let f = folk_at(x * 7, y * 11, 3.0, [0.5, 0.5, 0.5]);
+                // 1.026 is the top of the hat crown in `person`, in
+                // units of the standing height.
+                let top = f.tall * if f.hat.is_some() { 1.026 } else { 1.0 };
+                tallest = tallest.max(top);
+            }
+        }
+        assert!(
+            tallest < door,
+            "tallest villager is {tallest} against a door head of {door}"
+        );
     }
 
     /// The march has to run *up* the sun vector. Run down it and every
