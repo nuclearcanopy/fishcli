@@ -14087,6 +14087,122 @@ pub fn render(
         // unrelated effects in one picture.
         let (bx, bz) = SWELL_DIR;
         let up = V3::new(0.0, 1.0, 0.0);
+        // ---- splashes -------------------------------------------------
+        //
+        // A ring thrown out where a drop lands, and the one thing that
+        // makes the rain belong to the ground rather than hang in front
+        // of it.
+        //
+        // Deterministic, and in the same way the drops are. A splash is
+        // a hash over its world cell and a bucket of time, so the whole
+        // population is a pure function of `phase`: no particles, no
+        // list to carry between frames, nothing to go out of step when
+        // the fingerprint skips a frame. The tumbleweed is the
+        // precedent. Each cell gets one bucket every `LIFE` ticks, with
+        // its own offset, so the impacts are scattered through time
+        // rather than all landing on the same beat; the bucket number
+        // goes into the salt, so a cell's next splash is somewhere else
+        // in the cell.
+        //
+        // Nothing under a roof. Same cover test the falling rain uses,
+        // from the same field, so a splash cannot appear on a floor the
+        // rain above it never reached.
+        if rain > 0.02 {
+            // Ticks between a cell's splashes, and the fraction of that
+            // the ring is actually up for. A splash is a fast thing:
+            // spread over the whole cycle it is a dim smudge that is
+            // always there, which reads as speckle on the ground
+            // rather than as water hitting it.
+            const LIFE: f64 = 8.0;
+            const SHOW: f32 = 0.45;
+            // One impact a cell at a time, even in a cloudburst. A
+            // second slot was tried and a storm came out with a ring
+            // on every tile at once, which tiles: the rings stop
+            // reading as separate impacts and start reading as a
+            // pattern laid over the ground. A storm gets its weight
+            // from the air instead, where there is room for it.
+            const PER: u32 = 1;
+            // How many cells splash at all. Well under one, for the
+            // same reason.
+            let dens = 0.35 + 0.65 * rain;
+            let mut rings: Vec<Ring> = Vec::with_capacity(1024);
+            for dz in -gr..=gr {
+                for dx in -gr..=gr {
+                    let (fsx, fsy) = flat_screen(dx as f32 + 0.5, dz as f32 + 0.5);
+                    if fsx < -tile_px
+                        || fsx > lw as f32 + tile_px
+                        || fsy < -tile_px * 3.0
+                        || fsy > lh as f32 + tile_px * 2.0
+                    {
+                        continue;
+                    }
+                    let k0 = at(dx, dz);
+                    if occh[k0] > hgt[k0] + 0.25 {
+                        continue;
+                    }
+                    let deck = matches!(tiles[k0], Tile::Dock);
+                    let (wx, wz) = (player.0 + dx, player.1 + dz);
+                    for sl in 0..PER {
+                        let o = h2(wx, wz, 0x5F1A_0000 + sl * 0x3B9) & 0xFFFF;
+                        let tt = phase / LIFE + o as f64 / 65536.0;
+                        let bucket = tt.floor();
+                        let age = (tt - bucket) as f32;
+                        let g = h2(
+                            wx,
+                            wz,
+                            (bucket as i64 as u32)
+                                .wrapping_mul(0x9E37_79B9)
+                                .wrapping_add(0x7E31 + sl),
+                        );
+                        if (g & 0xFF) as f32 * (1.0 / 256.0) > dens {
+                            continue;
+                        }
+                        let lx = dx as f32 + ((g >> 8) & 0xFF) as f32 * (1.0 / 256.0);
+                        let lz = dz as f32 + ((g >> 16) & 0xFF) as f32 * (1.0 / 256.0);
+                        // Rides the planks on a jetty, and the swell on
+                        // open water: a ring that sat at mean sea level
+                        // would sink into every trough.
+                        let gy = if deck {
+                            ground_still(lx, lz).0 + DECK_RISE
+                        } else {
+                            ground(lx, lz).0
+                        };
+                        // Opens from a point, which is the impact
+                        // itself: at a radius under a pixel `ring`
+                        // draws the whole disc and the splash starts as
+                        // the flash it should. It then holds its
+                        // weight while it spreads and goes at the end,
+                        // rather than fading from the instant it lands
+                        // - the ring is the part worth seeing and a
+                        // square-law fade spends the whole splash
+                        // before it has opened.
+                        let la = age / SHOW;
+                        if la >= 1.0 {
+                            continue;
+                        }
+                        // Sized off the same hash as the position, so
+                        // no two impacts are the same stamp. A field of
+                        // identical ellipses is as much a giveaway as a
+                        // field of identical streaks.
+                        let sz = 0.70 + 0.60 * ((g >> 24) & 0xFF) as f32 * (1.0 / 256.0);
+                        let r = (0.04 + 0.34 * la) * sz;
+                        let fade = 1.0 - la * la;
+                        let lift = cam.project(V3::new(lx, gy + 0.05, lz));
+                        rings.push(Ring {
+                            cx: lift.0,
+                            cy: lift.1,
+                            rx: r * scale,
+                            ry: r * scale * sp,
+                            d: lift.2,
+                            rgb: shade(up, [0.97, 0.99, 1.02], occ_at(lx, lz)),
+                            alpha: fade * (0.50 + 0.30 * rain),
+                            thick: 1.5,
+                        });
+                    }
+                }
+            }
+            t.weather(&rings, &[]);
+        }
         // Screen size of one world unit, needed to turn a streak length
         // in world units into the pixels the rasteriser floors at one.
         for pass in 0..2 {
