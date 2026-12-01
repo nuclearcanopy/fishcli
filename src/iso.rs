@@ -8706,16 +8706,25 @@ pub fn render(
                     // crawls as the camera slides.
                     let span = if along_x { rx1 - rx0 } else { rz1 - rz0 };
                     let slant = (half * (1.0 + slope * slope).sqrt()).max(0.3);
-                    let (wu, wv) = match m.skin {
-                        Skin::Tile => (0.46, 0.52),
-                        Skin::Thatch => (0.55, 0.80),
+                    //
+                    // Each skin is only cut fine in the direction its
+                    // own lining runs. The other direction is paying
+                    // for nothing but the fold of a hip and the
+                    // patch size of the jitter, and a roof cut fine
+                    // both ways costs three times the quads to look
+                    // the same.
+                    let (wu, wv, vmin) = match m.skin {
+                        Skin::Tile => (0.90, 0.60, 2),
+                        Skin::Thatch => (0.55, 0.90, 2),
                         // Two pixels to the ridge and the valley
                         // together, which is as fine as a corrugation
-                        // can be and still hold still.
-                        Skin::Sheet | Skin::Rust => (PX_WALL * 1.15, 1.10),
+                        // can be and still hold still. Nothing across
+                        // it: a sheet is one length of metal from
+                        // ridge to eave and has no course at all.
+                        Skin::Sheet | Skin::Rust => (PX_WALL * 1.15, 2.20, 1),
                     };
                     let nu = ((span / wu) as i32).clamp(3, 72);
-                    let nv = ((slant / wv) as i32).clamp(2, 6);
+                    let nv = ((slant / wv) as i32).clamp(vmin, 5);
                     // How far each course of tiles laps over the one
                     // below. The lap is the whole reason a tiled roof
                     // reads as tiled: it tilts every course a little
@@ -8827,8 +8836,10 @@ pub fn render(
                                 );
                                 // The riser at the tail of the course.
                                 // Without it the lap is an open slot
-                                // with the sky behind it.
-                                if lap > 0.0 {
+                                // with the sky behind it. Not at the
+                                // eave: the fascia is already there
+                                // and is drawn up to the lap.
+                                if lap > 0.0 && iv + 1 < nv {
                                     let (e, f) = (rp(u0, v1), rp(u1, v1));
                                     let rn = if along_x {
                                         V3::new(0.0, 0.25, if side == 0 { -1.0 } else { 1.0 })
@@ -10179,8 +10190,8 @@ pub fn render(
                     // if the roof were not there. The square's paving
                     // runs under the hall, in the shade the hall
                     // throws, which is what an arcade is for.
-                    let pc = [stone[0] * 0.94, stone[1] * 0.93, stone[2] * 0.9];
-                    let cap = [stone[0] * 1.06, stone[1] * 1.04, stone[2] * 1.0];
+                    let pc = [stone[0] * 0.86, stone[1] * 0.85, stone[2] * 0.82];
+                    let cap = [stone[0] * 1.02, stone[1] * 1.0, stone[2] * 0.96];
                     let b = bld.unwrap();
                     for iz in 0..=(hz1 - hz0) {
                         for ix in 0..=(hx1 - hx0) {
@@ -10193,54 +10204,37 @@ pub fn render(
                             // column reads as a fence post; the two
                             // wider courses are what make it masonry
                             // carrying a roof.
-                            post(t, px2, pz2, 0.24, floor - 0.1, floor + 0.20, pc);
-                            post(t, px2, pz2, 0.19, floor + 0.20, eave - 0.18, pc);
-                            post(t, px2, pz2, 0.25, eave - 0.18, eave, cap);
+                            post(t, px2, pz2, 0.27, floor - 0.1, floor + 0.22, pc);
+                            post(t, px2, pz2, 0.22, floor + 0.22, eave - 0.20, pc);
+                            post(t, px2, pz2, 0.28, eave - 0.20, eave, cap);
                         }
-                    }
-                    // A beam from capital to capital along the two
-                    // faces the camera sees. Without it the roof
-                    // floats: the eye wants one line carrying it, and
-                    // the gaps between piers only read as bays once
-                    // something spans them.
-                    let bm = [plank[0] * 0.72, plank[1] * 0.66, plank[2] * 0.56];
-                    let bh = 0.22;
-                    for fe in [true, false] {
-                        let (q0, q1) = if fe {
-                            ((ax1 - 0.5, az0 + 0.5), (ax1 - 0.5, az1 - 0.5))
-                        } else {
-                            ((ax0 + 0.5, az1 - 0.5), (ax1 - 0.5, az1 - 0.5))
-                        };
-                        let (nx2, nz2) = if fe { (0.2f32, 0.0f32) } else { (0.0, 0.2) };
-                        t.quad(
-                            [
-                                p(q0.0 + nx2, eave, q0.1 + nz2),
-                                p(q1.0 + nx2, eave, q1.1 + nz2),
-                                p(q1.0 + nx2, eave - bh, q1.1 + nz2),
-                                p(q0.0 + nx2, eave - bh, q0.1 + nz2),
-                            ],
-                            shade(V3::new(nx2, 0.0, nz2).norm(), bm, occ * 0.6),
-                        );
                     }
                     // Trestles under the roof. The hall is open ground
                     // now, so what says it is a market and not a
                     // bandstand is that there is something standing in
                     // the shade of it.
                     //
-                    // Kept to the near bays. The camera never turns,
-                    // so the far half of the floor is roof from every
-                    // position the player can stand in, and a trestle
-                    // built there is fill nobody ever sees.
+                    // Strung along the near corner, which is the only
+                    // part of the floor the camera can see under the
+                    // roof at all: the view is fixed, the eave stands
+                    // a storey and a half up, and that buys about two
+                    // cells in from each of the two near sides. A
+                    // trestle anywhere else is fill nobody ever sees.
                     for k in 0..3i32 {
-                        let f = (k as f32 + 0.5) / 3.0;
-                        let tx = ax0 + 1.1 + f * (bw - 2.2);
-                        let tz = az1 - 1.1 - r01(kx + k, kz, 0x9260) * (bd * 0.25).min(1.1);
+                        let f = k as f32 / 2.0;
+                        let tx = (ax1 - 0.9 - f * 1.6).clamp(ax0 + 0.7, ax1 - 0.7);
+                        let tz = (az1 - 2.2 + f * 1.4).clamp(az0 + 0.7, az1 - 0.7);
                         let ty = floor + 0.78;
                         let (hw2, hd2) = (0.62, 0.30);
+                        // Pale boards, not the dark timber the rest of
+                        // the village is framed in. Under the roof
+                        // there is no sun on them at all, and a dark
+                        // trestle in that shade is a trestle nobody
+                        // ever sees.
                         for (lx, lz) in [(-hw2 + 0.12, 0.0f32), (hw2 - 0.12, 0.0)] {
-                            post(t, tx + lx, tz + lz, 0.055, floor, ty, [0.34, 0.25, 0.17]);
+                            post(t, tx + lx, tz + lz, 0.07, floor, ty, [0.52, 0.40, 0.27]);
                         }
-                        let bd2 = jit([0.52, 0.40, 0.27], kx + k, kz, 0x9261, 0.08);
+                        let bd2 = jit([0.74, 0.62, 0.44], kx + k, kz, 0x9261, 0.08);
                         t.quad(
                             [
                                 p(tx - hw2, ty, tz - hd2),
@@ -10274,7 +10268,7 @@ pub fn render(
                                 cr,
                                 ty,
                                 ty + cr * 1.7,
-                                jit([0.46, 0.34, 0.22], kx + k, kz, 0x9264, 0.07),
+                                jit([0.62, 0.47, 0.30], kx + k, kz, 0x9264, 0.07),
                             );
                         }
                     }
