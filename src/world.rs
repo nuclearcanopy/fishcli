@@ -3771,8 +3771,21 @@ fn find_tree_anchor(x: i32, y: i32, seed: u32) -> Option<(i32, i32, TreeSpecies,
     None
 }
 
+/// Bounds of the hand-placed home village, as one definition.
+///
+/// These used to be written out in two places with different numbers.
+/// The exclusion that keeps procedural villages away was authored when
+/// the home village ended at y -5 and tested `ax.abs() < 100 && ay >
+/// -40`, which was ample then. When the village was rebuilt as a square
+/// reaching y -62, the exclusion was not updated, so any anchor between
+/// y -62 and -40 passed it and a procedural village generated inside
+/// the city.
+pub const HOME_HALF_W: i32 = 33;
+pub const HOME_Y0: i32 = -62;
+pub const HOME_Y1: i32 = 5;
+
 fn in_village_zone(x: i32, y: i32) -> bool {
-    x.abs() <= 33 && (-62..=5).contains(&y)
+    x.abs() <= HOME_HALF_W && (HOME_Y0..=HOME_Y1).contains(&y)
 }
 
 // procedural village system: coarse grid of anchors, three village kinds.
@@ -4178,18 +4191,27 @@ fn village_roll(ccx: i32, ccy: i32, seed: u32) -> Option<PVillage> {
     let oy = ((h >> 12) as i32).rem_euclid(PV_CELL_H);
     let ax = ccx * PV_CELL_W + ox;
     let ay = ccy * PV_CELL_H + oy;
-    // skip if too close to the home village or to the ocean
-    if ax.abs() < 100 && ay > -40 {
-        return None;
-    }
     if ay > -8 {
-        return None;
+        return None; // out to sea
     }
     let kind = match (h >> 24) % 10 {
         0..=4 => VillageKind::Hamlet,
         5..=7 => VillageKind::Town,
         _ => VillageKind::Floating,
     };
+    // Keep clear of the home village, measured against its actual
+    // bounds and this settlement's own extent rather than against two
+    // numbers that have to be remembered. The pair this replaces was
+    // written for a home village ending at y -5 and silently stopped
+    // covering it when the village was rebuilt reaching y -62.
+    const CLEAR: i32 = 14;
+    let (rx, ry) = village_extent(kind, h);
+    if ax.abs() <= HOME_HALF_W + rx + CLEAR
+        && ay - ry <= HOME_Y1 + CLEAR
+        && ay + ry >= HOME_Y0 - CLEAR
+    {
+        return None;
+    }
     Some(PVillage {
         ax,
         ay,
@@ -9042,6 +9064,37 @@ mod tests {
                 v.kind,
                 (v.ax, v.ay)
             );
+        }
+    }
+
+    /// No procedural settlement may stand inside the home village.
+    ///
+    /// The exclusion used to be two literals chosen for a home village
+    /// that ended at y -5. The village was later rebuilt as a square
+    /// reaching y -62 and the literals were not revisited, so anchors
+    /// between y -62 and -40 passed and a village generated inside the
+    /// city. Sweeps every anchor cell that could reach the zone.
+    #[test]
+    fn no_village_generates_inside_the_home_village() {
+        for seed in [0xDEAD_BEEFu32, 1, 7, 99, 0xFEED_FACE] {
+            for ccy in -6..=2 {
+                for ccx in -4..=4 {
+                    let Some(v) = village_roll(ccx, ccy, seed) else {
+                        continue;
+                    };
+                    let (rx, ry) = village_extent(v.kind, v.hash);
+                    let hits_x = (v.ax - rx) <= HOME_HALF_W && (v.ax + rx) >= -HOME_HALF_W;
+                    let hits_y = (v.ay - ry) <= HOME_Y1 && (v.ay + ry) >= HOME_Y0;
+                    assert!(
+                        !(hits_x && hits_y),
+                        "seed {seed:#x}: {:?} at ({}, {}) with extent ({rx}, {ry}) \
+                         overlaps the home village",
+                        v.kind,
+                        v.ax,
+                        v.ay
+                    );
+                }
+            }
         }
     }
 
