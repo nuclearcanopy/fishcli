@@ -5020,6 +5020,142 @@ pub fn village_wall_at(x: i32, y: i32, seed: u32) -> Option<WallCell> {
     })
 }
 
+/// The clear stretch of wall-walk a cell belongs to: one guard's beat.
+///
+/// The walk on top of a rampart is not one loop. Every turret stands
+/// proud of it and has to be walked round, and every gateway is a
+/// stretch with no wall under it at all. A guard whose route ignored
+/// either would stride through a tower or out over a gateway on
+/// nothing, so the beat is whatever the two nearest of those leave.
+///
+/// Inclusive, and in the run's own `along` coordinate: the same one
+/// `WallCell::along` reports, so the renderer can ask whether the
+/// guard is over *this* cell by comparing integers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WallBeat {
+    pub lo: i32,
+    pub hi: i32,
+}
+
+impl WallBeat {
+    /// Cells in the stretch.
+    pub fn len(&self) -> i32 {
+        self.hi - self.lo + 1
+    }
+}
+
+/// The beat the wall-walk at this cell belongs to, or `None` where the
+/// cell is not walk at all.
+///
+/// Towers answer `None`: a guard is drawn by the cell he stands over
+/// and a turret cell draws the turret instead, so a beat that ran
+/// through one would have nobody to draw its guard.
+pub fn wall_beat_at(x: i32, y: i32, seed: u32) -> Option<WallBeat> {
+    let rc = village_wall_at(x, y, seed)?;
+    if rc.part == WallPart::Tower {
+        return None;
+    }
+    let a = rc.along;
+    // Start from the run's two ends and bring them in. `cut` takes an
+    // inclusive blocked interval and keeps whichever side of `a` it
+    // falls on, which is all a bracket needs: the nearest blocked cell
+    // below and the nearest above.
+    let (mut lo, mut hi) = if in_village_zone(x, y) {
+        if rc.along_x {
+            (WALL_L_OUT, WALL_R_OUT)
+        } else {
+            (WALL_TOP_SHADOW, WALL_BOT_EDGE)
+        }
+    } else {
+        let v = village_anchor_for(x, y, seed)?;
+        let (hw, hh) = match v.kind {
+            VillageKind::Town => town_half_extents(v.hash),
+            VillageKind::Hamlet => (HAMLET_RING_W, HAMLET_RING_H),
+            VillageKind::Floating => return None,
+        };
+        let m = if rc.along_x { hw } else { hh };
+        (-m, m)
+    };
+    let mut cut = |b0: i32, b1: i32| {
+        if b1 < a {
+            lo = lo.max(b1 + 1);
+        } else if b0 > a {
+            hi = hi.min(b0 - 1);
+        }
+    };
+    if in_village_zone(x, y) {
+        // Turrets on *this* run. A corner tower is on two runs and
+        // closes the end of both, which is what makes the four corners
+        // the places a guard turns rather than rounds.
+        for &(tx, ty) in VILLAGE_TURRETS {
+            let on = if rc.along_x {
+                if rc.out.1 < 0 {
+                    ty <= WALL_TOP_EDGE
+                } else {
+                    ty >= WALL_BOT_CAP
+                }
+            } else if rc.out.0 < 0 {
+                tx <= WALL_L_IN
+            } else {
+                tx >= WALL_R_IN
+            };
+            if !on {
+                continue;
+            }
+            if rc.along_x {
+                cut(tx, tx + 1);
+            } else {
+                cut(ty, ty + 1);
+            }
+        }
+        // The gateways, which are holes in the run rather than things
+        // standing on it. Each is the same opening the tiles leave.
+        if rc.along_x {
+            if rc.out.1 < 0 {
+                cut(-3, 3);
+            } else {
+                cut(-3, 4);
+            }
+        } else {
+            cut(-2, 2);
+        }
+    } else {
+        let v = village_anchor_for(x, y, seed)?;
+        let (hw, hh, gate, towers) = match v.kind {
+            VillageKind::Town => {
+                let (hw, hh) = town_half_extents(v.hash);
+                (hw, hh, 2, town_wall_tier(v.hash) == WallTier::Castle)
+            }
+            VillageKind::Hamlet => (HAMLET_RING_W, HAMLET_RING_H, 1, false),
+            VillageKind::Floating => return None,
+        };
+        cut(-gate, gate);
+        if towers {
+            for (tx, ty) in tower_stations(hw, hh) {
+                let on = if rc.along_x {
+                    ty.abs() == hh && ty.signum() == rc.out.1
+                } else {
+                    tx.abs() == hw && tx.signum() == rc.out.0
+                };
+                if !on {
+                    continue;
+                }
+                // The station the ring itself skipped, because it would
+                // have straddled a gate, is not standing there to be
+                // walked round.
+                let over_gate =
+                    (tx.abs() == hw && ty.abs() <= gate) || (ty.abs() == hh && tx.abs() <= gate);
+                if over_gate {
+                    continue;
+                }
+                let c = if rc.along_x { tx } else { ty };
+                cut(c - 1, c + 1);
+            }
+        }
+    }
+    (lo <= a && a <= hi).then_some(WallBeat { lo, hi })
+}
+
 /// Hamlet palisade ring. Wide enough to clear every hut (the furthest
 /// reaches x 18 and y 6) and inside the 22-cell village gate.
 const HAMLET_RING_W: i32 = 19;
