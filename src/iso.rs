@@ -2561,8 +2561,15 @@ const PACE: f32 = 0.33;
 const STRIDE: f32 = 0.22;
 
 /// Cells of wall-walk per guard, give or take: a beat of eleven is one
-/// man, a long curtain run between two far-apart turrets gets two.
+/// man, and a long curtain run gets one for each further eleven. The
+/// home rampart's turrets are about eleven apart, so each of its beats
+/// carries exactly one; a procedural town's runs are unbroken for
+/// thirty or sixty cells and would otherwise read as abandoned.
 const BEAT_PER_GUARD: i32 = 11;
+
+/// Most men one beat will carry. A cap rather than no cap because
+/// this is per cell of walk in the window: see `watch_on`.
+const BEAT_GUARDS_MAX: u32 = 5;
 
 /// The guards standing over this cell of wall-walk, at this instant.
 ///
@@ -2587,9 +2594,9 @@ fn watch_on(
     let beat = crate::world::wall_beat_at(wx, wy, seed);
     let along = rc.along;
     let along_x = rc.along_x;
-    (0..3u32).filter_map(move |k| {
+    (0..BEAT_GUARDS_MAX).filter_map(move |k| {
         let beat = beat?;
-        let n = (beat.len() / BEAT_PER_GUARD).clamp(1, 3) as u32;
+        let n = (beat.len() / BEAT_PER_GUARD).clamp(1, BEAT_GUARDS_MAX as i32) as u32;
         if k >= n {
             return None;
         }
@@ -17549,7 +17556,17 @@ mod tests {
             // inside a square and has to be told from it.
             ("flank", (-18, -22)),
         ] {
-            let c = render(&world, p, w, h, (1.0, 1.0, 1.0), 13.0, 40.0, 0.35, Marks::default());
+            let c = render(
+                &world,
+                p,
+                w,
+                h,
+                (1.0, 1.0, 1.0),
+                13.0,
+                40.0,
+                Air::wind(0.35),
+                Marks::default(),
+            );
             let mut f = std::fs::File::create(format!("/tmp/fishcli-road-{name}.ppm")).unwrap();
             write!(f, "P6\n{w} {h}\n255\n").unwrap();
             let rgb: Vec<u8> =
@@ -17560,24 +17577,35 @@ mod tests {
         }
     }
 
-    /// The watch on the wall-walk, over a sequence of phases.
+    /// Things that move, over a sequence of phases.
     ///
-    /// One still cannot show a patrol. The only thing that says a
-    /// guard is walking the circuit rather than standing on a plinth
-    /// is that he is somewhere else in the next frame, and the only
-    /// way to judge that is a strip of frames an equal time apart.
-    /// Six, four seconds of game time between them, which at `PACE` is
-    /// about a cell and a half a frame.
+    /// One still cannot show a patrol or a trade. The only thing that
+    /// says a guard is walking the circuit rather than standing on a
+    /// plinth, or that a smith is working rather than posed, is that
+    /// the thing is somewhere else in the next frame, and the only way
+    /// to judge that is a strip of frames an equal time apart.
+    ///
+    /// The watch gets four seconds between frames, which at `PACE` is
+    /// about a cell and a half; the trades get half a second, because
+    /// a hammer blow is over in less than that.
     #[test]
     #[ignore]
     fn dump_watch() {
         use std::io::Write;
         let world = World::new(0xDEAD_BEEF);
         let (w, h) = (1332, 940);
-        for (name, p) in [("north", (-10, -57)), ("west", (-29, -30))] {
+        for (name, p, step) in [
+            ("north", (-10, -57), 80),
+            ("west", (-29, -30), 80),
+            // The smith, between his smelter and his forge on the high
+            // street. Ten ticks apart, so the hammer is caught at
+            // different points of the same swing.
+            ("smith", (-17, 2), 10),
+            // The market, for the mongers behind the stalls.
+            ("market", (0, -19), 10),
+        ] {
             for k in 0..6 {
-                // `wave` is `phase * 0.06` and a tick is 50 ms, so 80
-                // ticks is four seconds.
+                // `wave` is `phase * 0.06` and a tick is 50 ms.
                 let c = render(
                     &world,
                     p,
@@ -17585,7 +17613,7 @@ mod tests {
                     h,
                     (1.0, 1.0, 1.0),
                     13.0,
-                    (k * 80) as f64,
+                    (k * step) as f64,
                     Air::wind(0.35),
                     Marks::default(),
                 );
