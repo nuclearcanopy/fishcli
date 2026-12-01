@@ -1939,6 +1939,24 @@ const FOLK_H: f32 = 1.08;
 const ARM_OUT: f32 = 0.205;
 const ARM_UP: f32 = 0.545;
 
+/// Ground covered by one whole gait cycle, in tiles, for a figure of
+/// this standing height.
+///
+/// One cycle is two paces, and a pace is a little over half the leg
+/// that takes it. Scaled by height so a tall person covers the same
+/// street in fewer steps.
+///
+/// One function because there are two things walking: villagers round
+/// their own cell, and the watch along a wall-walk. Both drive the
+/// stride off distance covered rather than off a clock, which is the
+/// only way the legs cannot skate, and both used to carry their own
+/// number for how much distance a cycle is worth. Two numbers for one
+/// quantity is two gaits, and they disagreed by a tenth and only one
+/// of them scaled with the figure.
+fn stride_of(tall: f32) -> f32 {
+    0.46 * tall
+}
+
 /// One person, at one instant: where they are standing relative to the
 /// cell they belong to, which way they are looking, and how they are
 /// coloured.
@@ -2259,10 +2277,7 @@ fn folk_at(wx: i32, wy: i32, wave: f32, tint: [f32; 3], job: Option<Job>) -> Fol
         (total, part)
     };
     let tall = FOLK_H * (0.93 + 0.10 * k(0x9009));
-    // One gait cycle is two paces, and a pace is a little over half
-    // the leg that takes it. Scaled by height so a tall villager
-    // covers the same street in fewer steps.
-    let stride = 0.46 * tall;
+    let stride = stride_of(tall);
     let step = if roams {
         let loops = (t / TAU).floor();
         let (circuit, part) = walked(t - loops * TAU);
@@ -2556,9 +2571,6 @@ struct Guard {
 /// anywhere between two glances at the same wall.
 const PACE: f32 = 0.33;
 
-/// Cells covered per half-turn of the legs. The stride is driven off
-/// distance walked and not off a clock, so a guard cannot skate.
-const STRIDE: f32 = 0.22;
 
 /// Cells of wall-walk per guard, give or take: a beat of eleven is one
 /// man, and a long curtain run gets one for each further eleven. The
@@ -2642,16 +2654,20 @@ fn watch_on(
             0.27 + 0.07 * kk(0x9C04),
             0.33 + 0.12 * kk(0x9C05),
         ];
+        let tall = FOLK_H * (0.94 + 0.12 * kk(0x9C06));
         Some(Guard {
             u,
             folk: Folk {
                 off: (0.0, 0.0),
                 face,
-                step: walked * std::f32::consts::PI / STRIDE,
+                // The same gait the street walks: distance covered
+                // over `stride_of`, so a tall guard paces the walk in
+                // fewer steps exactly as a tall villager does.
+                step: walked / stride_of(tall) * TAU,
                 // Dies away into the turn with the speed, so he stops
                 // marching on the spot at the turret.
                 gait: (sn.abs() * 1.4).min(1.0),
-                tall: FOLK_H * (0.94 + 0.12 * kk(0x9C06)),
+                tall,
                 build: 0.92 + 0.18 * kk(0x9C08),
                 tunic,
                 trouser: [0.20, 0.19, 0.21],
@@ -14903,8 +14919,9 @@ pub fn render(
                 //     to the next.
                 //  3. The stride is driven by distance covered rather
                 //     than by a clock, so the legs cannot skate: one
-                //     half-turn of the legs per `STRIDE` of walk, by
-                //     construction.
+                //     gait cycle per `stride_of` of walk, which is the
+                //     same rule and the same number the street walks
+                //     to.
                 if rc.depth == 0 && rc.tier != WallTier::Palisade {
                     // Across the run: the middle of the walk, which on
                     // a two-thick curtain is over the joint between the
