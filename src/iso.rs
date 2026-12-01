@@ -29,7 +29,7 @@
 //!    vignette. The dither is doing real work: it breaks up the banding
 //!    that large flat-shaded faces produce under a gradient light.
 
-use crate::world::{Tile, World};
+use crate::world::{Biome, Tile, World};
 use rayon::prelude::*;
 
 // ---- camera -----------------------------------------------------------
@@ -1261,6 +1261,202 @@ fn boulder<S: Sink>(
 /// on without reading as a sheet hovering over it.
 const SHADOW_LIFT: f32 = 0.03;
 
+// ---- desert props -----------------------------------------------------
+//
+// `Tile::Cactus` has existed in the generator all along and the renderer
+// never built anything for it: it fell through to a green ground colour
+// and a mound of terrain, so a saguaro was a grassy bump. These are the
+// three shapes a desert needs to stop reading as a recoloured field.
+
+/// Cactus green. Blue-green rather than a leaf green, because against
+/// sand a leaf green reads as a bush that wandered in, and the blue is
+/// what says "this one is holding water".
+const CACTUS_GREEN: [f32; 3] = [0.17, 0.36, 0.23];
+
+/// Dead wood: sun-bleached grey-brown, the colour the tumbleweed and the
+/// dead bushes share because they are the same plant at two ages.
+const DEAD_WOOD: [f32; 3] = [0.56, 0.46, 0.33];
+
+/// A cactus, in one of two species picked from `seed`.
+///
+/// A desert with one silhouette in it reads as a stamp repeated across
+/// the ground, so there is a columnar saguaro with elbowed arms and a
+/// squat barrel, and the two are different enough in outline to tell
+/// apart at a dozen pixels tall.
+///
+/// Six-sided limbs rather than round ones. At this resolution the facets
+/// are what read as the ribs down a cactus, and a smooth column reads as
+/// painted pipe.
+#[allow(clippy::too_many_arguments)]
+fn cactus<S: Sink>(
+    t: &mut S,
+    cam: &Cam,
+    foot: V3,
+    tall: f32,
+    seed: u32,
+    occ: f32,
+    shade: &impl Fn(V3, [f32; 3], f32) -> [f32; 3],
+) {
+    let h = |k: i32| hf(k, 7, seed);
+    let col = |k: i32| {
+        let j = (hf(k, 11, seed) - 0.5) * 0.16;
+        [
+            (CACTUS_GREEN[0] + j * 0.5).max(0.0),
+            (CACTUS_GREEN[1] + j).max(0.0),
+            (CACTUS_GREEN[2] + j * 0.7).max(0.0),
+        ]
+    };
+    // Barrels are the minority. A barrel-only desert has no vertical in
+    // it at all and the horizon goes flat.
+    if h(0) < 0.32 {
+        let rad = tall * (0.30 + 0.12 * h(1));
+        blob(
+            t,
+            cam,
+            V3::new(foot.x, foot.y + tall * 0.20, foot.z),
+            rad,
+            tall * 0.26,
+            6,
+            seed ^ 0xBA11,
+            col(2),
+            occ,
+            shade,
+        );
+        return;
+    }
+
+    // Saguaro. The trunk tapers a little and leans a little, both small:
+    // a cactus is the most upright thing in a desert and that is most of
+    // what makes it legible.
+    let la = h(3) * TAU;
+    let lean = tall * 0.06 * h(4);
+    let top = V3::new(
+        foot.x + la.cos() * lean,
+        foot.y + tall,
+        foot.z + la.sin() * lean,
+    );
+    // Thick. A saguaro at a botanically honest slenderness is three
+    // pixels wide at this zoom and disappears into the sand; the shape
+    // only reads if the column is heavy.
+    let r = tall * (0.15 + 0.04 * h(5));
+    limb(t, cam, foot, top, r * 1.12, r * 0.86, 6, col(6), occ, shade);
+    // Rounded crown, so the trunk does not end on a flat disc.
+    blob(
+        t,
+        cam,
+        V3::new(top.x, top.y - r * 0.2, top.z),
+        r * 0.92,
+        r * 1.05,
+        6,
+        seed ^ 0xC40B,
+        col(7),
+        occ,
+        shade,
+    );
+
+    // Arms. Each is an elbow: out from the trunk, then straight up, with
+    // the upright taller than the reach. Drawn as two limbs and a knuckle
+    // rather than one bent tube, because a tube bent at a joint shears
+    // open at this facet count.
+    let arms = if h(8) < 0.16 {
+        0
+    } else if h(9) < 0.55 {
+        1
+    } else {
+        2
+    };
+    for k in 0..arms {
+        let a = (h(20 + k) + k as f32 * 0.5) * TAU;
+        let (sa, ca) = a.sin_cos();
+        // Up the trunk, never near the foot: an arm off the ground reads
+        // as a second plant growing through the first.
+        let f = 0.26 + 0.20 * h(30 + k);
+        let base = V3::new(
+            foot.x + (top.x - foot.x) * f + ca * r * 0.6,
+            foot.y + tall * f,
+            foot.z + (top.z - foot.z) * f + sa * r * 0.6,
+        );
+        // Long. An arm has to clear the trunk by more than its own
+        // width or it reads as a bulge in the column, which is exactly
+        // what the first pass at this looked like.
+        let reach = tall * (0.42 + 0.20 * h(40 + k));
+        let elbow = V3::new(base.x + ca * reach, base.y + reach * 0.45, base.z + sa * reach);
+        let rise = tall * (0.34 + 0.24 * h(50 + k));
+        let tip = V3::new(elbow.x, elbow.y + rise, elbow.z);
+        let ar = r * (0.70 + 0.14 * h(60 + k));
+        limb(t, cam, base, elbow, ar, ar * 0.92, 5, col(70 + k), occ, shade);
+        limb(t, cam, elbow, tip, ar * 0.96, ar * 0.84, 5, col(80 + k), occ, shade);
+        blob(
+            t,
+            cam,
+            V3::new(tip.x, tip.y - ar * 0.2, tip.z),
+            ar * 0.88,
+            ar,
+            5,
+            seed ^ (0xA2_0000 + k as u32),
+            col(90 + k),
+            occ,
+            shade,
+        );
+    }
+}
+
+/// A dead bush: a sparse tangle of bleached twigs radiating from a point
+/// just above the ground.
+///
+/// Open rather than solid. A blob in this colour is a lump of mud, and
+/// what makes dead scrub read as dead is that you can see ground through
+/// it, so this is spokes with gaps between them and no body at all.
+#[allow(clippy::too_many_arguments)]
+fn dead_bush<S: Sink>(
+    t: &mut S,
+    cam: &Cam,
+    foot: V3,
+    rad: f32,
+    seed: u32,
+    occ: f32,
+    shade: &impl Fn(V3, [f32; 3], f32) -> [f32; 3],
+) {
+    let h = |k: i32| hf(k, 3, seed);
+    let n = 4 + (h(0) * 3.0) as i32;
+    let hub = V3::new(foot.x, foot.y + rad * 0.22, foot.z);
+    for k in 0..n {
+        let a = (k as f32 / n as f32 + h(1) * 0.3) * TAU;
+        let (sa, ca) = a.sin_cos();
+        let l = rad * (0.62 + 0.55 * h(10 + k));
+        let up = rad * (0.45 + 0.85 * h(20 + k));
+        let tip = V3::new(hub.x + ca * l, hub.y + up, hub.z + sa * l);
+        let j = (h(30 + k) - 0.5) * 0.14;
+        let c = [
+            (DEAD_WOOD[0] + j).max(0.0),
+            (DEAD_WOOD[1] + j * 0.9).max(0.0),
+            (DEAD_WOOD[2] + j * 0.8).max(0.0),
+        ];
+        // Twigs are floored rather than scaled all the way down. Below
+        // about a pixel a limb stops being a twig and becomes a dark
+        // speck, and a scatter of dark specks on sand reads as dirt.
+        let tw = (rad * 0.15).max(0.030);
+        limb(t, cam, hub, tip, tw, tw * 0.55, 3, c, occ, shade);
+        // Every other twig forks, which is the difference between a
+        // tangle and a starfish.
+        if h(40 + k) > 0.45 {
+            let b = a + (h(50 + k) - 0.5) * 1.1;
+            let (sb, cb) = b.sin_cos();
+            let mid = V3::new(
+                hub.x + ca * l * 0.55,
+                hub.y + up * 0.55,
+                hub.z + sa * l * 0.55,
+            );
+            let t2 = V3::new(
+                mid.x + cb * l * 0.6,
+                mid.y + up * (0.3 + 0.5 * h(60 + k)),
+                mid.z + sb * l * 0.6,
+            );
+            limb(t, cam, mid, t2, tw * 0.7, tw * 0.4, 3, c, occ, shade);
+        }
+    }
+}
+
 /// Drop a prop's shadow onto the ground along the sun.
 ///
 /// The caster is stood in for by two balls on a vertical line - a foot
@@ -1420,11 +1616,143 @@ fn tile_look(t: Tile) -> (f32, [f32; 3], Surf) {
         Wall | LandmarkWall => (1.55, [0.54, 0.48, 0.40], Surf::Brick),
         Roof => (2.10, [0.46, 0.25, 0.20], Surf::Shingle),
         DoorHouse | DoorRod | DoorSchool | LandmarkDoor => (1.40, [0.30, 0.20, 0.13], Surf::Plank),
-        Cactus => (0.78, [0.26, 0.38, 0.22], Surf::Grass),
+        // Ground, not plant. The cactus itself is built by the object
+        // pass, so what this colour has to be is the desert floor it
+        // stands on - which is why it is the open-ground fallback and
+        // takes the biome recolour like any other patch of ground.
+        Cactus => (1.15, [0.26, 0.31, 0.22], Surf::Grass),
         Kelp | CoralTrunk | CoralCanopy | Anemone => (0.28, [0.20, 0.31, 0.31], Surf::Water),
         _ => (0.58, [0.26, 0.31, 0.22], Surf::Grass),
     }
 }
+
+// ---- biome ------------------------------------------------------------
+//
+// `tile_look` answers "what is this tile", which is not enough to colour
+// ground: a grass tile in a desert is sand. The 2D view has always known
+// this and the renderer did not, so every biome came out the green of a
+// meadow.
+//
+// The palette is not restated here. `world` already keys two tables on
+// biome - `ground_base`, the soil, and `biome_cover`, what grows on it -
+// and the two views have to agree, so this reads those. Retuning either
+// table therefore moves both views, and there is no second palette to
+// drift.
+
+/// Relative luminance, the Rec.709 weights. Only used to compare two
+/// colours' brightness, so the exact weights matter less than using one
+/// set of them consistently.
+#[inline]
+fn luma(c: [f32; 3]) -> f32 {
+    c[0] * 0.2126 + c[1] * 0.7152 + c[2] * 0.0722
+}
+
+/// Albedo of open ground in a biome.
+///
+/// Soil and cover in equal part: open ground is neither bare earth nor
+/// pure sward, and half of each lands within a few percent of the grass
+/// the renderer already had, which is the check that the two views were
+/// describing the same thing all along.
+///
+/// Then one scalar over all seven, set so a meadow comes out at exactly
+/// the brightness the renderer's hand-tuned grass had. The 2D tables are
+/// written for a terminal that applies no light of its own, so their
+/// absolute level means nothing here, but the *differences* between them
+/// are the whole point and a per-biome correction would erase them.
+///
+/// The alternative was to take each biome as a ratio against meadow and
+/// multiply the renderer's green by it, which keeps a meadow pixel-exact
+/// and was tried first. It is wrong: multiplying by a green skews every
+/// biome toward green, and a tundra came out warm beige instead of cold
+/// pale. Absolute colour costs a slight desaturation of the meadow and
+/// gets the other six right, which is the better trade.
+fn biome_ground(b: Biome) -> [f32; 3] {
+    let mix = |b: Biome| {
+        let s = crate::world::ground_base(crate::world::Dimension::Surface, b);
+        let c = crate::world::biome_cover(b);
+        [
+            (s.0 as f32 + c.0 as f32) / 510.0,
+            (s.1 as f32 + c.1 as f32) / 510.0,
+            (s.2 as f32 + c.2 as f32) / 510.0,
+        ]
+    };
+    let cal = luma(tile_look(Tile::Grass).1) / luma(mix(Biome::Meadow));
+    let t = mix(b);
+    [t[0] * cal, t[1] * cal, t[2] * cal]
+}
+
+/// What a biome does to the renderer beyond colour.
+///
+/// `veg` scales the ground clutter, so a desert is not stippled with the
+/// same density of grass tufts as a water meadow. `arid` is what lets
+/// the desert prop set in, and it is a weight rather than a flag so
+/// cacti and dead wood thin out across the edge of a desert instead of
+/// stopping dead on the boundary.
+#[derive(Clone, Copy)]
+struct BiomeFx {
+    /// Albedo of open ground here, already blended across boundaries.
+    ground: [f32; 3],
+    veg: f32,
+    arid: f32,
+}
+
+fn biome_fx(b: Biome) -> BiomeFx {
+    let (veg, arid) = match b {
+        Biome::Meadow => (1.00, 0.00),
+        Biome::Forest => (0.92, 0.00),
+        Biome::Rocky => (0.50, 0.08),
+        // Scrubland is the desert's margin, so it gets a little of the
+        // dry prop set and none of the cacti. That is what stops a
+        // desert ending on a line in the middle of open ground.
+        Biome::Scrub => (0.46, 0.42),
+        Biome::Desert => (0.10, 1.00),
+        Biome::Tundra => (0.34, 0.00),
+        Biome::Swamp => (1.00, 0.00),
+    };
+    BiomeFx {
+        ground: biome_ground(b),
+        veg,
+        arid,
+    }
+}
+
+impl BiomeFx {
+    /// Weighted sum, used to interpolate the lattice below.
+    fn mix(self, o: BiomeFx, t: f32) -> BiomeFx {
+        let l = |a: f32, b: f32| a + (b - a) * t;
+        BiomeFx {
+            ground: [
+                l(self.ground[0], o.ground[0]),
+                l(self.ground[1], o.ground[1]),
+                l(self.ground[2], o.ground[2]),
+            ],
+            veg: l(self.veg, o.veg),
+            arid: l(self.arid, o.arid),
+        }
+    }
+}
+
+/// Tiles whose top is open ground and should therefore be recoloured by
+/// the biome. Masonry, stone, water, snow and beach sand are what they
+/// are wherever they stand: a brick is not sandier for being in a desert,
+/// and tinting a lake green in a swamp would stain the water.
+#[inline]
+fn takes_biome(sf: Surf) -> bool {
+    matches!(sf, Surf::Grass | Surf::Plain)
+}
+
+/// Spacing of the biome lattice, in tiles.
+///
+/// Sampling `biome_at` per tile would be the obvious thing and is wrong
+/// twice over. It is a sin-heavy lookup behind a direct-mapped cache
+/// that a ten-thousand-tile window would thrash, and its answer is a
+/// step function, so a desert meeting a meadow would land as a hard line
+/// drawn across open ground. One sample every few tiles, read back
+/// bilinearly, costs a hundredth of the lookups and arrives already
+/// smeared over the width of a cell - which is what the edge of a desert
+/// looks like from the ground, and the same trick the terrain already
+/// uses for its other fields.
+const BIOME_CELL: i32 = 3;
 
 /// True if the tile should be drawn as a prop standing on the ground
 /// rather than as a solid column of terrain.
@@ -1531,6 +1859,10 @@ fn stands_on_ground(t: Tile) -> bool {
             | Tile::Rock
             | Tile::MediumRock
             | Tile::BigRock
+            // A cactus is a plant standing in sand, not a column of
+            // sand. Left in the height field it raised a knee-high
+            // mesa under itself and the plant sat on top of the mound.
+            | Tile::Cactus
     )
 }
 
@@ -2287,6 +2619,51 @@ pub fn render(
         ((dy.clamp(-radius, radius) + radius) as usize) * span
             + (dx.clamp(-radius, radius) + radius) as usize
     };
+    // ---- biome lattice ------------------------------------------------
+    //
+    // One `biome_fx` per `BIOME_CELL` tiles over the window, plus a ring
+    // of slack so the bilinear read never runs off the end. Built before
+    // the tile pass because every worker reads it, and serially because
+    // it is a few hundred samples against ten thousand tiles.
+    //
+    // Only the surface has biomes. Underground the whole dimension is
+    // one palette and `ground_base` already carries it, so the lattice
+    // collapses to a meadow - i.e. a tint of exactly one - and the
+    // recolour below becomes a no-op rather than a special case.
+    let bres = radius / BIOME_CELL + 3;
+    let bspan = (bres * 2 + 1) as usize;
+    let bat = |ci: i32, cj: i32| -> usize {
+        ((cj.clamp(-bres, bres) + bres) as usize) * bspan + (ci.clamp(-bres, bres) + bres) as usize
+    };
+    let bsurface = world.dim == crate::world::Dimension::Surface;
+    let bgrid: Vec<BiomeFx> = (0..bspan * bspan)
+        .map(|k| {
+            if !bsurface {
+                return biome_fx(Biome::Meadow);
+            }
+            let ci = (k % bspan) as i32 - bres;
+            let cj = (k / bspan) as i32 - bres;
+            biome_fx(crate::world::cached_biome_at(
+                player.0 + ci * BIOME_CELL,
+                player.1 + cj * BIOME_CELL,
+                world.seed,
+            ))
+        })
+        .collect();
+    // Bilinear read at an arbitrary world point, smoothstepped on both
+    // axes so the lattice does not show up as diamonds the way a raw
+    // bilinear over a coarse grid does.
+    let bfx = |wxf: f32, wzf: f32| -> BiomeFx {
+        let gx = (wxf - player.0 as f32) / BIOME_CELL as f32;
+        let gz = (wzf - player.1 as f32) / BIOME_CELL as f32;
+        let (i0, j0) = (gx.floor() as i32, gz.floor() as i32);
+        let ss = |x: f32| x * x * (3.0 - 2.0 * x);
+        let u = ss(gx - i0 as f32);
+        let v = ss(gz - j0 as f32);
+        let g = |di: i32, dj: i32| bgrid[bat(i0 + di, j0 + dj)];
+        g(0, 0).mix(g(1, 0), u).mix(g(0, 1).mix(g(1, 1), u), v)
+    };
+
     let mut hgt = vec![0.0f32; span * span];
     // Second height field, terrain plus whatever stands on it. The
     // shadow march reads this one so a rampart keeps casting a
@@ -2319,6 +2696,18 @@ pub fn render(
                 let wx = player.0 - radius + dx as i32;
                 let tl = world.get_cached(wx, wy);
                 let (_, c, sf) = tile_look(tl);
+                // Ground takes its palette from the biome, read at the
+                // tile centre. The tile keeps its own brightness
+                // relative to open grass, which is how the floor of a
+                // wood stays a shade darker than the field beside it
+                // once both have been recoloured.
+                let c = if takes_biome(sf) {
+                    let g = bfx(wx as f32 + 0.5, wy as f32 + 0.5).ground;
+                    let k = luma(c) / luma(tile_look(Tile::Grass).1);
+                    [g[0] * k, g[1] * k, g[2] * k]
+                } else {
+                    c
+                };
                 hgt[dx] = tile_h(tl, wx, wy);
                 occh[dx] = solid_h(tl, wx, wy);
                 cragh[dx] = hgt[dx] + crag_h(tl);
@@ -3634,6 +4023,7 @@ pub fn render(
         let fz = j as f32 * sstep + jz;
         let (h, c, gra, st, wet) = sample(fx, fz);
         let hh = h + relief(fx, fz, wet);
+        let bio = bfx(player.0 as f32 + fx, player.1 as f32 + fz);
         let (sxp, syp, _) = cam.project(V3::new(fx, hh, fz));
         if sxp < -4.0 || sxp > lw as f32 + 4.0 || syp < -12.0 || syp > lh as f32 + 4.0 {
             return;
@@ -3738,12 +4128,44 @@ pub fn render(
                     ),
                 );
             }
-        } else if gra > 0.25 && roll < 0.14 + gra * 0.42 {
+        } else if gra > 0.25 && bio.arid > 0.25 && roll < bio.arid * 0.0048 {
+            // Dead bushes. Rare on purpose: the whole read of a desert
+            // is emptiness with something in it, and at the density
+            // that looks right for tufts these turn the ground into
+            // bracken. They ride the same `arid` weight as everything
+            // else dry, so they thin out into the scrub rather than
+            // stopping on the biome boundary.
+            dead_bush(
+                t,
+                &cam,
+                V3::new(fx, hh, fz),
+                0.30 + 0.22 * r01(wxk, wyk, 0x1AB),
+                h2(wxk, wyk, 0x1AC),
+                occ,
+                &shade,
+            );
+        } else if gra > 0.25 && roll < (0.14 + gra * 0.42) * bio.veg {
             // Tufts. Billboarded so a blade never vanishes at this
             // resolution, and leaning so a field has a direction.
+            //
+            // Thinned by the biome as well as by grassiness: a desert
+            // floor stippled at a meadow's density read as a lawn that
+            // had merely been recoloured, which is what it was.
             let rh = r01(wxk, wyk, 0x1A6);
             let hgt2 = 0.10 + rh * 0.20;
-            let g = jit([0.27, 0.41, 0.18], wxk, wyk, 0x1A7, 0.26);
+            // A tuft is the ground it grows out of, lifted. Derived
+            // rather than stated, so it dries off with the biome
+            // instead of staying the one green that gave a sand dune a
+            // five o'clock shadow. The multipliers are the ones that
+            // reproduce the old constant over a meadow, so nothing
+            // green moved.
+            let g = jit(
+                [c[0] * 1.17, c[1] * 1.21, c[2] * 1.06],
+                wxk,
+                wyk,
+                0x1A7,
+                0.26,
+            );
             // A blade narrower than a pixel is a dot that winks on and
             // off as the camera slides, so the tuft is widened to read
             // as a tuft instead.
@@ -3755,7 +4177,10 @@ pub fn render(
                 cam.project(V3::new(fx + 0.04, hh + hgt2, fz + 0.02)),
                 shade(up, g, occ),
             );
-            if rh > 0.90 {
+            // Flowers, but not on dry ground: a wildflower head in the
+            // middle of a desert is the single loudest wrong pixel the
+            // old renderer put on screen.
+            if rh > 0.90 && bio.arid < 0.3 {
                 let pal = [
                     [0.90, 0.82, 0.32],
                     [0.82, 0.36, 0.44],
@@ -3900,7 +4325,9 @@ pub fn render(
                 | Tile::DoorSchool
                 | Tile::LandmarkDoor
         );
-        if !is_struct && !is_rock && !is_deck && !is_tree(tl) && !(dx == 0 && dy == 0) {
+        let is_cactus = tl == Tile::Cactus;
+        if !is_struct && !is_rock && !is_deck && !is_tree(tl) && !is_cactus && !(dx == 0 && dy == 0)
+        {
             return;
         }
         // Which house this tile belongs to, if any. Resolved before the
@@ -5459,6 +5886,28 @@ pub fn render(
                     );
                 }
             }
+        }
+
+        if is_cactus {
+            // Off-centre for the same reason trunks are: a stand of
+            // cacti on tile centres is a grid of fenceposts.
+            let cx = x0 + 0.5 + (r01(wx, wy, 0x6201) - 0.5) * 0.46;
+            let cz = z0 + 0.5 + (r01(wx, wy, 0x6202) - 0.5) * 0.46;
+            let gy = ground(cx, cz).0;
+            // `th` is what `solid_h` already told the shadow field this
+            // tile is worth, so the plant and its shadow cannot
+            // disagree about how tall it is.
+            let tall = th * (0.78 + 0.44 * r01(wx, wy, 0x6203));
+            cactus(
+                &mut t,
+                &cam,
+                V3::new(cx, gy, cz),
+                tall,
+                h2(wx, wy, 0x6204),
+                occ,
+                &shade,
+            );
+            cast_lozenge(sh, cx, cz, 0.13, tall, 0.11, shadow);
         }
 
         if is_tree(tl) {
@@ -7317,6 +7766,122 @@ mod tests {
                 );
                 ppm(&format!("water-{name}-{n}"), &c, w, h);
             }
+        }
+    }
+
+    /// Find the middle of the nearest patch of a biome: the candidate
+    /// whose whole neighbourhood is that biome, scored so a deep interior
+    /// beats a sliver on a boundary.
+    ///
+    /// Searched for rather than written down, for the same reason the
+    /// water scenes are: a hardcoded pair of coordinates stops being a
+    /// desert the first time anyone touches the biome noise, and a dump
+    /// test that silently frames a meadow is worse than no dump test.
+    #[cfg(test)]
+    fn find_biome(world: &World, want: Biome) -> Option<(i32, i32)> {
+        let mut best: Option<((i32, i32), (i32, i32))> = None;
+        // Wide, because the biome noise puts a wavelength at roughly 45
+        // tiles and warps it, so a given biome can be a thousand tiles
+        // away in a particular seed. A narrow search quietly framed a
+        // meadow and called it a forest.
+        for cz in (-1200..1200).step_by(11) {
+            for cx in (-1200..1200).step_by(11) {
+                // Dry land only. The biome field is defined everywhere,
+                // including a thousand tiles out to sea, so scoring on
+                // the biome alone framed three of the seven biomes on
+                // open ocean - where the ground palette is exactly the
+                // thing you cannot see.
+                let mut n = 0;
+                for dz in (-10..=10).step_by(2) {
+                    for dx in (-10..=10).step_by(2) {
+                        let (x, z) = (cx + dx, cz + dz);
+                        if crate::world::cached_biome_at(x, z, world.seed) == want
+                            && tile_look(world.get_cached(x, z)).2 != Surf::Water
+                        {
+                            n += 1;
+                        }
+                    }
+                }
+                // Ties on depth broken by distance from the origin, so
+                // the frames come from somewhere a player could walk to
+                // rather than from whichever corner the scan started in.
+                let d = -(cx * cx + cz * cz) / 4096;
+                if best.is_none_or(|b| (n, d) > b.1) {
+                    best = Some(((cx, cz), (n, d)));
+                }
+            }
+        }
+        best.map(|b| b.0)
+    }
+
+    /// One frame per biome, so the ground palette can be compared side by
+    /// side instead of one scene at a time. A biome that reads as a
+    /// meadow is the exact bug this is here to catch, and it is only
+    /// visible against the others.
+    #[test]
+    #[ignore]
+    fn dump_biomes() {
+        let world = World::new(0xDEAD_BEEF);
+        let (w, h) = (1184, 752);
+        for b in [
+            Biome::Meadow,
+            Biome::Forest,
+            Biome::Rocky,
+            Biome::Scrub,
+            Biome::Desert,
+            Biome::Tundra,
+            Biome::Swamp,
+        ] {
+            let Some(p) = find_biome(&world, b) else {
+                println!("{} not found", b.label());
+                continue;
+            };
+            println!("{} at {p:?}", b.label());
+            let c = render(
+                &world,
+                p,
+                w,
+                h,
+                (1.0, 1.0, 1.0),
+                13.0,
+                40.0,
+                Marks::default(),
+            );
+            ppm(
+                &format!("biome-{}", b.label().to_lowercase().replace(' ', "-")),
+                &c,
+                w,
+                h,
+            );
+        }
+    }
+
+    /// The desert, swept over consecutive ticks from one fixed viewpoint.
+    ///
+    /// A still cannot tell a tumbleweed from a dead bush, so the only way
+    /// to judge the one piece of this that moves is a strip of frames
+    /// from the same place: the weeds have to march downwind across it
+    /// and hop while they do, and everything else in frame has to stay
+    /// exactly where it was.
+    #[test]
+    #[ignore]
+    fn dump_desert() {
+        let world = World::new(0xDEAD_BEEF);
+        let (w, h) = (1184, 752);
+        let p = find_biome(&world, Biome::Desert).expect("no desert");
+        println!("desert at {p:?}");
+        for n in 0..8 {
+            let c = render(
+                &world,
+                p,
+                w,
+                h,
+                (1.0, 1.0, 1.0),
+                13.0,
+                40.0 + n as f64 * 3.0,
+                Marks::default(),
+            );
+            ppm(&format!("desert-{n}"), &c, w, h);
         }
     }
 

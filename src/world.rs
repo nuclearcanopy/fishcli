@@ -100,7 +100,7 @@ struct CellWaterInfo {
     in_shore: bool,
 }
 
-fn cached_biome_at(x: i32, y: i32, seed: u32) -> Biome {
+pub fn cached_biome_at(x: i32, y: i32, seed: u32) -> Biome {
     let key = pack_xy(x, y);
     let idx = cache_index(key);
     BIOME_CACHE.with(|c| {
@@ -5577,8 +5577,15 @@ fn water_glyph(x: i32, y: i32, h: f32) -> (char, Style) {
     )
 }
 
-fn grass_anim(x: i32, y: i32, _tick: u64, biome: Biome) -> (char, Style) {
-    let base = match biome {
+/// Colour of whatever covers open ground in a biome: grass in a meadow,
+/// sand in a desert, lichen on a tundra. Brighter than `ground_base`,
+/// which is the soil underneath it.
+///
+/// Lifted out of `grass_anim` because the isometric renderer has to
+/// arrive at the same answer, and a second table over there would drift
+/// away from this one the first time either view was retuned.
+pub fn biome_cover(b: Biome) -> (u8, u8, u8) {
+    match b {
         Biome::Meadow => (72, 116, 72),
         Biome::Forest => (50, 88, 55),
         Biome::Rocky => (105, 110, 77),
@@ -5586,7 +5593,11 @@ fn grass_anim(x: i32, y: i32, _tick: u64, biome: Biome) -> (char, Style) {
         Biome::Desert => (187, 160, 105),
         Biome::Tundra => (187, 193, 193),
         Biome::Swamp => (66, 83, 55),
-    };
+    }
+}
+
+fn grass_anim(x: i32, y: i32, _tick: u64, biome: Biome) -> (char, Style) {
+    let base = biome_cover(biome);
     ('.', Style::default().fg(shade(base, x, y, 0x6C00_6C00, 14)))
 }
 
