@@ -8417,15 +8417,17 @@ pub fn render(
                             //
                             // `a` and `b` are fractions of the face, so
                             // a width wanted in world units has to be
-                            // divided by the face's length to get
-                            // there. It was not, and past about five
-                            // tiles of wall the two margins crossed in
-                            // the middle: every stone came out an
-                            // inverted sub-pixel sliver and the facade
-                            // was whatever the depth test happened to
-                            // pick per pixel. Capped against the stone
-                            // as well, so no count of courses can bring
-                            // that back.
+                            // divided by the face's length to land
+                            // there. The floor was not, so the joint
+                            // grew with the building: past about five
+                            // tiles of wall the margins taken off the
+                            // two ends crossed in the middle and every
+                            // stone came out an inverted sub-pixel
+                            // sliver. Short of that the wall still read
+                            // as a grid of slots with the odd stone in
+                            // it rather than as masonry. Capped against
+                            // the stone as well, so no count of courses
+                            // can bring either back.
                             //
                             // Boards butt instead. A board is two
                             // pixels wide, so any gap between two of
@@ -8436,7 +8438,9 @@ pub fn render(
                             let mj = if m.timber {
                                 0.0
                             } else {
-                                (0.004 + 0.006 / len).max(PX * 0.5)
+                                (0.004 + 0.006 / len)
+                                    .max(PX * 0.5 / len)
+                                    .min(0.22 / ncol as f32)
                             };
                             // Grain is not a joint: a bed cut between
                             // two bands would saw the boards into
