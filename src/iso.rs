@@ -5935,6 +5935,49 @@ where
         self.slab_shadow(sh, -0.48, -0.34, 0.48, 0.34, ridge);
     }
 
+    /// A kerb down one or both edges of a street.
+    ///
+    /// The one piece of road that is geometry rather than paint. The
+    /// paving already differed from the grass in colour and the
+    /// complaint was still that none of it read as a road, which is
+    /// fair: at this scale a change of colour is a change of ground,
+    /// and what says *made road* is an edge with a height to it. A
+    /// kerb is also the only part of a street that catches the sun on
+    /// one face and shades the other, so it draws a line the eye can
+    /// follow for the whole length of a lane.
+    ///
+    /// Each member spans a little past its own cell at both ends and
+    /// butts into its neighbour's, the same trick the wall-walk uses:
+    /// a kerb that restarted at every tile boundary would be a dotted
+    /// line, which is the artefact this renderer keeps being bitten
+    /// by.
+    fn kerb(&self, t: &mut Mesh, along_x: bool, lo: bool, hi: bool) {
+        // Dressed stone, paler and a touch cooler than the cobble it
+        // edges: a kerb is cut and laid, the road surface is not.
+        let stone = jit([0.54, 0.52, 0.49], self.wx, self.wy, 0xF901, 0.06);
+        // Both floored at a rendered pixel. A world unit is about 7.33
+        // of them across the ground plane and 8.6 up, so these come
+        // out at about 1.6 across and 1.2 high: any less and the kerb
+        // is a scatter of dots along the verge.
+        let wide = (0.22f32).max(PX * 2.0);
+        let high = (0.14f32).max(PX_WALL);
+        for (side, on) in [(-1.0f32, lo), (1.0, hi)] {
+            if !on {
+                continue;
+            }
+            let (a, b) = (side * 0.5, side * (0.5 - wide));
+            let (x0, z0, x1, z1) = if along_x {
+                (-0.52, a.min(b), 0.52, a.max(b))
+            } else {
+                (a.min(b), -0.52, a.max(b), 0.52)
+            };
+            // Bedded below the paving rather than stood on it, so a
+            // kerb on a street with any fall in it does not end up
+            // standing on one leg at the downhill end.
+            self.bx(t, [x0, -0.12, z0], [x1, high, z1], stone);
+        }
+    }
+
     /// A tombstone in the crypt: a leaning slab over a low mound.
     fn grave(&self, t: &mut Mesh, sh: &mut Mesh) {
         let stone = jit([0.44, 0.44, 0.46], self.wx, self.wy, 0xF601, 0.08);
@@ -7758,6 +7801,12 @@ pub fn render(
     let mut col = vec![[0.0f32; 3]; span * span];
     let mut surf = vec![Surf::Plain; span * span];
     let mut tiles = vec![Tile::Grass; span * span];
+    // Which cells are carriageway rather than open paving. Resolved
+    // here, with the rest of the per-tile field, because the ground
+    // mesh is four facets to a tile and the scatter nine spots: asked
+    // from either of those the same question would be put four or nine
+    // times over for one answer that cannot vary inside a cell.
+    let mut road: Vec<Option<crate::world::RoadCell>> = vec![None; span * span];
     // Who is standing on each cell. Answered here rather than in the
     // object pass because `npc_at_dim` is a scan of the roster plus a
     // settlement lookup, and this pass is already parallel over rows
@@ -7776,11 +7825,12 @@ pub fn render(
         col.par_chunks_mut(span),
         surf.par_chunks_mut(span),
         tiles.par_chunks_mut(span),
+        road.par_chunks_mut(span),
         folk.par_chunks_mut(span),
     )
         .into_par_iter()
         .enumerate()
-        .for_each(|(j, (hgt, occh, cragh, col, surf, tiles, folk))| {
+        .for_each(|(j, (hgt, occh, cragh, col, surf, tiles, road, folk))| {
             let wy = player.1 - radius + j as i32;
             for dx in 0..span {
                 let wx = player.0 - radius + dx as i32;
@@ -7805,6 +7855,9 @@ pub fn render(
                 col[dx] = jit(c, wx, wy, 0xA11C, 0.09);
                 surf[dx] = sf;
                 tiles[dx] = tl;
+                road[dx] = (tl == Tile::Path && world.dim == Dimension::Surface)
+                    .then(|| crate::world::road_at(wx, wy))
+                    .flatten();
             }
         });
 
@@ -8611,6 +8664,76 @@ pub fn render(
         }
     };
 
+    // ---- road wear ----------------------------------------------------
+    //
+    // What actually makes paving read as a *road* at this scale is not
+    // its colour: the cobble was already a different colour from the
+    // grass and the complaint was that none of it looked like a street.
+    // It is the two ruts running down it. A road the eye can follow is
+    // a road with a direction, and a pair of darker lines a cart's axle
+    // apart is the cheapest direction there is.
+    //
+    // Painted into the ground mesh rather than laid over it as
+    // geometry. The mesh is already there, it already follows the
+    // slope, and a strip of quads floating a hair above it would fight
+    // the terrain for depth down the whole length of every street.
+    // Facets are half a tile, which is about four rendered pixels, so a
+    // rut lands on one or two of them: that is the resolution this can
+    // have and it is enough for a line.
+    //
+    // The ruts wander. Dead straight they read as a painted road
+    // marking, which is the one thing they must not; the wander is
+    // keyed on world position so a street keeps its own wear.
+    //
+    // Gauge: two thirds of a cell either side of the crown. A cell is
+    // roughly a person, so that is a cart's track.
+    const RUT_GAUGE: f32 = 0.66;
+    const RUT_HALF: f32 = 0.30;
+    let worn = |c: [f32; 3], lx: f32, lz: f32| -> [f32; 3] {
+        let k = at(lx.floor() as i32, lz.floor() as i32);
+        let Some(r) = road[k] else { return c };
+        // Half a cell back, because the two coordinate systems here
+        // disagree by exactly that: a point's world coordinate puts
+        // cell `n` over `n..n+1`, while the plan's rectangles - and so
+        // `RoadCell::mid` - are in cell indices, where `n` *is* the
+        // middle of that cell. Left unconverted the crown sits on the
+        // kerb of its own road.
+        let (wxf, wzf) = (
+            player.0 as f32 + lx - 0.5,
+            player.1 as f32 + lz - 0.5,
+        );
+        let (across, along) = if r.along_x { (wzf, wxf) } else { (wxf, wzf) };
+        // Crown: the middle of a made road stands a shade paler,
+        // because that is the part nothing runs over and nothing
+        // stands on. It is also what separates the two ruts into two
+        // lines rather than one wide dark band.
+        let d = (across - r.mid).abs();
+        // Only inside the carriageway. Past the kerb the wear stops
+        // dead, which is half of what makes the kerb read as an edge
+        // and not as a stone that happens to be lying there.
+        if d > r.half {
+            return c;
+        }
+        if r.junction {
+            // Scoured flat. A junction with ruts through it has four
+            // roads' worth of them crossing, which reads as a mess.
+            return [c[0] * 1.03, c[1] * 1.02, c[2] * 1.0];
+        }
+        let crown = (1.0 - (d / (RUT_GAUGE * 0.55)).min(1.0)).powi(2);
+        // The wander costs a noise sample and this runs once per
+        // ground facet and once per scatter spot over the whole view,
+        // so it is only paid where a rut could actually land. Off the
+        // track the answer is the crown and nothing else.
+        let rut = if (d - RUT_GAUGE).abs() < RUT_HALF + 0.30 {
+            let wob = (fbm(along * 0.23, r.mid * 0.5, 0x4D01, 2) - 0.5) * 0.52;
+            (1.0 - ((d - RUT_GAUGE - wob).abs() / RUT_HALF).min(1.0)).powf(0.7)
+        } else {
+            0.0
+        };
+        let v = (1.0 - 0.30 * rut) * (1.0 + 0.07 * crown);
+        [c[0] * v, c[1] * v, c[2] * v * 1.004]
+    };
+
     // Fine relief on top of the tile field. Everything that sits on the
     // ground goes through this, not just the mesh: a stone seated at the
     // tile height while the surface around it moves by a third of a tile
@@ -9140,6 +9263,7 @@ pub fn render(
             }
         }
         let cc = jit(cc, player.0 * SUB + i, player.1 * SUB + j, 0x4411, 0.05);
+        let cc = worn(cc, (a.0 + c.0) * 0.5, (a.2 + c.2) * 0.5);
         let occ = occ_at((a.0 + c.0) * 0.5, (a.2 + c.2) * 0.5);
         let mut lit = shade(nrm, cc, occ);
         if soak > 0.01 {
@@ -9227,6 +9351,10 @@ pub fn render(
         let fx = i as f32 * sstep + jx;
         let fz = j as f32 * sstep + jz;
         let (h, c, gra, st, wet) = sample(fx, fz);
+        // Scatter takes the road's wear with it, or the gravel in a
+        // rut comes out the pale colour of the crown and fills the
+        // one part of the street that is meant to be worn smooth.
+        let c = worn(c, fx, fz);
         let hh = h + relief(fx, fz, wet);
         let bio = bfx(player.0 as f32 + fx, player.1 as f32 + fz);
         let (sxp, syp, _) = cam.project(V3::new(fx, hh, fz));
@@ -9552,6 +9680,12 @@ pub fn render(
         // away, so without the exemption the whole roster is invisible
         // however carefully it is modelled.
         let who = folk[i];
+        // Does this cell of street carry a kerb, and on which side?
+        // Resolved before the cull for the same reason a fitting is:
+        // paving is exactly what the cull exists to throw away.
+        let kerb = road[i]
+            .map(|r| (r.along_x, crate::world::road_kerbs(wx, wy, &r)))
+            .filter(|(_, (a, b))| *a || *b);
         // The unnamed ones, who are only ever on paving the roster has
         // left empty, or on the lip of the jetty.
         let stroll = if who.is_none() && !(dx == 0 && dy == 0) {
@@ -9577,6 +9711,7 @@ pub fn render(
             && fitting.is_none()
             && who.is_none()
             && stroll.is_none()
+            && kerb.is_none()
             && !(dx == 0 && dy == 0)
         {
             return;
@@ -9829,6 +9964,36 @@ pub fn render(
             };
             site.build(&mut *t, sh, g);
             return;
+        }
+
+        // ---- the kerb -----------------------------------------------
+        //
+        // Before the fitting and without returning: a lamppost stands
+        // on the verge of a street and the street still has an edge
+        // where it does.
+        if let Some((along_x, (klo, khi))) = kerb {
+            let site = Site {
+                cam: &cam,
+                shade: &shade,
+                ground: &floor_at,
+                cx: x0 + 0.5,
+                cz: z0 + 0.5,
+                gy,
+                wx,
+                wy,
+                occ: shadowed(&occh, &at, radius, dx, dy, gy + 0.2, sun_dir),
+                wave,
+                detail: true,
+                throw,
+                // No cast shadow. A kerb is two rendered pixels tall
+                // and its own shading is the shadow; a projected
+                // footprint off every one of them would lay a second
+                // dark line down the verge of every street in the
+                // village.
+                shadow: 0.0,
+                turn: SOUTH,
+            };
+            site.kerb(&mut *t, along_x, klo, khi);
         }
 
         // ---- a village fitting --------------------------------------
@@ -17360,6 +17525,38 @@ mod tests {
         }
         for (t, k) in want {
             println!("{t:?} {k:?}: NOT FOUND");
+        }
+    }
+
+    /// The street network: a crossroads, a length of the spine, and
+    /// the lane behind the high street, which are the three kinds of
+    /// road the village has.
+    #[test]
+    #[ignore]
+    fn dump_roads() {
+        use std::io::Write;
+        let world = World::new(0xDEAD_BEEF);
+        let (w, h) = (1332, 940);
+        for (name, p) in [
+            // The crossroads where the spine meets the high street.
+            ("cross", (0, 6)),
+            // A length of the spine between the two squares.
+            ("spine", (0, -10)),
+            // The north lane, a three-wide street with open ground on
+            // one side of it: the clearest view of a kerb there is.
+            ("lane", (-6, -46)),
+            // Down the market square's west flank, where a street runs
+            // inside a square and has to be told from it.
+            ("flank", (-18, -22)),
+        ] {
+            let c = render(&world, p, w, h, (1.0, 1.0, 1.0), 13.0, 40.0, 0.35, Marks::default());
+            let mut f = std::fs::File::create(format!("/tmp/fishcli-road-{name}.ppm")).unwrap();
+            write!(f, "P6\n{w} {h}\n255\n").unwrap();
+            let rgb: Vec<u8> =
+                c.px.chunks_exact(4)
+                    .flat_map(|p| [p[0], p[1], p[2]])
+                    .collect();
+            f.write_all(&rgb).unwrap();
         }
     }
 

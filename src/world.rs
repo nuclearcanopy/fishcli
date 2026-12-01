@@ -7423,6 +7423,111 @@ fn village_path(x: i32, y: i32) -> bool {
         .any(|&(x0, y0, x1, y1)| (x0..=x1).contains(&x) && (y0..=y1).contains(&y))
 }
 
+/// A cell of carriageway: paving that is a *street* rather than the
+/// open floor of a square.
+///
+/// The village was all one tile, `Path`, and a square and a lane
+/// drawn with the same stones read as neither. A road is told from a
+/// yard by its shape and nothing else: a long thin rectangle is a
+/// street, a broad one is a square. Everything below falls out of
+/// that, so the street network stays whatever the paving actually
+/// says and cannot drift from it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RoadCell {
+    /// True where the carriageway runs along world x.
+    pub along_x: bool,
+    /// Centre line of the carriageway, in world cell coordinates. Half
+    /// values are real: a four-wide street has its crown on a joint.
+    pub mid: f32,
+    /// Half the carriageway's width, in cells.
+    pub half: f32,
+    /// Where two streets cross. No ruts and no kerb: a junction is
+    /// where every cart turns, so it is scoured flat and open on all
+    /// four sides.
+    pub junction: bool,
+}
+
+/// A rectangle of paving is a street if it is long and narrow, and the
+/// floor of a square if it is not. Seven cells is the widest street in
+/// the village (the spine through both squares) and eleven the
+/// narrowest yard.
+fn paving_is_road(r: (i32, i32, i32, i32)) -> bool {
+    let (w, h) = ((r.2 - r.0 + 1), (r.3 - r.1 + 1));
+    let (lo, hi) = (w.min(h), w.max(h));
+    lo <= 7 && hi >= lo * 2
+}
+
+/// The carriageway at a world cell, or `None` on open paving and off
+/// the paving entirely.
+///
+/// Where a street crosses a square the street wins: the roads down the
+/// market square's flanks are inside the square's own rectangle, and
+/// they are roads.
+pub fn road_at(x: i32, y: i32) -> Option<RoadCell> {
+    if !in_village_zone(x, y) {
+        return None;
+    }
+    let mut best: Option<RoadCell> = None;
+    let mut axes = 0u8;
+    for &r in VILLAGE_PAVING {
+        if !(r.0..=r.2).contains(&x) || !(r.1..=r.3).contains(&y) || !paving_is_road(r) {
+            continue;
+        }
+        let (w, h) = ((r.2 - r.0 + 1), (r.3 - r.1 + 1));
+        let along_x = w >= h;
+        axes |= if along_x { 1 } else { 2 };
+        let (mid, half) = if along_x {
+            ((r.1 + r.3) as f32 * 0.5, h as f32 * 0.5)
+        } else {
+            ((r.0 + r.2) as f32 * 0.5, w as f32 * 0.5)
+        };
+        // The narrowest street covering the cell owns it. Where a lane
+        // opens off a high street the lane's own crown is the one the
+        // ruts should follow for the one cell they share.
+        if best.map(|b| half < b.half).unwrap_or(true) {
+            best = Some(RoadCell {
+                along_x,
+                mid,
+                half,
+                junction: false,
+            });
+        }
+    }
+    best.map(|b| RoadCell {
+        junction: axes == 3,
+        ..b
+    })
+}
+
+/// Which sides of a road cell carry a kerb: the ones where the
+/// carriageway meets something that is not paving at all.
+///
+/// Not every road edge. A street running into a square has no kerb on
+/// that side, because the stones carry straight on; the kerb is the
+/// line between the made road and the ground beside it, and that is
+/// the line that says "road" at this scale.
+///
+/// Answered as `(low side, high side)` across the run, low meaning the
+/// smaller world coordinate.
+pub fn road_kerbs(x: i32, y: i32, r: &RoadCell) -> (bool, bool) {
+    if r.junction {
+        return (false, false);
+    }
+    let (lo, hi) = if r.along_x {
+        ((x, y - 1), (x, y + 1))
+    } else {
+        ((x - 1, y), (x + 1, y))
+    };
+    let edge = |(cx, cy): (i32, i32)| !village_path(cx, cy);
+    // Only the outermost cell of the carriageway can carry one: a kerb
+    // in the middle of a road is a wall.
+    let across = if r.along_x { y as f32 } else { x as f32 };
+    (
+        edge(lo) && across <= r.mid - r.half + 0.51,
+        edge(hi) && across >= r.mid + r.half - 0.51,
+    )
+}
+
 fn perimeter_glyph(x: i32, y: i32) -> Option<(char, Style)> {
     let style = || {
         Style::default()
@@ -9497,6 +9602,60 @@ mod tests {
                 (x + fx, y + fy),
                 w.get_cached(x + fx, y + fy).id_str()
             );
+        }
+    }
+
+    /// The street network is streets, and the squares are not.
+    ///
+    /// `road_at` tells one from the other by shape alone, so the thing
+    /// that can go wrong is a rectangle landing in the wrong bucket: a
+    /// market square read as a very wide road would get ruts across
+    /// the middle of it and kerbs round the outside.
+    #[test]
+    fn the_squares_are_not_roads() {
+        // The two open yards.
+        for (x, y) in [(0, -28), (-12, -36), (0, 0), (-7, -5)] {
+            if let Some(r) = road_at(x, y) {
+                // The spine and the high street do run through both
+                // squares, so a cell is allowed to be road - but only
+                // as part of a street narrow enough to be one.
+                assert!(
+                    r.half <= 3.5,
+                    "{:?} is road with half-width {}",
+                    (x, y),
+                    r.half
+                );
+            }
+        }
+        // The high street, the spine and the north lane are.
+        for (x, y) in [(-20, 0), (0, -10), (-6, -42), (-25, -52)] {
+            let r = road_at(x, y).unwrap_or_else(|| panic!("{:?} is not road", (x, y)));
+            assert!(r.half <= 3.5, "{:?} has half-width {}", (x, y), r.half);
+        }
+        // A kerb only ever stands on the outermost cell of a
+        // carriageway, and only where the paving actually stops. One
+        // in the middle of a road is a wall across it.
+        for &(x0, y0, x1, y1) in VILLAGE_PAVING {
+            for y in y0..=y1 {
+                for x in x0..=x1 {
+                    let Some(r) = road_at(x, y) else { continue };
+                    let (lo, hi) = road_kerbs(x, y, &r);
+                    let across = if r.along_x { y as f32 } else { x as f32 };
+                    let (a, b) = if r.along_x {
+                        ((x, y - 1), (x, y + 1))
+                    } else {
+                        ((x - 1, y), (x + 1, y))
+                    };
+                    if lo {
+                        assert!(across <= r.mid - r.half + 0.51, "kerb inside road at {:?}", (x, y));
+                        assert!(!village_path(a.0, a.1), "kerb against paving at {:?}", (x, y));
+                    }
+                    if hi {
+                        assert!(across >= r.mid + r.half - 0.51, "kerb inside road at {:?}", (x, y));
+                        assert!(!village_path(b.0, b.1), "kerb against paving at {:?}", (x, y));
+                    }
+                }
+            }
         }
     }
 
