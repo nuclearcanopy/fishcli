@@ -4592,6 +4592,23 @@ impl WallTier {
             WallTier::Castle => 2.15,
         }
     }
+    /// How far above the curtain the wall-walk's parapet reaches: the
+    /// coping the walk is laid on, plus the taller of the two parapets
+    /// that fence it.
+    ///
+    /// The renderer builds the walk to this and throws the cell's shadow
+    /// off it, so a merlon's shadow is as long as the merlon is tall and
+    /// the two cannot drift apart. A palisade is the exception: its
+    /// parapet is the row of driven stakes, which already stands above
+    /// the curtain line, and its fighting platform hangs inside the
+    /// stakes rather than on top of them.
+    pub fn parapet(self) -> f32 {
+        match self {
+            WallTier::Palisade => 0.14,
+            WallTier::Stone => 0.55,
+            WallTier::Castle => 0.67,
+        }
+    }
     /// Cells between piers along a run.
     fn pier_step(self) -> i32 {
         match self {
@@ -4653,9 +4670,18 @@ impl WallCell {
     /// one flat top and no seam where two tiles of unequal height meet.
     pub fn height(&self) -> f32 {
         let c = self.tier.curtain();
+        // What a cell puts in the sky is the parapet fencing the walk,
+        // not the stone the walk is laid on. A pier head rises past the
+        // parapet by enough to read as a column from below.
+        let w = self.tier.parapet();
+        let head = if self.tier == WallTier::Palisade {
+            0.32
+        } else {
+            0.24
+        };
         match self.part {
-            WallPart::Panel => c + 0.14,
-            WallPart::Pier => c + 0.46,
+            WallPart::Panel => c + w,
+            WallPart::Pier => c + w + head,
             WallPart::Tower => c * 1.78 + 0.85,
         }
     }

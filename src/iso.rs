@@ -10715,23 +10715,50 @@ pub fn render(
                 } else {
                     (solid(0, -1), solid(0, 1))
                 };
+                // Everything above the curtain is laid out in run
+                // coordinates: `u` along the run, `v` across it, `os`
+                // pointing from the wall out of the settlement and
+                // `into` the other way. Deriving the whole walk from
+                // those two rather than from x and z is what keeps it to
+                // one copy of the arithmetic; the buttress above shows
+                // what four copies cost to read.
+                let tn = rc.tier.thickness();
+                let os = if rc.along_x { rc.out.1 } else { rc.out.0 } as f32;
+                let into = -os;
+                let (ru0, ru1) = if rc.along_x { (x0, x0 + 1.0) } else { (z0, z0 + 1.0) };
+                let (rv0, rv1) = if rc.along_x { (z0, z0 + 1.0) } else { (x0, x0 + 1.0) };
+                let (rvo, rvi) = if os > 0.0 { (rv1, rv0) } else { (rv0, rv1) };
                 // The coping overhangs across the run and runs straight
                 // through along it, which is how a real one is laid.
+                //
+                // Across the run it is measured off the cell's own edge
+                // and never off the inset curtain face, because the
+                // inset answers `solid` and `solid` changes at a pier:
+                // keyed on it, the coping and everything standing on it
+                // jog inward every few cells, and the walk's line would
+                // be broken by exactly the thing it has to run through.
+                // Only the curtain's two real faces carry the overhang;
+                // between two courses of a thick wall the coping is
+                // flush, or the pair overlap and two coplanar flagstones
+                // fight for depth.
                 let e = 0.055;
+                let vout = if rc.depth == 0 { rvo + os * e } else { rvo };
+                let vin = if rc.depth == tn - 1 { rvi - os * e } else { rvi };
+                let cu0 = ru0 - if prev { 0.0 } else { e };
+                let cu1 = ru1 + if next { 0.0 } else { e };
                 let (cx0, cz0, cx1, cz1) = if rc.along_x {
-                    (
-                        ix0 - if prev { 0.0 } else { e },
-                        iz0 - e,
-                        ix1 + if next { 0.0 } else { e },
-                        iz1 + e,
-                    )
+                    (cu0, vout.min(vin), cu1, vout.max(vin))
                 } else {
-                    (
-                        ix0 - e,
-                        iz0 - if prev { 0.0 } else { e },
-                        ix1 + e,
-                        iz1 + if next { 0.0 } else { e },
-                    )
+                    (vout.min(vin), cu0, vout.max(vin), cu1)
+                };
+                // Is the far side across the run a real face of the
+                // curtain, or the flush joint into its next course? A
+                // face on the joint is a dark band standing in the
+                // middle of the walk, once per tile: the seam again.
+                let far_real = if os > 0.0 {
+                    rc.depth == 0
+                } else {
+                    rc.depth == tn - 1
                 };
                 let ch = 0.13;
                 let cop = [cs[0] * 1.04, cs[1] * 1.03, cs[2] * 1.01];
@@ -10739,9 +10766,18 @@ pub fn render(
                     // The joint into the next tile of the run is never
                     // faced: the coping is one height the whole way
                     // along, so a face there would be a mortar line at
-                    // every tile boundary, which is the seam.
-                    let buried = if fe { rc.along_x } else { !rc.along_x };
-                    if buried && if fe { next } else { prev } {
+                    // every tile boundary, which is the seam. It is
+                    // `next` for both orientations, because the +x face
+                    // of a run along x and the +z face of a run along z
+                    // are both the run's forward end; testing `prev` for
+                    // the second of them faced every joint down the two
+                    // side runs and left the far end of each open.
+                    let end = if fe { rc.along_x } else { !rc.along_x };
+                    if end {
+                        if next {
+                            continue;
+                        }
+                    } else if !far_real {
                         continue;
                     }
                     let n = if fe {
@@ -10774,46 +10810,47 @@ pub fn render(
                     shade(up, [cop[0] * 1.04, cop[1] * 1.03, cop[2] * 1.01], occ * 0.5),
                 );
                 let coped = top + ch;
-                // Across the run a member stops at the cell boundary
-                // wherever the wall carries on, and is inset where it
-                // ends. A castle pier is three cells deep: inset on
-                // every side it would have raised three heads with a
-                // trench between them.
-                let (pin0, pin1) = if rc.along_x {
-                    (
-                        if solid(0, -1) { 0.0 } else { 0.07 },
-                        if solid(0, 1) { 0.0 } else { 0.07 },
-                    )
-                } else {
-                    (
-                        if solid(-1, 0) { 0.0 } else { 0.07 },
-                        if solid(1, 0) { 0.0 } else { 0.07 },
-                    )
-                };
-                // A merlon or a pier head, as a box standing on the
-                // coping over the span `a..b` of this tile. `key` is
-                // the member's own index along the run, not the tile's,
-                // so a merlon that straddles a tile boundary is one
-                // colour and not two.
-                let block = |t: &mut Mesh, a: f32, b: f32, hgt: f32, inset: bool, key: i32| {
-                    let (i0p, i1p) = if inset { (pin0, pin1) } else { (0.0, 0.0) };
+
+                // ---- the wall-walk ------------------------------------
+                //
+                // The top of a rampart is a route, not a lid. A parapet
+                // down each edge with a flagged walk between them is
+                // what says a guard patrols it, and the whole point is
+                // that the route runs from one tower to the next: every
+                // member up here spans its tile's full length along the
+                // run and butts into its neighbour's, so nothing
+                // restarts at a tile boundary, at a pier, or where the
+                // run arrives at a turret.
+                //
+                // One member standing on the walk, over `ua..ub` along
+                // the run and `va..vb` across it, between two heights.
+                // Only the two faces the camera can see are built. The
+                // forward end face is skipped wherever the same member
+                // carries on into the next tile, because that joint is
+                // where a seam would form; `cont` is the member's own
+                // answer and not the wall's, since a merlon ends in the
+                // middle of a run while the wall does not.
+                let bar = |t: &mut Mesh,
+                           ua: f32,
+                           ub: f32,
+                           va: f32,
+                           vb: f32,
+                           y0: f32,
+                           y1: f32,
+                           cont: bool,
+                           key: (i32, i32)| {
                     let (qx0, qz0, qx1, qz1) = if rc.along_x {
-                        (
-                            ix0 + a * (ix1 - ix0),
-                            iz0 + i0p,
-                            ix0 + b * (ix1 - ix0),
-                            iz1 - i1p,
-                        )
+                        (ua.min(ub), va.min(vb), ua.max(ub), va.max(vb))
                     } else {
-                        (
-                            ix0 + i0p,
-                            iz0 + a * (iz1 - iz0),
-                            ix1 - i1p,
-                            iz0 + b * (iz1 - iz0),
-                        )
+                        (va.min(vb), ua.min(ub), va.max(vb), ua.max(ub))
                     };
-                    let c = jit(cs, key * 37, rc.along_x as i32, 0x5C01, 0.06);
+                    let c = jit(cs, key.0, key.1, 0x5C01, 0.06);
                     for (fe, dim) in [(true, 0.88f32), (false, 0.64f32)] {
+                        // The face across the run is always on screen;
+                        // the one along it is this member's end.
+                        if fe == rc.along_x && cont {
+                            continue;
+                        }
                         let n = if fe {
                             V3::new(1.0, 0.0, 0.0)
                         } else {
@@ -10826,46 +10863,193 @@ pub fn render(
                         };
                         t.quad(
                             [
-                                p(fx0, coped + hgt, fz0),
-                                p(fx1, coped + hgt, fz1),
-                                p(fx1, coped, fz1),
-                                p(fx0, coped, fz0),
+                                p(fx0, y1, fz0),
+                                p(fx1, y1, fz1),
+                                p(fx1, y0, fz1),
+                                p(fx0, y0, fz0),
                             ],
                             shade(n, [c[0] * dim, c[1] * dim, c[2] * dim], occ * 0.6),
                         );
                     }
                     t.quad(
                         [
-                            p(qx0, coped + hgt, qz0),
-                            p(qx1, coped + hgt, qz0),
-                            p(qx1, coped + hgt, qz1),
-                            p(qx0, coped + hgt, qz1),
+                            p(qx0, y1, qz0),
+                            p(qx1, y1, qz0),
+                            p(qx1, y1, qz1),
+                            p(qx0, y1, qz1),
                         ],
                         shade(up, [c[0] * 1.05, c[1] * 1.04, c[2] * 1.01], occ * 0.45),
                     );
                 };
-                match (rc.tier, rc.part) {
-                    // A pier head: the pier is already a cell deeper
-                    // than the panel, so in elevation it only needs to
-                    // rise past the coping to read as a column.
-                    (_, WallPart::Pier) => block(&mut *t, 0.0, 1.0, 0.44, true, rc.along),
-                    (WallTier::Castle, _) if rc.depth == 0 => {
-                        // Battlement along the outer cell only, with
-                        // the walk behind it. Indexed off the run in
-                        // halves of a cell: a merlon is one cell long,
-                        // the embrasure half of one, and because the
-                        // index is global the pattern carries across a
-                        // tile boundary instead of restarting at it.
-                        for k in 0..2 {
-                            let g = rc.along * 2 + k;
-                            if g.rem_euclid(3) == 2 {
-                                continue;
+                // Parapet thicknesses as multiples of the one-pixel
+                // floor, not as numbers that look about right. A member
+                // lying across the run covers roughly the same screen
+                // distance per world unit as one on a wall face - a
+                // world unit along a ground axis is about eight rendered
+                // pixels - so `PX_WALL` is the floor here too, and a
+                // parapet under it comes out as a scatter of dots rather
+                // than a parapet.
+                let pt_out = PX_WALL * if tn > 1 { 1.9 } else { 1.6 };
+                let pt_in = PX_WALL * 1.4;
+                // Heights. A world unit up is about 8.6 rendered pixels,
+                // so the castle's sill reads at under two and a merlon
+                // over it at four and a half. The totals come off
+                // `WallTier::parapet`, which is also what the cell's
+                // shadow is thrown from.
+                let p_out = rc.tier.parapet() - ch;
+                let crenel = rc.tier == WallTier::Castle;
+                let sill = if crenel { 0.20 } else { p_out };
+                let merlon = p_out - sill;
+                let p_in = 0.30;
+                // Outer parapet, on the cell that carries the outer
+                // face.
+                if rc.depth == 0 {
+                    let vb = vout + into * pt_out;
+                    if rc.part == WallPart::Pier {
+                        // A pier head, and the one member allowed to
+                        // stand clear of the parapet's line, because a
+                        // pier is meant to read as a column. It thickens
+                        // *outward*, over the buttress below and on the
+                        // face the town is seen from: thickened inward
+                        // it would pinch the walk every few cells, and a
+                        // walk that pinches is not a route. Its end
+                        // faces are built either way, since the step up
+                        // to it is real and not a joint.
+                        bar(
+                            &mut *t,
+                            cu0,
+                            cu1,
+                            vout + os * 0.08,
+                            vb,
+                            coped,
+                            coped + p_out + 0.24,
+                            false,
+                            (rc.along * 37, 5),
+                        );
+                    } else {
+                        // A continuous sill, with the merlons standing
+                        // on it rather than on the walk. Crenellation
+                        // cut all the way down reads as a line of loose
+                        // teeth at this size; on a sill a run of it
+                        // reads as one parapet with gaps in it.
+                        bar(
+                            &mut *t,
+                            cu0,
+                            cu1,
+                            vout,
+                            vb,
+                            coped,
+                            coped + sill,
+                            next,
+                            (rc.along * 37, 1),
+                        );
+                        if crenel {
+                            // Merlons indexed in half-cells off the
+                            // run's own position: one cell of merlon,
+                            // half a cell of embrasure, and because the
+                            // index is global the pattern walks through
+                            // a tile boundary instead of restarting at
+                            // one. The colour key is the merlon's index
+                            // and not the tile's, so one that straddles
+                            // a boundary is a single stone.
+                            for k in 0..2 {
+                                let g = rc.along * 2 + k;
+                                if g.rem_euclid(3) == 2 {
+                                    continue;
+                                }
+                                let (ua, ub) = if k == 0 {
+                                    (cu0, ru0 + 0.5)
+                                } else {
+                                    (ru0 + 0.5, cu1)
+                                };
+                                let on = (g + 1).rem_euclid(3) != 2;
+                                bar(
+                                    &mut *t,
+                                    ua,
+                                    ub,
+                                    vout,
+                                    vb,
+                                    coped + sill,
+                                    coped + sill + merlon,
+                                    on && (k == 0 || next),
+                                    (g.div_euclid(3) * 37, 2),
+                                );
                             }
-                            let (a, b) = (k as f32 * 0.5, (k + 1) as f32 * 0.5);
-                            block(&mut *t, a, b, 0.38, false, g.div_euclid(3));
                         }
                     }
-                    _ => {}
+                }
+                // Inner parapet, on the innermost cell of the curtain.
+                // Plain and lower than the outer one: it is there to
+                // stop the fall, and crenellating the inside of a wall
+                // would be facing the wrong enemy.
+                if rc.depth == tn - 1 {
+                    bar(
+                        &mut *t,
+                        cu0,
+                        cu1,
+                        vin,
+                        vin + os * pt_in,
+                        coped,
+                        coped + p_in,
+                        next,
+                        (rc.along * 37, 3),
+                    );
+                }
+                // The walk: flagstones between whatever this cell put at
+                // its two edges, laid just clear of the coping so the
+                // two do not fight for depth.
+                //
+                // Plain grey stone differing only in shade, and they
+                // abut with no joint between them on purpose. A dark
+                // joint on a half-cell pitch lands on every tile
+                // boundary, and a dark line at every tile boundary is
+                // the seam this wall has already been reported for.
+                let wa = if rc.depth == 0 {
+                    vout + into * pt_out
+                } else {
+                    vout
+                };
+                let wb = if rc.depth == tn - 1 {
+                    vin + os * pt_in
+                } else {
+                    vin
+                };
+                if (wb - wa).abs() > 0.10 {
+                    let nv = (((wb - wa).abs() / 0.5).round() as i32).clamp(1, 3);
+                    let flag = [cs[0] * 0.95, cs[1] * 0.95, cs[2] * 0.97];
+                    for k in 0..2 {
+                        let (ua, ub) = if k == 0 {
+                            (cu0, ru0 + 0.5)
+                        } else {
+                            (ru0 + 0.5, cu1)
+                        };
+                        for j in 0..nv {
+                            let fa = wa + (wb - wa) * j as f32 / nv as f32;
+                            let fb = wa + (wb - wa) * (j + 1) as f32 / nv as f32;
+                            let c = jit(
+                                flag,
+                                (rc.along * 2 + k) * 13 + j,
+                                rc.depth * 7 + rc.along_x as i32,
+                                0x5C04,
+                                0.05,
+                            );
+                            let (qx0, qz0, qx1, qz1) = if rc.along_x {
+                                (ua, fa.min(fb), ub, fa.max(fb))
+                            } else {
+                                (fa.min(fb), ua, fa.max(fb), ub)
+                            };
+                            let fy = coped + 0.02;
+                            t.quad(
+                                [
+                                    p(qx0, fy, qz0),
+                                    p(qx1, fy, qz0),
+                                    p(qx1, fy, qz1),
+                                    p(qx0, fy, qz1),
+                                ],
+                                shade(up, c, occ * 0.55),
+                            );
+                        }
+                    }
                 }
             }
 
