@@ -10878,7 +10878,7 @@ pub fn render(
                             p(qx1, y1, qz1),
                             p(qx0, y1, qz1),
                         ],
-                        shade(up, [c[0] * 1.05, c[1] * 1.04, c[2] * 1.01], occ * 0.45),
+                        shade(up, [c[0] * 1.14, c[1] * 1.13, c[2] * 1.10], occ * 0.4),
                     );
                 };
                 // Parapet thicknesses as multiples of the one-pixel
@@ -10963,13 +10963,19 @@ pub fn render(
                                     (ru0 + 0.5, cu1)
                                 };
                                 let on = (g + 1).rem_euclid(3) != 2;
+                                // Started a touch below the sill's top,
+                                // so the two faces overlap rather than
+                                // meet: an edge two quads merely share
+                                // loses the odd pixel to whatever is
+                                // behind it, and behind the parapet is
+                                // the sky.
                                 bar(
                                     &mut *t,
                                     ua,
                                     ub,
                                     vout,
                                     vb,
-                                    coped + sill,
+                                    coped + sill - 0.02,
                                     coped + sill + merlon,
                                     on && (k == 0 || next),
                                     (g.div_euclid(3) * 37, 2),
@@ -11015,8 +11021,53 @@ pub fn render(
                     vin
                 };
                 if (wb - wa).abs() > 0.10 {
-                    let nv = (((wb - wa).abs() / 0.5).round() as i32).clamp(1, 3);
-                    let flag = [cs[0] * 0.95, cs[1] * 0.95, cs[2] * 0.97];
+                    let nv = (((wb - wa).abs() / 0.42).round() as i32).clamp(1, 3);
+                    // Walked stone, and a good deal darker than the
+                    // parapet tops either side of it. Equal tones made
+                    // the whole top one pale grey ramp with a serrated
+                    // edge: it is the light-dark-light banding across
+                    // the run that says one of these is a floor between
+                    // two walls and not more of the same slab.
+                    let flag = [cs[0] * 0.78, cs[1] * 0.78, cs[2] * 0.81];
+                    // One undivided course of it first, with the flags
+                    // laid over the top.
+                    //
+                    // Two abutting quads do not between them cover every
+                    // pixel of the edge they share: the rasteriser's
+                    // fill rule drops the odd one, and each dropped
+                    // pixel fell through to the coping below, which is
+                    // much the brighter stone. That put a dotted line
+                    // along the walk at every flag joint, which is the
+                    // scatter of dots this renderer keeps having to be
+                    // defended from. A plain course of the flags' own
+                    // colour behind them makes a dropped pixel land on
+                    // something the same shade and vanish. It is
+                    // stretched over any joint into a neighbouring cell
+                    // for the same reason.
+                    let bo = 0.03;
+                    let (ba0, ba1) = (
+                        cu0 - if prev { bo } else { 0.0 },
+                        cu1 + if next { bo } else { 0.0 },
+                    );
+                    let (bb0, bb1) = (
+                        wa - if rc.depth == 0 { 0.0 } else { into * bo },
+                        wb + if rc.depth == tn - 1 { 0.0 } else { into * bo },
+                    );
+                    let (bx0, bz0, bx1, bz1) = if rc.along_x {
+                        (ba0, bb0.min(bb1), ba1, bb0.max(bb1))
+                    } else {
+                        (bb0.min(bb1), ba0, bb0.max(bb1), ba1)
+                    };
+                    let by = coped + 0.015;
+                    t.quad(
+                        [
+                            p(bx0, by, bz0),
+                            p(bx1, by, bz0),
+                            p(bx1, by, bz1),
+                            p(bx0, by, bz1),
+                        ],
+                        shade(up, flag, occ * 0.55),
+                    );
                     for k in 0..2 {
                         let (ua, ub) = if k == 0 {
                             (cu0, ru0 + 0.5)
@@ -11026,19 +11077,26 @@ pub fn render(
                         for j in 0..nv {
                             let fa = wa + (wb - wa) * j as f32 / nv as f32;
                             let fb = wa + (wb - wa) * (j + 1) as f32 / nv as f32;
-                            let c = jit(
+                            let mut c = jit(
                                 flag,
                                 (rc.along * 2 + k) * 13 + j,
                                 rc.depth * 7 + rc.along_x as i32,
                                 0x5C04,
-                                0.05,
+                                0.13,
                             );
+                            // The flag against a parapet sits in its
+                            // shade. Cheaper than a contact shadow and
+                            // it is what rounds the walk off at both
+                            // edges instead of leaving it a flat strip.
+                            if nv > 1 && (j == 0 || j == nv - 1) {
+                                c = [c[0] * 0.91, c[1] * 0.91, c[2] * 0.93];
+                            }
                             let (qx0, qz0, qx1, qz1) = if rc.along_x {
                                 (ua, fa.min(fb), ub, fa.max(fb))
                             } else {
                                 (fa.min(fb), ua, fa.max(fb), ub)
                             };
-                            let fy = coped + 0.02;
+                            let fy = coped + 0.035;
                             t.quad(
                                 [
                                     p(qx0, fy, qz0),
