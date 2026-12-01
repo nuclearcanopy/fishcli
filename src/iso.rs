@@ -5390,6 +5390,80 @@ fn footprint_box<G: Fn(f32, f32) -> f32>(
     }
 }
 
+/// Shadow of a pitched roof: the same sweep as `footprint_box`, with
+/// the far edge following the roof's own outline instead of a box's.
+///
+/// A tent does not throw a box's shadow. Thrown as a stack of boxes -
+/// one at the eave, one half way, one at the ridge - the outline comes
+/// out as three steps across the pitch, and at a low sun that stair is
+/// the most visible edge in the frame. It is not aliasing and no
+/// amount of edge coverage in the mask can soften it: the caster is
+/// the wrong shape.
+///
+/// So each slice across the pitch is thrown by its own height, and the
+/// two ends of a slice therefore travel different distances: the edge
+/// between them is the slope. A pitch bends once, at the ridge, so two
+/// slices carry the whole outline exactly and the cost is the same
+/// three sweeps as before.
+#[allow(clippy::too_many_arguments)]
+fn footprint_tent<G: Fn(f32, f32) -> f32>(
+    m: &mut Mesh,
+    cam: &Cam,
+    ground: &G,
+    throw: Throw,
+    rect: (f32, f32, f32, f32),
+    // True when the ridge runs along x, so the pitch is sliced in z.
+    along_x: bool,
+    eave: f32,
+    ridge: f32,
+    strength: f32,
+) {
+    if strength < 0.02 || ridge < 0.02 {
+        return;
+    }
+    // A hair proud of the plan, so two tiles of one wall overlap rather
+    // than leaving a lit seam between their shadows.
+    const PAD: f32 = 0.07;
+    let (x0, z0, x1, z1) = (rect.0 - PAD, rect.1 - PAD, rect.2 + PAD, rect.3 + PAD);
+    let (mx, mz) = ((x0 + x1) * 0.5, (z0 + z1) * 0.5);
+    let g0 = ground(mx, mz);
+    let cross = if along_x { [z0, mz, z1] } else { [x0, mx, x1] };
+    let hs = [eave, ridge, eave];
+    let steps = ((ridge * throw.reach / 0.68).ceil() as i32).clamp(1, 6);
+    for s in 0..2 {
+        let (ca, cb) = (cross[s], cross[s + 1]);
+        let (ha, hb) = (hs[s], hs[s + 1]);
+        // Wound low to high on both axes, the way `footprint_box` winds
+        // its own: the rasteriser takes the sign of the area.
+        let c: [(f32, f32, f32); 4] = if along_x {
+            [(x0, ca, ha), (x1, ca, ha), (x1, cb, hb), (x0, cb, hb)]
+        } else {
+            [(ca, z0, ha), (cb, z0, hb), (cb, z1, hb), (ca, z1, ha)]
+        };
+        let base = c.map(|(cx, cz, h)| {
+            let gy = ground(cx, cz).clamp(g0 - 0.45, g0 + 0.45);
+            (cx, gy + SHADOW_LIFT, cz, h * throw.reach)
+        });
+        let mid = (base.iter().map(|b| b.3).sum::<f32>()) * 0.25;
+        for st in 0..=steps {
+            let t = st as f32 / steps as f32;
+            let rise = (ground(mx + throw.dx * mid * t, mz + throw.dz * mid * t) - g0)
+                .clamp(-1.2, 1.2);
+            let q = base.map(|(px, py, pz, len)| {
+                cam.project(V3::new(
+                    px + throw.dx * len * t,
+                    py + rise,
+                    pz + throw.dz * len * t,
+                ))
+            });
+            // Softer toward the tip, because the further the floor is
+            // from the thing blocking the light the more of the sky
+            // reaches it.
+            m.quad_blend(q, [0.0; 3], strength * (1.0 - 0.34 * t));
+        }
+    }
+}
+
 /// A cast in progress, as the renderer needs to see it. The game owns the
 /// fishing rules; this is only what the tackle looks like.
 #[derive(Clone, Copy)]
@@ -9028,28 +9102,17 @@ pub fn render(
                     );
                     return;
                 }
-                for k in 0..3 {
-                    let f = k as f32 * 0.5;
-                    // Narrowed across the pitch only, never along the
-                    // ridge, and never quite to nothing: a degenerate
-                    // quad rasterises to nothing and the tip of the
-                    // shadow would simply be missing.
-                    let keep = ((1.0 - f) * half).max(0.14);
-                    let rect = if along_x {
-                        (rx0, mz - keep, rx1, mz + keep)
-                    } else {
-                        (mx - keep, rz0, mx + keep, rz1)
-                    };
-                    footprint_box(
-                        sh,
-                        &cam,
-                        &floor_at,
-                        throw,
-                        rect,
-                        m.eave + half * slope * f - gmid,
-                        shadow,
-                    );
-                }
+                footprint_tent(
+                    sh,
+                    &cam,
+                    &floor_at,
+                    throw,
+                    (rx0, rz0, rx1, rz1),
+                    along_x,
+                    m.eave - gmid,
+                    m.eave + half * slope - gmid,
+                    shadow,
+                );
             };
 
             // ---- pieces the special kinds are made of ---------------
