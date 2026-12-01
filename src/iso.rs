@@ -6156,7 +6156,9 @@ pub struct Air {
     /// How hard snow is falling. Shares the streak pass with rain and
     /// none of its numbers: see `Weather::snow`.
     pub snow: f32,
-    /// How murky the air is. Reserved: nothing reads it yet.
+    /// How murky the air is. Mixes the frame toward one pale colour by
+    /// depth, so what is far off goes first: fog, and the whiteout half
+    /// of a blizzard.
     pub haze: f32,
 }
 
@@ -14349,6 +14351,51 @@ pub fn render(
         }
     }
     lap("weather");
+    // ---- murk ----------------------------------------------------------
+    //
+    // Fog and a blizzard's whiteout are the same effect: air that is
+    // not transparent, so the further through it you look the less of
+    // what is back there survives. The camera is orthographic, so
+    // "further" is not a distance from an eye point but a distance
+    // along the view axis, which is what the depth buffer already
+    // holds; that makes this a mix toward one colour by a function of
+    // depth and nothing more.
+    //
+    // Up the screen, in practice, because that is what depth means in
+    // this projection. Which is how fog reads in a picture like this
+    // anyway: the far side of the valley goes first.
+    //
+    // The sky has no geometry and therefore infinite depth, so it takes
+    // the murk in full and the frame loses its horizon, which is
+    // exactly what a fog does.
+    let haze = air.haze.clamp(0.0, 1.0);
+    // Scaled off what the frame actually spans in depth, not off a
+    // number someone measured once at one window size. Walking up the
+    // screen is walking back along both ground axes at once, so the
+    // depth a pixel of screen height is worth is the ratio of what
+    // that step does to the depth axis against what it does to the
+    // vertical; half a frame of those is the distance from the middle
+    // of the view to the top of it.
+    //
+    // Clear at the player's feet and thickest at the top edge. A fog
+    // that starts at the camera is a dirty lens, not weather.
+    let span = (lh as f32 * 0.5
+        * ((cam.rz.x + cam.rz.z) / (cam.ry.x + cam.ry.z)).abs())
+    .max(1.0);
+    let haze_far = span;
+    let haze_near = -0.2 * span;
+    let haze_col = {
+        // Lit like everything else, so fog at dusk is the colour dusk
+        // makes it. Dimmed a little against a surface of the same
+        // albedo: fog is self-shadowing, and a bank of it that came out
+        // brighter than the lit ground behind it read as a white hole.
+        let c = shade(V3::new(0.0, 1.0, 0.0), [0.70, 0.73, 0.78], 0.0);
+        [
+            (c[0] * 0.90).clamp(0.0, 1.0),
+            (c[1] * 0.90).clamp(0.0, 1.0),
+            (c[2] * 0.90).clamp(0.0, 1.0),
+        ]
+    };
     // ---- resolve ----
     //
     // Vignette, dither and gamma are all applied at the *render*
@@ -14398,10 +14445,23 @@ pub fn render(
             let ddy2 = (y as f32 - lcy).powi(2);
             let bay = &BAYER[y & 3];
             let crow = &t.col[y * lw as usize..][..lw as usize];
+            let drow = &t.depth[y * lw as usize..][..lw as usize];
             for x in 0..lw as usize {
                 let vig = 1.0 - 0.52 * ((vigx[x] + ddy2) * inv_r2);
                 let b = bay[x & 3] * (1.0 / 16.0) - 0.5;
-                let c = crow[x];
+                let mut c = crow[x];
+                // Murk, folded in here because this is the one pass
+                // that has both the finished colour and the depth it
+                // was written at. Doing it as geometry would mean a
+                // screen-sized blended quad per layer; doing it per
+                // pixel is three multiplies over a buffer that is
+                // being walked anyway.
+                if haze > 0.004 {
+                    let m = haze * smoothab(haze_near, haze_far, drow[x]);
+                    for k in 0..3 {
+                        c[k] += (haze_col[k] - c[k]) * m;
+                    }
+                }
                 for k in 0..3 {
                     let v = (c[k] * vig + b * 0.022).clamp(0.0, 1.0);
                     out[x * 3 + k] = gamma[(v * 1023.0) as usize];
@@ -14602,7 +14662,7 @@ mod tests {
         // Every weather, because rain is the one effect that covers the
         // whole frame and the only honest way to report what it costs
         // is beside the dry frame it is compared with.
-        let airs: [(&str, Air); 4] = [
+        let airs: [(&str, Air); 5] = [
             ("dry", Air::wind(0.35)),
             (
                 "rain",
@@ -14628,7 +14688,16 @@ mod tests {
                     wind: 1.0,
                     rain: 0.0,
                     snow: 1.0,
-                    haze: 0.0,
+                    haze: 0.45,
+                },
+            ),
+            (
+                "fog",
+                Air {
+                    wind: 0.05,
+                    rain: 0.0,
+                    snow: 0.0,
+                    haze: 0.80,
                 },
             ),
         ];
@@ -15526,7 +15595,7 @@ mod tests {
         let (w, h) = (1184, 752);
         let sp = crate::player::Player::spawn();
         let p = (sp.x, sp.y);
-        let states: [(&str, Air); 6] = [
+        let states: [(&str, Air); 7] = [
             ("clear", Air::wind(0.15)),
             (
                 "rain",
@@ -15561,7 +15630,16 @@ mod tests {
                     wind: 1.0,
                     rain: 0.0,
                     snow: 1.0,
-                    haze: 0.0,
+                    haze: 0.45,
+                },
+            ),
+            (
+                "fog",
+                Air {
+                    wind: 0.05,
+                    rain: 0.0,
+                    snow: 0.0,
+                    haze: 0.80,
                 },
             ),
             // Drizzle, which is the state a weak effect disappears in.

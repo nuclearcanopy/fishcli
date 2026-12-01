@@ -273,6 +273,24 @@ impl Weather {
             _ => 0.0,
         }
     }
+
+    /// How little of the distance is still visible, 0 for clear air and
+    /// 1 for a wall of white a few tiles off.
+    ///
+    /// Nothing for a sandstorm, which wants the same effect in a sandy
+    /// colour and would need the renderer told what colour to use. One
+    /// number cannot say that and the field for it is not worth adding
+    /// until something else needs it too.
+    pub fn haze(self) -> f32 {
+        match self {
+            Weather::Fog => 0.80,
+            Weather::Blizzard => 0.45,
+            Weather::Snow => 0.12,
+            Weather::Rain => 0.10,
+            Weather::Thunderstorm => 0.22,
+            _ => 0.0,
+        }
+    }
 }
 
 /// Every surface weather, in the order the HUD names them. Only here to

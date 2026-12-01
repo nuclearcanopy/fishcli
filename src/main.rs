@@ -210,7 +210,7 @@ fn run(terminal: &mut ratatui::DefaultTerminal) -> Result<()> {
                         wind: wx.wind(),
                         rain: wx.rain(),
                         snow: wx.snow(),
-                        haze: 0.0,
+                        haze: wx.haze(),
                     };
                     let scene_key = (app.player.x as u64 & 0xFFFF)
                         | ((app.player.y as u64 & 0xFFFF) << 16)
@@ -242,7 +242,8 @@ fn run(terminal: &mut ratatui::DefaultTerminal) -> Result<()> {
                         // has to count as the scene changing.
                         ^ ((air.wind * 100.0) as u64).wrapping_mul(0x2545_F491)
                         ^ ((air.rain * 100.0) as u64).wrapping_mul(0x1656_67B1)
-                        ^ ((air.snow * 100.0) as u64).wrapping_mul(0x9E37_79B9);
+                        ^ ((air.snow * 100.0) as u64).wrapping_mul(0x9E37_79B9)
+                        ^ ((air.haze * 100.0) as u64).wrapping_mul(0x27D4_EB2D);
                     if scene_key != last_scene && pw > 0 && ph > 0 {
                         last_scene = scene_key;
                         let tint = crate::world::light_mul_f32();
