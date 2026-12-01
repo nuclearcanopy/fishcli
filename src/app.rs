@@ -3033,7 +3033,24 @@ impl App {
         } else {
             1.0
         };
-        let cd = std::time::Duration::from_millis((BASE_COOLDOWN_MS * mult * diag) as u64);
+        // Rounded up to a whole simulation tick, because that is when
+        // the step can actually happen.
+        //
+        // Steps are taken from the 20Hz tick but the cooldown is not a
+        // multiple of it, so a 126 ms cooldown is really a 150 ms step:
+        // the slide finished at 126 and the player then stood still for
+        // 24 ms. Over a walk that is a stop at every tile, which is
+        // exactly what it looked like. Quantising makes the slide fill
+        // the gap exactly.
+        //
+        // The cost is that the diagonal's sqrt(2) becomes 4 ticks
+        // against 3, a ratio of 1.33 rather than 1.41. Six percent, in
+        // exchange for continuous motion.
+        const TICK_MS: f32 = 50.0;
+        let raw = BASE_COOLDOWN_MS * mult * diag;
+        let cd = std::time::Duration::from_millis(
+            ((raw / TICK_MS).ceil() * TICK_MS) as u64,
+        );
         if self.last_step_at.elapsed() < cd {
             return;
         }
@@ -3072,9 +3089,21 @@ impl App {
         if t >= 1.0 {
             return (0.0, 0.0);
         }
-        // Ease out, so the slide settles into the tile instead of
-        // stopping dead on arrival.
-        let k = 1.0 - t * t * (3.0 - 2.0 * t);
+        // Linear while the walk continues, eased only on the last step.
+        //
+        // Easing every tile makes the camera decelerate into each one
+        // and accelerate out of it, which over a route reads as a
+        // stutter rather than as smoothing: the player is moving at one
+        // speed and the picture is not. Constant velocity across the
+        // joins is what sells a tile walk as continuous. The final step
+        // still settles, because arriving at a dead stop is the one
+        // place a hard cut shows.
+        let last = self.walk_path.is_empty();
+        let k = if last {
+            1.0 - t * t * (3.0 - 2.0 * t)
+        } else {
+            1.0 - t
+        };
         (dx as f32 * k, dy as f32 * k)
     }
 
