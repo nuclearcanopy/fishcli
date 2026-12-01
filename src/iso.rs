@@ -8337,6 +8337,83 @@ pub fn render(
                             ((len * 2.6) as i32).max(3),
                         )
                     };
+                    // One element of the bond: its colour and how far
+                    // it stands proud, for column `c` of course `r`.
+                    //
+                    // The gable above the eave asks the same question
+                    // of the same grid, so a wall and the gable over it
+                    // come out one piece of masonry carried up into the
+                    // roof space rather than two materials butted
+                    // together at the eave.
+                    let stone = |c: i32, r: i32| -> ([f32; 3], f32) {
+                        let key = (kx * 31 + c + fe as i32 * 7, kz * 31 + r);
+                        // The board key, which holds down a whole
+                        // board where the stone key is per stone.
+                        let bkey = (key.0, kz * 31);
+                        let mut cc = if m.timber {
+                            // Value only, and more of it along the
+                            // board than across it. `jit` pulls the hue
+                            // about as well, and a wall whose every
+                            // board had its own hue read as a painted
+                            // palette rather than as sawn wood off one
+                            // stack: the same trap the wall-walk flags
+                            // hit.
+                            let v = 1.0
+                                + (r01(bkey.0, bkey.1, 0x9106) - 0.5) * 0.11
+                                + (r01(key.0, key.1, 0x9109) - 0.5) * 0.09;
+                            [wallc[0] * v, wallc[1] * v, wallc[2] * v]
+                        } else {
+                            jit(wallc, key.0, key.1, 0x9106, 0.13)
+                        };
+                        // One stone in seven is a darker one. Not on
+                        // boards: a dark band part way up a board is a
+                        // stain, and a dark whole board is the column
+                        // this was reported for.
+                        if !m.timber && hf(key.0, key.1, 0x9107) > 0.86 {
+                            cc = [cc[0] * 0.80, cc[1] * 0.78, cc[2] * 0.80];
+                        }
+                        // A board stands proud as one piece; a stone
+                        // stands proud on its own account.
+                        let ok = if m.timber { bkey } else { key };
+                        (cc, 0.006 + 0.016 * hf(ok.0, ok.1, 0x9108))
+                    };
+                    // Bed and perpend joints, never narrower than a
+                    // pixel. They used to be a fiftieth of a tile,
+                    // which is a fifth of a rendered pixel: the whole
+                    // bond flickered as a field of dark specks while
+                    // walking.
+                    //
+                    // `a` and `b` are fractions of the face, so a
+                    // width wanted in world units has to be divided by
+                    // the face's length to land there. The floor was
+                    // not, so the joint grew with the building: past
+                    // about five tiles of wall the margins taken off
+                    // the two ends crossed in the middle and every
+                    // stone came out an inverted sub-pixel sliver.
+                    // Short of that it still read as a grid of slots
+                    // with the odd stone in it, which is what the
+                    // gable panel showed once it was coursed. Capped
+                    // against the stone as well, so no count of
+                    // courses can bring either back.
+                    //
+                    // Boards butt instead. A board is two pixels wide,
+                    // so any gap between two of them is under one and
+                    // would crawl; what separates them is the step in
+                    // value across the joint, which is what a plank
+                    // wall actually shows at this size.
+                    let mj = if m.timber {
+                        0.0
+                    } else {
+                        (0.004 + 0.006 / len)
+                            .max(PX * 0.5 / len)
+                            .min(0.22 / ncol as f32)
+                    };
+                    // Grain is not a joint: a bed cut between two bands
+                    // would saw the boards into bricks.
+                    let bedj = if m.timber { 0.0 } else { PX * 0.5 };
+                    // Height of one course, which the gable reuses so
+                    // the beds carry straight on over the eave.
+                    let ch = (eave - floor + 0.14) / nco as f32;
                     for r in 0..nco {
                         // Bed joints wobble, but the wobble is a
                         // function of the course and not of position
@@ -8379,73 +8456,7 @@ pub fn render(
                             }) {
                                 continue;
                             }
-                            let key = (kx * 31 + c + fe as i32 * 7, kz * 31 + r);
-                            // The board key, which holds down a whole
-                            // board where the stone key is per stone.
-                            let bkey = (key.0, kz * 31);
-                            let mut cc = if m.timber {
-                                // Value only, and more of it along the
-                                // board than across it. `jit` pulls the
-                                // hue about as well, and a wall whose
-                                // every board had its own hue read as a
-                                // painted palette rather than as sawn
-                                // wood off one stack: the same trap the
-                                // wall-walk flags hit.
-                                let v = 1.0
-                                    + (r01(bkey.0, bkey.1, 0x9106) - 0.5) * 0.11
-                                    + (r01(key.0, key.1, 0x9109) - 0.5) * 0.09;
-                                [wallc[0] * v, wallc[1] * v, wallc[2] * v]
-                            } else {
-                                jit(wallc, key.0, key.1, 0x9106, 0.13)
-                            };
-                            // One stone in seven is a darker one. Not
-                            // on boards: a dark band part way up a
-                            // board is a stain, and a dark whole board
-                            // is the column this was reported for.
-                            if !m.timber && hf(key.0, key.1, 0x9107) > 0.86 {
-                                cc = [cc[0] * 0.80, cc[1] * 0.78, cc[2] * 0.80];
-                            }
-                            // A board stands proud as one piece; a
-                            // stone stands proud on its own account.
-                            let ok = if m.timber { bkey } else { key };
-                            let out = 0.006 + 0.016 * hf(ok.0, ok.1, 0x9108);
-                            // Bed and perpend joints, never narrower
-                            // than a pixel. They used to be a fiftieth
-                            // of a tile, which is a fifth of a rendered
-                            // pixel: the whole bond flickered as a
-                            // field of dark specks while walking.
-                            //
-                            // `a` and `b` are fractions of the face, so
-                            // a width wanted in world units has to be
-                            // divided by the face's length to land
-                            // there. The floor was not, so the joint
-                            // grew with the building: past about five
-                            // tiles of wall the margins taken off the
-                            // two ends crossed in the middle and every
-                            // stone came out an inverted sub-pixel
-                            // sliver. Short of that the wall still read
-                            // as a grid of slots with the odd stone in
-                            // it rather than as masonry. Capped against
-                            // the stone as well, so no count of courses
-                            // can bring either back.
-                            //
-                            // Boards butt instead. A board is two
-                            // pixels wide, so any gap between two of
-                            // them is under one and would crawl; what
-                            // separates them is the step in value
-                            // across the joint, which is what a plank
-                            // wall actually shows at this size.
-                            let mj = if m.timber {
-                                0.0
-                            } else {
-                                (0.004 + 0.006 / len)
-                                    .max(PX * 0.5 / len)
-                                    .min(0.22 / ncol as f32)
-                            };
-                            // Grain is not a joint: a bed cut between
-                            // two bands would saw the boards into
-                            // bricks.
-                            let bedj = if m.timber { 0.0 } else { PX * 0.5 };
+                            let (cc, out) = stone(c, r);
                             t.quad(
                                 fq(a + mj, b - mj, y0 + bedj, y1 - bedj, out),
                                 shade(normal, [cc[0] * dim, cc[1] * dim, cc[2] * dim], occ * 0.6),
@@ -8459,6 +8470,12 @@ pub fn render(
                     // than staircasing under it.
                     if gabled || matches!(m.roof, Roof::Flat { .. }) {
                         let gc = [wallc[0] * 1.06, wallc[1] * 1.04, wallc[2] * 0.98];
+                        // The panel that closes against the pitch. It
+                        // is what gives the gable its silhouette and it
+                        // has to stay: stepped at `NB` it meets the
+                        // slope flush, where a single rectangle hung a
+                        // black fin out past the end of the roof.
+                        let mut gtop = eave;
                         for g in 0..NB {
                             let a = g as f32 / NB as f32;
                             let b = (g + 1) as f32 / NB as f32;
@@ -8466,10 +8483,58 @@ pub fn render(
                             if ytop <= eave {
                                 continue;
                             }
+                            gtop = gtop.max(ytop);
                             t.quad(
                                 fq(a, b, eave - 0.05, ytop, 0.004),
                                 shade(normal, [gc[0] * dim, gc[1] * dim, gc[2] * dim], occ * 0.6),
                             );
+                        }
+                        // The bond, carried on up over that panel.
+                        //
+                        // The gable was one flat colour, so the wall
+                        // under it read as stone and the triangle over
+                        // it as something else entirely, joined at the
+                        // eave. It is the same wall. Courses continue
+                        // at the wall's own height and keep its
+                        // staggering parity, so no bed and no perpend
+                        // changes line at the eave.
+                        //
+                        // Laid over the stepped panel rather than
+                        // instead of it, and clipped to the lower of
+                        // each stone's two ends, so the thing that
+                        // meets the pitch is still the panel and a
+                        // stone can never cross the slope.
+                        let nrow = (((gtop - eave) / ch).ceil() as i32).clamp(0, 14);
+                        for j in 0..nrow {
+                            let r = nco + j;
+                            let y0 = eave + ch * j as f32;
+                            let y1 = y0 + ch;
+                            let offs = if m.timber {
+                                0.0
+                            } else {
+                                0.5 / ncol as f32 * (r % 2) as f32
+                            };
+                            for c in -1..=ncol {
+                                let a = (c as f32 / ncol as f32 + offs).clamp(0.0, 1.0);
+                                let b = ((c + 1) as f32 / ncol as f32 + offs).clamp(0.0, 1.0);
+                                if b - a < 0.3 / ncol as f32 {
+                                    continue;
+                                }
+                                let lid = at_u(a).min(at_u(b)) - 0.03;
+                                let y1 = y1.min(lid);
+                                if y1 - y0 < bedj * 2.0 + PX * 0.5 {
+                                    continue;
+                                }
+                                let (cc, out) = stone(c, r);
+                                t.quad(
+                                    fq(a + mj, b - mj, y0 + bedj, y1 - bedj, out),
+                                    shade(
+                                        normal,
+                                        [cc[0] * dim, cc[1] * dim, cc[2] * dim],
+                                        occ * 0.6,
+                                    ),
+                                );
+                            }
                         }
                     }
                     // String course between the storeys. A two-storey
