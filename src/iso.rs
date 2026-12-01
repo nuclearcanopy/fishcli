@@ -5028,6 +5028,31 @@ enum Roof {
     Bare,
 }
 
+/// What a roof is covered in.
+///
+/// Colour alone will not carry this: at a tile and a half to the inch a
+/// grey roof and a brown roof are two roofs of the same building. What
+/// tells a fired tile from a sheet of salvaged iron is the direction
+/// the roof is lined - courses across the slope against ridges running
+/// down it - so the skin picks the grid the surface is cut on as well
+/// as the colour laid over it.
+#[derive(Clone, Copy, PartialEq)]
+enum Skin {
+    /// Fired clay, slate, lead, the trade's blue glaze. Laid in
+    /// courses, each one lapping the one below with a shadow under its
+    /// tail.
+    Tile,
+    /// Reed, laid thick. No courses at all: combed streaks down the
+    /// slope, a deep soft eave and a rolled ridge.
+    Thatch,
+    /// Corrugated sheet. Ridges down the slope, hard and bright, and
+    /// nothing like a course anywhere on it.
+    Sheet,
+    /// The same sheet after a few winters, where each panel has gone
+    /// its own colour and some have gone through.
+    Rust,
+}
+
 /// What a mass's walls are opened with.
 #[derive(Clone, Copy, PartialEq)]
 enum Open {
@@ -5063,6 +5088,7 @@ struct Mass {
     open: Open,
     wall: [f32; 3],
     roofc: [f32; 3],
+    skin: Skin,
     /// Courses stand on end rather than lying in beds: sawn boards
     /// rather than stone.
     timber: bool,
@@ -8581,16 +8607,67 @@ pub fn render(
                 if let Roof::Flat { parapet } = m.roof {
                     // A deck, set down behind the parapet so the
                     // parapet reads as standing above it.
+                    //
+                    // Laid in bays when it is sheet, because a flat
+                    // roof shows the camera its whole area and one
+                    // unbroken quad of it reads as a hole in the
+                    // town rather than as a roof. Lead and tile keep
+                    // the single plane: those are laid in sheets
+                    // wider than a house.
                     let d = [roofc[0] * 0.9, roofc[1] * 0.9, roofc[2] * 0.92];
-                    t.quad(
-                        [
-                            p(ax0, eave, az0),
-                            p(ax1, eave, az0),
-                            p(ax1, eave, az1),
-                            p(ax0, eave, az1),
-                        ],
-                        shade(up, d, occ),
-                    );
+                    let nd = if matches!(m.skin, Skin::Sheet | Skin::Rust) {
+                        ((bw / (PX_WALL * 2.4)) as i32).clamp(2, 32)
+                    } else {
+                        1
+                    };
+                    for k in 0..nd {
+                        let (q0, q1) = (
+                            ax0 + bw * k as f32 / nd as f32,
+                            ax0 + bw * (k + 1) as f32 / nd as f32,
+                        );
+                        let c0 = if nd == 1 {
+                            d
+                        } else {
+                            let v = if k % 2 == 0 { 1.10 } else { 0.84 };
+                            let pc0 = jit(
+                                d,
+                                kx * 31 + k / 5,
+                                kz * 31,
+                                0x9132,
+                                if m.skin == Skin::Rust { 0.24 } else { 0.07 },
+                            );
+                            [
+                                (pc0[0] * v).min(1.0),
+                                (pc0[1] * v).min(1.0),
+                                (pc0[2] * v).min(1.0),
+                            ]
+                        };
+                        t.quad(
+                            [
+                                p(q0, eave, az0),
+                                p(q1, eave, az0),
+                                p(q1, eave, az1),
+                                p(q0, eave, az1),
+                            ],
+                            shade(up, c0, occ),
+                        );
+                    }
+                    // A flat roof still has a fire under it. Without
+                    // this a town that rolled a run of flat roofs lost
+                    // its chimneys with them, and a skyline with no
+                    // stacks on it is a model village.
+                    if m.stack && r01(kx, kz, 0x9200) < 0.86 {
+                        let f = 0.28 + 0.44 * r01(kx, kz, 0x9201);
+                        chimney(
+                            t,
+                            ax0 + 0.5 + f * (bw - 1.0),
+                            (mz + 0.24).min(az1 - 0.4),
+                            eave - 0.04,
+                            occ,
+                            kx,
+                            kz,
+                        );
+                    }
                     // Coping along the two visible parapet tops, which
                     // is the line that says parapet rather than a wall
                     // that stopped early.
@@ -8617,8 +8694,34 @@ pub fn render(
                     // Pitched or hipped. Both are the same surface
                     // sampled on a grid, and the hips fall out of
                     // `roof_y` without a special case.
-                    let nu = ((bw.max(bd) * 2.4) as i32).max(3);
-                    const NV: i32 = 4;
+                    //
+                    // The grid is cut to suit the covering rather than
+                    // to one size, because the lining is what tells
+                    // one covering from another at this scale: clay is
+                    // read as courses lying across the slope, sheet
+                    // metal as ridges running down it, thatch as
+                    // neither. Nothing is cut finer than a rendered
+                    // pixel: a corrugation at half a pixel is not a
+                    // fine corrugation, it is a scatter of dots that
+                    // crawls as the camera slides.
+                    let span = if along_x { rx1 - rx0 } else { rz1 - rz0 };
+                    let slant = (half * (1.0 + slope * slope).sqrt()).max(0.3);
+                    let (wu, wv) = match m.skin {
+                        Skin::Tile => (0.46, 0.52),
+                        Skin::Thatch => (0.55, 0.80),
+                        // Two pixels to the ridge and the valley
+                        // together, which is as fine as a corrugation
+                        // can be and still hold still.
+                        Skin::Sheet | Skin::Rust => (PX_WALL * 1.15, 1.10),
+                    };
+                    let nu = ((span / wu) as i32).clamp(3, 72);
+                    let nv = ((slant / wv) as i32).clamp(2, 6);
+                    // How far each course of tiles laps over the one
+                    // below. The lap is the whole reason a tiled roof
+                    // reads as tiled: it tilts every course a little
+                    // shallower than the pitch and leaves a riser at
+                    // its tail for the sun to miss.
+                    let lap = if m.skin == Skin::Tile { 0.15 } else { 0.0 };
                     for side in [0i32, 1] {
                         // v runs from the ridge out to the eave, u
                         // along it.
@@ -8632,22 +8735,76 @@ pub fn render(
                             };
                             (x, roof_y(x, z), z)
                         };
-                        for iv in 0..NV {
-                            let v0 = iv as f32 / NV as f32;
-                            let v1 = (iv + 1) as f32 / NV as f32;
+                        let lift = |q: (f32, f32, f32), dy: f32| (q.0, q.1 + dy, q.2);
+                        for iv in 0..nv {
+                            let v0 = iv as f32 / nv as f32;
+                            let v1 = (iv + 1) as f32 / nv as f32;
                             for iu in 0..nu {
                                 let u0 = iu as f32 / nu as f32;
                                 let u1 = (iu + 1) as f32 / nu as f32;
                                 let a = rp(u0, v0);
                                 let b = rp(u1, v0);
-                                let c = rp(u1, v1);
-                                let d = rp(u0, v1);
-                                // Alternate courses darkened, so the
-                                // roof bands even where two neighbours
-                                // jitter alike.
-                                let band = if (iu + iv) % 2 == 0 { 1.0 } else { 0.91 };
-                                let c0 =
-                                    jit(roofc, kx * 17 + iu, kz * 17 + iv + side * 5, 0x9130, 0.14);
+                                let c = lift(rp(u1, v1), lap);
+                                let d = lift(rp(u0, v1), lap);
+                                // What the covering is lined with. A
+                                // course darkens by its row, a
+                                // corrugation by its column, and
+                                // thatch by neither: it is combed, so
+                                // it gets a faint column and a lot of
+                                // jitter instead.
+                                let (band, c0) = match m.skin {
+                                    Skin::Tile => (
+                                        if iv % 2 == 0 { 1.0 } else { 0.94 },
+                                        jit(roofc, kx * 17 + iu, kz * 17 + iv + side * 5, 0x9130, 0.12),
+                                    ),
+                                    Skin::Thatch => (
+                                        if iu % 2 == 0 { 1.0 } else { 0.96 },
+                                        jit(roofc, kx * 17 + iu, kz * 17 + iv + side * 5, 0x9130, 0.16),
+                                    ),
+                                    // Sheet is pressed, so the ridge
+                                    // and the valley are the same
+                                    // metal at two angles: hard
+                                    // contrast, no jitter inside a
+                                    // panel. Panels are five ridges
+                                    // wide and each one is laid by a
+                                    // different hand.
+                                    Skin::Sheet | Skin::Rust => {
+                                        let panel = iu / 5;
+                                        let seam = iu % 5 == 0;
+                                        let v = if seam {
+                                            0.66
+                                        } else if iu % 2 == 0 {
+                                            1.12
+                                        } else {
+                                            0.80
+                                        };
+                                        let mut pc0 = jit(
+                                            roofc,
+                                            kx * 31 + panel,
+                                            kz * 31 + side,
+                                            0x9132,
+                                            if m.skin == Skin::Rust { 0.22 } else { 0.08 },
+                                        );
+                                        if m.skin == Skin::Rust {
+                                            // A salvaged roof is not
+                                            // one roof. Some panels
+                                            // have gone to iron oxide
+                                            // and some still carry the
+                                            // paint they were scrapped
+                                            // with, and that mismatch
+                                            // is the whole difference
+                                            // between a rusted roof
+                                            // and a brown one.
+                                            let g = r01(kx * 31 + panel, kz * 31 + side, 0x9133);
+                                            let mix = if g < 0.38 { 0.70 } else { g * 0.22 };
+                                            let keep = [0.31, 0.32, 0.29];
+                                            for ci in 0..3 {
+                                                pc0[ci] += (keep[ci] - pc0[ci]) * mix;
+                                            }
+                                        }
+                                        (v, pc0)
+                                    }
+                                };
                                 let e1 = V3::new(b.0 - a.0, b.1 - a.1, b.2 - a.2);
                                 let e2 = V3::new(d.0 - a.0, d.1 - a.1, d.2 - a.2);
                                 let nrm = e2.cross(e1).norm();
@@ -8658,13 +8815,53 @@ pub fn render(
                                         p(c.0, c.1, c.2),
                                         p(d.0, d.1, d.2),
                                     ],
-                                    shade(nrm, [c0[0] * band, c0[1] * band, c0[2] * band], occ),
+                                    shade(
+                                        nrm,
+                                        [
+                                            (c0[0] * band).min(1.0),
+                                            (c0[1] * band).min(1.0),
+                                            (c0[2] * band).min(1.0),
+                                        ],
+                                        occ,
+                                    ),
                                 );
+                                // The riser at the tail of the course.
+                                // Without it the lap is an open slot
+                                // with the sky behind it.
+                                if lap > 0.0 {
+                                    let (e, f) = (rp(u0, v1), rp(u1, v1));
+                                    let rn = if along_x {
+                                        V3::new(0.0, 0.25, if side == 0 { -1.0 } else { 1.0 })
+                                    } else {
+                                        V3::new(if side == 0 { -1.0 } else { 1.0 }, 0.25, 0.0)
+                                    };
+                                    t.quad(
+                                        [
+                                            p(d.0, d.1, d.2),
+                                            p(c.0, c.1, c.2),
+                                            p(f.0, f.1, f.2),
+                                            p(e.0, e.1, e.2),
+                                        ],
+                                        shade(
+                                            rn.norm(),
+                                            [c0[0] * 0.66, c0[1] * 0.62, c0[2] * 0.60],
+                                            occ,
+                                        ),
+                                    );
+                                }
                             }
                         }
                         // Fascia under the eave, so the overhang has
                         // thickness and throws a line of shade onto the
-                        // wall below it.
+                        // wall below it. Thatch is a foot of packed
+                        // reed and has to show it; sheet is one skin
+                        // thick and only needs the pixel that keeps
+                        // the edge from crawling.
+                        let fd = match m.skin {
+                            Skin::Thatch => 0.22,
+                            Skin::Sheet | Skin::Rust => PX_WALL,
+                            Skin::Tile => 0.10,
+                        };
                         let fa = [roofc[0] * 0.46, roofc[1] * 0.43, roofc[2] * 0.40];
                         let (ea, eb) = (rp(0.0, 1.0), rp(1.0, 1.0));
                         let fn2 = if along_x {
@@ -8674,10 +8871,10 @@ pub fn render(
                         };
                         t.quad(
                             [
-                                p(ea.0, ea.1, ea.2),
-                                p(eb.0, eb.1, eb.2),
-                                p(eb.0, eb.1 - 0.10, eb.2),
-                                p(ea.0, ea.1 - 0.10, ea.2),
+                                p(ea.0, ea.1 + lap, ea.2),
+                                p(eb.0, eb.1 + lap, eb.2),
+                                p(eb.0, eb.1 - fd, eb.2),
+                                p(ea.0, ea.1 - fd, ea.2),
                             ],
                             shade(fn2, fa, occ * 0.8),
                         );
@@ -8685,11 +8882,15 @@ pub fn render(
                         // the camera-facing one only, and only on a
                         // gable: a hip has no verge.
                         if !hip {
+                            // Half a lap proud of the plane, so a
+                            // lapped course's tail does not saw
+                            // through the board it is meant to die
+                            // into.
                             let (va, vb) = (rp(1.0, 0.0), rp(1.0, 1.0));
                             t.quad(
                                 [
-                                    p(va.0, va.1, va.2),
-                                    p(vb.0, vb.1, vb.2),
+                                    p(va.0, va.1 + lap * 0.5, va.2),
+                                    p(vb.0, vb.1 + lap * 0.5, vb.2),
                                     p(vb.0, vb.1 - 0.09, vb.2),
                                     p(va.0, va.1 - 0.09, va.2),
                                 ],
@@ -8722,16 +8923,22 @@ pub fn render(
                         } else {
                             ((mx, rz0 + cut), (mx, rz1 - cut))
                         };
-                        let (nx2, nz2) = if along_x {
-                            (0.0f32, 0.075f32)
-                        } else {
-                            (0.075f32, 0.0f32)
+                        // A ridge is capped with whatever the roof is
+                        // covered in, so its size is the covering's:
+                        // thatch is a rolled bolster of reed half a
+                        // foot proud, sheet metal is one folded
+                        // flashing and barely there.
+                        let (rw, rh) = match m.skin {
+                            Skin::Thatch => (0.16, 0.11),
+                            Skin::Sheet | Skin::Rust => (0.085, 0.045),
+                            Skin::Tile => (0.075, 0.055),
                         };
+                        let (nx2, nz2) = if along_x { (0.0f32, rw) } else { (rw, 0.0f32) };
                         for sgn in [-1.0f32, 1.0] {
                             t.quad(
                                 [
-                                    p(pa.0, ridge + 0.055, pa.1),
-                                    p(pb.0, ridge + 0.055, pb.1),
+                                    p(pa.0, ridge + rh, pa.1),
+                                    p(pb.0, ridge + rh, pb.1),
                                     p(pb.0 + nx2 * sgn, ridge - 0.02, pb.1 + nz2 * sgn),
                                     p(pa.0 + nx2 * sgn, ridge - 0.02, pa.1 + nz2 * sgn),
                                 ],
@@ -8981,6 +9188,55 @@ pub fn render(
                 }
             };
 
+            // ---- what this one roofed itself with -------------------
+            //
+            // Rolled once for the building and applied to its masses
+            // after the kind has built them. Once, because a town is
+            // read as a group: what has to differ is one house from
+            // the next, never one arm of an L from the other arm.
+            // After, because what shape a building is is the kind's
+            // business and what it is covered in is the householder's.
+            //
+            // The deck it is rolled off is the building's standing. A
+            // roof is the most expensive thing a household owns and
+            // the most visible thing it owns, so it has to say which
+            // household this is: reed and salvaged sheet at one end of
+            // the street, fired tile and slate at the other.
+            //
+            // Pitch comes off the covering rather than being rolled
+            // beside it, because the covering is what decides how
+            // steep a roof has to be. Thatch sheds by being steep and
+            // has no choice; a lapped tile needs a slope but nothing
+            // like as much; a sheet of iron can lie nearly flat, and
+            // frequently does, which is where a flat roof comes from
+            // without it being an arbitrary decision about a cottage.
+            //
+            // The identity buildings are not in here at all. A church
+            // is slate, a rod shop and a school are the trade's blue
+            // glaze, a smithy is a lead deck behind a parapet: those
+            // are how the player tells them apart across a square and
+            // they are not the householder's to roll.
+            // Corrugated iron as it is actually found: galvanised and
+            // still bright, painted once and faded, or weathered to
+            // the colour of the dirt. Three of them, because a street
+            // where every sheet roof is the same grey reads as one
+            // supplier rather than as what people could get hold of.
+            let sheetc = match (r01(kx, kz, 0x9112) * 3.0) as i32 {
+                0 => jit([0.53, 0.56, 0.56], kx, kz, 0x9110, 0.05),
+                1 => jit([0.34, 0.42, 0.36], kx, kz, 0x9110, 0.06),
+                _ => jit([0.47, 0.45, 0.40], kx, kz, 0x9110, 0.06),
+            };
+            let rustc = jit([0.50, 0.27, 0.14], kx, kz, 0x9111, 0.07);
+            let standing = match kind {
+                BuildKind::DirtHut => Some(0),
+                BuildKind::Cottage | BuildKind::LHouse | BuildKind::FishersHut => {
+                    Some(if stilt { 0 } else { 1 })
+                }
+                BuildKind::TwoStorey | BuildKind::Tavern => Some(2),
+                BuildKind::Warehouse | BuildKind::Boathouse => Some(3),
+                _ => None,
+            };
+
             // ---- the kinds ------------------------------------------
             //
             // Each one says what masses it is and what stands on them.
@@ -9000,6 +9256,7 @@ pub fn render(
                 open: Open::Tiles,
                 wall: stone,
                 roofc: clay,
+                skin: Skin::Tile,
                 timber: false,
                 band: None,
                 stack: true,
@@ -9024,6 +9281,7 @@ pub fn render(
                             eave: floor + if stilt { 1.34 } else { 1.48 },
                             wall: if stilt { plank } else { stone },
                             roofc: if stilt { thatch } else { clay },
+                            skin: if stilt { Skin::Thatch } else { Skin::Tile },
                             timber: stilt,
                             stack: !stilt,
                             roof: Roof::Pitch {
@@ -9046,6 +9304,7 @@ pub fn render(
                             eave: floor + 1.12,
                             wall: daub,
                             roofc: thatch,
+                            skin: Skin::Thatch,
                             stack: false,
                             open: Open::Door,
                             roof: Roof::Pitch {
@@ -9357,6 +9616,7 @@ pub fn render(
                             eave: floor + 1.62,
                             wall: plank,
                             roofc: thatch,
+                            skin: Skin::Thatch,
                             timber: true,
                             open: Open::Blind,
                             stack: false,
@@ -9444,6 +9704,68 @@ pub fn render(
                     // These have no walled mass at all: an arcade, a
                     // round tower, a plinth under a canopy. All built
                     // below.
+                }
+            }
+
+            if let Some(st) = standing {
+                // (covering, colour, shallowest, steepest, how often
+                // it is not laid on a slope at all).
+                let sel = r01(kx, kz, 0x9150);
+                let (skin, rc, lo, hi, flatp) = match st {
+                    0 => match sel {
+                        s if s < 0.44 => (Skin::Thatch, thatch, 0.62, 0.92, 0.0),
+                        s if s < 0.74 => (Skin::Rust, rustc, 0.16, 0.42, 0.40),
+                        _ => (Skin::Sheet, sheetc, 0.16, 0.42, 0.40),
+                    },
+                    1 => match sel {
+                        s if s < 0.32 => (Skin::Tile, clay, 0.40, 0.66, 0.0),
+                        s if s < 0.54 => (Skin::Thatch, thatch, 0.60, 0.88, 0.0),
+                        s if s < 0.70 => (Skin::Tile, slate, 0.38, 0.60, 0.0),
+                        s if s < 0.86 => (Skin::Rust, rustc, 0.14, 0.40, 0.42),
+                        _ => (Skin::Sheet, sheetc, 0.14, 0.40, 0.42),
+                    },
+                    2 => match sel {
+                        s if s < 0.46 => (Skin::Tile, clay, 0.38, 0.62, 0.0),
+                        s if s < 0.78 => (Skin::Tile, slate, 0.34, 0.58, 0.0),
+                        _ => (Skin::Tile, lead, 0.0, 0.0, 1.0),
+                    },
+                    _ => match sel {
+                        s if s < 0.36 => (Skin::Sheet, sheetc, 0.12, 0.34, 0.45),
+                        s if s < 0.64 => (Skin::Rust, rustc, 0.12, 0.34, 0.45),
+                        s if s < 0.86 => (Skin::Tile, slate, 0.30, 0.52, 0.0),
+                        _ => (Skin::Thatch, thatch, 0.55, 0.80, 0.0),
+                    },
+                };
+                let flat = r01(kx, kz, 0x9152) < flatp;
+                let slope = lo + (hi - lo) * r01(kx, kz, 0x9151);
+                // A hip now and then, because a street where every
+                // roof is a gable has one silhouette repeated down
+                // it however the pitches vary.
+                let hipped = !flat && r01(kx, kz, 0x9153) < 0.30;
+                let over = 0.16 + 0.22 * r01(kx, kz, 0x9154);
+                for m in masses.iter_mut().flatten() {
+                    let Roof::Pitch { along_x, .. } = m.roof else {
+                        continue;
+                    };
+                    m.skin = skin;
+                    m.roofc = rc;
+                    m.roof = if flat {
+                        // The wall carries the storey the pitch would
+                        // have enclosed, or the house reads as one
+                        // that lost its roof.
+                        m.eave += 0.26;
+                        Roof::Flat {
+                            parapet: 0.18 + 0.22 * r01(kx, kz, 0x9155),
+                        }
+                    } else if hipped {
+                        Roof::Hip { slope, over }
+                    } else {
+                        Roof::Pitch {
+                            along_x,
+                            slope,
+                            over,
+                        }
+                    };
                 }
             }
 
@@ -9557,6 +9879,7 @@ pub fn render(
                         open: Open::Slits,
                         wall: ashlar,
                         roofc: slate,
+                        skin: Skin::Tile,
                         timber: false,
                         band: Some(floor + 2.5),
                         stack: false,
@@ -9655,6 +9978,7 @@ pub fn render(
                         open: Open::Slits,
                         wall: [stone[0] * 0.92, stone[1] * 0.94, stone[2] * 0.98],
                         roofc: slate,
+                        skin: Skin::Tile,
                         timber: false,
                         band: Some(floor + 2.2),
                         stack: false,
@@ -9825,6 +10149,7 @@ pub fn render(
                         open: Open::Arcade,
                         wall: stone,
                         roofc: clay,
+                        skin: Skin::Tile,
                         timber: false,
                         band: None,
                         stack: false,
