@@ -5220,7 +5220,13 @@ pub fn pick(world: &World, player: (i32, i32), w: i32, h: i32, px: f32, py: f32)
     let s = TILE_PX / RES_DIV as f32 / std::f32::consts::SQRT_2;
     let (sy, cyw) = YAW.sin_cos();
     let (sp, cp) = PITCH.sin_cos();
-    let h0 = tile_h(world.get_cached(player.0, player.1), player.0, player.1);
+    // The surface a click lands on, which on a jetty is the planks and
+    // not the water they stand in.
+    let surf_h = |x: i32, y: i32| -> f32 {
+        let t = world.get_cached(x, y);
+        tile_h(t, x, y) + if matches!(t, Tile::Dock) { DECK_RISE } else { 0.0 }
+    };
+    let h0 = surf_h(player.0, player.1);
     // With yaw at 45 degrees sin == cos, so the horizontal equation
     // collapses to a plain difference of the two ground axes.
     let diff = (px / RES_DIV as f32 - lw * 0.5) / (s * cyw);
@@ -5232,7 +5238,7 @@ pub fn pick(world: &World, player: (i32, i32), w: i32, h: i32, px: f32, py: f32)
         let fx = (diff + sum) * 0.5 + 0.5;
         let fz = (sum - diff) * 0.5 + 0.5;
         out = (player.0 + fx.floor() as i32, player.1 + fz.floor() as i32);
-        dy = tile_h(world.get_cached(out.0, out.1), out.0, out.1) - h0;
+        dy = surf_h(out.0, out.1) - h0;
     }
     out
 }
@@ -5244,6 +5250,16 @@ pub fn pick(world: &World, player: (i32, i32), w: i32, h: i32, px: f32, py: f32)
 /// chunky and readable rather than merely small, and it buys back the
 /// fill cost of all the detail geometry.
 const RES_DIV: i32 = 3;
+
+/// How far a jetty's planks stand above the water they are driven into.
+///
+/// Shared by the model, by the height the player is drawn standing at,
+/// and by the picker. They disagreed once: the picker resolved a click
+/// against `tile_h`, which for a Dock is the *water* underneath at
+/// 0.08, while the deck is drawn as an object 0.62 higher. Clicking a
+/// plank therefore selected whichever water tile happened to lie under
+/// the cursor at sea level.
+pub const DECK_RISE: f32 = 0.62;
 
 /// One rendered pixel, measured in tiles.
 ///
@@ -6747,7 +6763,7 @@ pub fn render(
             // Anchored to the deck, so it has to use the deck's own
             // still reference or the player rides a wave the planks
             // under them are not riding.
-            ground_still(lx, lz).0 + 0.62
+            ground_still(lx, lz).0 + DECK_RISE
         } else {
             ground(lx, lz).0
         }
@@ -10980,7 +10996,7 @@ pub fn render(
         // one: a deck surface of individual boards with gaps, and legs
         // dropping into the water. Nothing about it is terrain.
         if is_deck {
-            let deck = gy + 0.62;
+            let deck = gy + DECK_RISE;
             // The deck is a square slab, so it takes the box sweep
             // rather than the lozenge - and a jetty is tens of tiles
             // long, which makes it the one caster in the frame where
@@ -13302,6 +13318,61 @@ mod tests {
         }
         println!("mix at {:?} with {} kinds", best.0, best.1);
         shot("mix", (best.0 .0 + 6, best.0 .1 + 10));
+    }
+
+    /// A click anywhere on a jetty has to select jetty.
+    ///
+    /// `pick` inverts the camera, so it has to invert the surface that
+    /// was actually drawn. Planks stand `DECK_RISE` above the water
+    /// they are driven into, and resolving against the water instead
+    /// selected whichever tile happened to lie under the cursor at sea
+    /// level. The error is only a few pixels, so one plank beside the
+    /// player proves nothing: this walks every plank in reach, because
+    /// the ones that cross a tile boundary are the ones that broke.
+    #[test]
+    fn a_click_on_a_pier_picks_the_pier() {
+        let world = World::new(0xDEAD_BEEF);
+        let player = (0, 2);
+        let (w, h) = (1184, 752);
+        let lw = (w / RES_DIV).max(1) as f32;
+        let lh = (h / RES_DIV).max(1) as f32;
+        let s = TILE_PX / RES_DIV as f32 / std::f32::consts::SQRT_2;
+        let (sy, cyw) = YAW.sin_cos();
+        let (sp, cp) = PITCH.sin_cos();
+        let surf = |x: i32, y: i32| {
+            let t = world.get_cached(x, y);
+            tile_h(t, x, y) + if matches!(t, Tile::Dock) { DECK_RISE } else { 0.0 }
+        };
+        let h0 = surf(player.0, player.1);
+        let mut planks = 0;
+        let mut wrong = Vec::new();
+        for dz in -24..=24i32 {
+            for dx in -24..=24i32 {
+                let c = (player.0 + dx, player.1 + dz);
+                if !matches!(world.get_cached(c.0, c.1), Tile::Dock) {
+                    continue;
+                }
+                planks += 1;
+                // Forward-project the middle of the plank, which is
+                // where the eye and the cursor both are.
+                let (fx, fz) = (dx as f32 + 0.5, dz as f32 + 0.5);
+                let (diff, sum) = (fx - fz, fx + fz - 1.0);
+                let vert = cp * (surf(c.0, c.1) - h0) - sum * sy * sp;
+                let px = (diff * s * cyw + lw * 0.5) * RES_DIV as f32;
+                let py = (lh * 0.5 - vert * s) * RES_DIV as f32;
+                let got = pick(&world, player, w, h, px, py);
+                if !matches!(world.get_cached(got.0, got.1), Tile::Dock) {
+                    wrong.push((c, got));
+                }
+            }
+        }
+        assert!(planks > 0, "no jetty within reach of spawn");
+        assert!(
+            wrong.is_empty(),
+            "{} of {planks} planks picked something else: {:?}",
+            wrong.len(),
+            &wrong[..wrong.len().min(5)]
+        );
     }
 
     /// Render wherever props are packed densest, which is the only view
