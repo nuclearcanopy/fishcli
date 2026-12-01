@@ -14749,7 +14749,17 @@ mod tests {
         let world = World::new(0xDEAD_BEEF);
         let (w, h) = (1332, 940);
         let shot = |name: &str, p: (i32, i32)| {
-            let c = render(&world, p, w, h, (1.0, 1.0, 1.0), 13.0, 40.0, Air::wind(0.35), Marks::default());
+            let c = render(
+                &world,
+                p,
+                w,
+                h,
+                (1.0, 1.0, 1.0),
+                13.0,
+                40.0,
+                Air::wind(0.35),
+                Marks::default(),
+            );
             let mut f = std::fs::File::create(format!("/tmp/fishcli-wall-{name}.ppm")).unwrap();
             write!(f, "P6\n{w} {h}\n255\n").unwrap();
             let rgb: Vec<u8> =
@@ -15117,7 +15127,17 @@ mod tests {
             }
         }
         let shot = |name: &str, p: (i32, i32)| {
-            let c = render(&world, p, w, h, (1.0, 1.0, 1.0), 13.0, 40.0, Air::wind(0.35), Marks::default());
+            let c = render(
+                &world,
+                p,
+                w,
+                h,
+                (1.0, 1.0, 1.0),
+                13.0,
+                40.0,
+                Air::wind(0.35),
+                Marks::default(),
+            );
             let mut f =
                 std::fs::File::create(format!("/tmp/fishcli-kind-{name}.ppm")).unwrap();
             write!(f, "P6\n{w} {h}\n255\n").unwrap();
@@ -15351,7 +15371,17 @@ mod tests {
                 g as f32 / 255.0 * gain,
                 b as f32 / 255.0 * gain,
             );
-            let c = render(&world, best.0, w, h, sun, hour, 40.0, Air::wind(0.35), Marks::default());
+            let c = render(
+                &world,
+                best.0,
+                w,
+                h,
+                sun,
+                hour,
+                40.0,
+                Air::wind(0.35),
+                Marks::default(),
+            );
             let name = format!("/tmp/fishcli-shadows-{:03}.ppm", (hour * 10.0) as u32);
             let mut f = std::fs::File::create(&name).unwrap();
             write!(f, "P6\n{w} {h}\n255\n").unwrap();
@@ -15485,7 +15515,8 @@ mod tests {
             ),
         ] {
             for (name, p) in [("a", (0, 2)), ("b", (1, 1))] {
-                let c = render(&world, p, w, h, (1.0, 1.0, 1.0), 13.0, 40.0, air, Marks::default());
+                let c =
+                    render(&world, p, w, h, (1.0, 1.0, 1.0), 13.0, 40.0, air, Marks::default());
                 ppm(&format!("fxp-stab-{tag}{name}"), &c, w, h);
             }
         }
@@ -15567,7 +15598,8 @@ mod tests {
         let slack = ra.px.len() / 10_000;
         assert!(
             moved <= slack,
-            "{moved} of {} channels moved with the eye, over the {slack}              a rounding can account for ({figure} excluded as the walking figure)",
+            "{moved} of {} channels moved with the eye, over the {slack} \
+             a rounding can account for ({figure} were the walking figure)",
             ra.px.len()
         );
     }
@@ -16335,11 +16367,31 @@ mod tests {
             slide: (0.0, 0.0),
         };
         for (w, h) in [(1184, 752), (1500, 1000), (1960, 1248), (2560, 1600)] {
-            let _ = render(&world, (0, 2), w, h, (1.0, 1.0, 1.0), 13.0, 0.0, Air::wind(0.35), marks);
+            let _ = render(
+                &world,
+                (0, 2),
+                w,
+                h,
+                (1.0, 1.0, 1.0),
+                13.0,
+                0.0,
+                Air::wind(0.35),
+                marks,
+            );
             let start = std::time::Instant::now();
             const N: u32 = 20;
             for i in 0..N {
-                let _ = render(&world, (0, 2), w, h, (1.0, 1.0, 1.0), 13.0, i as f64, Air::wind(0.35), marks);
+                let _ = render(
+                    &world,
+                    (0, 2),
+                    w,
+                    h,
+                    (1.0, 1.0, 1.0),
+                    13.0,
+                    i as f64,
+                    Air::wind(0.35),
+                    marks,
+                );
             }
             let per = start.elapsed().as_secs_f64() * 1000.0 / N as f64;
             println!(
