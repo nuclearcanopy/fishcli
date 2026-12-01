@@ -4634,6 +4634,10 @@ pub struct WallCell {
     pub along: i32,
     /// True where the run travels along world x.
     pub along_x: bool,
+    /// Unit step out of the settlement, square to the run. A buttress
+    /// has to stand on the face people see it from, and the generator
+    /// is the only thing that knows which side of the wall is outside.
+    pub out: (i32, i32),
     /// For `Tower`: the low corner of the turret's footprint in world
     /// cells, and its size. Only the cell at that corner raises the
     /// turret; the rest of the footprint builds nothing, or the thing
@@ -4652,7 +4656,7 @@ impl WallCell {
         match self.part {
             WallPart::Panel => c + 0.14,
             WallPart::Pier => c + 0.46,
-            WallPart::Tower => c * 1.62 + 0.60,
+            WallPart::Tower => c * 1.78 + 0.85,
         }
     }
 }
@@ -4723,6 +4727,11 @@ fn ring_wall_part(
                         depth: 0,
                         along: if ty.abs() == hh { dx } else { dy },
                         along_x: ty.abs() == hh,
+                        out: if ty.abs() == hh {
+                            (0, ty.signum())
+                        } else {
+                            (tx.signum(), 0)
+                        },
                         tower: Some((tx - 1, ty - 1, 3, 3)),
                     });
                 }
@@ -4731,13 +4740,13 @@ fn ring_wall_part(
     }
     // Each run in turn: depth inward from its line, position along it.
     let runs = [
-        (dy + hh, dx, hw, true),
-        (hh - dy, dx, hw, true),
-        (dx + hw, dy, hh, false),
-        (hw - dx, dy, hh, false),
+        (dy + hh, dx, hw, true, (0, -1)),
+        (hh - dy, dx, hw, true, (0, 1)),
+        (dx + hw, dy, hh, false, (-1, 0)),
+        (hw - dx, dy, hh, false, (1, 0)),
     ];
     let mut best: Option<WallCell> = None;
-    for (depth, along, along_max, along_x) in runs {
+    for (depth, along, along_max, along_x, out) in runs {
         if along.abs() > along_max || along.abs() <= gate || depth < 0 {
             continue;
         }
@@ -4752,6 +4761,7 @@ fn ring_wall_part(
             depth,
             along,
             along_x,
+            out,
             tower: None,
         };
         // A corner cell is claimed by two runs; the pier wins so the
@@ -4803,9 +4813,21 @@ const VILLAGE_TURRETS: &[(i32, i32)] = &[
 pub fn village_wall_at(x: i32, y: i32, seed: u32) -> Option<WallCell> {
     if in_village_zone(x, y) {
         village_perimeter(x, y)?;
+        // Distance in from each of the four outer lines. The nearest
+        // says which run the cell belongs to and how deep into that
+        // run's thickness it is, which is what the battlement needs:
+        // merlons go on the outer cell and the walk behind them.
+        let (dn, ds) = (y - WALL_TOP_SHADOW, WALL_BOT_EDGE - y);
+        let (dw, de) = (x - WALL_L_OUT, WALL_R_OUT - x);
+        let along_x = dn.min(ds) <= dw.min(de);
+        let depth = dn.min(ds).min(dw).min(de).max(0);
+        let out = if along_x {
+            (0, if dn <= ds { -1 } else { 1 })
+        } else {
+            (if dw <= de { -1 } else { 1 }, 0)
+        };
         // Along the top and bottom runs the pier spacing is read off x,
         // down the sides off y.
-        let along_x = y <= WALL_TOP_EDGE + 1 || y >= WALL_BOT_CAP - 1;
         let along = if along_x { x } else { y };
         for &(tx, ty) in VILLAGE_TURRETS {
             if (x == tx || x == tx + 1) && (y == ty || y == ty + 1) {
@@ -4815,6 +4837,7 @@ pub fn village_wall_at(x: i32, y: i32, seed: u32) -> Option<WallCell> {
                     depth: 0,
                     along,
                     along_x,
+                    out,
                     tower: Some((tx, ty, 2, 2)),
                 });
             }
@@ -4824,13 +4847,13 @@ pub fn village_wall_at(x: i32, y: i32, seed: u32) -> Option<WallCell> {
         } else {
             WallPart::Panel
         };
-        let depth = i32::from(x > WALL_L_OUT && x < WALL_R_OUT && y > WALL_TOP_EDGE);
         return Some(WallCell {
             tier: WallTier::Castle,
             part,
             depth,
             along,
             along_x,
+            out,
             tower: None,
         });
     }
