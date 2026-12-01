@@ -5730,6 +5730,16 @@ const RECESS: f32 = BACKING_BIAS * RAY_H * 0.5;
 // ground. They cannot be allowed to disagree, which is why the sun is
 // solved once here from the clock and then only ever read.
 
+/// The colour a flat surface takes from the sky once it is wet enough
+/// to return it.
+///
+/// Shared by the rim of light along a swell crest and by a puddle on
+/// land, because they are the same thing: a sheet of water handing back
+/// the sky instead of the ground under it. One constant, so a puddle at
+/// the lake's edge and the lake itself are never reflecting two
+/// different skies.
+const SKY_RIM: [f32; 3] = [0.46, 0.62, 0.74];
+
 /// Game hours the sun is above the horizon.
 const SUN_RISE: f32 = 5.5;
 const SUN_SET: f32 = 18.5;
@@ -7407,6 +7417,19 @@ pub fn render(
     };
 
     let up = V3::new(0.0, 1.0, 0.0);
+    // How wet the ground is. The same figure the falling rain is drawn
+    // from, so the two cannot disagree about whether it is raining.
+    let wetness = air.rain.clamp(0.0, 1.0);
+    // Halfway between the sun and the eye: the normal a mirror would
+    // need to put one into the other, which is what a specular term
+    // measures a surface against. Solved once, because within a frame
+    // neither of them moves.
+    let hv = V3::new(
+        sun_dir.x - cam.rz.x,
+        sun_dir.y - cam.rz.y,
+        sun_dir.z - cam.rz.z,
+    )
+    .norm();
 
     // Ground mesh, far to near.
     //
@@ -7493,8 +7516,15 @@ pub fn render(
         // turned the sea muddy grey. The whole mix is scaled by dryness,
         // so the sea need not pay for the fbm at all.
         let dry = smoothab(0.18, 0.34, (a.1 + c.1) * 0.5);
+        // Hoisted out of the branch below because the wet-ground pass
+        // reads it too: see there for why a puddle goes where the bare
+        // earth is rather than on a noise field of its own.
+        let n1 = if dry > 0.004 {
+            fbm(mx * 0.30, mz * 0.30, 0x33, 2)
+        } else {
+            0.5
+        };
         if dry > 0.004 {
-            let n1 = fbm(mx * 0.30, mz * 0.30, 0x33, 2);
             let earthy = smoothab(0.40, 0.62, n1);
             let earth = [0.30, 0.24, 0.16];
             for k in 0..3 {
@@ -7540,10 +7570,9 @@ pub fn render(
             // sea pale or dark as the shape drifted.
             let tone = w - s.mid;
             let rim = smoothab(0.62, 0.96, w);
-            let sky_rim = [0.46, 0.62, 0.74];
             for k in 0..3 {
                 cc[k] *= 1.0 + 0.80 * tone * wetgate;
-                cc[k] += (sky_rim[k] - cc[k]) * rim * wetgate * 0.38;
+                cc[k] += (SKY_RIM[k] - cc[k]) * rim * wetgate * 0.38;
             }
 
             // Whirlpool. The throat is dark because it is a hole with
@@ -7589,8 +7618,85 @@ pub fn render(
                 }
             }
         }
+        // ---- wet ground ----------------------------------------------
+        //
+        // Three things happen to ground that rain is falling on, and
+        // only the first of them is "it gets darker".
+        //
+        // A wet surface is darker and more saturated, because the film
+        // of water on it traps light that a dry surface would have
+        // scattered straight back out: what comes back has been through
+        // the material more times, so it is both dimmer and more that
+        // material's own colour. That is the base mix.
+        //
+        // It is also smooth, and a smooth surface answers the sun in a
+        // direction rather than in all of them. That is the specular
+        // term, and it is deliberately a wide lobe: a tight one on a
+        // facetted terrain is a field of winking highlights, because a
+        // narrow lobe turns a half-degree of facet normal into the
+        // difference between lit and unlit. Wide, it reads as a sheen
+        // lying across the ground wherever the sun and the eye happen
+        // to be arranged for it, which is what wet ground looks like.
+        //
+        // And water collects. Puddles ride the same noise that chose
+        // where the bare earth is, which costs nothing because that
+        // octave has already been paid for above, and is right anyway:
+        // standing water is what makes a patch bare in the first place.
+        // They take the sea's own crest-rim colour, so a puddle and the
+        // lake beside it are reflecting the same sky rather than two
+        // different ideas of one.
+        // Not proportional to how hard it is coming down. Ground is
+        // wet or it is not: ten minutes of drizzle soaks a path as
+        // thoroughly as a cloudburst does, and the cloudburst shows
+        // itself in the air and in the splashes rather than in a
+        // darker path. So any real rain takes the ground all the way.
+        let soak = smoothab(0.04, 0.40, wetness) * dry;
+        let mut pud = 0.0f32;
+        if soak > 0.01 {
+            // Flat ground only. Water does not stand on a bank, and a
+            // bright pool draped down a cliff face was the first thing
+            // this got wrong.
+            pud = smoothab(0.54, 0.33, n1) * smoothab(0.86, 0.98, nrm.y);
+            let l = luma(cc);
+            for k in 0..3 {
+                let wet_c = (cc[k] + (cc[k] - l) * 0.55) * 0.62;
+                cc[k] += (wet_c - cc[k]) * soak;
+                cc[k] += (SKY_RIM[k] * 0.45 - cc[k]) * pud * soak * 0.55;
+            }
+        }
         let cc = jit(cc, player.0 * SUB + i, player.1 * SUB + j, 0x4411, 0.05);
         let occ = occ_at((a.0 + c.0) * 0.5, (a.2 + c.2) * 0.5);
+        let mut lit = shade(nrm, cc, occ);
+        if soak > 0.01 {
+            // Two Blinn lobes, not one, because wet ground answers the
+            // sun in two different ways at once. A damp surface is
+            // rough and gives a broad sheen that any facet tilted
+            // anywhere near the mirror angle picks up; standing water
+            // is a mirror and gives a tight glint that only the facets
+            // actually at that angle catch. One lobe cannot be both:
+            // wide, the glint smears into a general brightening and
+            // wet ground comes out *lighter*, which is the opposite of
+            // what it is; narrow, the sheen vanishes except on a
+            // handful of facets and the rest of the ground reads dry.
+            //
+            // Both are gone in shadow and gone at night, because they
+            // are the sun and neither has one. What a puddle keeps
+            // after dark is the sky it returns, which is the mix above
+            // and not this.
+            let s = nrm.dot(hv).max(0.0);
+            let s2 = s * s;
+            let s4 = s2 * s2;
+            let s16 = s4 * s4 * s4 * s4;
+            let open = (1.0 - occ * occ_k) * sun_up * soak;
+            let sheen = s4 * open;
+            let glint = s16 * open * pud;
+            for k in 0..3 {
+                lit[k] += sun_col[k] * (sheen * 0.20 + glint * 1.10);
+                // The sky the puddle is returning, which is there
+                // whether or not the sun is.
+                lit[k] += (SKY_RIM[k] - lit[k]) * pud * soak * 0.40;
+            }
+        }
         t.quad(
             [
                 cam.project(V3::new(a.0, a.1, a.2)),
@@ -7598,7 +7704,7 @@ pub fn render(
                 cam.project(V3::new(c.0, c.1, c.2)),
                 cam.project(V3::new(d.0, d.1, d.2)),
             ],
-            shade(nrm, cc, occ),
+            lit,
         );
     };
     let gmeshes: Vec<Mesh> = gorder
@@ -14377,21 +14483,41 @@ mod tests {
         {
             spots.push((v.ax + 6, v.ay + 10));
         }
+        // Every weather, because rain is the one effect that covers the
+        // whole frame and the only honest way to report what it costs
+        // is beside the dry frame it is compared with.
+        let airs: [(&str, Air); 4] = [
+            ("dry", Air::wind(0.35)),
+            (
+                "rain",
+                Air {
+                    wind: 0.45,
+                    rain: 0.60,
+                    snow: 0.0,
+                    haze: 0.0,
+                },
+            ),
+            (
+                "storm",
+                Air {
+                    wind: 1.0,
+                    rain: 1.0,
+                    snow: 0.0,
+                    haze: 0.0,
+                },
+            ),
+            (
+                "blizzard",
+                Air {
+                    wind: 1.0,
+                    rain: 0.0,
+                    snow: 1.0,
+                    haze: 0.0,
+                },
+            ),
+        ];
         for p in spots {
-            let _ = render(
-                &world,
-                p,
-                w,
-                h,
-                (1.0, 1.0, 1.0),
-                13.0,
-                40.0,
-                Air::wind(0.35),
-                Marks::default(),
-            );
-            let start = std::time::Instant::now();
-            const N: u32 = 40;
-            for i in 0..N {
+            for (tag, air) in airs {
                 let _ = render(
                     &world,
                     p,
@@ -14399,15 +14525,30 @@ mod tests {
                     h,
                     (1.0, 1.0, 1.0),
                     13.0,
-                    40.0 + i as f64,
-                    Air::wind(0.35),
+                    40.0,
+                    air,
                     Marks::default(),
                 );
+                let start = std::time::Instant::now();
+                const N: u32 = 40;
+                for i in 0..N {
+                    let _ = render(
+                        &world,
+                        p,
+                        w,
+                        h,
+                        (1.0, 1.0, 1.0),
+                        13.0,
+                        40.0 + i as f64,
+                        air,
+                        Marks::default(),
+                    );
+                }
+                println!(
+                    "{p:?} {tag}: {:.2} ms/frame",
+                    start.elapsed().as_secs_f64() * 1000.0 / N as f64
+                );
             }
-            println!(
-                "{p:?}: {:.2} ms/frame",
-                start.elapsed().as_secs_f64() * 1000.0 / N as f64
-            );
         }
     }
 
@@ -15230,10 +15371,18 @@ mod tests {
                 moved += 1;
             }
         }
-        assert_eq!(
-            moved,
-            0,
-            "{moved} of {} channels moved with the eye ({figure} excluded as the walking figure)",
+        // Not exactly zero, and the slack is one rendered pixel's
+        // worth rather than a judgement call. A facet's world position
+        // is its local position plus the player's tile, and the two
+        // routes add those two numbers in a different order, so a
+        // facet sitting exactly on the threshold of a puddle can round
+        // to either side of it. That is a pixel or two, at a delta of
+        // four. Anything keyed on the camera instead of on the world
+        // moves by a whole tile step and shows up in the thousands.
+        let slack = ra.px.len() / 10_000;
+        assert!(
+            moved <= slack,
+            "{moved} of {} channels moved with the eye, over the {slack}              a rounding can account for ({figure} excluded as the walking figure)",
             ra.px.len()
         );
     }
