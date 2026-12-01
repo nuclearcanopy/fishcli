@@ -1891,11 +1891,36 @@ fn footprint<G: Fn(f32, f32) -> f32>(
 
 /// Standing height of a person, in tiles.
 ///
-/// A tile is one unit and a house wall is 1.55 of them, so this is
-/// about two thirds of a wall, which is roughly right for a one-storey
-/// cottage and is what the house models were drawn against. The player
-/// used to be 0.58 and stood about chest-high to his own front door.
-const FOLK_H: f32 = 0.95;
+/// A tile is one unit and a house wall is 1.55 of them. 0.95 was two
+/// thirds of a wall, which is the right proportion for a cottage and
+/// came out at eight rendered pixels tall and four across: that is the
+/// entire budget for a face, a head of hair, a beard and a pack, and
+/// four of those five do not fit in it.
+///
+/// Three ways out, and only one of them survives being measured.
+/// Halving `RES_DIV` fixes legibility everywhere at once and costs
+/// 14.4 ms a frame against 8.6 (measured, `stage_cost`, 1184x752), so
+/// it is twice the budget; it also halves the size of a pixel, which
+/// is the one thing the look is not allowed to lose. Spending the
+/// existing pixels better helps and is done below, but a beard is
+/// still one pixel. So the figure grows.
+///
+/// The ceiling is not taste, it is the door head. A cottage's eave is
+/// 1.48 above its floor and the opening is cut to 0.78 of that, so
+/// the lintel is at 1.154 and anyone over it walks around town too
+/// big for the holes they are meant to walk through. 1.08, times the
+/// 1.03 top of the height jitter, times the 1.026 a hat adds, comes
+/// to 1.141. It clears, and `a_villager_clears_their_own_front_door`
+/// is there so the next person to raise this has to do the sum.
+///
+/// That is a fifth more height than 0.95 and it buys about two
+/// rendered pixels, which is not much on its own; the rest of the
+/// gain comes from spending them differently. See `person`: the
+/// proportions below are deliberately not a human's. The honest cost
+/// is that a villager now stands at nine tenths of their own doorway
+/// rather than four fifths of it, which is a slightly dollish world,
+/// and that is the trade.
+const FOLK_H: f32 = 1.08;
 
 /// One person, at one instant: where they are standing relative to the
 /// cell they belong to, which way they are looking, and how they are
@@ -1906,15 +1931,35 @@ struct Folk {
     off: (f32, f32),
     /// Unit vector the figure faces.
     face: (f32, f32),
-    /// Where in the stride, in radians.
+    /// Where in the stride, in radians. One whole turn is a left pace
+    /// and a right pace, so the legs cross twice in it.
     step: f32,
     /// How much of a stride to take: 0 standing still, 1 walking.
     gait: f32,
+    /// Standing height in tiles, hair and hat not counted.
     tall: f32,
+    /// Width multiplier. Applied across and along but never up, so a
+    /// broad person and a slight one are the same height.
+    ///
+    /// Height was carrying the whole job of telling two people apart
+    /// and it is the worst axis for it: a figure's height is read
+    /// against the ground it happens to be standing on, and the ground
+    /// in a village is never level.
+    build: f32,
     tunic: [f32; 3],
     trouser: [f32; 3],
     skin: [f32; 3],
+    hair: [f32; 3],
+    /// Which cut: 0 bald, 1 crop, 2 mop, 3 long, 4 tied back. See
+    /// `person` for what each one builds.
+    cut: u8,
+    /// 0 clean shaven, 1 chin, 2 full.
+    beard: u8,
     hat: Option<[f32; 3]>,
+    /// Pack body and the bedroll strapped across the top of it, or
+    /// nothing. Two colours because one solid lump on someone's back
+    /// is a hump: the join between the two is what says luggage.
+    pack: Option<([f32; 3], [f32; 3])>,
 }
 
 /// The sixteen glyph colours as diorama albedo.
@@ -1971,7 +2016,13 @@ fn folk_at(wx: i32, wy: i32, wave: f32, tint: [f32; 3]) -> Folk {
     // figure-of-eight rather than a circle: a circle at this size is a
     // wobble, and the eight has two reversals in it, which is what
     // makes the walk read as a walk and not as a drift.
-    let t = wave * 0.55 + k(0x9002) * TAU;
+    // 0.8 rather than the 0.55 it was. The loop was traversed slowly
+    // enough that, now the legs are paced off ground covered, a
+    // villager took one pace every second and a half: honest, and it
+    // looked like wading. At 0.8 the cadence is a little under two
+    // paces a second, which is a stroll, and the loop still takes six
+    // seconds so nobody is sprinting round their own tile.
+    let t = wave * 0.8 + k(0x9002) * TAU;
     let (ax, az) = (0.26 * (0.6 + 0.4 * k(0x9003)), 0.22 * (0.6 + 0.4 * k(0x9004)));
     let ph = k(0x9005) * TAU;
     let (off, vel) = if roams {
@@ -1987,6 +2038,8 @@ fn folk_at(wx: i32, wy: i32, wave: f32, tint: [f32; 3]) -> Folk {
             (0.0, 0.0),
         )
     };
+    // Speed along the path, used both for which way they are looking
+    // and for whether the legs move at all.
     let sp = (vel.0 * vel.0 + vel.1 * vel.1).sqrt();
     let face = if sp > 1e-3 {
         (vel.0 / sp, vel.1 / sp)
@@ -1998,17 +2051,92 @@ fn folk_at(wx: i32, wy: i32, wave: f32, tint: [f32; 3]) -> Folk {
         let a = (k(0x9008) - 0.5) * 1.9;
         (a.sin(), a.cos())
     };
-    // Legs swing several times over one loop of the eight, which is
-    // what sets the apparent walking speed; `gait` then scales the
-    // swing by how fast this instant actually is, so the stride dies
-    // away at the turns instead of mincing on the spot.
-    let gait = (sp / 0.22).min(1.0);
+    // The stride comes off ground covered, not off the clock.
+    //
+    // `step: t * 6.0` turned the legs over at a fixed rate, so a
+    // figure rounding the end of the eight, where it has nearly
+    // stopped, paced out exactly as fast as one crossing the middle at
+    // full tilt. That is a moonwalk, and at this size it is the
+    // loudest single tell that these are boxes being animated rather
+    // than people walking.
+    //
+    // So integrate the path and let distance drive the phase. The
+    // path is periodic in `t` with period TAU, so the circuit is
+    // measured once and the whole-circuit count multiplied by it, and
+    // only the part of the current circuit already walked has to be
+    // integrated. Both come out of the one pass below, which is what
+    // makes them agree exactly at the seam: get that wrong and the
+    // legs jerk once every time round.
+    let speed_at = |u: f32| {
+        let a = ax * u.cos();
+        let b = 2.0 * az * (2.0 * u + ph).cos();
+        (a * a + b * b).sqrt()
+    };
+    // Simpson, on a grid fixed to the loop rather than to the
+    // interval being measured.
+    //
+    // This is the part that had to be got right twice. A rule whose
+    // panel width grows with the interval has an error that grows
+    // with it too, and what lands in the phase is the *derivative* of
+    // that error. Where the figure is crawling round a reversal the
+    // derivative of the error and the speed itself are the same size,
+    // so the legs ticked over at whatever the quadrature felt like,
+    // which is the moonwalk again wearing a hat. On a fixed grid the
+    // error per panel is a constant and cancels out of the
+    // derivative; only the one part-panel at the near end varies, and
+    // it is a ninety-sixth of a circuit wide.
+    //
+    // One pass returns both the length of the whole circuit, which
+    // the loop count is multiplied by, and how far round it the
+    // figure has walked.
+    let walked = |to: f32| -> (f32, f32) {
+        const N: usize = 48;
+        let h = TAU / (2.0 * N as f32);
+        let (mut total, mut part) = (0.0f32, 0.0f32);
+        let mut u = 0.0f32;
+        for _ in 0..N {
+            let panel =
+                (speed_at(u) + 4.0 * speed_at(u + h) + speed_at(u + 2.0 * h)) * (h * (1.0 / 3.0));
+            if to >= u + 2.0 * h {
+                part += panel;
+            } else if to > u {
+                let r = to - u;
+                part += (speed_at(u) + 4.0 * speed_at(u + r * 0.5) + speed_at(to)) * (r / 6.0);
+            }
+            total += panel;
+            u += 2.0 * h;
+        }
+        (total, part)
+    };
+    let tall = FOLK_H * (0.93 + 0.10 * k(0x9009));
+    // One gait cycle is two paces, and a pace is a little over half
+    // the leg that takes it. Scaled by height so a tall villager
+    // covers the same street in fewer steps.
+    let stride = 0.46 * tall;
+    let step = if roams {
+        let loops = (t / TAU).floor();
+        let (circuit, part) = walked(t - loops * TAU);
+        // The whole-circuit part is reduced modulo the stride in f64.
+        // The game clock runs for hours, `t` reaches five figures,
+        // and an f32 phase that large has lost the fraction of a
+        // radian the sine actually needs.
+        let whole = (loops as f64 * circuit as f64) % stride as f64;
+        (whole as f32 + part) / stride * TAU
+    } else {
+        0.0
+    };
+    // `gait` is only the swing's amplitude now, and it saturates well
+    // below the path's usual speed: the phase already slows at the
+    // turns, and damping the amplitude there as well left the legs
+    // locked together through every reversal.
+    let gait = (sp / 0.08).min(1.0);
     Folk {
         off,
         face,
-        step: t * 6.0,
+        step,
         gait,
-        tall: FOLK_H * (0.90 + 0.18 * k(0x9009)),
+        tall,
+        build: 0.88 + 0.26 * k(0x9010),
         tunic: tint,
         // Legs are nobody's accent colour. Kept dark and close to
         // neutral so the tunic is the thing that identifies a person.
@@ -2017,16 +2145,71 @@ fn folk_at(wx: i32, wy: i32, wave: f32, tint: [f32; 3]) -> Folk {
             0.18 + 0.09 * k(0x900B),
             0.17 + 0.11 * k(0x900C),
         ],
+        // Taken down about a tenth from what they were. The head
+        // used to be one eighth of the figure and is now a third, so
+        // the same albedo is three times the area of near-white and a
+        // street of them reads as a crowd of lightbulbs.
         skin: match (k(0x900D) * 4.0) as u32 {
-            0 => [0.88, 0.72, 0.56],
-            1 => [0.74, 0.56, 0.40],
-            2 => [0.56, 0.40, 0.28],
-            _ => [0.80, 0.64, 0.48],
+            0 => [0.78, 0.64, 0.50],
+            1 => [0.66, 0.50, 0.36],
+            2 => [0.50, 0.36, 0.25],
+            _ => [0.71, 0.57, 0.43],
         },
-        hat: (k(0x900E) > 0.55).then(|| {
+        // Hair is the strongest mark a person has at this size, and
+        // it is strong precisely because the head is now a third of
+        // the figure: a dark cap over a pale face is two pixels of
+        // hard contrast in the place the eye already looks.
+        hair: match (k(0x9011) * 6.0) as u32 {
+            0 => [0.08, 0.06, 0.05],
+            1 => [0.19, 0.13, 0.09],
+            2 => [0.34, 0.22, 0.13],
+            3 => [0.46, 0.24, 0.11],
+            4 => [0.63, 0.50, 0.26],
+            _ => [0.58, 0.57, 0.54],
+        },
+        // Weighted, not uniform. A fifth of the street in a ponytail
+        // reads as a costume department; a bald head is rare enough to
+        // be worth noticing when it turns up.
+        cut: match k(0x9012) {
+            v if v < 0.08 => 0,
+            v if v < 0.42 => 1,
+            v if v < 0.74 => 2,
+            v if v < 0.91 => 3,
+            _ => 4,
+        },
+        beard: match k(0x9013) {
+            v if v < 0.62 => 0,
+            v if v < 0.82 => 1,
+            _ => 2,
+        },
+        // A good third of a market carries something. The pack is
+        // the only part that changes the silhouette from behind,
+        // which is the half of the time the camera gets.
+        pack: (k(0x9014) > 0.62).then(|| {
+            (
+                match (k(0x9015) * 3.0) as u32 {
+                    0 => [0.34, 0.26, 0.17],
+                    1 => [0.46, 0.40, 0.28],
+                    _ => [0.27, 0.24, 0.21],
+                },
+                match (k(0x9016) * 3.0) as u32 {
+                    0 => [0.58, 0.50, 0.37],
+                    1 => [0.47, 0.35, 0.30],
+                    _ => [0.37, 0.42, 0.39],
+                },
+            )
+        }),
+        // Down from better than half the village to about a third.
+        // A hat is now a brim five pixels across sitting on a head
+        // four across, which is a much louder mark than it was when
+        // it was a slab on a two-pixel skull, and at the old rate the
+        // market read as a hat shop.
+        hat: (k(0x900E) > 0.66).then(|| {
             if k(0x900F) > 0.5 {
-                // Straw, which half the village would be wearing.
-                [0.76, 0.66, 0.38]
+                // Straw, and duller than real straw. Lit, the honest
+                // colour came out a pixel off white and was the
+                // brightest thing in a village of browns.
+                [0.60, 0.52, 0.30]
             } else {
                 [tint[0] * 0.55, tint[1] * 0.55, tint[2] * 0.58]
             }
@@ -4024,16 +4207,44 @@ where
 
     /// A person, standing on this cell.
     ///
-    /// Seven blocks: two legs, a body, two arms, a head and sometimes a
-    /// hat. That is a lot of parts for something six rendered pixels
-    /// tall, and the count is not about anatomy: it is the only way to
-    /// get a silhouette that changes as the figure turns. A single box
-    /// with a head on it reads as a bollard from every angle, which is
-    /// what the player model was.
+    /// The proportions below are not a human's and are not meant to
+    /// be. Ten rendered pixels of height split the way a body really
+    /// splits leaves a head of one and a third pixels, and a head of
+    /// one and a third pixels can hold a skin tone and nothing else:
+    /// no hair, no beard, no face, no difference between the baker and
+    /// the smith. So the figure is cut the way a sprite artist cuts
+    /// one at this size, with the head taking a third of the whole,
+    /// which is the proportion a Pokemon or a Stardew villager uses
+    /// and for exactly this reason. Everything that identifies a
+    /// person lives above the shoulders, so that is where the pixels
+    /// go.
     ///
-    /// The stride is where the rest of the budget goes. At this size a
-    /// swinging leg moves by one pixel, and one pixel moving is the
-    /// difference between a village and a diorama of a village.
+    /// The budget, in units of the figure's own height, with the
+    /// rendered pixels each band buys at the usual size beside it. One
+    /// world unit is 7.33 rendered pixels across and 8.60 up, and a
+    /// box's screen width is `(across + along) * 2 * 7.33`: across
+    /// alone is half of what a part costs, which is the sum that put
+    /// the head at five pixels wide on the first pass and made every
+    /// villager a mushroom.
+    ///
+    /// ```text
+    ///   0.82 .. 1.00   hair (1.7 px), hat brim and crown over it
+    ///   0.64 .. 0.94   head (2.9 px), beard hung on its front
+    ///   0.47 .. 0.64   chest (1.6 px), arms out either side,
+    ///                  pack behind, 1.2 px proud of the back
+    ///   0.32 .. 0.47   waist (1.4 px)
+    ///   0.16 .. 0.32   thigh (1.5 px)
+    ///   0.00 .. 0.16   shin (1.5 px), darker, so it reads as a boot
+    /// ```
+    ///
+    /// which comes to about ten pixels tall and five across, plus the
+    /// two the top face of the hat or the hair adds to the silhouette.
+    ///
+    /// The leg is two blocks rather than one because `blk` only yaws:
+    /// it cannot tilt, so a one-piece leg can only slide back and
+    /// forth, which is a shuffle and not a stride. Offsetting the shin
+    /// further than the thigh fakes the bend at the knee, and the bend
+    /// is the whole reason a walk reads as a walk.
     fn person(&self, t: &mut Mesh, sh: &mut Mesh, f: &Folk) {
         let (ox, oz) = f.off;
         // Feet on the ground they are actually standing on, not on the
@@ -4041,100 +4252,259 @@ where
         // otherwise be ankle deep in it on the uphill side.
         let base = self.g(ox, oz);
         let s = f.tall;
-        let swing = f.gait * 0.14 * s;
-        let lift = f.gait * 0.012 * s * (1.0 - (f.step * 2.0).cos());
-        let y = |u: f32| base + lift + u * s;
-        // Legs, out of phase with each other.
+        // Across and along scale with build, up never does.
+        let w = s * f.build;
+        // Half-extents, floored at the rendered pixel. Across and
+        // along take `WIDE`, up takes `HIGH`: the ground plane is
+        // foreshortened at this pitch and the vertical is not, so the
+        // two floors are different numbers and guessing one from the
+        // other is how arms came out at half a pixel last time.
+        let ax = |v: f32| (v * w).max(Self::WIDE);
+        let up = |v: f32| (v * s).max(Self::HIGH);
+
+        let (fx, fz) = f.face;
+        let (rx, rz) = (-fz, fx);
+        let sn = f.step.sin();
+        // Bob, at twice the step rate: a walker rises on each leg, so
+        // two rises to the cycle. Sized at about one rendered pixel
+        // of travel, because anything under that is quantised away by
+        // the upscale and anything over it is a hop.
+        let bob = f.gait * 0.045 * s * (1.0 - (f.step * 2.0).cos());
+        // Weight shifts onto the stance leg once per pace, so this one
+        // is at the step rate. Half a pixel, which is as much as a
+        // four-pixel torso can take before it reads as a stagger.
+        let sway = f.gait * 0.055 * sn;
+        // Lean into the walk, proportional to height up the figure.
+        let lean = f.gait * 0.05;
+        // Place a part in the figure's own frame: `a` across, `u` up,
+        // `d` fore, all three as fractions of the standing height, and
+        // the two horizontals then taken through `build`.
+        let at = |a: f32, u: f32, d: f32| {
+            let a = (a + if u > 0.3 { sway } else { 0.0 }) * w;
+            let d = (d + lean * u) * w;
+            [
+                ox + rx * a + fx * d,
+                base + bob + u * s,
+                oz + rz * a + fz * d,
+            ]
+        };
+        // How far a foot travels fore and aft. A leg is 0.32 of the
+        // figure, so this is a swing of about twenty degrees each way,
+        // and at this size it comes out as a pixel and a half of
+        // separation between the feet, which is all there is room for.
+        let swing = f.gait * 0.105;
+
+        // Legs. Thigh and shin are offset by different amounts of the
+        // same swing, which is the knee.
         for (i, sg) in [(0usize, -1.0f32), (1, 1.0)] {
             let sw = (f.step + i as f32 * std::f32::consts::PI).sin() * swing;
+            // The trailing leg is the one in shadow behind the other,
+            // so it is darkened a touch. At four pixels across that is
+            // the only thing separating two legs of the same colour.
+            let sh_mul = if sw * sg < 0.0 { 0.90 } else { 1.0 };
+            let col = [
+                f.trouser[0] * sh_mul,
+                f.trouser[1] * sh_mul,
+                f.trouser[2] * sh_mul,
+            ];
             self.blk(
                 t,
-                [
-                    ox + -f.face.1 * sg * 0.075 * s + f.face.0 * sw,
-                    y(0.20),
-                    oz + f.face.0 * sg * 0.075 * s + f.face.1 * sw,
-                ],
-                [
-                    (0.052 * s).max(Self::WIDE),
-                    0.20 * s,
-                    (0.060 * s).max(Self::WIDE),
-                ],
+                at(sg * 0.075, 0.240, sw * 0.40),
+                [ax(0.062), up(0.080), ax(0.062)],
                 f.face,
-                f.trouser,
+                col,
+            );
+            self.blk(
+                t,
+                at(sg * 0.075, 0.080, sw),
+                [ax(0.062), up(0.080), ax(0.066)],
+                f.face,
+                [col[0] * 0.74, col[1] * 0.74, col[2] * 0.80],
             );
         }
-        // Body, tapered by being narrower at the shoulder than the top
-        // of the legs is wide. Two blocks, because one block the full
-        // height of a torso reads as a crate.
+        // Waist, then chest. Two blocks, because one block the full
+        // height of a torso reads as a crate, and because the waist
+        // being narrower than the chest is the only taper there is
+        // room for.
         self.blk(
             t,
-            [ox, y(0.50), oz],
-            [
-                (0.125 * s).max(Self::WIDE),
-                0.11 * s,
-                (0.085 * s).max(Self::WIDE),
-            ],
+            at(0.0, 0.395, 0.0),
+            [ax(0.126), up(0.075), ax(0.090)],
             f.face,
-            f.tunic,
+            [f.tunic[0] * 0.92, f.tunic[1] * 0.92, f.tunic[2] * 0.94],
         );
         self.blk(
             t,
-            [ox, y(0.68), oz],
-            [
-                (0.135 * s).max(Self::WIDE),
-                (0.075 * s).max(Self::HIGH),
-                (0.09 * s).max(Self::WIDE),
-            ],
+            at(0.0, 0.555, 0.0),
+            [ax(0.145), up(0.082), ax(0.098)],
             f.face,
             [f.tunic[0] * 1.06, f.tunic[1] * 1.05, f.tunic[2] * 1.04],
         );
-        // Arms, swinging against the legs.
+        // Arms, swinging against the legs, and set far enough out that
+        // they clear the chest by a whole pixel each side. An arm that
+        // only reaches the edge of the torso is not an arm, it is a
+        // darker stripe down the side of one.
         for (i, sg) in [(0usize, -1.0f32), (1, 1.0)] {
-            let sw = (f.step + (1 - i) as f32 * std::f32::consts::PI).sin() * swing * 0.8;
+            let sw = (f.step + (1 - i) as f32 * std::f32::consts::PI).sin() * swing * 0.75;
             self.blk(
                 t,
-                [
-                    ox + -f.face.1 * sg * 0.160 * s + f.face.0 * sw,
-                    y(0.56),
-                    oz + f.face.0 * sg * 0.160 * s + f.face.1 * sw,
-                ],
-                [
-                    (0.036 * s).max(Self::WIDE),
-                    0.130 * s,
-                    (0.046 * s).max(Self::WIDE),
-                ],
+                at(sg * 0.205, 0.545, sw),
+                [ax(0.052), up(0.092), ax(0.054)],
                 f.face,
-                [f.tunic[0] * 0.94, f.tunic[1] * 0.94, f.tunic[2] * 0.96],
+                [f.tunic[0] * 0.72, f.tunic[1] * 0.72, f.tunic[2] * 0.80],
             );
         }
-        // Head, and a hat on better than half of them. The hat is the
-        // cheapest way to make two people in the same livery read as
-        // two people.
+        // Pack, on the back and a little below the shoulder. It is
+        // built after the arms and before the head so it loses the
+        // depth test to neither, and it bounces against the body
+        // rather than with it: a load that rises exactly as fast as
+        // the person carrying it is painted on, and the lag is a
+        // quarter of the bob, which is the most a ten-pixel figure
+        // can show without the pack appearing to come loose.
+        if let Some((canvas, roll)) = f.pack {
+            let d = (0.070 * w).max(Self::WIDE);
+            let fore = -0.098 - d / w;
+            for (u, hy, hw, col) in [
+                (0.515, 0.088, 0.120, canvas),
+                (0.632, 0.030, 0.128, roll),
+            ] {
+                let mut c = at(0.0, u, fore);
+                c[1] -= bob * 0.25;
+                self.blk(t, c, [ax(hw), up(hy), d], f.face, col);
+            }
+        }
+        // Head. A third of the figure, and the head counter-bobs: it
+        // keeps a little of its own level while the body rises under
+        // it, which is what a real head does and what stops the whole
+        // figure looking like it is on a spring.
+        let nod = f.gait * 0.010 * (1.0 - (f.step * 2.0).cos());
+        let hy = 0.780 - nod;
         self.blk(
             t,
-            [ox, y(0.855), oz],
-            [
-                (0.088 * s).max(Self::WIDE),
-                (0.078 * s).max(Self::HIGH),
-                (0.080 * s).max(Self::WIDE),
-            ],
+            at(0.0, hy, 0.0),
+            [ax(0.118), up(0.150), ax(0.108)],
             f.face,
             f.skin,
         );
-        if let Some(hc) = f.hat {
+        // A horizontal band of the head, floored at a rendered pixel.
+        // Everything above the shoulders is built as bands rather than
+        // as boxes, because the head is three pixels tall and a band
+        // is the only unit of detail that fits in it.
+        let band = |lo: f32, hi: f32| ((lo + hi) * 0.5 - nod, up((hi - lo) * 0.5));
+        // Hair. The cap stops under the brim when there is a hat over
+        // it, so a hatted villager still shows hair at the sides
+        // instead of the hat eating the only mark they have.
+        let top = if f.hat.is_some() { 0.945 } else { 0.995 };
+        let dark = [f.hair[0] * 0.80, f.hair[1] * 0.80, f.hair[2] * 0.84];
+        if f.cut != 0 {
+            // The mop comes further down the skull than the crop, so
+            // it covers the brow and the crop does not. One number,
+            // and it is the whole difference between the two reads.
+            // Neither may come below 0.79: under the hair and above
+            // the collar there is a band of face a pixel and a bit
+            // tall, and a cut that eats it leaves a head with nothing
+            // in it but hair.
+            let lo = if f.cut == 2 { 0.790 } else { 0.825 };
+            let (c, h) = band(lo, top);
             self.blk(
                 t,
-                [ox, y(0.945), oz],
-                [
-                    (0.108 * s).max(Self::WIDE),
-                    (0.030 * s).max(Self::HIGH),
-                    (0.104 * s).max(Self::WIDE),
-                ],
+                at(0.0, c, 0.0),
+                [ax(0.130), h, ax(0.120)],
+                f.face,
+                f.hair,
+            );
+        }
+        if f.cut == 2 {
+            // A fringe: a pixel of hair hung on the front of the face
+            // under the mop. Stood proud by a whole pixel or it loses
+            // the depth test against the brow it is drawn on.
+            let (c, h) = band(0.768, 0.832);
+            self.blk(
+                t,
+                at(0.0, c, 0.108 + Self::WIDE / w * 0.5),
+                [ax(0.112), h, Self::WIDE],
+                f.face,
+                dark,
+            );
+        }
+        if f.cut == 3 {
+            // Long: a fall down the back of the head to the shoulder.
+            // Behind the head, so it is pure silhouette from the front
+            // and the whole shape from behind.
+            let (c, h) = band(0.570, 0.900);
+            let d = (0.055 * w).max(Self::WIDE);
+            // Trails, and swings a little against the pace. Hair is
+            // the one part of a person that is not rigid, so it is
+            // the cheapest place to buy some.
+            let trail = f.gait * (0.028 + 0.012 * sn);
+            self.blk(
+                t,
+                at(0.0, c, -0.108 - d / w * 0.6 - trail),
+                [ax(0.120), h, d],
+                f.face,
+                dark,
+            );
+        }
+        if f.cut == 4 {
+            // Tied back: one small knot behind the crown. The point of
+            // it is the notch it puts in the silhouette, so it is set
+            // clear of the skull rather than flush with it.
+            let (c, h) = band(0.820, 0.952);
+            let d = (0.058 * w).max(Self::WIDE);
+            self.blk(
+                t,
+                at(0.0, c, -0.108 - d / w * 0.85),
+                [ax(0.060), h, d],
+                f.face,
+                dark,
+            );
+        }
+        if f.beard != 0 {
+            // Hung on the front of the jaw, and lighter than the hair:
+            // a beard catches the light from below the brow that the
+            // scalp does not, and at three pixels of head the only way
+            // to say "this is a different thing" is value.
+            let bc = [
+                (f.hair[0] * 1.15 + 0.05).min(1.0),
+                (f.hair[1] * 1.15 + 0.05).min(1.0),
+                (f.hair[2] * 1.12 + 0.05).min(1.0),
+            ];
+            let (lo, hi, wide) = if f.beard == 2 {
+                (0.598, 0.726, 0.130)
+            } else {
+                (0.632, 0.716, 0.092)
+            };
+            let (c, h) = band(lo, hi);
+            let d = (0.065 * w).max(Self::WIDE);
+            self.blk(
+                t,
+                at(0.0, c, 0.108 + d / w * 0.55),
+                [ax(wide), h, d],
+                f.face,
+                bc,
+            );
+        }
+        if let Some(hc) = f.hat {
+            // Brim and crown. The brim is what reads at a distance, so
+            // it is the wide one, and the crown is kept under 1.02 of
+            // the standing height so a hatted villager still clears a
+            // door head: see `FOLK_H`.
+            self.blk(
+                t,
+                at(0.0, 0.952, 0.0),
+                [ax(0.150), Self::HIGH, ax(0.142)],
+                f.face,
+                [hc[0] * 0.94, hc[1] * 0.94, hc[2] * 0.96],
+            );
+            self.blk(
+                t,
+                at(0.0, 0.988, 0.0),
+                [ax(0.100), up(0.038), ax(0.095)],
                 f.face,
                 hc,
             );
         }
-        self.lozenge(sh, ox, oz, 0.15 * s, 0.5 * s, 0.13 * s, 0.9);
+        self.lozenge(sh, ox, oz, 0.16 * w, 0.95 * s, 0.14 * w, 0.9);
     }
 
     /// A billboarded blob of light: a flame, an ember, a lantern.
@@ -14723,10 +15093,26 @@ pub fn render(
                     step: (1.0 - fl) * std::f32::consts::PI * 2.0,
                     gait: (fl * 3.0).min(1.0),
                     tall: FOLK_H,
+                    build: 1.0,
                     tunic: [0.72, 0.29, 0.25],
                     trouser: [0.26, 0.23, 0.22],
-                    skin: [0.93, 0.81, 0.63],
+                    skin: [0.84, 0.72, 0.56],
+                    // Fixed, and the one figure in the world that
+                    // never rerolls: the player has to be the same
+                    // person in every town he walks into.
+                    hair: [0.24, 0.15, 0.09],
+                    // Cropped, not a mop. He is the one figure the
+                    // player looks at every frame, and the mop takes
+                    // the brow with it: on him it is worth the pixel
+                    // of face the shorter cut leaves showing.
+                    cut: 1,
+                    beard: 0,
                     hat: None,
+                    // Always, and it is the one thing that picks him
+                    // out of a crowd he is otherwise cut from: every
+                    // other pack in the world is on someone standing
+                    // still.
+                    pack: Some(([0.33, 0.25, 0.17], [0.52, 0.44, 0.32])),
                 },
             );
         }
@@ -16371,6 +16757,44 @@ mod tests {
         }
     }
 
+    /// One walk cycle, eight frames apart in phase, in a view with a
+    /// crowd in it.
+    ///
+    /// A still cannot show a gait, and the gait is most of what makes
+    /// a four-pixel figure read as a person: every claim about it has
+    /// to be checked against a strip, not a frame. Phase is the game
+    /// tick, the amble carries a figure through one two-pace cycle in
+    /// about forty of them, so the frames below are a cycle divided
+    /// into eight.
+    #[test]
+    #[ignore]
+    fn dump_folk_walk() {
+        use std::io::Write;
+        let world = World::new(0xDEAD_BEEF);
+        let (w, h) = (1332, 940);
+        for i in 0..8 {
+            let c = render(
+                &world,
+                (0, -19),
+                w,
+                h,
+                (1.0, 1.0, 1.0),
+                13.0,
+                40.0 + i as f64 * 5.4,
+                0.35,
+                Marks::default(),
+            );
+            let mut f =
+                std::fs::File::create(format!("/tmp/fishcli-folk-walk-{i}.ppm")).unwrap();
+            write!(f, "P6\n{w} {h}\n255\n").unwrap();
+            let rgb: Vec<u8> =
+                c.px.chunks_exact(4)
+                    .flat_map(|p| [p[0], p[1], p[2]])
+                    .collect();
+            f.write_all(&rgb).unwrap();
+        }
+    }
+
     /// One frame per building kind, each centred on a real instance of
     /// it found in a real town.
     ///
@@ -17666,6 +18090,114 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// A walker's legs have to turn over at the rate the walker is
+    /// actually travelling, and a stander's must not turn over at all.
+    ///
+    /// This is the one property of the gait a still cannot show and
+    /// the eye catches instantly. The figure-of-eight runs fast down
+    /// its middle and nearly stops at each end, so a stride paced off
+    /// the clock paces out the slow parts at full speed, which is a
+    /// moonwalk. Checked as a ratio rather than a rate: how far the
+    /// phase advanced over how far the figure moved, which has to
+    /// hold across the whole loop including the reversals.
+    #[test]
+    fn a_stride_is_paced_off_the_ground_covered() {
+        // Windowed, not sample by sample. The ruler here is a sum of
+        // chords standing in for an arc, and at the tight reversals
+        // of the eight one chord is a fraction of the arc it
+        // replaces: that is a defect of the ruler. Over a hundred
+        // samples the one bad chord is lost in ninety-nine good ones,
+        // and a window is still short enough that a slow stretch and
+        // a fast one land in different windows, which is the whole
+        // point of the test. The sweep is finely sampled for the same
+        // reason: the chord's error against the arc goes as the
+        // square of the step, and at the cusps it is the only error
+        // that matters.
+        const WIN: usize = 400;
+        let mut walkers = 0;
+        let mut standers = 0;
+        for cell in [(3, 7), (-11, 4), (0, -19), (21, -3), (-6, -22), (8, 8)] {
+            let mut prev: Option<(f32, (f32, f32))> = None;
+            let (mut ad, mut as_) = (0.0f32, 0.0f32);
+            let (mut lo, mut hi) = (f32::MAX, 0.0f32);
+            let mut moved = 0.0f32;
+            for i in 0..10000 {
+                let f = folk_at(cell.0, cell.1, i as f32 * 0.0008, [0.5, 0.5, 0.5]);
+                if let Some((ps, po)) = prev {
+                    let d = ((f.off.0 - po.0).powi(2) + (f.off.1 - po.1).powi(2)).sqrt();
+                    // The phase only ever runs forwards; a backwards
+                    // jump is the seam between two turns of the
+                    // integral, not a pace taken in reverse.
+                    let ds = f.step - ps;
+                    ad += d;
+                    as_ += if (0.0..0.5).contains(&ds) { ds } else { d * 0.0 };
+                    moved += d;
+                }
+                prev = Some((f.step, f.off));
+                if i % WIN == WIN - 1 && ad > 1e-4 && as_ > 0.0 {
+                    let r = as_ / ad;
+                    lo = lo.min(r);
+                    hi = hi.max(r);
+                    ad = 0.0;
+                    as_ = 0.0;
+                }
+            }
+            if moved < 0.5 {
+                // A stander, who must not be pacing on the spot.
+                standers += 1;
+                let f = folk_at(cell.0, cell.1, 7.3, [0.5, 0.5, 0.5]);
+                assert_eq!(f.step, 0.0, "a stander at {cell:?} is walking on the spot");
+                assert_eq!(f.gait, 0.0, "a stander at {cell:?} has a stride");
+                continue;
+            }
+            walkers += 1;
+            assert!(
+                hi < lo * 1.05,
+                "stride at {cell:?} runs {lo} to {hi} radians a tile covered"
+            );
+            // And the rate is the one the stride length asks for.
+            let want = std::f32::consts::TAU
+                / (0.46 * folk_at(cell.0, cell.1, 1.0, [0.5; 3]).tall);
+            assert!(
+                (lo - want).abs() < want * 0.06,
+                "stride at {cell:?} is {lo} radians a tile, wanted {want}"
+            );
+        }
+        assert!(walkers >= 2 && standers >= 1, "need both kinds in the sample");
+    }
+
+    /// Nobody, however tall the jitter makes them and whatever they
+    /// have on their head, is taller than the hole they walk through.
+    ///
+    /// `FOLK_H` is set against this and nothing else, so the moment
+    /// somebody raises the figure or the crown of a hat without doing
+    /// the sum, this is the thing that says so.
+    #[test]
+    fn a_villager_clears_their_own_front_door() {
+        // From the wall model: the opening runs to 0.78 of the way
+        // from the floor to the eave, and the eave is `wall_h`.
+        // From the house model: a cottage's eave is 1.48 above its
+        // floor and the opening is cut to 0.78 of the way up. The
+        // crude `DirtHut` is lower than this and has been since
+        // before there were people to stand in it; it is a hovel, and
+        // not the thing to size the whole population against.
+        let door = 1.48 * 0.78;
+        let mut tallest = 0.0f32;
+        for x in 0..64 {
+            for y in 0..64 {
+                let f = folk_at(x * 7, y * 11, 3.0, [0.5, 0.5, 0.5]);
+                // 1.026 is the top of the hat crown in `person`, in
+                // units of the standing height.
+                let top = f.tall * if f.hat.is_some() { 1.026 } else { 1.0 };
+                tallest = tallest.max(top);
+            }
+        }
+        assert!(
+            tallest < door,
+            "tallest villager is {tallest} against a door head of {door}"
+        );
     }
 
     /// The march has to run *up* the sun vector. Run down it and every
