@@ -4155,7 +4155,11 @@ where
             // The mop comes further down the skull than the crop, so
             // it covers the brow and the crop does not. One number,
             // and it is the whole difference between the two reads.
-            let lo = if f.cut == 2 { 0.760 } else { 0.820 };
+            // Neither may come below 0.79: under the hair and above
+            // the collar there is a band of face a pixel and a bit
+            // tall, and a cut that eats it leaves a head with nothing
+            // in it but hair.
+            let lo = if f.cut == 2 { 0.790 } else { 0.825 };
             let (c, h) = band(lo, top);
             self.blk(
                 t,
@@ -4169,7 +4173,7 @@ where
             // A fringe: a pixel of hair hung on the front of the face
             // under the mop. Stood proud by a whole pixel or it loses
             // the depth test against the brow it is drawn on.
-            let (c, h) = band(0.745, 0.828);
+            let (c, h) = band(0.768, 0.832);
             self.blk(
                 t,
                 at(0.0, c, 0.108 + Self::WIDE / w * 0.5),
@@ -13394,12 +13398,16 @@ pub fn render(
                     build: 1.0,
                     tunic: [0.72, 0.29, 0.25],
                     trouser: [0.26, 0.23, 0.22],
-                    skin: [0.93, 0.81, 0.63],
+                    skin: [0.84, 0.72, 0.56],
                     // Fixed, and the one figure in the world that
                     // never rerolls: the player has to be the same
                     // person in every town he walks into.
                     hair: [0.24, 0.15, 0.09],
-                    cut: 2,
+                    // Cropped, not a mop. He is the one figure the
+                    // player looks at every frame, and the mop takes
+                    // the brow with it: on him it is worth the pixel
+                    // of face the shorter cut leaves showing.
+                    cut: 1,
                     beard: 0,
                     hat: None,
                     // Always, and it is the one thing that picks him
