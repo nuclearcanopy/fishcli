@@ -1740,7 +1740,21 @@ pub struct CastView {
     pub charge: Option<f32>,
     /// True while a fish is worrying the bait.
     pub biting: bool,
+    /// Animation tick the line was released on, and the one the fish
+    /// took the bait on, on the same continuous clock `render` is handed
+    /// as `phase`. Subtracting gives the age of the throw and of the
+    /// bite in ticks, fraction included, so neither animation needs a
+    /// clock of its own and neither can drift out of step with the game.
+    pub flew_at: f64,
+    pub bit_at: f64,
 }
+
+/// Ticks the bobber spends in the air. A fifth of a second: long enough
+/// to read as a throw, short enough that the player is not waiting for
+/// the renderer before the line is fishing.
+const FLIGHT: f64 = 5.0;
+/// Ticks the splash and its crown last after the bobber lands.
+const SPLASH: f64 = 9.0;
 
 /// Things the game wants drawn over the world. Pure UI: the renderer
 /// draws them, it never decides them.
@@ -6071,12 +6085,25 @@ pub fn render(
             .max(1.0);
         let (fdx, fdz) = (cv.facing.0 as f32 / fl, cv.facing.1 as f32 / fl);
 
+        // How long ago the line was released, in ticks. Zero and below
+        // while winding up, because nothing has been thrown yet.
+        let age = (phase - cv.flew_at).max(0.0);
+        // How far through the throw the bobber is, 0 at the rod tip and
+        // 1 the moment it hits the water.
+        let fly = (age / FLIGHT).clamp(0.0, 1.0) as f32;
+
         // Wind-up pulls the tip back over the shoulder and the release
         // whips it forward, so the rod reads as loaded rather than as a
         // stick glued to the player.
+        //
+        // The whip is the back half of that: at the instant of release
+        // the rod is still unloading, so it carries on past where it
+        // rests and springs back over the flight. Without it the tip
+        // snaps to the resting angle on the frame the line goes out and
+        // the throw looks like the bobber was dropped.
         let ang = match cv.charge {
             Some(c) => -0.50 + 1.70 * c,
-            None => 0.78,
+            None => 0.78 + 0.46 * (1.0 - fly) * (1.0 - fly),
         };
         let (sa, ca) = ang.sin_cos();
         // Held out to one side, the way anyone actually holds a rod.
@@ -6172,13 +6199,51 @@ pub fn render(
             } else {
                 0.0
             };
-            let by = bw + 0.045 - dip;
-            let bob = (bl_x, by, bl_z);
+            // Where the float sits once it is fishing.
+            let rest = (bl_x, bw + 0.045 - dip, bl_z);
+
+            // The throw.
+            //
+            // The bobber used to simply exist at its destination the
+            // frame the line went out. It now leaves the rod tip and
+            // flies there: horizontal travel linear, because nothing
+            // slows it down, and height the straight line between the
+            // two ends plus a parabola, which is what a thrown weight
+            // does. The arc grows with the distance, so a long cast is
+            // lobbed and a flick at the next tile is not.
+            //
+            // Timed off `cv.flew_at` against the renderer's own
+            // continuous clock, so this is the picture catching up with
+            // the fishing rules rather than the rules waiting on the
+            // picture: the line is already fishing while it is in the
+            // air, exactly as it was before.
+            let reach =
+                ((rest.0 - tip.0) * (rest.0 - tip.0) + (rest.2 - tip.2) * (rest.2 - tip.2)).sqrt();
+            let bob = if fly < 1.0 {
+                let arc = (0.26 + 0.30 * reach) * 4.0 * fly * (1.0 - fly);
+                (
+                    tip.0 + (rest.0 - tip.0) * fly,
+                    tip.1 + (rest.1 - tip.1) * fly + arc,
+                    tip.2 + (rest.2 - tip.2) * fly,
+                )
+            } else {
+                rest
+            };
+            let (bx3, by, bz3) = bob;
 
             // Line, sagging between tip and float. A straight segment
             // reads as a wire; the sag is what makes it monofilament.
+            // In the air there is almost none of it: line running off a
+            // reel behind a weight is pulled straight, and the belly
+            // only forms once the bobber has landed.
             const NL: i32 = 9;
-            let sag = if cv.biting { 0.07 } else { 0.17 };
+            let sag = if fly < 1.0 {
+                0.02 + 0.15 * fly
+            } else if cv.biting {
+                0.07
+            } else {
+                0.17
+            };
             let lp = |k: i32| {
                 let u = k as f32 / NL as f32;
                 (
@@ -6205,37 +6270,31 @@ pub fn render(
                     (-rad, rad, -rad, -rad, -1.0, 0.0),
                 ] {
                     t.tri(
-                        pr(bl_x + ax * 0.55, y0, bl_z + az * 0.55),
-                        pr(bl_x + bx2 * 0.55, y0, bl_z + bz2 * 0.55),
-                        pr(bl_x + (ax + bx2) * 0.5, y1, bl_z + (az + bz2) * 0.5),
+                        pr(bx3 + ax * 0.55, y0, bz3 + az * 0.55),
+                        pr(bx3 + bx2 * 0.55, y0, bz3 + bz2 * 0.55),
+                        pr(bx3 + (ax + bx2) * 0.5, y1, bz3 + (az + bz2) * 0.5),
                         shade(V3::new(nx, 0.5, nz).norm(), col, 0.0),
                     );
                 }
             }
             strut(
                 &mut t,
-                (bl_x, by + br * 1.1, bl_z),
-                (bl_x, by + br * 2.1, bl_z),
+                (bx3, by + br * 1.1, bz3),
+                (bx3, by + br * 2.1, bz3),
                 0.70,
                 [0.20, 0.20, 0.22],
             );
 
-            // Ripples spreading from the float. Blended, so they lie on
-            // the water rather than painting over it.
-            for k in 0..3 {
-                let ph = ((phase * 0.035 + k as f64 * 0.34) % 1.0).max(0.02) as f32;
-                let rad = 0.18 + ph * (if cv.biting { 0.70 } else { 0.46 });
-                let a = (1.0 - ph) * if cv.biting { 0.34 } else { 0.20 };
-                if a < 0.015 {
-                    continue;
-                }
+            // One ring lying on the water around the point of impact.
+            // Shared by the splash and by the ripples that follow it so
+            // the two cannot disagree about where the water is.
+            let ring = |t: &mut Target, rad: f32, w: f32, col: [f32; 3], a: f32| {
                 const NR: i32 = 10;
                 for s in 0..NR {
                     let (t0, t1) = (
-                        s as f32 / NR as f32 * std::f32::consts::TAU,
-                        (s + 1) as f32 / NR as f32 * std::f32::consts::TAU,
+                        s as f32 / NR as f32 * TAU,
+                        (s + 1) as f32 / NR as f32 * TAU,
                     );
-                    let w = 0.075;
                     let q = [
                         (rad * t0.cos(), rad * t0.sin()),
                         (rad * t1.cos(), rad * t1.sin()),
@@ -6246,7 +6305,61 @@ pub fn render(
                         let (lx, lz) = (bl_x + ox, bl_z + oz);
                         pr(lx, ground(lx, lz).0 + 0.015, lz)
                     });
-                    t.quad_blend(q, [0.80, 0.86, 0.88], a);
+                    t.quad_blend(q, col, a);
+                }
+            };
+
+            // The splash, for the few ticks after the bobber arrives: a
+            // crown of droplets thrown up and falling back, over a white
+            // ring running out from under it. Keyed on the age of the
+            // throw, so it happens where and when the float lands rather
+            // than on a clock that has been running since the game
+            // started.
+            let sp = ((age - FLIGHT) / SPLASH) as f32;
+            if (0.0..1.0).contains(&sp) {
+                ring(
+                    &mut t,
+                    0.12 + sp * 0.70,
+                    0.13,
+                    [0.97, 0.99, 1.00],
+                    0.85 * (1.0 - sp) * (1.0 - sp),
+                );
+                // The crown, over in the first half of the splash: water
+                // thrown up by the hit is back down long before the ring
+                // has finished running out.
+                let cs = (sp * 2.2).min(1.0);
+                for k in 0..8 {
+                    let a = k as f32 * (TAU / 8.0) + 0.4;
+                    let (sa2, ca2) = a.sin_cos();
+                    // Thrown out at a fixed speed and pulled back down,
+                    // so a droplet is a real little parabola and the
+                    // crown opens as it rises.
+                    let up = (0.22 + 0.16 * hf(k, 1, 0x4B0B)) * cs * (1.0 - cs) * 4.0;
+                    let out = 0.06 + (0.26 + 0.18 * hf(k, 0, 0x4B0B)) * cs;
+                    let (dx3, dz3) = (ca2 * out, sa2 * out);
+                    strut(
+                        &mut t,
+                        (bl_x + dx3, rest.1 + up, bl_z + dz3),
+                        (bl_x + dx3, rest.1 + up + 0.07 + 0.05 * (1.0 - cs), bl_z + dz3),
+                        1.15,
+                        [0.95, 0.98, 0.99],
+                    );
+                }
+            }
+
+            // Ripples spreading from the float. Blended, so they lie on
+            // the water rather than painting over it. Nothing before the
+            // bobber has landed: a float in the air is not disturbing
+            // anything.
+            if fly >= 1.0 {
+                for k in 0..3 {
+                    let ph = (((age - FLIGHT) * 0.035 + k as f64 * 0.34) % 1.0).max(0.02) as f32;
+                    let rad = 0.18 + ph * (if cv.biting { 0.70 } else { 0.46 });
+                    let a = (1.0 - ph) * if cv.biting { 0.34 } else { 0.20 };
+                    if a < 0.015 {
+                        continue;
+                    }
+                    ring(&mut t, rad, 0.075, [0.80, 0.86, 0.88], a);
                 }
             }
         }
@@ -6451,6 +6564,8 @@ mod tests {
                     facing: (0, 1),
                     charge: None,
                     biting: true,
+                    flew_at: 0.0,
+                    bit_at: 0.0,
                 }),
                 slide: (0.0, 0.0),
             },
@@ -6891,6 +7006,80 @@ mod tests {
         }
     }
 
+    /// The cast, frame by frame: the wind-up, the bobber in the air, the
+    /// splash and the bite. A still cannot tell you whether a throw
+    /// reads as a throw, so this sweeps the whole thing.
+    #[test]
+    #[ignore]
+    fn dump_cast() {
+        let world = World::new(0xDEAD_BEEF);
+        let (w, h) = (1184, 752);
+        // Somewhere the cast is not immediately shunted sideways: dry
+        // land with a clear run of open water straight ahead, which is
+        // what the throw has to be judged on.
+        let mut stand = (0, 2);
+        'f: for r in 2..40 {
+            for dx in -r..=r {
+                for dz in -r..=r {
+                    let (x, z) = (dx, 2 + dz);
+                    if tile_h(world.get_cached(x, z), x, z) < 0.2 {
+                        continue;
+                    }
+                    if (1..=6).all(|d| {
+                        matches!(world.get_cached(x, z + d), Tile::Water | Tile::DeepWater)
+                    }) && !matches!(
+                        world.get_cached(x, z),
+                        Tile::Wall | Tile::Roof | Tile::Dock | Tile::Bench
+                    ) {
+                        stand = (x, z);
+                        break 'f;
+                    }
+                }
+            }
+        }
+        println!("cast from {stand:?}");
+        let flew = 100.0f64;
+        // Wind-up at three charges, then every tick of the flight and
+        // the splash, then the bite well after it starts.
+        let mut shots: Vec<(String, f64, Option<f32>, bool)> = vec![
+            ("wind0".into(), flew - 20.0, Some(0.15), false),
+            ("wind1".into(), flew - 10.0, Some(0.60), false),
+            ("wind2".into(), flew - 1.0, Some(0.98), false),
+        ];
+        for k in 0..12 {
+            let t = k as f64 * 1.25;
+            shots.push((format!("fly{k:02}"), flew + t, None, false));
+        }
+        for k in 0..8 {
+            shots.push((format!("bite{k:02}"), flew + 40.0 + k as f64 * 1.5, None, true));
+        }
+        for (name, ph, charge, biting) in shots {
+            let c = render(
+                &world,
+                stand,
+                w,
+                h,
+                (1.0, 1.0, 1.0),
+                13.0,
+                ph,
+                Marks {
+                    hover: None,
+                    target: None,
+                    cast: Some(CastView {
+                        bobber: (stand.0, stand.1 + 4),
+                        facing: (0, 1),
+                        charge,
+                        biting,
+                        flew_at: flew,
+                        bit_at: flew + 40.0,
+                    }),
+                    slide: (0.0, 0.0),
+                },
+            );
+            ppm(&format!("fxp-cast-{name}"), &c, w, h);
+        }
+    }
+
     /// Write a canvas out as a PPM. Shared by the dumps below.
     fn ppm(name: &str, c: &Canvas, w: i32, h: i32) {
         use std::io::Write;
@@ -7135,6 +7324,8 @@ mod tests {
                         facing: (-1, 0),
                         charge: None,
                         biting: true,
+                        flew_at: 0.0,
+                        bit_at: 0.0,
                     }),
                     slide: (0.0, 0.0),
                 },
@@ -7163,6 +7354,8 @@ mod tests {
                 facing: (-1, 0),
                 charge: None,
                 biting: true,
+                flew_at: 0.0,
+                bit_at: 0.0,
             }),
             slide: (0.0, 0.0),
         };
