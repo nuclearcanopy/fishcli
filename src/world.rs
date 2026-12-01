@@ -5061,10 +5061,16 @@ pub fn wall_beat_at(x: i32, y: i32, seed: u32) -> Option<WallBeat> {
     // falls on, which is all a bracket needs: the nearest blocked cell
     // below and the nearest above.
     let (mut lo, mut hi) = if in_village_zone(x, y) {
+        // The inner line of each pair of corners, not the outer one.
+        // The north run's outer row is a cell shorter at both ends
+        // than its inner row, and a beat that ran to the outer row's
+        // end would reach a cell where only one of the two courses
+        // exists. Both corners are turrets in any case, so nothing is
+        // lost by stopping at the shorter of the two.
         if rc.along_x {
-            (WALL_L_OUT, WALL_R_OUT)
+            (WALL_L_IN, WALL_R_IN)
         } else {
-            (WALL_TOP_SHADOW, WALL_BOT_EDGE)
+            (WALL_TOP_EDGE, WALL_BOT_CAP)
         }
     } else {
         let v = village_anchor_for(x, y, seed)?;
@@ -5076,11 +5082,19 @@ pub fn wall_beat_at(x: i32, y: i32, seed: u32) -> Option<WallBeat> {
         let m = if rc.along_x { hw } else { hh };
         (-m, m)
     };
+    // A cell whose own position along the run falls *inside* one of
+    // the blocked spans has no beat at all. It happens at the four
+    // corners, where the outer course runs one cell past the turret
+    // that closes the inner one: there is curtain there, but a guard
+    // standing on it would be standing in the tower next door.
+    let mut inside = false;
     let mut cut = |b0: i32, b1: i32| {
         if b1 < a {
             lo = lo.max(b1 + 1);
         } else if b0 > a {
             hi = hi.min(b0 - 1);
+        } else {
+            inside = true;
         }
     };
     if in_village_zone(x, y) {
@@ -5153,7 +5167,7 @@ pub fn wall_beat_at(x: i32, y: i32, seed: u32) -> Option<WallBeat> {
             }
         }
     }
-    (lo <= a && a <= hi).then_some(WallBeat { lo, hi })
+    (!inside && lo <= a && a <= hi).then_some(WallBeat { lo, hi })
 }
 
 /// Hamlet palisade ring. Wide enough to clear every hut (the furthest
@@ -9484,6 +9498,62 @@ mod tests {
                 w.get_cached(x + fx, y + fy).id_str()
             );
         }
+    }
+
+    /// A guard's beat is a stretch he can actually walk.
+    ///
+    /// Three things, and all three put a man somewhere he cannot
+    /// stand: a beat that ran through a turret would march him into
+    /// solid masonry, one that ran over a gateway would walk him off
+    /// the end of the wall onto nothing, and one whose cells were not
+    /// all walk of the same run would teleport him across the town.
+    /// Checked over the whole home rampart, which is the only ring in
+    /// the game whose layout is the same in every seed.
+    #[test]
+    fn a_wall_beat_stays_on_its_own_run() {
+        let seed = 0xDEAD_BEEF;
+        let mut seen = 0;
+        for y in WALL_TOP_SHADOW..=WALL_BOT_EDGE {
+            for x in WALL_L_OUT..=WALL_R_OUT {
+                let Some(rc) = village_wall_at(x, y, seed) else {
+                    continue;
+                };
+                let beat = wall_beat_at(x, y, seed);
+                if rc.part == WallPart::Tower {
+                    assert!(beat.is_none(), "turret at {:?} has a beat", (x, y));
+                    continue;
+                }
+                let Some(beat) = beat else { continue };
+                assert!(
+                    beat.lo <= rc.along && rc.along <= beat.hi,
+                    "{:?} is outside its own beat {beat:?}",
+                    (x, y)
+                );
+                seen += 1;
+                // Every cell of the beat is walk of the same run, so
+                // the guard is over something at every step.
+                for a in beat.lo..=beat.hi {
+                    let (cx, cy) = if rc.along_x { (a, y) } else { (x, a) };
+                    let c = village_wall_at(cx, cy, seed)
+                        .unwrap_or_else(|| panic!("beat {beat:?} of {:?} covers open ground at {:?}", (x, y), (cx, cy)));
+                    assert_ne!(
+                        c.part,
+                        WallPart::Tower,
+                        "beat {beat:?} of {:?} runs through the turret at {:?}",
+                        (x, y),
+                        (cx, cy)
+                    );
+                    assert_eq!(
+                        (c.along_x, c.out),
+                        (rc.along_x, rc.out),
+                        "beat {beat:?} of {:?} leaves its run at {:?}",
+                        (x, y),
+                        (cx, cy)
+                    );
+                }
+            }
+        }
+        assert!(seen > 200, "only {seen} walk cells on the home rampart");
     }
 
     /// The home village's plan has to hold together as data before any

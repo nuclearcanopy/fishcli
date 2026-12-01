@@ -2176,10 +2176,13 @@ fn folk_at(wx: i32, wy: i32, wave: f32, tint: [f32; 3], job: Option<Job>) -> Fol
     // towards the thing they are working at. Half a pace: the fitting
     // is on the next cell and a smith on the far side of his own
     // square is a smith standing in the street.
+    // 0x9017 and up: everything below 0x9017 is spoken for by the
+    // appearance block at the bottom of this function, and sharing a
+    // seed does not just correlate two numbers, it makes them equal.
     let off = match job {
         Some(j) if j.kit.still() => (
-            j.face.0 * 0.22 + (k(0x9010) - 0.5) * 0.10,
-            j.face.1 * 0.22 + (k(0x9011) - 0.5) * 0.10,
+            j.face.0 * 0.22 + (k(0x9017) - 0.5) * 0.10,
+            j.face.1 * 0.22 + (k(0x9018) - 0.5) * 0.10,
         ),
         _ => off,
     };
@@ -2534,6 +2537,155 @@ fn chore_at<A: Fn(i32, i32) -> usize>(
     (h2(wx, wy, 0x9B02) % 5 == 0).then_some(Job {
         kit: Kit::Load,
         face: (0.0, 1.0),
+    })
+}
+
+/// One guard on a wall-walk at one instant.
+struct Guard {
+    /// Position along the run, in world cells. The cell that draws him
+    /// is its floor: see `watch_on`.
+    u: f32,
+    folk: Folk,
+}
+
+/// How far a guard covers per unit of `wave`.
+///
+/// `wave` runs at 1.2 a second, so this is about two fifths of a cell
+/// a second: an unhurried walk. A patrol that marched read as somebody
+/// late for something, and one slower than this never visibly got
+/// anywhere between two glances at the same wall.
+const PACE: f32 = 0.33;
+
+/// Cells covered per half-turn of the legs. The stride is driven off
+/// distance walked and not off a clock, so a guard cannot skate.
+const STRIDE: f32 = 0.22;
+
+/// Cells of wall-walk per guard, give or take: a beat of eleven is one
+/// man, a long curtain run between two far-apart turrets gets two.
+const BEAT_PER_GUARD: i32 = 11;
+
+/// The guards standing over this cell of wall-walk, at this instant.
+///
+/// A beat is the clear stretch between the two things a guard turns at
+/// (`world::wall_beat_at`), and a guard is a cosine along it: out to
+/// one end, slowing into the turn, back. The cosine rather than a
+/// triangle because a triangle reverses at full speed, and a figure
+/// that changes direction without decelerating reads as a bounced
+/// ball.
+///
+/// Deterministic in the beat and in `wave`, and in nothing else. That
+/// is what lets the cell he is over be the one that draws him: every
+/// cell of the beat works out the same positions and at most one of
+/// them agrees that the guard is its business.
+fn watch_on(
+    rc: &crate::world::WallCell,
+    wave: f32,
+    seed: u32,
+    wx: i32,
+    wy: i32,
+) -> impl Iterator<Item = Guard> {
+    let beat = crate::world::wall_beat_at(wx, wy, seed);
+    let along = rc.along;
+    let along_x = rc.along_x;
+    (0..3u32).filter_map(move |k| {
+        let beat = beat?;
+        let n = (beat.len() / BEAT_PER_GUARD).clamp(1, 3) as u32;
+        if k >= n {
+            return None;
+        }
+        // The guard walks between the middles of the two end cells, so
+        // his floor runs over exactly the cells of the beat and never
+        // one past either end.
+        let span = (beat.len() - 1).max(0) as f32;
+        // Keyed on the beat's own ends, which is a name the whole
+        // stretch agrees on and no single cell owns.
+        let key = (beat.lo * 31 + along_x as i32, beat.hi * 17 + k as i32);
+        let kk = |s: u32| r01(key.0, key.1, s);
+        let cycle = (2.0 * span / PACE).max(1.0);
+        // Two guards on one beat are put half a circuit apart rather
+        // than at a random offset, so they pass each other instead of
+        // walking in step.
+        let phi = (wave / cycle + k as f32 / n as f32 + kk(0x9C01)).rem_euclid(1.0);
+        let (sn, cs) = (TAU * phi).sin_cos();
+        let frac = 0.5 - 0.5 * cs;
+        let u = beat.lo as f32 + 0.5 + span * frac;
+        if u.floor() as i32 != along {
+            return None;
+        }
+        // Distance covered since the start of the circuit: out and
+        // back, so it keeps climbing through the turn.
+        let walked = if phi < 0.5 {
+            span * frac
+        } else {
+            span * (2.0 - frac)
+        };
+        let dir = if sn >= 0.0 { 1.0 } else { -1.0 };
+        let face = if along_x { (dir, 0.0) } else { (0.0, dir) };
+        // A spear in two hands out of three. The crossbow is here so
+        // the watch is not twenty copies of one man; see `Kit`.
+        let kit = if kk(0x9C02) > 0.66 {
+            Kit::Crossbow
+        } else {
+            Kit::Spear
+        };
+        // Livery, and deliberately not the street's browns and
+        // greens. A town pays its watch to be recognisable.
+        let tunic = [
+            0.26 + 0.10 * kk(0x9C03),
+            0.27 + 0.07 * kk(0x9C04),
+            0.33 + 0.12 * kk(0x9C05),
+        ];
+        Some(Guard {
+            u,
+            folk: Folk {
+                off: (0.0, 0.0),
+                face,
+                step: walked * std::f32::consts::PI / STRIDE,
+                // Dies away into the turn with the speed, so he stops
+                // marching on the spot at the turret.
+                gait: (sn.abs() * 1.4).min(1.0),
+                tall: FOLK_H * (0.94 + 0.12 * kk(0x9C06)),
+                build: 0.92 + 0.18 * kk(0x9C08),
+                tunic,
+                trouser: [0.20, 0.19, 0.21],
+                // The same four the street uses, and for the same
+                // reason: the head is a third of the figure now, so a
+                // pale face is a large patch of near-white and the
+                // brighter set read as lamps on a parapet.
+                skin: match (kk(0x9C07) * 4.0) as u32 {
+                    0 => [0.78, 0.64, 0.50],
+                    1 => [0.66, 0.50, 0.36],
+                    2 => [0.50, 0.36, 0.25],
+                    _ => [0.71, 0.57, 0.43],
+                },
+                hair: match (kk(0x9C09) * 4.0) as u32 {
+                    0 => [0.08, 0.06, 0.05],
+                    1 => [0.19, 0.13, 0.09],
+                    2 => [0.34, 0.22, 0.13],
+                    _ => [0.46, 0.24, 0.11],
+                },
+                // Cropped or shaven, never a mop or a tail. The cap
+                // goes over it, so a long cut would be two pixels of
+                // hair escaping from under a helmet, and a watch is
+                // the one body of men in the village who would have
+                // been told to cut it.
+                cut: if kk(0x9C0A) < 0.18 { 0 } else { 1 },
+                beard: match kk(0x9C0B) {
+                    v if v < 0.55 => 0,
+                    v if v < 0.85 => 1,
+                    _ => 2,
+                },
+                // Nothing on the back. A guard on a four-foot walk is
+                // seen against the sky from below, and a pack on that
+                // silhouette reads as a hunchback rather than as kit.
+                pack: None,
+                // A steel cap on all of them, which is the cheapest
+                // pixel that separates the watch from the crowd.
+                hat: Some([0.44, 0.45, 0.48]),
+                kit,
+                work: 0.0,
+            },
+        })
     })
 }
 
@@ -4912,8 +5064,13 @@ where
         // matters is that it sits in the frame's own light range and
         // not that it has a correct face normal.
         let lit = |c: [f32; 3]| (self.shade)(V3::new(0.0, 1.0, 0.0), c, self.occ);
-        let ash = lit([0.46, 0.36, 0.23]);
-        let iron = lit([0.40, 0.41, 0.44]);
+        // Dark, and darker than real ash. Everything a shaft is seen
+        // against here is pale - coping stone, a plastered wall, the
+        // sky - so the only value that reads at one pixel wide is one
+        // well below all of them. A mid-brown shaft came out the same
+        // tone as the walk it was standing on and vanished.
+        let ash = lit([0.26, 0.19, 0.11]);
+        let iron = lit([0.30, 0.31, 0.35]);
         // One rendered pixel across. `limb` takes a half-width in them,
         // so a half of one is the floor and anything less flickers.
         const W: f32 = 0.55;
@@ -4929,18 +5086,23 @@ where
                 // rendered pixels tall and the shaft takes that to
                 // twelve, which is what survives being seen over a
                 // parapet from the far side of a village.
+                // Carried a little in front of the body rather than
+                // flat against its side. Held at the side the shaft
+                // passes behind the torso at half the camera angles
+                // and comes out as two short dashes with a gap, which
+                // reads as damage rather than as a spear.
                 //
-                // Both ends are absolute up the figure rather than
-                // reaches from the shoulder: one is on the ground and
-                // the other has to clear the crown, and neither of
-                // those moved when the body under them was recut.
-                let a = at(out + 0.040, -0.02, 0.06);
-                let b = at(out + 0.060, 1.52, 0.10);
+                // The two heights are absolute up the figure and not
+                // reaches from the shoulder: one end is on the ground
+                // and the other has to clear the crown, and a recut of
+                // the body between them moves neither.
+                let a = at(out + 0.040, -0.02, 0.17);
+                let b = at(out + 0.060, 1.52, 0.21);
                 self.limb(t, a, b, W, ash);
                 // A head, as a second short bar laid over the top of
                 // the shaft and a touch wider. A leaf blade would be
                 // two pixels of nothing.
-                let c = at(out + 0.055, 1.28, 0.088);
+                let c = at(out + 0.055, 1.28, 0.198);
                 self.limb(t, c, b, W * 1.9, iron);
             }
             Kit::Crossbow => {
@@ -14543,6 +14705,79 @@ pub fn render(
                         }
                     }
                 }
+
+                // ---- the watch ----------------------------------------
+                //
+                // Guards, on the walk the parapets were built to fence.
+                // A rampart with a continuous route along it and nobody
+                // on it is a model of a rampart.
+                //
+                // Three things make this different from the villagers
+                // below, and all three come out of the fact that a
+                // patrol *travels*:
+                //
+                //  1. The route is the beat, not the cell.
+                //     `wall_beat_at` reports the clear stretch between
+                //     the two things a guard has to turn at - a turret
+                //     or a gateway - and the guard is a wave along it.
+                //     He is drawn by whichever cell he happens to be
+                //     over, which is why nothing here is owned by a
+                //     tile and why only the outer course raises one: on
+                //     a two-thick curtain the inner course would put a
+                //     second man in the same boots.
+                //  2. Everything about him is hashed on the *beat*,
+                //     never on the cell. Keyed on the cell, his tunic
+                //     and his height would change as he walked from one
+                //     to the next.
+                //  3. The stride is driven by distance covered rather
+                //     than by a clock, so the legs cannot skate: one
+                //     half-turn of the legs per `STRIDE` of walk, by
+                //     construction.
+                if rc.depth == 0 && rc.tier != WallTier::Palisade {
+                    // Across the run: the middle of the walk, which on
+                    // a two-thick curtain is over the joint between the
+                    // two courses rather than inside either. Measured
+                    // off the same parapet thicknesses the members were
+                    // built from, so a guard cannot end up standing in
+                    // a merlon however those are retuned.
+                    let s0 = -e + pt_out;
+                    let s1 = tn as f32 + e - pt_in;
+                    let vmid = rvo - os * (s0 + s1) * 0.5;
+                    let fy = coped + 0.035;
+                    let walkf = |_x: f32, _z: f32| fy;
+                    for g in watch_on(&rc, wave, world.seed, wx, wy) {
+                        let gu = ru0 + (g.u - rc.along as f32);
+                        let (gx, gz) = if rc.along_x {
+                            (gu, vmid)
+                        } else {
+                            (vmid, gu)
+                        };
+                        let site = Site {
+                            cam: &cam,
+                            shade: &shade,
+                            ground: &walkf,
+                            cx: gx,
+                            cz: gz,
+                            gy: fy,
+                            wx,
+                            wy,
+                            // Same softening the street gets: a figure
+                            // four pixels across in full shade is a
+                            // silhouette, and the livery is how the
+                            // watch reads as the watch.
+                            occ: occ * 0.45,
+                            wave,
+                            detail: true,
+                            throw,
+                            // Thrown onto the walk rather than onto the
+                            // ground forty feet below, which is what
+                            // the flat `walkf` above is for.
+                            shadow: shadow * 0.6,
+                            turn: SOUTH,
+                        };
+                        site.person(&mut *t, sh, &g.folk);
+                    }
+                }
             }
 
             // ---- openings -------------------------------------------
@@ -17125,6 +17360,47 @@ mod tests {
         }
         for (t, k) in want {
             println!("{t:?} {k:?}: NOT FOUND");
+        }
+    }
+
+    /// The watch on the wall-walk, over a sequence of phases.
+    ///
+    /// One still cannot show a patrol. The only thing that says a
+    /// guard is walking the circuit rather than standing on a plinth
+    /// is that he is somewhere else in the next frame, and the only
+    /// way to judge that is a strip of frames an equal time apart.
+    /// Six, four seconds of game time between them, which at `PACE` is
+    /// about a cell and a half a frame.
+    #[test]
+    #[ignore]
+    fn dump_watch() {
+        use std::io::Write;
+        let world = World::new(0xDEAD_BEEF);
+        let (w, h) = (1332, 940);
+        for (name, p) in [("north", (-10, -57)), ("west", (-29, -30))] {
+            for k in 0..6 {
+                // `wave` is `phase * 0.06` and a tick is 50 ms, so 80
+                // ticks is four seconds.
+                let c = render(
+                    &world,
+                    p,
+                    w,
+                    h,
+                    (1.0, 1.0, 1.0),
+                    13.0,
+                    (k * 80) as f64,
+                    Air::wind(0.35),
+                    Marks::default(),
+                );
+                let mut f =
+                    std::fs::File::create(format!("/tmp/fishcli-watch-{name}-{k}.ppm")).unwrap();
+                write!(f, "P6\n{w} {h}\n255\n").unwrap();
+                let rgb: Vec<u8> =
+                    c.px.chunks_exact(4)
+                        .flat_map(|p| [p[0], p[1], p[2]])
+                        .collect();
+                f.write_all(&rgb).unwrap();
+            }
         }
     }
 
