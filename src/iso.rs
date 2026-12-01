@@ -3392,8 +3392,25 @@ where
 // ---- world sampling ---------------------------------------------------
 
 /// Height in world units, base colour and surface kind for a tile.
+///
+/// Deliberately exhaustive, with no `_` arm. It used to have one, and
+/// every tile the renderer had not been told about fell through it and
+/// came out as open ground: a mineshaft, a dimension gateway, a cactus,
+/// the village well and the blacksmith's forge were each reported as
+/// "invisible" in turn, and each was the same bug found again. A new
+/// `Tile` variant now stops the build instead, and whoever adds it has
+/// to say what it looks like. Open ground is still the right answer for
+/// a lot of them - it is what a prop stands on - but it has to be said
+/// out loud.
 fn tile_look(t: Tile) -> (f32, [f32; 3], Surf) {
     use Tile::*;
+    // The ground a prop stands on, for the tiles whose visible shape is
+    // built by the object pass rather than by the terrain.
+    const PLOT: (f32, [f32; 3], Surf) = (0.58, [0.26, 0.31, 0.22], Surf::Grass);
+    // Paving. Every fitting the generator places - well, lamp, bench,
+    // forge - goes in a square or a yard it has already paved, so the
+    // tile under one is the paving and not the sward.
+    const PAVED: (f32, [f32; 3], Surf) = (0.56, [0.40, 0.37, 0.32], Surf::Cobble);
     match t {
         Water | DeepWater => (0.08, [0.13, 0.23, 0.38], Surf::Water),
         MineralWater => (0.08, [0.15, 0.31, 0.38], Surf::Water),
@@ -3422,7 +3439,41 @@ fn tile_look(t: Tile) -> (f32, [f32; 3], Surf) {
         // takes the biome recolour like any other patch of ground.
         Cactus => (1.15, [0.26, 0.31, 0.22], Surf::Grass),
         Kelp | CoralTrunk | CoralCanopy | Anemone => (0.28, [0.20, 0.31, 0.31], Surf::Water),
-        _ => (0.58, [0.26, 0.31, 0.22], Surf::Grass),
+
+        // --- village fittings. The ring, the hearth and the frame are
+        // all built by the fittings pass; what the tile owes is the
+        // paving they are set into.
+        Well | Lamppost | Smelter | Forge | CookingPot | BaitBench => PAVED,
+
+        // --- props on open country. These take the biome, because a
+        // curio in a desert stands in sand and one in a wood stands on
+        // leaf mould, and a chest is only ever on a sand island.
+        Curio => PLOT,
+        Chest => (0.52, [0.60, 0.52, 0.35], Surf::Sand),
+
+        // --- dimension entrances. The gateway, adit or cave mouth is a
+        // model built over the whole reserved footprint, so every cell
+        // of one is the ground it is cut into.
+        DimPortal | PortalFrame | MineEntrance | MineFrame | MountainEntrance => PLOT,
+
+        // --- the mines. Dry rock, and emphatically not the meadow green
+        // the fallback arm used to hand them: underground there are no
+        // biomes, so whatever this says is the floor of the whole dim.
+        // Keyed off `ground_base(Mines, _)` in hue so the two views
+        // describe the same cavern.
+        CaveFloor | MineExit => (0.52, [0.30, 0.26, 0.22], Surf::Stone),
+        // A tombstone stands on the crypt's floor, which is cave floor.
+        Tombstone => (0.52, [0.30, 0.26, 0.22], Surf::Stone),
+        // Hangs from a ceiling the diorama does not draw, so the tile
+        // itself is only ever the floor under it.
+        Stalactite => (0.52, [0.30, 0.26, 0.22], Surf::Stone),
+        // Ore is a boulder with metal in it: boulder height, and the
+        // glint is the object pass's business.
+        OreRock => (1.05, [0.34, 0.31, 0.30], Surf::Stone),
+
+        // --- the inferno. Charred basalt and cracked hot floor.
+        InfernoWall => (1.65, [0.22, 0.12, 0.10], Surf::Stone),
+        InfernoFloor => (0.55, [0.30, 0.17, 0.13], Surf::Stone),
     }
 }
 
@@ -9169,6 +9220,53 @@ mod tests {
             );
             let mut f =
                 std::fs::File::create(format!("/tmp/fishcli-houses-village-{name}.ppm")).unwrap();
+            write!(f, "P6\n{w} {h}\n255\n").unwrap();
+            let rgb: Vec<u8> =
+                c.px.chunks_exact(4)
+                    .flat_map(|p| [p[0], p[1], p[2]])
+                    .collect();
+            f.write_all(&rgb).unwrap();
+        }
+    }
+
+    /// The inhabited village: the people in it and the fittings they
+    /// use. One shot per fitting, framed from the south so the camera
+    /// looks at the face of the thing rather than at its back.
+    ///
+    /// Positions are the static home village's, which is hand placed
+    /// and therefore the only layout that is the same in every seed.
+    #[test]
+    #[ignore]
+    fn dump_folk() {
+        use std::io::Write;
+        let world = World::new(0xDEAD_BEEF);
+        let (w, h) = (1332, 940);
+        let shots: Vec<(&str, (i32, i32))> = vec![
+            // The plaza: the well at (0, -1), benches at x = +-4, the
+            // lamps at y = -5, and the thick of the tutorial NPCs.
+            ("plaza", (0, 1)),
+            // The smithy: smelter at (-12, 0), forge at (-12, 2), with
+            // the smith himself between them.
+            ("smithy", (-12, 4)),
+            // The chef's pot at (22, 4) and the bait bench at (-4, 0).
+            ("kitchen", (22, 6)),
+            ("bench", (-4, 2)),
+            // The jetty crowd: four fishers and the shipwright.
+            ("quay", (0, 14)),
+        ];
+        for (name, p) in shots {
+            println!("{name} at {p:?}");
+            let c = render(
+                &world,
+                p,
+                w,
+                h,
+                (1.0, 1.0, 1.0),
+                13.0,
+                40.0,
+                Marks::default(),
+            );
+            let mut f = std::fs::File::create(format!("/tmp/fishcli-folk-{name}.ppm")).unwrap();
             write!(f, "P6\n{w} {h}\n255\n").unwrap();
             let rgb: Vec<u8> =
                 c.px.chunks_exact(4)
