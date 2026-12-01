@@ -240,6 +240,93 @@ impl Weather {
             _ => 0.12,
         }
     }
+
+    /// How hard liquid water is falling, 0 for dry and 1 for the worst a
+    /// day can throw.
+    ///
+    /// Same contract as `wind`, and for the same reason: the renderer
+    /// draws falling water, wets the ground under it and puts rings
+    /// where it lands, and none of those want to know that a swamp
+    /// thunders oftener than a tundra does. One number covers all three,
+    /// so they cannot disagree about whether it is raining.
+    pub fn rain(self) -> f32 {
+        match self {
+            Weather::Thunderstorm => 1.0,
+            Weather::Rain => 0.60,
+            _ => 0.0,
+        }
+    }
+
+    /// The same for snow, which is a separate number rather than `rain`
+    /// with a temperature beside it.
+    ///
+    /// They share a renderer and almost none of its figures: snow falls
+    /// at a fraction of the speed, wanders sideways on the way down
+    /// instead of leaning one way, and leaves nothing behind to splash
+    /// or to shine. Folding the two together would mean every one of
+    /// those differences becoming a branch on a temperature the
+    /// renderer would then also have to be told.
+    pub fn snow(self) -> f32 {
+        match self {
+            Weather::Blizzard => 1.0,
+            Weather::Snow => 0.55,
+            _ => 0.0,
+        }
+    }
+
+    /// How little of the distance is still visible, 0 for clear air and
+    /// 1 for a wall of white a few tiles off.
+    ///
+    /// Nothing for a sandstorm, which wants the same effect in a sandy
+    /// colour and would need the renderer told what colour to use. One
+    /// number cannot say that and the field for it is not worth adding
+    /// until something else needs it too.
+    pub fn haze(self) -> f32 {
+        match self {
+            Weather::Fog => 0.80,
+            Weather::Blizzard => 0.45,
+            Weather::Snow => 0.12,
+            Weather::Rain => 0.10,
+            Weather::Thunderstorm => 0.22,
+            _ => 0.0,
+        }
+    }
+}
+
+/// Every surface weather, in the order the HUD names them. Only here to
+/// give `forced` something to match a name against.
+const SURFACE: [Weather; 11] = [
+    Weather::Clear,
+    Weather::Cloudy,
+    Weather::Rain,
+    Weather::Snow,
+    Weather::Blizzard,
+    Weather::Sandstorm,
+    Weather::Scorching,
+    Weather::Fog,
+    Weather::Windy,
+    Weather::Thunderstorm,
+    Weather::HeatWave,
+];
+
+/// Pin the day's weather, as `FISHCLI_WEATHER=thunderstorm`.
+///
+/// The companion to `FISHCLI_HOUR`, and there for the same reason. The
+/// weather turns over once a game day and is deliberately hard to
+/// predict, so the only way to look at rain was to roll days until it
+/// rained; that is not a loop anyone can work in, and a renderer whose
+/// rain cannot be summoned is a renderer whose rain nobody checks.
+///
+/// Matched against `value()` with the case and the spaces taken out, so
+/// the name in the HUD is the name to type ("heatwave" for Heat Wave).
+/// An unknown name is ignored rather than fatal: this is a debugging
+/// handle, not a setting.
+pub fn forced() -> Option<Weather> {
+    let want = std::env::var("FISHCLI_WEATHER").ok()?;
+    let want = want.trim().to_ascii_lowercase().replace([' ', '-', '_'], "");
+    SURFACE
+        .into_iter()
+        .find(|w| w.value().to_ascii_lowercase().replace(' ', "") == want)
 }
 
 /// Stable hash of (day, dim, biome, seed) for daily-deterministic weather.
@@ -370,6 +457,12 @@ pub fn weather_modifiers(w: Weather) -> WeatherMods {
 }
 
 fn surface_weather_with_season(day: u64, biome: Biome, seed: u32, season: Season) -> Weather {
+    // Only the surface honours the pin. The other dimensions measure
+    // something that is not weather - tectonics, sulphur, how loud it is
+    // - and "FISHCLI_WEATHER=rain" has no reading there at all.
+    if let Some(w) = forced() {
+        return w;
+    }
     // Two-stage roll. Per-season Clear chance: Summer 40%, Spring/Autumn 25%,
     // Winter 25%. Otherwise pick from the (biome, season) weighted table.
     let salt = 0x444 + biome_salt(biome) + season_salt(season);

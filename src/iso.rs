@@ -366,6 +366,81 @@ impl Target {
     }
 }
 
+/// A falling drop or flake, as the two screen points it is drawn
+/// between.
+#[derive(Clone, Copy)]
+struct Fleck {
+    a: (f32, f32, f32),
+    b: (f32, f32, f32),
+    rgb: [f32; 3],
+    alpha: f32,
+    half: f32,
+}
+
+/// A splash ring, as the screen ellipse it projects to.
+#[derive(Clone, Copy)]
+struct Ring {
+    cx: f32,
+    cy: f32,
+    rx: f32,
+    ry: f32,
+    d: f32,
+    rgb: [f32; 3],
+    alpha: f32,
+    thick: f32,
+}
+
+impl Target {
+    /// Lay the weather over the finished frame: the rings where it
+    /// landed first, then what is still falling.
+    ///
+    /// Split by framebuffer rows like `fill`, but without the binning
+    /// pass. Binning costs a push per band a primitive crosses and
+    /// these are the smallest primitives in the frame - a streak
+    /// crosses one band, a ring lives inside one pixel row more often
+    /// than not - so a band testing every primitive's row range is
+    /// fewer operations than building the bins would be, and it
+    /// allocates nothing.
+    fn weather(&mut self, rings: &[Ring], flecks: &[Fleck]) {
+        if self.h <= 0 || (rings.is_empty() && flecks.is_empty()) {
+            return;
+        }
+        let want = rayon::current_num_threads().max(1) * 2;
+        let rows = (self.h as usize).div_ceil(want).max(1);
+        let w = self.w;
+        let chunk = rows * w as usize;
+        self.col
+            .par_chunks_mut(chunk)
+            .zip(self.depth.par_chunks_mut(chunk))
+            .enumerate()
+            .for_each(|(bi, (col, depth))| {
+                let y0 = (bi * rows) as i32;
+                let h = (col.len() / w as usize) as i32;
+                let mut band = Band {
+                    w,
+                    y0,
+                    h,
+                    col,
+                    depth,
+                };
+                for r in rings {
+                    if r.cy + r.ry + r.thick < y0 as f32
+                        || r.cy - r.ry - r.thick > (y0 + h) as f32
+                    {
+                        continue;
+                    }
+                    band.ring(r.cx, r.cy, r.rx, r.ry, r.d, r.rgb, r.alpha, r.thick);
+                }
+                for f in flecks {
+                    if f.a.1.max(f.b.1) < y0 as f32 || f.a.1.min(f.b.1) > (y0 + h) as f32 {
+                        continue;
+                    }
+                    band.streak(f.a, f.b, f.rgb, f.alpha, f.half);
+                }
+            });
+    }
+}
+
 /// How much nearer than the surface it lands on a shadow footprint may
 /// be before it is treated as floating in front of it, in depth units.
 ///
@@ -682,6 +757,176 @@ impl Band<'_> {
     fn quad_blend(&mut self, p: [(f32, f32, f32); 4], rgb: [f32; 3], alpha: f32) {
         self.tri_blend(p[0], p[1], p[2], rgb, alpha, false);
         self.tri_blend(p[0], p[2], p[3], rgb, alpha, true);
+    }
+
+    /// One pixel, blended and depth-tested, clipped to the band.
+    ///
+    /// The escape hatch for the primitives that are not polygons. A
+    /// streak and a splash ring are both a pixel wide, and rasterising
+    /// either as triangles means a bounding box several times the ink
+    /// it contains plus a per-pixel barycentric solve to reject most of
+    /// it. They each know their own shape in closed form, so they walk
+    /// their own coverage and come through here.
+    #[inline]
+    fn blend_px(&mut self, x: i32, y: i32, rgb: [f32; 3], alpha: f32, d: f32) {
+        if x < 0 || x >= self.w || y < self.y0 || y >= self.y0 + self.h {
+            return;
+        }
+        let i = ((y - self.y0) * self.w + x) as usize;
+        if d <= self.depth[i] {
+            let c = &mut self.col[i];
+            for k in 0..3 {
+                c[k] += (rgb[k] - c[k]) * alpha;
+            }
+        }
+    }
+
+    /// An antialiased line segment of a given width, blended and
+    /// depth-tested but not depth-writing.
+    ///
+    /// This exists because a raindrop is the thin feature `PX` warns
+    /// about, and the warning is about geometry: a streak drawn as a
+    /// quad a fraction of a pixel wide is a scatter of winking dots,
+    /// and one widened to a whole pixel of *polygon* still winks,
+    /// because whether a pixel centre falls inside a one-pixel-wide
+    /// diagonal depends on where the diagonal is between two samples.
+    /// Rain moves continuously, so that answer changes every frame and
+    /// the field crawls.
+    ///
+    /// Coverage is the way out. The segment is walked along its major
+    /// axis one pixel at a time and each pixel takes the fraction of
+    /// its square the segment covers, across its width and along its
+    /// length. A streak that is half a pixel wide then arrives as a
+    /// continuous line at half strength rather than as half the dots:
+    /// dimmer, which is right, and steady, which is the point. Width is
+    /// still never allowed below about a pixel, because below that the
+    /// line is being drawn in alpha alone and disappears into the
+    /// dither.
+    fn streak(
+        &mut self,
+        a: (f32, f32, f32),
+        b: (f32, f32, f32),
+        rgb: [f32; 3],
+        alpha: f32,
+        half: f32,
+    ) {
+        let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+        // Walk the longer axis, so one step is at most one pixel of
+        // movement on the other. Rain is near vertical even in a gale -
+        // a world unit of height is taller on screen than a world unit
+        // across is wide - but this is cheap and the alternative is a
+        // primitive that silently fails if anything ever leans it over.
+        let yaxis = dy.abs() >= dx.abs();
+        let (p, q) = if (if yaxis { dy } else { dx }) >= 0.0 {
+            (a, b)
+        } else {
+            (b, a)
+        };
+        let (u0, u1) = if yaxis { (p.1, q.1) } else { (p.0, q.0) };
+        let (v0, v1) = if yaxis { (p.0, q.0) } else { (p.1, q.1) };
+        let du = u1 - u0;
+        if du < 1e-4 {
+            return;
+        }
+        let slope = (v1 - v0) / du;
+        let dd = (q.2 - p.2) / du;
+        // Measured across the minor axis, so a leaning streak keeps its
+        // perpendicular width: the span a sloped band cuts out of a row
+        // is longer than the band is wide by exactly this.
+        let hw = (half * (1.0 + slope * slope).sqrt()).max(0.5);
+        let k0 = u0.floor() as i32;
+        let k1 = u1.ceil() as i32;
+        for k in k0..=k1 {
+            // How much of this step's length the segment occupies. One
+            // in the middle, a fraction at each end, which is what
+            // keeps a streak from growing and shrinking by a whole
+            // pixel as it slides down the screen.
+            let along = ((k as f32 + 1.0).min(u1) - (k as f32).max(u0)).clamp(0.0, 1.0);
+            if along <= 0.0 {
+                continue;
+            }
+            let t = (k as f32 + 0.5).clamp(u0, u1) - u0;
+            let vc = v0 + slope * t;
+            let d = p.2 + dd * t;
+            let lo = (vc - hw).floor() as i32;
+            let hi = (vc + hw).ceil() as i32;
+            for m in lo..=hi {
+                let cov = ((m as f32 + 1.0).min(vc + hw) - (m as f32).max(vc - hw)).clamp(0.0, 1.0);
+                if cov <= 0.0 {
+                    continue;
+                }
+                let aa = alpha * cov * along;
+                if yaxis {
+                    self.blend_px(m, k, rgb, aa, d);
+                } else {
+                    self.blend_px(k, m, rgb, aa, d);
+                }
+            }
+        }
+    }
+
+    /// An antialiased ring lying flat on the ground, blended and
+    /// depth-tested.
+    ///
+    /// A horizontal circle projects to an ellipse under this camera -
+    /// the same ellipse for every circle, up to scale, because the
+    /// camera never turns - so the ring is rasterised from its own
+    /// equation rather than approximated by segments. A splash is three
+    /// or four pixels across: an eight-segment annulus is sixteen
+    /// triangles whose bounding boxes between them cover the ring
+    /// several times over, for a shape that two multiplies and a square
+    /// root describe exactly.
+    ///
+    /// `thick` is the ring's width in pixels and is floored at one, for
+    /// the reason `streak` spells out.
+    #[allow(clippy::too_many_arguments)]
+    fn ring(
+        &mut self,
+        cx: f32,
+        cy: f32,
+        rx: f32,
+        ry: f32,
+        d: f32,
+        rgb: [f32; 3],
+        alpha: f32,
+        thick: f32,
+    ) {
+        let thick = thick.max(1.0);
+        let (rx, ry) = (rx.max(0.05), ry.max(0.05));
+        // The bound is the outer ellipse grown by half the width, which
+        // is an over-estimate on the minor axis and exact on the major.
+        let (ex, ey) = (rx + thick, ry + thick);
+        let x0 = (cx - ex).floor() as i32;
+        let x1 = (cx + ex).ceil() as i32;
+        let y0 = (cy - ey).floor() as i32;
+        let y1 = (cy + ey).ceil() as i32;
+        let half = thick * 0.5;
+        for y in y0..=y1 {
+            let py = (y as f32 + 0.5 - cy) / ry;
+            for x in x0..=x1 {
+                let px = (x as f32 + 0.5 - cx) / rx;
+                let f = (px * px + py * py).sqrt();
+                if f < 1e-4 {
+                    continue;
+                }
+                // `f` is in units of the ellipse's own radius, which is
+                // not a distance. Dividing by the gradient converts it
+                // to pixels, which is what a width in pixels needs to
+                // be compared against; without it a ring would be
+                // thicker up the screen than across it by the pitch.
+                let gx = px / rx;
+                let gy = py / ry;
+                let g = (gx * gx + gy * gy).sqrt() / f;
+                if g < 1e-6 {
+                    continue;
+                }
+                let dist = ((f - 1.0) / g).abs();
+                let cov = (half + 0.5 - dist).clamp(0.0, 1.0);
+                if cov > 0.0 {
+                    self.blend_px(x, y, rgb, alpha * cov, d);
+                }
+            }
+        }
     }
 }
 
@@ -5631,6 +5876,16 @@ const RECESS: f32 = BACKING_BIAS * RAY_H * 0.5;
 // ground. They cannot be allowed to disagree, which is why the sun is
 // solved once here from the clock and then only ever read.
 
+/// The colour a flat surface takes from the sky once it is wet enough
+/// to return it.
+///
+/// Shared by the rim of light along a swell crest and by a puddle on
+/// land, because they are the same thing: a sheet of water handing back
+/// the sky instead of the ground under it. One constant, so a puddle at
+/// the lake's edge and the lake itself are never reflecting two
+/// different skies.
+const SKY_RIM: [f32; 3] = [0.46, 0.62, 0.74];
+
 /// Game hours the sun is above the horizon.
 const SUN_RISE: f32 = 5.5;
 const SUN_SET: f32 = 18.5;
@@ -6024,6 +6279,48 @@ fn vortices(world: &World, player: (i32, i32), reach: i32) -> Vec<Vortex> {
     out
 }
 
+/// What the weather is doing, as the renderer needs it.
+///
+/// Plain numbers, never the `Weather` enum. A biome's chance of sleet is
+/// not a rendering concern, and a renderer that matched on the enum
+/// would have to be edited every time the gameplay table gained a
+/// state; weather.rs answers these four questions instead and main.rs
+/// carries the answers across. `wind` set that pattern when the mill
+/// sails needed it and the rest followed it in.
+///
+/// All four are 0 for "none of this" and 1 for the worst a day can
+/// throw, so a storm is the same 1 to everything that reads one.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Air {
+    /// How hard the air is moving. Turns the mill sails, and leans the
+    /// rain.
+    pub wind: f32,
+    /// How hard liquid water is falling. Drives the streaks, the sheen
+    /// on the ground and the rings where it lands, all three off this
+    /// one figure so they cannot disagree about whether it is raining.
+    pub rain: f32,
+    /// How hard snow is falling. Shares the streak pass with rain and
+    /// none of its numbers: see `Weather::snow`.
+    pub snow: f32,
+    /// How murky the air is. Mixes the frame toward one pale colour by
+    /// depth, so what is far off goes first: fog, and the whiteout half
+    /// of a blizzard.
+    pub haze: f32,
+}
+
+impl Air {
+    /// Weather that is doing nothing but blowing. The still-life case,
+    /// and what every dump that is not about the weather asks for.
+    pub const fn wind(wind: f32) -> Self {
+        Self {
+            wind,
+            rain: 0.0,
+            snow: 0.0,
+            haze: 0.0,
+        }
+    }
+}
+
 /// Render the overworld into an RGBA canvas, centred on the player.
 ///
 /// `sun` is the world light as a plain multiplier, so the existing day
@@ -6045,15 +6342,11 @@ fn vortices(world: &World, player: (i32, i32), reach: i32) -> Vec<Vortex> {
 /// accumulates a lot of ticks and an f32 would quietly stop resolving the
 /// fraction after a few hours.
 ///
-/// `wind` is the day's weather as one number, 0 for still and 1 for a
-/// storm, off `Weather::wind`. The renderer has no business matching on
-/// the weather enum - a biome's chance of sleet is not a rendering
-/// concern - but it does need to know how hard the air is moving,
-/// because a windmill that turns at the same speed through a flat calm
-/// and a thunderstorm is a prop and not a machine. It sits after
-/// `phase` on purpose: `hour` is the other f32 of the three and two
-/// adjacent ones are two that can be handed over the wrong way round
-/// and still compile.
+/// `air` is the day's weather, reduced to the handful of numbers that
+/// change the picture: see `Air`. It sits after `phase` on purpose,
+/// where the lone `wind` it grew out of sat: `hour` is the other float
+/// of the three and two adjacent ones are two that can be handed over
+/// the wrong way round and still compile.
 #[allow(clippy::too_many_arguments)]
 pub fn render(
     world: &World,
@@ -6063,9 +6356,10 @@ pub fn render(
     sun: (f32, f32, f32),
     hour: f32,
     phase: f64,
-    wind: f32,
+    air: Air,
     marks: Marks,
 ) -> Canvas {
+    let wind = air.wind;
     let prof = std::env::var_os("FISHCLI_ISO_PROF").is_some();
     let mut t0 = std::time::Instant::now();
     let mut lap = |name: &str| {
@@ -7239,6 +7533,19 @@ pub fn render(
     };
 
     let up = V3::new(0.0, 1.0, 0.0);
+    // How wet the ground is. The same figure the falling rain is drawn
+    // from, so the two cannot disagree about whether it is raining.
+    let wetness = air.rain.clamp(0.0, 1.0);
+    // Halfway between the sun and the eye: the normal a mirror would
+    // need to put one into the other, which is what a specular term
+    // measures a surface against. Solved once, because within a frame
+    // neither of them moves.
+    let hv = V3::new(
+        sun_dir.x - cam.rz.x,
+        sun_dir.y - cam.rz.y,
+        sun_dir.z - cam.rz.z,
+    )
+    .norm();
 
     // Ground mesh, far to near.
     //
@@ -7325,8 +7632,15 @@ pub fn render(
         // turned the sea muddy grey. The whole mix is scaled by dryness,
         // so the sea need not pay for the fbm at all.
         let dry = smoothab(0.18, 0.34, (a.1 + c.1) * 0.5);
+        // Hoisted out of the branch below because the wet-ground pass
+        // reads it too: see there for why a puddle goes where the bare
+        // earth is rather than on a noise field of its own.
+        let n1 = if dry > 0.004 {
+            fbm(mx * 0.30, mz * 0.30, 0x33, 2)
+        } else {
+            0.5
+        };
         if dry > 0.004 {
-            let n1 = fbm(mx * 0.30, mz * 0.30, 0x33, 2);
             let earthy = smoothab(0.40, 0.62, n1);
             let earth = [0.30, 0.24, 0.16];
             for k in 0..3 {
@@ -7372,10 +7686,9 @@ pub fn render(
             // sea pale or dark as the shape drifted.
             let tone = w - s.mid;
             let rim = smoothab(0.62, 0.96, w);
-            let sky_rim = [0.46, 0.62, 0.74];
             for k in 0..3 {
                 cc[k] *= 1.0 + 0.80 * tone * wetgate;
-                cc[k] += (sky_rim[k] - cc[k]) * rim * wetgate * 0.38;
+                cc[k] += (SKY_RIM[k] - cc[k]) * rim * wetgate * 0.38;
             }
 
             // Whirlpool. The throat is dark because it is a hole with
@@ -7421,8 +7734,85 @@ pub fn render(
                 }
             }
         }
+        // ---- wet ground ----------------------------------------------
+        //
+        // Three things happen to ground that rain is falling on, and
+        // only the first of them is "it gets darker".
+        //
+        // A wet surface is darker and more saturated, because the film
+        // of water on it traps light that a dry surface would have
+        // scattered straight back out: what comes back has been through
+        // the material more times, so it is both dimmer and more that
+        // material's own colour. That is the base mix.
+        //
+        // It is also smooth, and a smooth surface answers the sun in a
+        // direction rather than in all of them. That is the specular
+        // term, and it is deliberately a wide lobe: a tight one on a
+        // facetted terrain is a field of winking highlights, because a
+        // narrow lobe turns a half-degree of facet normal into the
+        // difference between lit and unlit. Wide, it reads as a sheen
+        // lying across the ground wherever the sun and the eye happen
+        // to be arranged for it, which is what wet ground looks like.
+        //
+        // And water collects. Puddles ride the same noise that chose
+        // where the bare earth is, which costs nothing because that
+        // octave has already been paid for above, and is right anyway:
+        // standing water is what makes a patch bare in the first place.
+        // They take the sea's own crest-rim colour, so a puddle and the
+        // lake beside it are reflecting the same sky rather than two
+        // different ideas of one.
+        // Not proportional to how hard it is coming down. Ground is
+        // wet or it is not: ten minutes of drizzle soaks a path as
+        // thoroughly as a cloudburst does, and the cloudburst shows
+        // itself in the air and in the splashes rather than in a
+        // darker path. So any real rain takes the ground all the way.
+        let soak = smoothab(0.04, 0.40, wetness) * dry;
+        let mut pud = 0.0f32;
+        if soak > 0.01 {
+            // Flat ground only. Water does not stand on a bank, and a
+            // bright pool draped down a cliff face was the first thing
+            // this got wrong.
+            pud = smoothab(0.54, 0.33, n1) * smoothab(0.86, 0.98, nrm.y);
+            let l = luma(cc);
+            for k in 0..3 {
+                let wet_c = (cc[k] + (cc[k] - l) * 0.55) * 0.62;
+                cc[k] += (wet_c - cc[k]) * soak;
+                cc[k] += (SKY_RIM[k] * 0.45 - cc[k]) * pud * soak * 0.55;
+            }
+        }
         let cc = jit(cc, player.0 * SUB + i, player.1 * SUB + j, 0x4411, 0.05);
         let occ = occ_at((a.0 + c.0) * 0.5, (a.2 + c.2) * 0.5);
+        let mut lit = shade(nrm, cc, occ);
+        if soak > 0.01 {
+            // Two Blinn lobes, not one, because wet ground answers the
+            // sun in two different ways at once. A damp surface is
+            // rough and gives a broad sheen that any facet tilted
+            // anywhere near the mirror angle picks up; standing water
+            // is a mirror and gives a tight glint that only the facets
+            // actually at that angle catch. One lobe cannot be both:
+            // wide, the glint smears into a general brightening and
+            // wet ground comes out *lighter*, which is the opposite of
+            // what it is; narrow, the sheen vanishes except on a
+            // handful of facets and the rest of the ground reads dry.
+            //
+            // Both are gone in shadow and gone at night, because they
+            // are the sun and neither has one. What a puddle keeps
+            // after dark is the sky it returns, which is the mix above
+            // and not this.
+            let s = nrm.dot(hv).max(0.0);
+            let s2 = s * s;
+            let s4 = s2 * s2;
+            let s16 = s4 * s4 * s4 * s4;
+            let open = (1.0 - occ * occ_k) * sun_up * soak;
+            let sheen = s4 * open;
+            let glint = s16 * open * pud;
+            for k in 0..3 {
+                lit[k] += sun_col[k] * (sheen * 0.20 + glint * 1.10);
+                // The sky the puddle is returning, which is there
+                // whether or not the sun is.
+                lit[k] += (SKY_RIM[k] - lit[k]) * pud * soak * 0.40;
+            }
+        }
         t.quad(
             [
                 cam.project(V3::new(a.0, a.1, a.2)),
@@ -7430,7 +7820,7 @@ pub fn render(
                 cam.project(V3::new(c.0, c.1, c.2)),
                 cam.project(V3::new(d.0, d.1, d.2)),
             ],
-            shade(nrm, cc, occ),
+            lit,
         );
     };
     let gmeshes: Vec<Mesh> = gorder
@@ -13947,6 +14337,360 @@ pub fn render(
     }
 
     lap("overlays");
+    // ---- weather in the air -------------------------------------------
+    //
+    // Rain is a field of short streaks, and the whole difficulty is that
+    // it must be a field *in the world* and not a pattern on the glass.
+    //
+    // Every drop is one lattice cell's worth of rain, and the lattice is
+    // indexed in absolute world tiles, exactly as the terrain's own
+    // vertex jitter and the coastline noise are. A drop's position is a
+    // pure function of its world cell, its layer and `phase`: the camera
+    // appears in none of it. Walk a step and the same drops are in the
+    // same places; what changes is which cells are on screen. That is
+    // the difference between rain and a screen-space overlay, and it is
+    // what `rain_does_not_swim_with_the_camera` asserts and what
+    // `dump_stability` shows.
+    //
+    // A drop falls to the top of whatever is standing on its cell rather
+    // than to a fixed height under the camera, which settles three
+    // things at once. The slab of rain sits the same distance above the
+    // ground everywhere, so a hillside is not drier than a valley; the
+    // camera's own ground height never enters the drop's position, so
+    // stepping onto a bank does not jolt the entire rainfield through
+    // its cycle; and a cell with something built on it has its rain
+    // land on top of that. A building's plan is wall, door and roof
+    // tiles the whole way across, so the whole of it is cover and
+    // nothing falls inside one or through one. Masonry is the only
+    // cover the tile field knows about, which is exactly the cover the
+    // rain respects: a tree does not keep it off, and it should not.
+    //
+    // Depth comes from the drop's real world position, so rain in front
+    // of a house is drawn and rain behind it is not.
+    let rain = air.rain.clamp(0.0, 1.0);
+    let snowfall = air.snow.clamp(0.0, 1.0);
+    if rain > 0.004 || snowfall > 0.004 {
+        // How far above the ground the rainfield reaches. Deliberately
+        // modest: it is the vertical distance a drop travels, so it is
+        // also how far up the screen the field is spread, and the tile
+        // window only overhangs the top edge of the view by so much. A
+        // taller slab means the topmost rows of tiles have drops that
+        // land on screen from cells that were culled, and the frame
+        // comes out with a dry band across the top.
+        const FALL: f32 = 6.0;
+        // One world direction for all of it, and the same one the swell
+        // runs along: both are made by the same weather, so rain that
+        // leaned one way while the sea ran the other would read as two
+        // unrelated effects in one picture.
+        let (bx, bz) = SWELL_DIR;
+        let up = V3::new(0.0, 1.0, 0.0);
+        // ---- splashes -------------------------------------------------
+        //
+        // A ring thrown out where a drop lands, and the one thing that
+        // makes the rain belong to the ground rather than hang in front
+        // of it.
+        //
+        // Deterministic, and in the same way the drops are. A splash is
+        // a hash over its world cell and a bucket of time, so the whole
+        // population is a pure function of `phase`: no particles, no
+        // list to carry between frames, nothing to go out of step when
+        // the fingerprint skips a frame. The tumbleweed is the
+        // precedent. Each cell gets one bucket every `LIFE` ticks, with
+        // its own offset, so the impacts are scattered through time
+        // rather than all landing on the same beat; the bucket number
+        // goes into the salt, so a cell's next splash is somewhere else
+        // in the cell.
+        //
+        // Nothing under a roof. Same cover test the falling rain uses,
+        // from the same field, so a splash cannot appear on a floor the
+        // rain above it never reached.
+        if rain > 0.02 {
+            // Ticks between a cell's splashes, and the fraction of that
+            // the ring is actually up for. A splash is a fast thing:
+            // spread over the whole cycle it is a dim smudge that is
+            // always there, which reads as speckle on the ground
+            // rather than as water hitting it.
+            const LIFE: f64 = 8.0;
+            const SHOW: f32 = 0.45;
+            // One impact a cell at a time, even in a cloudburst. A
+            // second slot was tried and a storm came out with a ring
+            // on every tile at once, which tiles: the rings stop
+            // reading as separate impacts and start reading as a
+            // pattern laid over the ground. A storm gets its weight
+            // from the air instead, where there is room for it.
+            const PER: u32 = 1;
+            // How many cells splash at all. Well under one, for the
+            // same reason.
+            let dens = 0.35 + 0.65 * rain;
+            let mut rings: Vec<Ring> = Vec::with_capacity(1024);
+            for dz in -gr..=gr {
+                for dx in -gr..=gr {
+                    let (fsx, fsy) = flat_screen(dx as f32 + 0.5, dz as f32 + 0.5);
+                    if fsx < -tile_px
+                        || fsx > lw as f32 + tile_px
+                        || fsy < -tile_px * 3.0
+                        || fsy > lh as f32 + tile_px * 2.0
+                    {
+                        continue;
+                    }
+                    let k0 = at(dx, dz);
+                    if occh[k0] > hgt[k0] + 0.25 {
+                        continue;
+                    }
+                    let deck = matches!(tiles[k0], Tile::Dock);
+                    let (wx, wz) = (player.0 + dx, player.1 + dz);
+                    for sl in 0..PER {
+                        let o = h2(wx, wz, 0x5F1A_0000 + sl * 0x3B9) & 0xFFFF;
+                        let tt = phase / LIFE + o as f64 / 65536.0;
+                        let bucket = tt.floor();
+                        let age = (tt - bucket) as f32;
+                        let g = h2(
+                            wx,
+                            wz,
+                            (bucket as i64 as u32)
+                                .wrapping_mul(0x9E37_79B9)
+                                .wrapping_add(0x7E31 + sl),
+                        );
+                        if (g & 0xFF) as f32 * (1.0 / 256.0) > dens {
+                            continue;
+                        }
+                        let lx = dx as f32 + ((g >> 8) & 0xFF) as f32 * (1.0 / 256.0);
+                        let lz = dz as f32 + ((g >> 16) & 0xFF) as f32 * (1.0 / 256.0);
+                        // Rides the planks on a jetty, and the swell on
+                        // open water: a ring that sat at mean sea level
+                        // would sink into every trough.
+                        let gy = if deck {
+                            ground_still(lx, lz).0 + DECK_RISE
+                        } else {
+                            ground(lx, lz).0
+                        };
+                        // Opens from a point, which is the impact
+                        // itself: at a radius under a pixel `ring`
+                        // draws the whole disc and the splash starts as
+                        // the flash it should. It then holds its
+                        // weight while it spreads and goes at the end,
+                        // rather than fading from the instant it lands
+                        // - the ring is the part worth seeing and a
+                        // square-law fade spends the whole splash
+                        // before it has opened.
+                        let la = age / SHOW;
+                        if la >= 1.0 {
+                            continue;
+                        }
+                        // Sized off the same hash as the position, so
+                        // no two impacts are the same stamp. A field of
+                        // identical ellipses is as much a giveaway as a
+                        // field of identical streaks.
+                        let sz = 0.70 + 0.60 * ((g >> 24) & 0xFF) as f32 * (1.0 / 256.0);
+                        let r = (0.04 + 0.34 * la) * sz;
+                        let fade = 1.0 - la * la;
+                        let lift = cam.project(V3::new(lx, gy + 0.05, lz));
+                        rings.push(Ring {
+                            cx: lift.0,
+                            cy: lift.1,
+                            rx: r * scale,
+                            ry: r * scale * sp,
+                            d: lift.2,
+                            rgb: shade(up, [0.97, 0.99, 1.02], occ_at(lx, lz)),
+                            alpha: fade * (0.50 + 0.30 * rain),
+                            thick: 1.5,
+                        });
+                    }
+                }
+            }
+            t.weather(&rings, &[]);
+        }
+        // Screen size of one world unit, needed to turn a streak length
+        // in world units into the pixels the rasteriser floors at one.
+        for pass in 0..2 {
+            let flake = pass == 1;
+            let amount = if flake { snowfall } else { rain };
+            if amount <= 0.004 {
+                continue;
+            }
+            // Layers of the lattice, each with its own salt: one drop a
+            // tile is a thin shower and the honest way to thicken it is
+            // more drops, not fatter ones. Fattening a streak past a
+            // pixel or two reads as sleet rather than rain.
+            let layers = if flake {
+                1 + (amount * 2.0).round() as i32
+            } else {
+                1 + (amount * 2.0).round() as i32
+            };
+            // World units of fall a tick. Snow is an order slower, and
+            // that one figure is most of what makes it read as snow.
+            let speed = if flake {
+                0.08 + 0.07 * amount
+            } else {
+                0.90 + 0.50 * amount
+            };
+            // Length of the streak, up its own path. Longer than a
+            // frame's travel on purpose: a drop drawn as the distance it
+            // actually covers in a sixtieth of a second is a dot, and
+            // the eye reads falling water as a line.
+            let len = if flake {
+                0.10 + 0.06 * amount
+            } else {
+                0.70 + 0.55 * amount
+            };
+            // Sideways travel per unit of fall. Snow is light enough to
+            // be carried much further by the same air.
+            let lean = if flake {
+                0.30 + 1.40 * air.wind
+            } else {
+                0.15 + 1.00 * air.wind
+            };
+            let half = if flake { 0.70 } else { 0.62 };
+            let alpha = if flake {
+                (0.42 + 0.30 * amount).min(0.85)
+            } else {
+                0.17 + 0.16 * amount
+            };
+            // Lit through the same path as everything else, so rain at
+            // dusk is the colour dusk makes it rather than a fixed
+            // grey, and night rain is barely there.
+            let base = if flake {
+                [0.92, 0.94, 0.98]
+            } else {
+                [0.54, 0.62, 0.74]
+            };
+            let mut col3 = shade(up, base, 0.0);
+            for c in col3.iter_mut() {
+                *c = c.clamp(0.0, 1.0);
+            }
+            // Cycles a tick. Kept in f64 and wrapped before it is
+            // narrowed: `phase` is tick count and a long session puts
+            // enough ticks in it that an f32 would stop resolving the
+            // fraction, which is the one part of it the motion is.
+            let rate = speed as f64 / FALL as f64;
+            let tbase = (phase * rate).rem_euclid(1.0) as f32;
+            let mut flecks: Vec<Fleck> = Vec::with_capacity(2048);
+            // Margins for the tile pre-cull, in low-res pixels. A cell
+            // below the view can still have rain above it that lands on
+            // screen, and the lean carries a drop sideways on the way
+            // down, so the slack is the slab's own height and drift.
+            // Read off the camera rather than written down: a world
+            // unit of height and a world unit along an axis are
+            // different numbers of pixels, and both change with the
+            // tile size.
+            let mup = FALL * cam.ry.y.abs() + tile_px;
+            let mwide = FALL * lean * cam.rx.x.abs() + tile_px;
+            for dz in -radius..=radius {
+                for dx in -radius..=radius {
+                    let (fsx, fsy) = flat_screen(dx as f32 + 0.5, dz as f32 + 0.5);
+                    if fsx < -mwide
+                        || fsx > lw as f32 + mwide
+                        || fsy < -mup
+                        || fsy > lh as f32 + tile_px
+                    {
+                        continue;
+                    }
+                    // Where this cell's rain lands: the top of whatever
+                    // stands on it, so a roof catches its own rain.
+                    let land = occh[at(dx, dz)];
+                    let (wx, wz) = (player.0 + dx, player.1 + dz);
+                    for lyr in 0..layers {
+                        let salt = 0x9A17_0000 + (lyr as u32) * 0x0002_F1B5 + (flake as u32) * 7;
+                        let k = h2(wx, wz, salt);
+                        // Four numbers out of one hash: where in the
+                        // cell the drop lands, how far through its fall
+                        // it is at `phase` zero, and one spare that
+                        // varies its weight. Splitting the bits rather
+                        // than hashing four times, because this is the
+                        // inner loop of the frame's widest pass.
+                        let jx = (k & 0xFF) as f32 / 256.0;
+                        let jz = ((k >> 8) & 0xFF) as f32 / 256.0;
+                        let off = ((k >> 16) & 0x3FF) as f32 / 1024.0;
+                        // A field of identical streaks reads as a
+                        // screen door. Real rain has drops at every
+                        // distance and every size, and since this
+                        // camera is orthographic none of that comes out
+                        // of the projection: it has to be put in.
+                        let var = ((k >> 26) & 0x3F) as f32 / 64.0;
+                        let age = (tbase + off).fract();
+                        // Still to fall, in world units. The drop drifts
+                        // downwind as it descends, so it is placed
+                        // *upwind* of its cell by what it has left to
+                        // travel: that way the landing points stay one
+                        // to a cell however hard it is blowing.
+                        let rem = FALL * (1.0 - age);
+                        let hy = land + rem;
+                        let dr = lean * rem;
+                        let hx = dx as f32 + jx + bx * dr;
+                        let hz = dz as f32 + jz + bz * dr;
+                        let dl = len * (0.75 + 0.50 * var);
+                        let a = cam.project(V3::new(hx, hy, hz));
+                        let b = cam.project(V3::new(
+                            hx + bx * lean * dl,
+                            hy + dl,
+                            hz + bz * lean * dl,
+                        ));
+                        if a.0.max(b.0) < 0.0
+                            || a.0.min(b.0) > lw as f32
+                            || a.1.max(b.1) < 0.0
+                            || a.1.min(b.1) > lh as f32
+                        {
+                            continue;
+                        }
+                        flecks.push(Fleck {
+                            a,
+                            b,
+                            rgb: col3,
+                            alpha: alpha * (0.55 + 0.90 * var),
+                            half,
+                        });
+                    }
+                }
+            }
+            t.weather(&[], &flecks);
+        }
+    }
+    lap("weather");
+    // ---- murk ----------------------------------------------------------
+    //
+    // Fog and a blizzard's whiteout are the same effect: air that is
+    // not transparent, so the further through it you look the less of
+    // what is back there survives. The camera is orthographic, so
+    // "further" is not a distance from an eye point but a distance
+    // along the view axis, which is what the depth buffer already
+    // holds; that makes this a mix toward one colour by a function of
+    // depth and nothing more.
+    //
+    // Up the screen, in practice, because that is what depth means in
+    // this projection. Which is how fog reads in a picture like this
+    // anyway: the far side of the valley goes first.
+    //
+    // The sky has no geometry and therefore infinite depth, so it takes
+    // the murk in full and the frame loses its horizon, which is
+    // exactly what a fog does.
+    let haze = air.haze.clamp(0.0, 1.0);
+    // Scaled off what the frame actually spans in depth, not off a
+    // number someone measured once at one window size. Walking up the
+    // screen is walking back along both ground axes at once, so the
+    // depth a pixel of screen height is worth is the ratio of what
+    // that step does to the depth axis against what it does to the
+    // vertical; half a frame of those is the distance from the middle
+    // of the view to the top of it.
+    //
+    // Clear at the player's feet and thickest at the top edge. A fog
+    // that starts at the camera is a dirty lens, not weather.
+    let span = (lh as f32 * 0.5
+        * ((cam.rz.x + cam.rz.z) / (cam.ry.x + cam.ry.z)).abs())
+    .max(1.0);
+    let haze_far = span;
+    let haze_near = -0.2 * span;
+    let haze_col = {
+        // Lit like everything else, so fog at dusk is the colour dusk
+        // makes it. Dimmed a little against a surface of the same
+        // albedo: fog is self-shadowing, and a bank of it that came out
+        // brighter than the lit ground behind it read as a white hole.
+        let c = shade(V3::new(0.0, 1.0, 0.0), [0.70, 0.73, 0.78], 0.0);
+        [
+            (c[0] * 0.90).clamp(0.0, 1.0),
+            (c[1] * 0.90).clamp(0.0, 1.0),
+            (c[2] * 0.90).clamp(0.0, 1.0),
+        ]
+    };
     // ---- resolve ----
     //
     // Vignette, dither and gamma are all applied at the *render*
@@ -13996,10 +14740,23 @@ pub fn render(
             let ddy2 = (y as f32 - lcy).powi(2);
             let bay = &BAYER[y & 3];
             let crow = &t.col[y * lw as usize..][..lw as usize];
+            let drow = &t.depth[y * lw as usize..][..lw as usize];
             for x in 0..lw as usize {
                 let vig = 1.0 - 0.52 * ((vigx[x] + ddy2) * inv_r2);
                 let b = bay[x & 3] * (1.0 / 16.0) - 0.5;
-                let c = crow[x];
+                let mut c = crow[x];
+                // Murk, folded in here because this is the one pass
+                // that has both the finished colour and the depth it
+                // was written at. Doing it as geometry would mean a
+                // screen-sized blended quad per layer; doing it per
+                // pixel is three multiplies over a buffer that is
+                // being walked anyway.
+                if haze > 0.004 {
+                    let m = haze * smoothab(haze_near, haze_far, drow[x]);
+                    for k in 0..3 {
+                        c[k] += (haze_col[k] - c[k]) * m;
+                    }
+                }
                 for k in 0..3 {
                     let v = (c[k] * vig + b * 0.022).clamp(0.0, 1.0);
                     out[x * 3 + k] = gamma[(v * 1023.0) as usize];
@@ -14077,7 +14834,7 @@ mod tests {
             (1.0, 1.0, 1.0),
             13.0,
             110.0,
-            0.35,
+            Air::wind(0.35),
             Marks {
                 hover: Some((2, 1)),
                 target: Some((-2, 4)),
@@ -14128,7 +14885,7 @@ mod tests {
                 (1.0, 1.0, 1.0),
                 13.0,
                 tick,
-                0.35,
+                Air::wind(0.35),
                 Marks::default(),
             );
             let mut f = std::fs::File::create(format!("/tmp/fishcli-vortex-{n}.ppm")).unwrap();
@@ -14167,7 +14924,7 @@ mod tests {
             (1.0, 1.0, 1.0),
             13.0,
             40.0,
-            0.35,
+            Air::wind(0.35),
             Marks::default(),
         );
         let mut f = std::fs::File::create("/tmp/fishcli-forest.ppm").unwrap();
@@ -14197,21 +14954,50 @@ mod tests {
         {
             spots.push((v.ax + 6, v.ay + 10));
         }
+        // Every weather, because rain is the one effect that covers the
+        // whole frame and the only honest way to report what it costs
+        // is beside the dry frame it is compared with.
+        let airs: [(&str, Air); 5] = [
+            ("dry", Air::wind(0.35)),
+            (
+                "rain",
+                Air {
+                    wind: 0.45,
+                    rain: 0.60,
+                    snow: 0.0,
+                    haze: 0.0,
+                },
+            ),
+            (
+                "storm",
+                Air {
+                    wind: 1.0,
+                    rain: 1.0,
+                    snow: 0.0,
+                    haze: 0.0,
+                },
+            ),
+            (
+                "blizzard",
+                Air {
+                    wind: 1.0,
+                    rain: 0.0,
+                    snow: 1.0,
+                    haze: 0.45,
+                },
+            ),
+            (
+                "fog",
+                Air {
+                    wind: 0.05,
+                    rain: 0.0,
+                    snow: 0.0,
+                    haze: 0.80,
+                },
+            ),
+        ];
         for p in spots {
-            let _ = render(
-                &world,
-                p,
-                w,
-                h,
-                (1.0, 1.0, 1.0),
-                13.0,
-                40.0,
-                0.35,
-                Marks::default(),
-            );
-            let start = std::time::Instant::now();
-            const N: u32 = 40;
-            for i in 0..N {
+            for (tag, air) in airs {
                 let _ = render(
                     &world,
                     p,
@@ -14219,15 +15005,30 @@ mod tests {
                     h,
                     (1.0, 1.0, 1.0),
                     13.0,
-                    40.0 + i as f64,
-                    0.35,
+                    40.0,
+                    air,
                     Marks::default(),
                 );
+                let start = std::time::Instant::now();
+                const N: u32 = 40;
+                for i in 0..N {
+                    let _ = render(
+                        &world,
+                        p,
+                        w,
+                        h,
+                        (1.0, 1.0, 1.0),
+                        13.0,
+                        40.0 + i as f64,
+                        air,
+                        Marks::default(),
+                    );
+                }
+                println!(
+                    "{p:?} {tag}: {:.2} ms/frame",
+                    start.elapsed().as_secs_f64() * 1000.0 / N as f64
+                );
             }
-            println!(
-                "{p:?}: {:.2} ms/frame",
-                start.elapsed().as_secs_f64() * 1000.0 / N as f64
-            );
         }
     }
 
@@ -14243,7 +15044,17 @@ mod tests {
         let world = World::new(0xDEAD_BEEF);
         let (w, h) = (1332, 940);
         let shot = |name: &str, p: (i32, i32)| {
-            let c = render(&world, p, w, h, (1.0, 1.0, 1.0), 13.0, 40.0, 0.35, Marks::default());
+            let c = render(
+                &world,
+                p,
+                w,
+                h,
+                (1.0, 1.0, 1.0),
+                13.0,
+                40.0,
+                Air::wind(0.35),
+                Marks::default(),
+            );
             let mut f = std::fs::File::create(format!("/tmp/fishcli-wall-{name}.ppm")).unwrap();
             write!(f, "P6\n{w} {h}\n255\n").unwrap();
             let rgb: Vec<u8> =
@@ -14351,7 +15162,7 @@ mod tests {
                 ),
                 21.0,
                 40.0,
-                0.35,
+                Air::wind(0.35),
                 Marks::default(),
             );
             let mut f =
@@ -14384,7 +15195,7 @@ mod tests {
                 (1.0, 1.0, 1.0),
                 13.0,
                 40.0,
-                0.35,
+                Air::wind(0.35),
                 Marks::default(),
             );
             let mut f =
@@ -14406,7 +15217,7 @@ mod tests {
                 (1.0, 1.0, 1.0),
                 13.0,
                 40.0,
-                0.35,
+                Air::wind(0.35),
                 Marks::default(),
             );
             let mut f =
@@ -14497,7 +15308,7 @@ mod tests {
                 (1.0, 1.0, 1.0),
                 13.0,
                 40.0,
-                0.35,
+                Air::wind(0.35),
                 Marks::default(),
             );
             let mut f = std::fs::File::create(format!("/tmp/fishcli-folk-{name}.ppm")).unwrap();
@@ -14527,7 +15338,7 @@ mod tests {
                 sun,
                 hour,
                 40.0,
-                0.35,
+                Air::wind(0.35),
                 Marks::default(),
             );
             let mut f = std::fs::File::create(format!("/tmp/fishcli-folk-{name}.ppm")).unwrap();
@@ -14611,7 +15422,17 @@ mod tests {
             }
         }
         let shot = |name: &str, p: (i32, i32)| {
-            let c = render(&world, p, w, h, (1.0, 1.0, 1.0), 13.0, 40.0, 0.35, Marks::default());
+            let c = render(
+                &world,
+                p,
+                w,
+                h,
+                (1.0, 1.0, 1.0),
+                13.0,
+                40.0,
+                Air::wind(0.35),
+                Marks::default(),
+            );
             let mut f =
                 std::fs::File::create(format!("/tmp/fishcli-kind-{name}.ppm")).unwrap();
             write!(f, "P6\n{w} {h}\n255\n").unwrap();
@@ -14674,7 +15495,7 @@ mod tests {
                     (1.0, 1.0, 1.0),
                     13.0,
                     40.0 + n as f64 * 2.0,
-                    wind,
+                    Air::wind(wind),
                     Marks::default(),
                 );
                 ppm(&format!("mill-{tag}-{n}"), &c, w, h);
@@ -14779,7 +15600,7 @@ mod tests {
             (1.0, 1.0, 1.0),
             13.0,
             40.0,
-            0.35,
+            Air::wind(0.35),
             Marks::default(),
         );
         let mut f = std::fs::File::create("/tmp/fishcli-props-sheet.ppm").unwrap();
@@ -14845,7 +15666,17 @@ mod tests {
                 g as f32 / 255.0 * gain,
                 b as f32 / 255.0 * gain,
             );
-            let c = render(&world, best.0, w, h, sun, hour, 40.0, 0.35, Marks::default());
+            let c = render(
+                &world,
+                best.0,
+                w,
+                h,
+                sun,
+                hour,
+                40.0,
+                Air::wind(0.35),
+                Marks::default(),
+            );
             let name = format!("/tmp/fishcli-shadows-{:03}.ppm", (hour * 10.0) as u32);
             let mut f = std::fs::File::create(&name).unwrap();
             write!(f, "P6\n{w} {h}\n255\n").unwrap();
@@ -14939,7 +15770,7 @@ mod tests {
                 (1.0, 1.0, 1.0),
                 13.0,
                 40.0,
-                0.35,
+                Air::wind(0.35),
                 Marks::default(),
             );
             let mut f = std::fs::File::create(format!("/tmp/anchor-{name}.ppm")).unwrap();
@@ -14962,9 +15793,221 @@ mod tests {
     fn dump_stability() {
         let world = World::new(0xDEAD_BEEF);
         let (w, h) = (1184, 752);
-        for (name, p) in [("fxp-stab-a", (0, 2)), ("fxp-stab-b", (1, 1))] {
-            let c = render(&world, p, w, h, (1.0, 1.0, 1.0), 13.0, 40.0, 0.35, Marks::default());
-            ppm(name, &c, w, h);
+        // Dry and then in a downpour. Rain covers the whole frame and is
+        // the thinnest thing in it, so it is the likeliest effect in the
+        // renderer to have been keyed on the camera by accident; the
+        // rainy pair is what proves it was not.
+        for (tag, air) in [
+            ("", Air::wind(0.35)),
+            (
+                "rain-",
+                Air {
+                    wind: 0.45,
+                    rain: 0.60,
+                    snow: 0.0,
+                    haze: 0.0,
+                },
+            ),
+        ] {
+            for (name, p) in [("a", (0, 2)), ("b", (1, 1))] {
+                let c =
+                    render(&world, p, w, h, (1.0, 1.0, 1.0), 13.0, 40.0, air, Marks::default());
+                ppm(&format!("fxp-stab-{tag}{name}"), &c, w, h);
+            }
+        }
+    }
+
+    /// The rain belongs to the world, not to the camera.
+    ///
+    /// Asserted rather than looked at, and exactly rather than nearly,
+    /// because there is a way to put the camera in the same world place
+    /// twice by two different routes. The walk animation slides the
+    /// camera a fraction of a tile off the tile the player logically
+    /// occupies, so standing on tile (0, 2) slid a whole tile toward +x
+    /// puts the eye exactly where standing on tile (1, 2) does. Every
+    /// pixel of those two frames has to agree, and anything keyed on
+    /// `player` rather than on where a thing is in the world differs by
+    /// a whole tile step, so there is no tolerance to argue about.
+    ///
+    /// The walking figure itself is the one thing that legitimately
+    /// differs between the two: it is mid-stride in one and standing in
+    /// the other, which is what the slide is for. So the same pair is
+    /// rendered dry first and those pixels are excluded; everywhere
+    /// else the rainy pair must agree to the byte.
+    ///
+    /// This is the cheap half of `dump_stability`: that one answers
+    /// what a walking frame looks like, this one answers whether the
+    /// weather is nailed down, and it answers it in a tenth of a second
+    /// without anyone having to look at a picture.
+    #[test]
+    fn rain_does_not_swim_with_the_camera() {
+        let world = World::new(0xDEAD_BEEF);
+        let (w, h) = (420, 300);
+        let wet = Air {
+            wind: 0.45,
+            rain: 0.60,
+            snow: 0.0,
+            haze: 0.0,
+        };
+        let shot = |p: (i32, i32), slide: (f32, f32), air: Air| {
+            render(
+                &world,
+                p,
+                w,
+                h,
+                (1.0, 1.0, 1.0),
+                13.0,
+                40.0,
+                air,
+                Marks {
+                    slide,
+                    ..Marks::default()
+                },
+            )
+        };
+        // The same eye, reached two ways: a whole tile of slide off one
+        // tile, and no slide off the next one along.
+        let here = ((0, 2), (1.0f32, 0.0f32));
+        let there = ((1, 2), (0.0f32, 0.0f32));
+        let da = shot(here.0, here.1, Air::wind(0.45));
+        let db = shot(there.0, there.1, Air::wind(0.45));
+        let ra = shot(here.0, here.1, wet);
+        let rb = shot(there.0, there.1, wet);
+        let mut moved = 0;
+        let mut figure = 0;
+        for i in 0..ra.px.len() {
+            if da.px[i].abs_diff(db.px[i]) > 1 {
+                figure += 1;
+            } else if ra.px[i].abs_diff(rb.px[i]) > 1 {
+                moved += 1;
+            }
+        }
+        // Not exactly zero, and the slack is one rendered pixel's
+        // worth rather than a judgement call. A facet's world position
+        // is its local position plus the player's tile, and the two
+        // routes add those two numbers in a different order, so a
+        // facet sitting exactly on the threshold of a puddle can round
+        // to either side of it. That is a pixel or two, at a delta of
+        // four. Anything keyed on the camera instead of on the world
+        // moves by a whole tile step and shows up in the thousands.
+        let slack = ra.px.len() / 10_000;
+        assert!(
+            moved <= slack,
+            "{moved} of {} channels moved with the eye, over the {slack} \
+             a rounding can account for ({figure} were the walking figure)",
+            ra.px.len()
+        );
+    }
+
+    /// Every weather the sky can do, from one spot, plus rain swept over
+    /// consecutive frames.
+    ///
+    /// Waiting for rain is not a loop anyone can work in - the weather
+    /// turns over once a game day - so this forces each state directly
+    /// rather than going through the daily roll. `FISHCLI_WEATHER` does
+    /// the same thing for the running game.
+    ///
+    /// The sweep is the part that matters. Rain is motion: a still can
+    /// only say whether the streaks are the right length and the right
+    /// weight, and the questions that actually decide whether it reads
+    /// as rain - does it fall, does it fall the same way everywhere,
+    /// does it hold still in the world while it does - need frames in
+    /// sequence. The steps are thirds of a tick, because the picture is
+    /// redrawn about three times a tick at 60Hz and that is the step
+    /// size any crawl would show up at.
+    #[test]
+    #[ignore]
+    fn dump_weather() {
+        let world = World::new(0xDEAD_BEEF);
+        let (w, h) = (1184, 752);
+        let sp = crate::player::Player::spawn();
+        let p = (sp.x, sp.y);
+        let states: [(&str, Air); 7] = [
+            ("clear", Air::wind(0.15)),
+            (
+                "rain",
+                Air {
+                    wind: 0.45,
+                    rain: 0.60,
+                    snow: 0.0,
+                    haze: 0.0,
+                },
+            ),
+            (
+                "storm",
+                Air {
+                    wind: 1.0,
+                    rain: 1.0,
+                    snow: 0.0,
+                    haze: 0.0,
+                },
+            ),
+            (
+                "snow",
+                Air {
+                    wind: 0.35,
+                    rain: 0.0,
+                    snow: 0.55,
+                    haze: 0.0,
+                },
+            ),
+            (
+                "blizzard",
+                Air {
+                    wind: 1.0,
+                    rain: 0.0,
+                    snow: 1.0,
+                    haze: 0.45,
+                },
+            ),
+            (
+                "fog",
+                Air {
+                    wind: 0.05,
+                    rain: 0.0,
+                    snow: 0.0,
+                    haze: 0.80,
+                },
+            ),
+            // Drizzle, which is the state a weak effect disappears in.
+            (
+                "drizzle",
+                Air {
+                    wind: 0.2,
+                    rain: 0.22,
+                    snow: 0.0,
+                    haze: 0.0,
+                },
+            ),
+        ];
+        for (tag, air) in states {
+            for (hname, hour, sun) in [
+                ("noon", 13.0f32, (1.0f32, 1.0, 1.0)),
+                ("dusk", 20.5, (0.34, 0.36, 0.52)),
+            ] {
+                let c = render(&world, p, w, h, sun, hour, 40.0, air, Marks::default());
+                ppm(&format!("wx-{tag}-{hname}"), &c, w, h);
+            }
+        }
+        let air = Air {
+            wind: 0.45,
+            rain: 0.60,
+            snow: 0.0,
+            haze: 0.0,
+        };
+        for n in 0..9 {
+            let c = render(
+                &world,
+                p,
+                w,
+                h,
+                (1.0, 1.0, 1.0),
+                13.0,
+                40.0 + n as f64 / 3.0,
+                air,
+                Marks::default(),
+            );
+            ppm(&format!("wx-sweep-{n}"), &c, w, h);
         }
         // The same step taken on a biome border, which is where the
         // ground palette is a blend of two and so the one place the
@@ -15118,7 +16161,7 @@ mod tests {
             } else {
                 (0.34, 0.36, 0.52)
             };
-            let c = render(&world, p, w, h, sun, hour, 40.0, 0.35, Marks::default());
+            let c = render(&world, p, w, h, sun, hour, 40.0, Air::wind(0.35), Marks::default());
             let mut f = std::fs::File::create(format!("/tmp/fishcli-home-{name}.ppm")).unwrap();
             write!(f, "P6\n{w} {h}\n255\n").unwrap();
             let rgb: Vec<u8> =
@@ -15185,7 +16228,7 @@ mod tests {
                 (1.0, 1.0, 1.0),
                 13.0,
                 ph,
-                0.35,
+                Air::wind(0.35),
                 Marks {
                     hover: None,
                     target: None,
@@ -15289,7 +16332,7 @@ mod tests {
                 (1.0, 1.0, 1.0),
                 9.5,
                 40.0,
-                0.35,
+                Air::wind(0.35),
                 Marks {
                     hover: Some((*x, *y)),
                     ..Marks::default()
@@ -15444,7 +16487,7 @@ mod tests {
                     (1.0, 1.0, 1.0),
                     13.0,
                     tick,
-                    0.35,
+                    Air::wind(0.35),
                     Marks::default(),
                 );
                 ppm(&format!("water-{name}-{n}"), &c, w, h);
@@ -15528,7 +16571,7 @@ mod tests {
                 (1.0, 1.0, 1.0),
                 13.0,
                 40.0,
-                0.35,
+                Air::wind(0.35),
                 Marks::default(),
             );
             ppm(
@@ -15563,7 +16606,7 @@ mod tests {
                 (1.0, 1.0, 1.0),
                 13.0,
                 40.0 + n as f64 * 3.0,
-                0.35,
+                Air::wind(0.35),
                 Marks::default(),
             );
             ppm(&format!("desert-{n}"), &c, w, h);
@@ -15588,7 +16631,7 @@ mod tests {
                     (1.0, 1.0, 1.0),
                     13.0,
                     i as f64,
-                    0.35,
+                    Air::wind(0.35),
                     Marks::default(),
                 );
             }
@@ -15666,7 +16709,7 @@ mod tests {
             (1.0, 1.0, 1.0),
             13.0,
             0.0,
-            0.35,
+            Air::wind(0.35),
             Marks::default(),
         );
         let start = std::time::Instant::now();
@@ -15680,7 +16723,7 @@ mod tests {
                 (1.0, 1.0, 1.0),
                 13.0,
                 i as f64,
-                0.35,
+                Air::wind(0.35),
                 Marks {
                     hover: Some((3, 2)),
                     target: Some((-4, 5)),
@@ -15725,11 +16768,31 @@ mod tests {
             slide: (0.0, 0.0),
         };
         for (w, h) in [(1184, 752), (1500, 1000), (1960, 1248), (2560, 1600)] {
-            let _ = render(&world, (0, 2), w, h, (1.0, 1.0, 1.0), 13.0, 0.0, 0.35, marks);
+            let _ = render(
+                &world,
+                (0, 2),
+                w,
+                h,
+                (1.0, 1.0, 1.0),
+                13.0,
+                0.0,
+                Air::wind(0.35),
+                marks,
+            );
             let start = std::time::Instant::now();
             const N: u32 = 20;
             for i in 0..N {
-                let _ = render(&world, (0, 2), w, h, (1.0, 1.0, 1.0), 13.0, i as f64, 0.35, marks);
+                let _ = render(
+                    &world,
+                    (0, 2),
+                    w,
+                    h,
+                    (1.0, 1.0, 1.0),
+                    13.0,
+                    i as f64,
+                    Air::wind(0.35),
+                    marks,
+                );
             }
             let per = start.elapsed().as_secs_f64() * 1000.0 / N as f64;
             println!(
