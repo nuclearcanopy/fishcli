@@ -1711,6 +1711,16 @@ struct Site<'a, SH, G> {
     shadow: f32,
 }
 
+// Copy by hand rather than derived: a derive would demand `SH: Copy`
+// and `G: Copy` of the closures, which are held by reference here
+// precisely so they need not be either.
+impl<SH, G> Clone for Site<'_, SH, G> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+impl<SH, G> Copy for Site<'_, SH, G> {}
+
 impl<SH, G> Site<'_, SH, G>
 where
     SH: Fn(V3, [f32; 3], f32) -> [f32; 3],
@@ -3387,6 +3397,732 @@ where
             },
         }
     }
+
+    // ---- village fittings --------------------------------------------
+    //
+    // The things a settlement is made of that are not houses: the well
+    // in the square, the smith's smelter and forge, the chef's pot, the
+    // angler's bench, a lamp, a seat, a grave, a chest. Every one of
+    // them was a tile the renderer had never heard of, so a village was
+    // a ring of roofs around an empty yard.
+    //
+    // They share the gate builders' frame deliberately. A fitting has
+    // the same problem a gateway has - stand a model on a tile, light
+    // it, and throw its shadow - and `Site` already solves it, so there
+    // is one set of primitives and one convention about which way is
+    // front rather than two.
+    //
+    // Scale: a tile is one unit, and a person is about 1.1 of them
+    // tall, so a well's ring is about a third of a tile across and
+    // everything here is small. At three screen pixels to the tenth of
+    // a unit the budget for detail is real but short, which is why
+    // these are built from a handful of chunky masses and not from
+    // staves and nails: see `PX`.
+
+    /// Minimum radius for anything round and thin, half a rendered
+    /// pixel, so the thing comes out a whole pixel wide. A rope or a
+    /// hammer haft at its true thickness is a quarter of a pixel and
+    /// flickers in and out as the camera slides, which is the one
+    /// artefact this renderer has been bitten by most often.
+    const THIN: f32 = PX * 0.55;
+
+    /// The same site with most of the shade taken off it.
+    ///
+    /// For the three fittings that contain a fire. A forge stands in a
+    /// yard beside the smithy and is in the smithy's shadow for most
+    /// of the day, so lit at the ambient of that shadow it collapses
+    /// into one dark smudge with an orange pixel in the middle: the
+    /// anvil, the hammer and the barrel are all there and all the same
+    /// colour as each other. A thing with a fire in it is not lit by
+    /// the sun, so it should never have been asked to be.
+    fn firelit(&self) -> Self {
+        Site {
+            occ: self.occ * 0.30,
+            ..*self
+        }
+    }
+
+    /// A billboarded blob of light: a flame, an ember, a lantern.
+    ///
+    /// Not a disc. `disc` lies flat, and a flat disc seen at the
+    /// camera's pitch keeps barely half its height, so a lantern flame
+    /// a pixel across came out at half a pixel and was dropped
+    /// entirely: the lamps in the home village lit nothing at dusk and
+    /// read as fence posts. Billboarded, and floored at a whole pixel,
+    /// it is always at least one lit pixel however small the source.
+    #[allow(clippy::too_many_arguments)]
+    fn glow(&self, t: &mut Mesh, x: f32, y: f32, z: f32, rad: f32, col: [f32; 3], alpha: f32) {
+        let r = rad.max(PX);
+        t.quad_blend(
+            [
+                self.p(x - WRIGHT.x * r, y + r, z - WRIGHT.z * r),
+                self.p(x + WRIGHT.x * r, y + r, z + WRIGHT.z * r),
+                self.p(x + WRIGHT.x * r, y - r, z + WRIGHT.z * r),
+                self.p(x - WRIGHT.x * r, y - r, z - WRIGHT.z * r),
+            ],
+            col,
+            alpha,
+        );
+    }
+
+    /// Dispatch to the model a fitting tile asks for.
+    fn fit(&self, t: &mut Mesh, sh: &mut Mesh, f: Fitting) {
+        match f {
+            Fitting::Well => self.well(t, sh),
+            Fitting::Forge => self.firelit().forge(t, sh),
+            Fitting::Smelter => self.firelit().smelter(t, sh),
+            Fitting::Pot => self.firelit().cook_pot(t, sh),
+            Fitting::Bait => self.bait_bench(t, sh),
+            Fitting::Lamp => self.lamp(t, sh),
+            Fitting::Seat => self.seat(t, sh),
+            Fitting::Grave => self.grave(t, sh),
+            Fitting::Chest => self.chest(t, sh),
+            Fitting::Curio => self.curio(t, sh),
+        }
+    }
+
+    /// The village well: a stone ring, a frame over it, a bucket on a
+    /// rope.
+    ///
+    /// The ring is a drum of ten faces rather than a box, because the
+    /// well is the one fitting that stands in the middle of a square
+    /// with nothing to line up against, and a square one reads as a
+    /// crate from every angle the camera can take.
+    fn well(&self, t: &mut Mesh, sh: &mut Mesh) {
+        // Cool grey, and darker than it looks right in isolation. A
+        // well stands in the middle of a paved square, the paving is
+        // pale warm stone, and a ring the colour of real masonry
+        // disappeared into it at midday: the contrast has to come from
+        // hue as well as value or the whole thing is a smudge.
+        let stone = jit([0.40, 0.40, 0.43], self.wx, self.wy, 0xF101, 0.07);
+        let rim = 0.38;
+        let top = 0.44 + 0.06 * self.r(0x01);
+        // Ring wall. Two courses, each its own shade, so the masonry
+        // reads as courses and not as a painted cylinder.
+        for c in 0..2 {
+            let y0 = top * c as f32 * 0.5;
+            let y1 = top * (c as f32 + 1.0) * 0.5;
+            for k in 0..10 {
+                let a0 = TAU * k as f32 / 10.0;
+                let a1 = TAU * (k + 1) as f32 / 10.0;
+                let col = jit(stone, self.wx * 7 + k, self.wy * 7 + c, 0xF102, 0.13);
+                self.face(
+                    t,
+                    [
+                        [a0.cos() * rim, y1, a0.sin() * rim],
+                        [a1.cos() * rim, y1, a1.sin() * rim],
+                        [a1.cos() * rim, y0, a1.sin() * rim],
+                        [a0.cos() * rim, y0, a0.sin() * rim],
+                    ],
+                    V3::new((a0 + a1).cos() * 0.5, 0.2, (a0 + a1).sin() * 0.5).norm(),
+                    col,
+                    true,
+                );
+            }
+        }
+        // Coping, then the shaft: a dark disc inset inside it, with a
+        // glint of water at the bottom. The inset is what tells the eye
+        // the ring is hollow.
+        self.disc(t, 0.0, top, 0.0, rim, 10, [stone[0] * 1.12, stone[1] * 1.1, stone[2] * 1.08], 1.0);
+        self.disc(t, 0.0, top - 0.02, 0.0, rim * 0.72, 9, [0.05, 0.05, 0.06], 1.0);
+        self.disc(t, 0.0, top - 0.10, 0.0, rim * 0.52, 8, [0.12, 0.20, 0.24], 0.85);
+        // Frame: two posts and a ridge, with a windlass slung under it.
+        let post = 0.075;
+        let head = top + 0.62;
+        let timber = [0.34, 0.25, 0.17];
+        for s in [-1.0f32, 1.0] {
+            self.bx(
+                t,
+                [s * rim - post, 0.0, -post],
+                [s * rim + post, head, post],
+                [timber[0] * (1.0 + s * 0.06), timber[1], timber[2]],
+            );
+        }
+        self.pole(
+            t,
+            [-rim - post, head, 0.0],
+            [rim + post, head, 0.0],
+            0.055,
+            0.055,
+            [timber[0] * 1.15, timber[1] * 1.1, timber[2] * 1.05],
+        );
+        // A little pitched roof over the lot, in the village's own roof
+        // colour. This is the shape that actually says "well" from
+        // across a square: the ring is ten pixels across and reads as a
+        // kerb, while a gable on posts reads at any distance and ties
+        // the fitting to the houses around it.
+        let shingle = jit([0.44, 0.24, 0.19], self.wx, self.wy, 0xF103, 0.07);
+        let (ridge, eave) = (head + 0.30, head + 0.04);
+        let (rx, rz) = (rim + 0.20, rim + 0.08);
+        for s in [-1.0f32, 1.0] {
+            self.face(
+                t,
+                [
+                    [-rx, ridge, 0.0],
+                    [rx, ridge, 0.0],
+                    [rx, eave, s * rz],
+                    [-rx, eave, s * rz],
+                ],
+                V3::new(0.0, 0.72, s * 0.70).norm(),
+                if s > 0.0 { shingle } else { [shingle[0] * 0.82, shingle[1] * 0.80, shingle[2] * 0.82] },
+                false,
+            );
+        }
+        // Gable ends, or the roof is a pair of flaps with daylight
+        // between them from the one angle the camera looks along.
+        for s in [-1.0f32, 1.0] {
+            self.face(
+                t,
+                [
+                    [s * rx, ridge, 0.0],
+                    [s * rx, eave, -rz],
+                    [s * rx, eave, rz],
+                    [s * rx, ridge, 0.0],
+                ],
+                V3::new(s, 0.0, 0.0),
+                [shingle[0] * 0.70, shingle[1] * 0.66, shingle[2] * 0.68],
+                true,
+            );
+        }
+        // Windlass drum and its crank handle, offset east so the handle
+        // is not hidden behind the post it turns in.
+        self.pole(t, [-rim, head - 0.14, 0.0], [rim, head - 0.14, 0.0], 0.065, 0.065, timber);
+        self.pole(
+            t,
+            [rim + 0.02, head - 0.14, 0.0],
+            [rim + 0.13, head - 0.14, 0.08],
+            Self::THIN,
+            Self::THIN,
+            [0.30, 0.29, 0.30],
+        );
+        // Bucket on its rope, hanging a little differently per well so
+        // a town's two wells are not one model stamped twice.
+        let drop = 0.18 + 0.12 * self.r(0x02);
+        let by = head - 0.14 - drop;
+        self.pole(
+            t,
+            [0.0, head - 0.16, 0.0],
+            [0.0, by, 0.0],
+            Self::THIN,
+            Self::THIN,
+            [0.42, 0.37, 0.28],
+        );
+        for k in 0..8 {
+            let a0 = TAU * k as f32 / 8.0;
+            let a1 = TAU * (k + 1) as f32 / 8.0;
+            let br = 0.105;
+            self.face(
+                t,
+                [
+                    [a0.cos() * br, by, a0.sin() * br],
+                    [a1.cos() * br, by, a1.sin() * br],
+                    [a1.cos() * br * 0.82, by - 0.16, a1.sin() * br * 0.82],
+                    [a0.cos() * br * 0.82, by - 0.16, a0.sin() * br * 0.82],
+                ],
+                V3::new((a0 + a1).cos() * 0.5, 0.1, (a0 + a1).sin() * 0.5).norm(),
+                if k % 2 == 0 { [0.36, 0.27, 0.19] } else { [0.31, 0.23, 0.16] },
+                true,
+            );
+        }
+        self.slab_shadow(sh, -rim, -rim, rim, rim, top);
+    }
+
+    /// The blacksmith's forge: hearth, chimney, anvil, hammer, quench
+    /// barrel.
+    ///
+    /// Laid out facing south, which is the way the player comes in,
+    /// with the heavy masonry at the back and the working floor in
+    /// front of it. The generator puts the smelter north of the smith
+    /// and the forge south, so the two of them read as one yard with
+    /// the man in the middle of it; this one is the near half and gets
+    /// the small, legible tools.
+    fn forge(&self, t: &mut Mesh, sh: &mut Mesh) {
+        // Fired brick, warm. Value alone cannot carry this model: the
+        // forge stands on pale paving in a yard that is in the
+        // smithy's shadow for most of the day, so grey masonry
+        // vanishes into the paving at noon and into the shadow in the
+        // morning. Hue is the only channel left, and a hearth that has
+        // been hot for years is a defensible place to spend it.
+        let brick = jit([0.50, 0.36, 0.26], self.wx, self.wy, 0xF201, 0.07);
+        // Soot, for the hood and the ironwork: the dark against the
+        // brick is what makes the shape legible rather than a lump.
+        let soot = [0.22, 0.19, 0.18];
+        let iron = [0.26, 0.26, 0.30];
+        // Firelight on the ground. A forge is a light source and the
+        // yard it stands in is often in the shade of the smithy, so
+        // without this the whole model sits in a grey patch with one
+        // orange pixel in the middle of it. Blended, so it survives
+        // both the shade and the night.
+        let beat = 0.78 + 0.22 * (self.wave * 1.6 + self.r(0x10) * TAU).sin();
+        self.disc(t, 0.0, 0.012, 0.06, 0.78, 10, [1.0, 0.52, 0.16], 0.16 * beat);
+        self.disc(t, 0.0, 0.016, 0.0, 0.42, 9, [1.0, 0.62, 0.22], 0.20 * beat);
+        // Hearth: a block across the back of the plot with a fire box
+        // open to the south, which is the way the player comes in.
+        let hy = 0.50;
+        self.bx(t, [-0.44, 0.0, -0.46], [0.44, hy, -0.02], brick);
+        // A dark course where the fire box is, and a pale coping over
+        // the top of it. Three values stacked in eight pixels is what
+        // tells the eye this is masonry with a fire in it.
+        self.bx(
+            t,
+            [-0.30, hy * 0.42, 0.0],
+            [0.30, hy * 0.86, -0.04],
+            [soot[0] * 1.2, soot[1] * 1.1, soot[2] * 1.05],
+        );
+        self.bx(
+            t,
+            [-0.46, hy, -0.48],
+            [0.46, hy + 0.07, 0.0],
+            [brick[0] * 1.30, brick[1] * 1.34, brick[2] * 1.40],
+        );
+        // The coal bed. Three discs: a dull outer bed, a bright core,
+        // and a few embers that breathe out of step with each other so
+        // the fire is alive without anything actually moving.
+        self.disc(t, 0.0, hy + 0.07, -0.24, 0.30, 9, [0.92, 0.30, 0.07], 0.95);
+        self.disc(t, 0.0, hy + 0.08, -0.24, 0.19, 8, [1.0, 0.74, 0.28], 0.60 + 0.35 * beat);
+        for k in 0..4 {
+            let a = TAU * (self.r(0x12 ^ k) + k as f32 * 0.25);
+            self.glow(
+                t,
+                a.cos() * 0.17,
+                hy + 0.11,
+                -0.24 + a.sin() * 0.12,
+                0.05,
+                [1.0, 0.93, 0.66],
+                0.45 + 0.45 * ((self.wave * 1.7 + k as f32 * 2.1).sin() * 0.5 + 0.5),
+            );
+        }
+        // Standing flame over the bed, which is what carries the forge
+        // after dark: the bed itself lies flat and all but disappears
+        // at this pitch once the sun is off it.
+        self.glow(t, 0.0, hy + 0.16, -0.24, 0.17, [1.0, 0.63, 0.20], 0.55 * beat);
+        // Hood and chimney. Tall and narrow: this is the part that has
+        // to be legible from the far side of the square, where the
+        // whole forge is a dozen pixels and only the silhouette reads.
+        self.bx(t, [-0.30, hy + 0.30, -0.46], [0.30, hy + 0.50, -0.16], soot);
+        for s in [-1.0f32, 1.0] {
+            self.bx(
+                t,
+                [s * 0.26 - 0.05, hy + 0.06, -0.44],
+                [s * 0.26 + 0.05, hy + 0.32, -0.34],
+                iron,
+            );
+        }
+        self.bx(
+            t,
+            [-0.17, hy + 0.48, -0.42],
+            [0.17, hy + 1.08, -0.18],
+            [brick[0] * 0.78, brick[1] * 0.72, brick[2] * 0.70],
+        );
+        self.bx(
+            t,
+            [-0.21, hy + 1.08, -0.45],
+            [0.21, hy + 1.16, -0.15],
+            [brick[0] * 1.25, brick[1] * 1.28, brick[2] * 1.32],
+        );
+        self.plume(t, 0.0, hy + 1.20, -0.30, 5, 1.2, [0.40, 0.38, 0.38], 0.38, 0x13);
+        // Anvil on its stump, south-east, out in the open where the
+        // light falls on it and clear of the hearth's mass.
+        let (ax, az) = (0.30, 0.30);
+        self.bx(
+            t,
+            [ax - 0.14, 0.0, az - 0.14],
+            [ax + 0.14, 0.22, az + 0.14],
+            [0.33, 0.24, 0.16],
+        );
+        self.bx(t, [ax - 0.16, 0.22, az - 0.10], [ax + 0.13, 0.29, az + 0.10], iron);
+        self.bx(t, [ax - 0.08, 0.29, az - 0.055], [ax + 0.06, 0.35, az + 0.055], iron);
+        self.bx(
+            t,
+            [ax - 0.19, 0.35, az - 0.11],
+            [ax + 0.17, 0.42, az + 0.11],
+            [iron[0] * 1.9, iron[1] * 1.9, iron[2] * 1.9],
+        );
+        // The horn, tapering west off the face. A real one is a cone;
+        // at this size it is two pixels, so it is a stub that keeps the
+        // silhouette asymmetric, which is the part the eye reads.
+        self.pole(
+            t,
+            [ax - 0.19, 0.385, az],
+            [ax - 0.34, 0.385, az],
+            0.05,
+            Self::THIN,
+            [iron[0] * 1.7, iron[1] * 1.7, iron[2] * 1.7],
+        );
+        // Hammer, left lying across the anvil face, head hanging over
+        // the near edge so it is not lost against the iron under it.
+        self.pole(
+            t,
+            [ax - 0.08, 0.44, az - 0.02],
+            [ax + 0.20, 0.46, az + 0.14],
+            0.04,
+            0.04,
+            [0.52, 0.37, 0.22],
+        );
+        self.bx(
+            t,
+            [ax - 0.19, 0.42, az - 0.09],
+            [ax - 0.07, 0.50, az + 0.01],
+            [0.42, 0.42, 0.47],
+        );
+        // Quench barrel, south-west, with water standing in it.
+        let (bx0, bz0) = (-0.33, 0.30);
+        for k in 0..8 {
+            let a0 = TAU * k as f32 / 8.0;
+            let a1 = TAU * (k + 1) as f32 / 8.0;
+            // Staves bulge at the waist, which is the whole reason a
+            // barrel is not a drum.
+            let w = |y: f32| 0.16 * (1.0 + 0.16 * (y * 10.0).sin());
+            let q = |a: f32, y: f32| [bx0 + a.cos() * w(y), y, bz0 + a.sin() * w(y)];
+            self.face(
+                t,
+                [q(a0, 0.34), q(a1, 0.34), q(a1, 0.0), q(a0, 0.0)],
+                V3::new((a0 + a1).cos() * 0.5, 0.12, (a0 + a1).sin() * 0.5).norm(),
+                if k % 2 == 0 { [0.40, 0.28, 0.17] } else { [0.33, 0.23, 0.14] },
+                true,
+            );
+        }
+        self.disc(t, bx0, 0.35, bz0, 0.16, 8, [0.09, 0.14, 0.18], 1.0);
+        self.disc(t, bx0, 0.355, bz0, 0.11, 7, [0.30, 0.46, 0.52], 0.6);
+        // Shadows, one per mass. Throwing the chimney's full height
+        // over the hearth's whole plan is what put a tile-wide black
+        // slab on the street beside it.
+        self.slab_shadow(sh, -0.44, -0.46, 0.44, -0.02, hy + 0.06);
+        self.slab_shadow(sh, -0.21, -0.45, 0.21, -0.15, hy + 1.16);
+        self.lozenge(sh, ax, az, 0.22, 0.42, 0.20, 0.8);
+        self.lozenge(sh, bx0, bz0, 0.19, 0.34, 0.17, 0.8);
+    }
+
+    /// The blacksmith's smelter: a stone shaft furnace with a tapping
+    /// arch, a slag heap and a charcoal pile.
+    ///
+    /// Taller and blinder than the forge, and that is the point: these
+    /// two stand three cells apart on the same street and have to be
+    /// told apart at a glance. A smelter is a chimney you feed; a forge
+    /// is a bench you work at.
+    fn smelter(&self, t: &mut Mesh, sh: &mut Mesh) {
+        let stone = jit([0.46, 0.42, 0.38], self.wx, self.wy, 0xF301, 0.06);
+        let h = 1.05 + 0.15 * self.r(0x21);
+        // Tapered shaft, built as four courses that step inward, so the
+        // thing has a batter instead of being a post.
+        const NC: usize = 4;
+        for k in 0..NC {
+            let f0 = k as f32 / NC as f32;
+            let f1 = (k + 1) as f32 / NC as f32;
+            let r0 = 0.34 - 0.10 * f0;
+            let r1 = 0.34 - 0.10 * f1;
+            let c = jit(stone, self.wx + k as i32, self.wy, 0xF302, 0.10);
+            for j in 0..8 {
+                let a0 = TAU * j as f32 / 8.0;
+                let a1 = TAU * (j + 1) as f32 / 8.0;
+                self.face(
+                    t,
+                    [
+                        [a0.cos() * r1, h * f1, a0.sin() * r1],
+                        [a1.cos() * r1, h * f1, a1.sin() * r1],
+                        [a1.cos() * r0, h * f0, a1.sin() * r0],
+                        [a0.cos() * r0, h * f0, a0.sin() * r0],
+                    ],
+                    V3::new((a0 + a1).cos() * 0.5, 0.25, (a0 + a1).sin() * 0.5).norm(),
+                    c,
+                    true,
+                );
+            }
+        }
+        self.disc(t, 0.0, h, 0.0, 0.24, 8, [stone[0] * 0.9, stone[1] * 0.88, stone[2] * 0.86], 1.0);
+        self.disc(t, 0.0, h + 0.005, 0.0, 0.15, 7, [0.06, 0.05, 0.05], 1.0);
+        // Tap arch on the south face, with the melt showing through it.
+        self.bx(t, [-0.14, 0.0, 0.22], [0.14, 0.26, 0.36], [0.07, 0.06, 0.06]);
+        let beat = 0.5 + 0.5 * (self.wave * 0.7 + self.r(0x22) * TAU).sin();
+        self.glow(t, 0.0, 0.10, 0.35, 0.13, [0.95, 0.35, 0.09], 0.60 + 0.35 * beat);
+        self.plume(t, 0.0, h + 0.08, 0.0, 5, 1.4, [0.50, 0.47, 0.46], 0.42, 0x23);
+        // Charcoal heaped against the east side and a slag run west, so
+        // the furnace looks worked rather than placed.
+        for k in 0..3 {
+            let a = 0.35 + 0.55 * k as f32;
+            self.stone(
+                t,
+                0.40 + 0.10 * self.r(0x24 ^ k),
+                -0.30 + a * 0.30,
+                0.11 + 0.05 * self.r(0x25 ^ k),
+                0.55,
+                0.8,
+                [0.13, 0.12, 0.12],
+                0x5C01 ^ k,
+            );
+        }
+        self.disc(t, -0.36, 0.012, 0.20, 0.17, 7, [0.22, 0.17, 0.15], 1.0);
+        self.slab_shadow(sh, -0.30, -0.30, 0.30, 0.30, h);
+    }
+
+    /// The chef's pot: a cauldron on a tripod over a fire.
+    fn cook_pot(&self, t: &mut Mesh, sh: &mut Mesh) {
+        let iron = [0.17, 0.16, 0.17];
+        let y = 0.34;
+        // Fire first, so the legs stand in front of it.
+        for k in 0..5 {
+            let a = TAU * k as f32 / 5.0 + self.r(0x31) * TAU;
+            self.pole(
+                t,
+                [a.cos() * 0.20, 0.0, a.sin() * 0.20],
+                [-a.cos() * 0.16, 0.05, -a.sin() * 0.16],
+                0.045,
+                0.035,
+                [0.26, 0.19, 0.13],
+            );
+        }
+        let lick = 0.5 + 0.5 * (self.wave * 1.3 + self.r(0x32) * TAU).sin();
+        self.disc(t, 0.0, 0.07, 0.0, 0.17, 8, [0.95, 0.40, 0.10], 0.85);
+        self.glow(t, 0.0, 0.12, 0.0, 0.14, [1.0, 0.60, 0.18], 0.55 + 0.3 * lick);
+        self.glow(t, 0.0, 0.10, 0.0, 0.07, [1.0, 0.86, 0.40], 0.6 + 0.35 * lick);
+        // Tripod, splayed so it brackets the pot rather than vanishing
+        // behind it.
+        for k in 0..3 {
+            let a = TAU * k as f32 / 3.0 + 0.5;
+            self.pole(
+                t,
+                [a.cos() * 0.30, 0.0, a.sin() * 0.30],
+                [0.0, y + 0.30, 0.0],
+                0.04,
+                0.035,
+                [0.28, 0.27, 0.29],
+            );
+        }
+        // Cauldron: a belly of eight faces, wider at the waist.
+        for k in 0..8 {
+            let a0 = TAU * k as f32 / 8.0;
+            let a1 = TAU * (k + 1) as f32 / 8.0;
+            let w = |f: f32| 0.14 + 0.09 * (f * std::f32::consts::PI).sin();
+            for s in 0..3 {
+                let (f0, f1) = (s as f32 / 3.0, (s + 1) as f32 / 3.0);
+                self.face(
+                    t,
+                    [
+                        [a0.cos() * w(f1), y - 0.20 + 0.26 * f1, a0.sin() * w(f1)],
+                        [a1.cos() * w(f1), y - 0.20 + 0.26 * f1, a1.sin() * w(f1)],
+                        [a1.cos() * w(f0), y - 0.20 + 0.26 * f0, a1.sin() * w(f0)],
+                        [a0.cos() * w(f0), y - 0.20 + 0.26 * f0, a0.sin() * w(f0)],
+                    ],
+                    V3::new((a0 + a1).cos() * 0.5, 0.2, (a0 + a1).sin() * 0.5).norm(),
+                    if k % 2 == 0 { iron } else { [iron[0] * 1.2, iron[1] * 1.2, iron[2] * 1.2] },
+                    true,
+                );
+            }
+        }
+        self.disc(t, 0.0, y + 0.06, 0.0, 0.215, 8, [0.24, 0.23, 0.24], 1.0);
+        self.disc(t, 0.0, y + 0.07, 0.0, 0.17, 8, [0.42, 0.33, 0.18], 1.0);
+        self.plume(t, 0.0, y + 0.12, 0.0, 4, 0.9, [0.80, 0.78, 0.74], 0.34, 0x33);
+        self.lozenge(sh, 0.0, 0.0, 0.26, 0.5, 0.22, 0.8);
+    }
+
+    /// The old angler's bait bench: a plank table with the makings of a
+    /// lure laid out on it.
+    fn bait_bench(&self, t: &mut Mesh, sh: &mut Mesh) {
+        let wood = jit([0.44, 0.33, 0.21], self.wx, self.wy, 0xF401, 0.08);
+        let y = 0.34;
+        for (lx, lz) in [(-0.30, -0.16), (0.30, -0.16), (-0.30, 0.16), (0.30, 0.16)] {
+            self.bx(t, [lx - 0.045, 0.0, lz - 0.045], [lx + 0.045, y, lz + 0.045], [wood[0] * 0.8, wood[1] * 0.8, wood[2] * 0.8]);
+        }
+        // Top, built as four boards so the grain runs and the table is
+        // not one flat lid.
+        for k in 0..4 {
+            let z0 = -0.24 + 0.12 * k as f32;
+            self.bx(
+                t,
+                [-0.38, y, z0],
+                [0.38, y + 0.055, z0 + 0.105],
+                jit(wood, self.wx * 5 + k, self.wy, 0xF402, 0.12),
+            );
+        }
+        // What is on it: a tub of worms, a bowl, and a couple of rods
+        // stood against the end. Small and dark, but they are the
+        // difference between a bench and a crate.
+        self.bx(t, [-0.26, y + 0.055, -0.14], [-0.10, y + 0.17, 0.02], [0.30, 0.25, 0.17]);
+        self.disc(t, -0.18, y + 0.175, -0.06, 0.07, 7, [0.33, 0.23, 0.14], 1.0);
+        self.disc(t, 0.12, y + 0.06, 0.02, 0.10, 8, [0.52, 0.50, 0.46], 1.0);
+        self.disc(t, 0.12, y + 0.07, 0.02, 0.07, 7, [0.36, 0.42, 0.30], 1.0);
+        for k in 0..2 {
+            let x = 0.28 + 0.07 * k as f32;
+            self.pole(
+                t,
+                [x, 0.0, 0.22],
+                [x - 0.08, y + 0.55, -0.02],
+                0.035,
+                Self::THIN,
+                [0.40, 0.29, 0.18],
+            );
+        }
+        self.slab_shadow(sh, -0.38, -0.24, 0.38, 0.24, y + 0.06);
+    }
+
+    /// A street lamp: post, bracket, lantern. The one fitting whose
+    /// whole job is to be seen after dark, so the flame is blended and
+    /// keeps its brightness when the sun has gone.
+    fn lamp(&self, t: &mut Mesh, sh: &mut Mesh) {
+        let iron = [0.19, 0.19, 0.21];
+        let h = 1.35;
+        self.disc(t, 0.0, 0.03, 0.0, 0.14, 8, [0.33, 0.32, 0.31], 1.0);
+        self.pole(t, [0.0, 0.0, 0.0], [0.0, h, 0.0], 0.055, 0.040, iron);
+        // Lantern, hung on the south side where the camera sees it.
+        let (lz, ly) = (0.10, h - 0.10);
+        self.pole(t, [0.0, h - 0.02, 0.0], [0.0, h - 0.02, lz], 0.03, 0.03, iron);
+        self.bx(t, [-0.085, ly - 0.17, lz - 0.085], [0.085, ly, lz + 0.085], iron);
+        // The light itself. Two blended discs, the inner one pulsing a
+        // little: a flame that holds perfectly still reads as a decal.
+        let flick = 0.82 + 0.18 * (self.wave * 1.1 + self.r(0x41) * TAU).sin();
+        // Hung just proud of the lantern's south face, not inside it:
+        // a flame modelled at the middle of the box is behind the
+        // box's own front panel and the depth test throws it away.
+        let gz = lz + 0.10;
+        self.glow(t, 0.0, ly - 0.085, gz, 0.085, [1.0, 0.88, 0.56], 1.0);
+        self.glow(t, 0.0, ly - 0.085, gz, 0.19, [1.0, 0.74, 0.32], 0.30 * flick);
+        self.glow(t, 0.0, ly - 0.085, gz, 0.38, [1.0, 0.66, 0.26], 0.11 * flick);
+        self.bx(
+            t,
+            [-0.10, ly, lz - 0.10],
+            [0.10, ly + 0.07, lz + 0.10],
+            [iron[0] * 1.4, iron[1] * 1.4, iron[2] * 1.4],
+        );
+        self.lozenge(sh, 0.0, 0.0, 0.10, h, 0.08, 0.7);
+    }
+
+    /// A bench in the square.
+    ///
+    /// It used to be drawn as a piece of jetty, because the generator
+    /// spells a bench with the same deck logic a pier uses and the
+    /// renderer took it literally: four benches sat in the middle of
+    /// the home village as sunken plank platforms on pilings, standing
+    /// in no water at all.
+    fn seat(&self, t: &mut Mesh, sh: &mut Mesh) {
+        let wood = jit([0.42, 0.31, 0.20], self.wx, self.wy, 0xF501, 0.09);
+        let y = 0.26;
+        for s in [-1.0f32, 1.0] {
+            self.bx(
+                t,
+                [s * 0.30 - 0.05, 0.0, -0.14],
+                [s * 0.30 + 0.05, y, 0.14],
+                [wood[0] * 0.78, wood[1] * 0.78, wood[2] * 0.80],
+            );
+        }
+        for k in 0..2 {
+            let z0 = -0.15 + 0.16 * k as f32;
+            self.bx(
+                t,
+                [-0.42, y, z0],
+                [0.42, y + 0.05, z0 + 0.14],
+                jit(wood, self.wx * 3 + k, self.wy, 0xF502, 0.10),
+            );
+        }
+        // Backrest, raked back a little. Flat upright boards read as a
+        // wall at this size; the rake is what says "seat".
+        self.bx(t, [-0.42, y + 0.05, -0.18], [0.42, y + 0.30, -0.10], [wood[0] * 0.9, wood[1] * 0.88, wood[2] * 0.88]);
+        self.slab_shadow(sh, -0.42, -0.18, 0.42, 0.16, y + 0.05);
+    }
+
+    /// A tombstone in the crypt: a leaning slab over a low mound.
+    fn grave(&self, t: &mut Mesh, sh: &mut Mesh) {
+        let stone = jit([0.44, 0.44, 0.46], self.wx, self.wy, 0xF601, 0.08);
+        let lean = (self.r(0x51) - 0.5) * 0.10;
+        let h = 0.42 + 0.18 * self.r(0x52);
+        self.bx(t, [-0.20, 0.0, -0.10], [0.20, 0.07, 0.12], [stone[0] * 0.8, stone[1] * 0.8, stone[2] * 0.82]);
+        self.bx(t, [-0.15 + lean, 0.05, -0.06], [0.15 + lean, h, 0.04], stone);
+        // Rounded head, as three narrowing courses. A semicircle costs
+        // more geometry than the two pixels it would occupy are worth.
+        self.bx(t, [-0.12 + lean, h, -0.055], [0.12 + lean, h + 0.05, 0.035], stone);
+        self.bx(t, [-0.07 + lean, h + 0.05, -0.05], [0.07 + lean, h + 0.09, 0.03], stone);
+        self.slab_shadow(sh, -0.20, -0.10, 0.20, 0.12, h);
+    }
+
+    /// A treasure chest on its island: banded box, domed lid, a lock.
+    fn chest(&self, t: &mut Mesh, sh: &mut Mesh) {
+        let wood = [0.36, 0.24, 0.14];
+        let brass = [0.72, 0.56, 0.22];
+        self.bx(t, [-0.26, 0.0, -0.17], [0.26, 0.24, 0.17], wood);
+        // Lid, two steps of it, which at this size is a dome.
+        self.bx(t, [-0.27, 0.24, -0.18], [0.27, 0.31, 0.18], [wood[0] * 1.15, wood[1] * 1.12, wood[2] * 1.1]);
+        self.bx(t, [-0.21, 0.31, -0.13], [0.21, 0.35, 0.13], [wood[0] * 1.25, wood[1] * 1.2, wood[2] * 1.15]);
+        // Bands and lock. Proud of the box by a pixel so they are not
+        // z-fighting with the face they are strapped to.
+        for s in [-1.0f32, 1.0] {
+            self.bx(t, [s * 0.17 - 0.035, 0.0, -0.185], [s * 0.17 + 0.035, 0.33, 0.185], brass);
+        }
+        self.bx(t, [-0.05, 0.14, 0.17], [0.05, 0.26, 0.20], [brass[0] * 1.2, brass[1] * 1.1, brass[2] * 0.9]);
+        self.slab_shadow(sh, -0.27, -0.18, 0.27, 0.18, 0.35);
+    }
+
+    /// An inspectable curio: a thing left in the landscape, on a plinth
+    /// of its own stones so it does not read as litter.
+    ///
+    /// One shape for all of them. What the curio actually *is* lives in
+    /// `curio_at` and is told in text when the player looks at it; the
+    /// renderer's job is only to make the cell worth walking to.
+    fn curio(&self, t: &mut Mesh, sh: &mut Mesh) {
+        let stone = jit([0.47, 0.45, 0.42], self.wx, self.wy, 0xF701, 0.10);
+        for k in 0..4 {
+            let a = TAU * k as f32 / 4.0 + self.r(0x61);
+            self.stone(
+                t,
+                a.cos() * 0.22,
+                a.sin() * 0.18,
+                0.10 + 0.04 * self.r(0x62 ^ k),
+                0.40,
+                0.6,
+                stone,
+                0x5D01 ^ k,
+            );
+        }
+        // The curio itself: a dark upright with a pale cap, turned off
+        // the axes by a per-cell angle so a line of them is not a row
+        // of identical posts.
+        let a = self.r(0x63) * TAU;
+        let h = 0.34 + 0.22 * self.r(0x64);
+        self.pole(
+            t,
+            [0.0, 0.10, 0.0],
+            [a.cos() * 0.06, h, a.sin() * 0.06],
+            0.075,
+            0.055,
+            [0.28, 0.26, 0.28],
+        );
+        self.disc(t, a.cos() * 0.06, h + 0.01, a.sin() * 0.06, 0.09, 7, [0.70, 0.68, 0.58], 1.0);
+        self.lozenge(sh, 0.0, 0.0, 0.26, 0.3, 0.22, 0.7);
+    }
+}
+
+/// Which fitting a tile hosts, or `None` for everything else.
+///
+/// The same shape as `gate_at`, and for the same reason: the object
+/// pass has to answer "is there anything on this cell" before it culls,
+/// or the cell falls through to bare ground. That fallthrough is the
+/// bug this whole section exists to close.
+#[derive(Clone, Copy, PartialEq)]
+enum Fitting {
+    Well,
+    Forge,
+    Smelter,
+    Pot,
+    Bait,
+    Lamp,
+    Seat,
+    Grave,
+    Chest,
+    Curio,
+}
+
+fn fitting_at(t: Tile) -> Option<Fitting> {
+    match t {
+        Tile::Well => Some(Fitting::Well),
+        Tile::Forge => Some(Fitting::Forge),
+        Tile::Smelter => Some(Fitting::Smelter),
+        Tile::CookingPot => Some(Fitting::Pot),
+        Tile::BaitBench => Some(Fitting::Bait),
+        Tile::Lamppost => Some(Fitting::Lamp),
+        Tile::Bench => Some(Fitting::Seat),
+        Tile::Tombstone => Some(Fitting::Grave),
+        Tile::Chest => Some(Fitting::Chest),
+        Tile::Curio => Some(Fitting::Curio),
+        _ => None,
+    }
 }
 
 // ---- world sampling ---------------------------------------------------
@@ -3421,7 +4157,7 @@ fn tile_look(t: Tile) -> (f32, [f32; 3], Surf) {
         Sand | Seabed => (0.52, [0.60, 0.52, 0.35], Surf::Sand),
         // Decks are objects on the water, not ground: giving them a
         // terrain height turned a pier into a heap of brown gravel.
-        Dock | Bench => (0.08, [0.13, 0.23, 0.38], Surf::Water),
+        Dock => (0.08, [0.13, 0.23, 0.38], Surf::Water),
         Path => (0.56, [0.40, 0.37, 0.32], Surf::Cobble),
         Pebble => (0.56, [0.42, 0.40, 0.36], Surf::Cobble),
         Grass | Flower => (0.60, [0.23, 0.34, 0.17], Surf::Grass),
@@ -3443,7 +4179,7 @@ fn tile_look(t: Tile) -> (f32, [f32; 3], Surf) {
         // --- village fittings. The ring, the hearth and the frame are
         // all built by the fittings pass; what the tile owes is the
         // paving they are set into.
-        Well | Lamppost | Smelter | Forge | CookingPot | BaitBench => PAVED,
+        Well | Lamppost | Bench | Smelter | Forge | CookingPot | BaitBench => PAVED,
 
         // --- props on open country. These take the biome, because a
         // curio in a desert stands in sand and one in a wood stands on
@@ -5437,7 +6173,7 @@ pub fn render(
     // and their rod are drawn at the waterline, underneath the pier they
     // are standing on.
     let stand = |lx: f32, lz: f32, tx: i32, tz: i32| -> f32 {
-        if matches!(tiles[at(tx, tz)], Tile::Dock | Tile::Bench) {
+        if matches!(tiles[at(tx, tz)], Tile::Dock) {
             // Anchored to the deck, so it has to use the deck's own
             // still reference or the player rides a wave the planks
             // under them are not riding.
@@ -6160,7 +6896,7 @@ pub fn render(
         let wx = player.0 + dx;
         let wy = player.1 + dy;
         let tl = tiles[i];
-        let is_deck = matches!(tl, Tile::Dock | Tile::Bench);
+        let is_deck = matches!(tl, Tile::Dock);
         let is_roof = matches!(tl, Tile::Roof);
         let mut is_rock = is_boulder(tl);
         let mut is_struct = matches!(
@@ -6182,12 +6918,17 @@ pub fn render(
         // above: falling through to ordinary ground is exactly the bug
         // that made every mineshaft and pyramid invisible.
         let gate = gate_at(tl, wx, wy, world.seed);
+        // Same story for the village fittings: a well is in none of the
+        // sets above either, so without this the cull throws it away
+        // before anything has a chance to build it.
+        let fitting = fitting_at(tl);
         if !is_struct
             && !is_rock
             && !is_deck
             && !is_tree(tl)
             && !is_cactus
             && gate.is_none()
+            && fitting.is_none()
             && !(dx == 0 && dy == 0)
         {
             return;
@@ -6345,6 +7086,33 @@ pub fn render(
                 shadow,
             };
             site.build(&mut *t, sh, g);
+            return;
+        }
+
+        // ---- a village fitting --------------------------------------
+        //
+        // One model, standing on its own cell, built from the same
+        // frame the gateways use. Occlusion is sampled at waist height:
+        // these are chest-high things in a street, so the foot of one
+        // is in the shade of the house opposite long before the thing
+        // itself is.
+        if let Some(f) = fitting {
+            let site = Site {
+                cam: &cam,
+                shade: &shade,
+                ground: &floor_at,
+                cx: x0 + 0.5,
+                cz: z0 + 0.5,
+                gy,
+                wx,
+                wy,
+                occ: shadowed(&occh, &at, radius, dx, dy, gy + 0.5, sun_dir),
+                wave,
+                detail: true,
+                throw,
+                shadow,
+            };
+            site.fit(&mut *t, sh, f);
             return;
         }
 
@@ -7340,10 +8108,10 @@ pub fn render(
             let bw = 1.0 / NB as f32;
             // Boards run along whichever axis the pier is longer on, so
             // a walkway reads as planks laid end to end.
-            let along_x = matches!(tiles[at(dx + 1, dy)], Tile::Dock | Tile::Bench)
-                || matches!(tiles[at(dx - 1, dy)], Tile::Dock | Tile::Bench);
+            let along_x = matches!(tiles[at(dx + 1, dy)], Tile::Dock)
+                || matches!(tiles[at(dx - 1, dy)], Tile::Dock);
             let open =
-                |ex: i32, ez: i32| !matches!(tiles[at(dx + ex, dy + ez)], Tile::Dock | Tile::Bench);
+                |ex: i32, ez: i32| !matches!(tiles[at(dx + ex, dy + ez)], Tile::Dock);
             // Solid soffit under the boards. The gaps between boards are
             // a fraction of a pixel wide at this scale, so without
             // something behind them the sea showed through as blue
@@ -8498,7 +9266,7 @@ pub fn render(
         let (bl_x, bl_z) = {
             let (bx, bz) = (cv.bobber.0 - player.0, cv.bobber.1 - player.1);
             let decked =
-                |ex: i32, ez: i32| matches!(tiles[at(bx + ex, bz + ez)], Tile::Dock | Tile::Bench);
+                |ex: i32, ez: i32| matches!(tiles[at(bx + ex, bz + ez)], Tile::Dock);
             let mut off = (0.0f32, 0.0f32);
             if decked(0, 0) {
                 // Nearest open water, preferring the way the player is
@@ -8846,7 +9614,7 @@ pub fn render(
         // the boards above it. It has to be *flat* across the tile too,
         // the way the boards are: following the swell under the pier
         // left the ring dipping in and out of the deck it sits on.
-        let deck_y = matches!(tiles[at(dx, dy)], Tile::Dock | Tile::Bench)
+        let deck_y = matches!(tiles[at(dx, dy)], Tile::Dock)
             .then(|| ground(x0 + 0.5, z0 + 0.5).0 + 0.62);
         let hq = |lx: f32, lz: f32| deck_y.unwrap_or_else(|| ground(lx, lz).0) + lift;
         const NM: i32 = 5;
@@ -9241,28 +10009,64 @@ mod tests {
         use std::io::Write;
         let world = World::new(0xDEAD_BEEF);
         let (w, h) = (1332, 940);
-        let shots: Vec<(&str, (i32, i32))> = vec![
+        // The hour is per shot and load bearing. Midday puts the
+        // smithy in the shadow of the smithy, which is honest but
+        // useless for judging a model, and the lamps only have a job
+        // after dark.
+        let shots: Vec<(&str, (i32, i32), f32)> = vec![
             // The plaza: the well at (0, -1), benches at x = +-4, the
             // lamps at y = -5, and the thick of the tutorial NPCs.
-            ("plaza", (0, 1)),
+            ("plaza", (0, 1), 13.0),
+            ("plaza-dusk", (0, 1), 20.5),
             // The smithy: smelter at (-12, 0), forge at (-12, 2), with
             // the smith himself between them.
-            ("smithy", (-12, 4)),
+            ("smithy", (-12, 4), 9.0),
+            // Camera on the fitting itself, so it lands dead centre of
+            // the frame and there is no doubt about which pixels are
+            // being judged.
+            ("on-forge", (-12, 2), 9.0),
+            ("on-well", (0, -1), 13.0),
+            ("smithy-noon", (-12, 4), 13.0),
             // The chef's pot at (22, 4) and the bait bench at (-4, 0).
-            ("kitchen", (22, 6)),
-            ("bench", (-4, 2)),
+            ("kitchen", (22, 6), 13.0),
+            ("bench", (-4, 2), 13.0),
             // The jetty crowd: four fishers and the shipwright.
-            ("quay", (0, 14)),
+            ("quay", (0, 14), 13.0),
         ];
-        for (name, p) in shots {
-            println!("{name} at {p:?}");
+        // The home village's fittings, by hand-placed coordinate. Printed
+        // rather than asserted: this is a dump test, and what it is for
+        // is telling you which cell to go and look at when one of them
+        // does not appear in the frames below.
+        for (x, y) in [
+            (0, -1),
+            (-4, 0),
+            (3, -5),
+            (-3, -5),
+            (-12, 0),
+            (-12, 2),
+            (22, 3),
+            (-4, -1),
+        ] {
+            println!("tile at ({x}, {y}) = {:?}", world.get_cached(x, y).id_str());
+        }
+        for (name, p, hour) in shots {
+            println!("{name} at {p:?} at {hour}h");
+            // The day cycle's tint is a global the game clock drives,
+            // which a test has no business setting, so the two cases
+            // that matter are spelled out: full daylight, and the blue
+            // wash of late dusk that the lamps have to beat.
+            let sun = if (6.0..19.0).contains(&hour) {
+                (1.0, 1.0, 1.0)
+            } else {
+                (0.34, 0.36, 0.52)
+            };
             let c = render(
                 &world,
                 p,
                 w,
                 h,
-                (1.0, 1.0, 1.0),
-                13.0,
+                sun,
+                hour,
                 40.0,
                 Marks::default(),
             );
