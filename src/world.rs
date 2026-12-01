@@ -4568,12 +4568,37 @@ fn roman_court(b: &Build) -> ((i32, i32, i32, i32), (i32, i32, i32, i32)) {
     (court, bath)
 }
 
+/// Where the piers of a market hall's arcade stand, as inclusive local
+/// offsets into its plan.
+///
+/// Shared by the tile mask and the renderer, because an arcade is the
+/// one building whose walls are mostly holes: if the two disagreed the
+/// player would walk through a column or bump into open air.
+///
+/// Perimeter only, and the bays between piers are two or three cells
+/// wide. Narrower than that and a bay is a slot rather than a way in;
+/// wider and the roof has nothing under it where the eye expects
+/// support.
+pub fn market_pier(b: &Build, ix: i32, iy: i32) -> bool {
+    let (w, h) = (b.w(), b.h());
+    // Corners always, then an even split of what is left. Rounding
+    // to nearest keeps the bays within a cell of each other, so the
+    // arcade reads as a rhythm rather than as a mistake at one end.
+    let on = |n: i32, i: i32| -> bool {
+        let last = (n - 1).max(1);
+        let bays = ((last * 2 + 3) / 5).max(1);
+        (0..=bays).any(|k| (k * last * 2 + bays) / (2 * bays) == i)
+    };
+    ((iy == 0 || iy == h - 1) && on(w, ix)) || ((ix == 0 || ix == w - 1) && on(h, iy))
+}
+
 /// Which tile the generator writes at `(x, y)` for this building, or
 /// `None` where the plan does not reach.
 ///
 /// The convention the rest of the game reads is unchanged: the back row
 /// is `Roof`, the door is where `Build::door` says, everything else
-/// solid is `Wall`. Only the open parts are new.
+/// solid is `Wall`. Only the open parts are new: an L's notch, a Roman
+/// court, and a market hall, which is all open but its piers.
 pub fn build_tile(b: &Build, x: i32, y: i32) -> Option<Tile> {
     if !b.contains(x, y) {
         return None;
@@ -4601,14 +4626,25 @@ pub fn build_tile(b: &Build, x: i32, y: i32) -> Option<Tile> {
             return Some(Tile::Path);
         }
     }
+    if b.kind == BuildKind::MarketHall {
+        // An arcade is a roof on piers and nothing else, so everything
+        // that is not a pier is floor the player walks on. It used to
+        // be solid wall under the whole footprint, which made the one
+        // building at the centre of the square a closed box you could
+        // not get into, and it has no door for the same reason: a hall
+        // you walk into has nothing to open.
+        //
+        // The back course stays `Roof` where it is solid, because that
+        // is the convention the renderer anchors a model on and the
+        // corner cell is always a pier.
+        if market_pier(b, ix, iy) {
+            return Some(if iy == 0 { Tile::Roof } else { Tile::Wall });
+        }
+        return Some(Tile::Path);
+    }
     if (x, y) == b.door {
         return Some(b.door_tile);
     }
-    // Market halls are an arcade: the long sides are piers with gaps
-    // between them rather than a wall. The gaps are still blocked (a
-    // pier and its neighbour are one tile apart and the player would
-    // only get wedged), but the renderer reads the mask so the arcade
-    // it builds and the collision agree about where the piers are.
     if iy == 0 {
         return Some(Tile::Roof);
     }
@@ -9054,6 +9090,54 @@ mod tests {
                 (v.ax, v.ay)
             );
         }
+        // A market hall is judged on its floor rather than on a door,
+        // because it has no door. Most of it has to be ground the
+        // player can walk in on, and what is not has to be a pier the
+        // renderer puts a column on.
+        for b in settlement_plan(v, seed).builds() {
+            if b.kind != BuildKind::MarketHall {
+                continue;
+            }
+            let mut open = 0;
+            for y in b.y0..=b.y1 {
+                for x in b.x0..=b.x1 {
+                    let (dx, dy) = (x - v.ax, y - v.ay);
+                    if dx.abs() > rx || dy.abs() > ry {
+                        continue;
+                    }
+                    let pier = market_pier(b, x - b.x0, y - b.y0);
+                    assert_eq!(
+                        w.get(x, y).walkable(),
+                        !pier,
+                        "the market hall at {:?} has {:?} at {:?}, pier {pier}, seed {seed:#x}",
+                        (b.x0, b.y0),
+                        w.get(x, y),
+                        (x, y)
+                    );
+                    if pier {
+                        continue;
+                    }
+                    open += 1;
+                    assert!(
+                        seen[idx(dx, dy)],
+                        "the market hall at {:?} has a floor cell at {:?} the player cannot \
+                         reach, seed {seed:#x}",
+                        (b.x0, b.y0),
+                        (x, y)
+                    );
+                }
+            }
+            // More floor than piers. Not a tighter bound than that:
+            // a slot can shrink a hall to three cells square, and
+            // four corner piers is most of a plan that size.
+            assert!(
+                open * 2 > b.w() * b.h(),
+                "the market hall at {:?} is {}x{} with only {open} cells of floor, seed {seed:#x}",
+                (b.x0, b.y0),
+                b.w(),
+                b.h()
+            );
+        }
         // And the gates: the player has to be able to walk out of the
         // settlement, not just between its houses.
         for (gx, gy) in [(0, hh), (0, -hh), (hw, 0), (-hw, 0)] {
@@ -9205,6 +9289,11 @@ mod tests {
         // Every door is a door, and the cell in front of it is ground
         // the player can stand on.
         for &(kind, x0, y0, _, _) in HOME_BUILDS {
+            // The market hall is an open arcade and has no door: its
+            // whole floor is walkable, so there is nothing to open.
+            if kind == BuildKind::MarketHall {
+                continue;
+            }
             let b = home_build_at(x0, y0).expect("its own corner");
             let (dx, dy) = b.door;
             assert!(
@@ -9308,6 +9397,40 @@ mod tests {
         }
         for &(kind, bx0, by0, _, _) in HOME_BUILDS {
             let b = home_build_at(bx0, by0).unwrap();
+            // The hall at the centre of the square has no door and is
+            // checked on its floor instead: most of it is ground the
+            // player walks in on, and the rest is piers.
+            if kind == BuildKind::MarketHall {
+                let mut open = 0;
+                for y in b.y0..=b.y1 {
+                    for x in b.x0..=b.x1 {
+                        let pier = market_pier(&b, x - b.x0, y - b.y0);
+                        assert_eq!(
+                            w.get(x, y).walkable(),
+                            !pier,
+                            "the market hall has {:?} at {:?}, pier {pier}",
+                            w.get(x, y),
+                            (x, y)
+                        );
+                        if pier {
+                            continue;
+                        }
+                        open += 1;
+                        assert!(
+                            seen[idx(x, y)],
+                            "the market hall's floor at {:?} is cut off",
+                            (x, y)
+                        );
+                    }
+                }
+                assert!(
+                    open * 2 > b.w() * b.h(),
+                    "the market hall is {}x{} with only {open} cells of floor",
+                    b.w(),
+                    b.h()
+                );
+                continue;
+            }
             let (dx, dy) = b.door;
             assert!(
                 seen[idx(dx, dy + 1)],
