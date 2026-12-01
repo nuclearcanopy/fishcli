@@ -7089,7 +7089,9 @@ pub fn render(
                         ((ax1, az0), (ax1, az1)),
                         ((ax0, az1), (ax1, az1)),
                     ] {
-                        let o = 0.05;
+                        // Never thinner than a pixel, or the coping is
+                        // a line of stray dots along the parapet.
+                        let o = PX_WALL * 0.7;
                         let n = if qa.0 == qb.0 { (o, 0.0) } else { (0.0, o) };
                         t.quad(
                             [
@@ -7317,7 +7319,6 @@ pub fn render(
             // quads per course for an outline the rasteriser cannot
             // resolve anyway.
             const NSIDE: i32 = 10;
-            let tau = std::f32::consts::TAU;
             let shaft = |t: &mut Mesh,
                          cx: f32,
                          cz: f32,
@@ -7329,8 +7330,8 @@ pub fn render(
                          bands: i32,
                          alt: Option<[f32; 3]>| {
                 for s in 0..NSIDE {
-                    let a0 = s as f32 / NSIDE as f32 * tau;
-                    let a1 = (s + 1) as f32 / NSIDE as f32 * tau;
+                    let a0 = s as f32 / NSIDE as f32 * TAU;
+                    let a1 = (s + 1) as f32 / NSIDE as f32 * TAU;
                     let am = (a0 + a1) * 0.5;
                     let n = V3::new(am.cos(), 0.0, am.sin());
                     // Only the half the camera can see. The cut is a
@@ -7369,8 +7370,8 @@ pub fn render(
             // shrine's canopy.
             let cone = |t: &mut Mesh, cx: f32, cz: f32, y0: f32, y1: f32, r: f32, sides: i32, col: [f32; 3]| {
                 for s in 0..sides {
-                    let a0 = s as f32 / sides as f32 * tau;
-                    let a1 = (s + 1) as f32 / sides as f32 * tau;
+                    let a0 = s as f32 / sides as f32 * TAU;
+                    let a1 = (s + 1) as f32 / sides as f32 * TAU;
                     let am = (a0 + a1) * 0.5;
                     let n = V3::new(am.cos() * 0.8, 0.5, am.sin() * 0.8).norm();
                     if n.dot(TOCAM) <= -0.12 {
@@ -7428,7 +7429,12 @@ pub fn render(
                            col: [f32; 3]| {
                 for along_x in [true, false] {
                     let span = if along_x { bx1 - bx0 } else { bz1 - bz0 };
-                    let n = ((span / (PX_WALL * 3.0)) as i32).clamp(2, 6);
+                    // Four pixels to the step, not three. The gap
+                    // between two merlons is a quarter of it, and at
+                    // three it came out under a pixel: the battlement
+                    // would have crawled along the wall as the camera
+                    // slid.
+                    let n = ((span / (PX_WALL * 4.0)) as i32).clamp(2, 5);
                     for k in 0..n {
                         let f0 = (k as f32 + 0.15) / n as f32;
                         let f1 = (k as f32 + 0.85) / n as f32;
@@ -8021,11 +8027,22 @@ pub fn render(
                     // Gallery: a ring standing out past the shaft, with
                     // a rail on it.
                     let gr = r1 * 1.45;
-                    shaft(t, cx, cz, top, top + 0.1, gr, gr, lead, 1, None);
-                    shaft(t, cx, cz, top + 0.1, top + 0.38, gr * 0.98, gr * 0.98, [0.26, 0.27, 0.28], 1, None);
+                    shaft(t, cx, cz, top, top + 0.16, gr, gr, lead, 1, None);
+                    shaft(
+                        t,
+                        cx,
+                        cz,
+                        top + 0.16,
+                        top + 0.44,
+                        gr * 0.98,
+                        gr * 0.98,
+                        [0.26, 0.27, 0.28],
+                        1,
+                        None,
+                    );
                     // Lantern. Lit at night, which at sea is the only
                     // part of the building that matters.
-                    let ly = top + 0.38;
+                    let ly = top + 0.44;
                     let lamp = if night > 0.25 {
                         [1.0, 0.92, 0.62]
                     } else {
@@ -8403,12 +8420,16 @@ pub fn render(
                     let (sx, sz) = (ax1 + 0.72, az1 - bd * 0.28);
                     let iron = [0.22, 0.21, 0.20];
                     let y = floor + 1.95;
+                    // A bar is the easiest thing in a scene to
+                    // under-size, so the bracket is a pixel and a half
+                    // deep rather than whatever looked right in metres.
+                    let br = PX_WALL * 0.75;
                     t.quad(
                         [
-                            p(ax1, y + 0.04, sz),
-                            p(sx + 0.06, y + 0.04, sz),
-                            p(sx + 0.06, y - 0.03, sz),
-                            p(ax1, y - 0.03, sz),
+                            p(ax1, y + br, sz),
+                            p(sx + 0.08, y + br, sz),
+                            p(sx + 0.08, y - br, sz),
+                            p(ax1, y - br, sz),
                         ],
                         shade(V3::new(0.0, 0.0, 1.0), iron, occ * 0.5),
                     );
@@ -8491,7 +8512,12 @@ pub fn render(
                                 (ga.0 + (gb.0 - ga.0) * f, ga.1 + (gb.1 - ga.1) * f, g)
                             };
                             let (xa, za, _) = lerp(f0 + (f1 - f0) * b0, 0.0);
-                            let (xb, zb, _) = lerp(f0 + (f1 - f0) * b1 - 0.004, 0.0);
+                            // No gap between boards. One sized as a
+                            // fraction of the gable came out at a
+                            // fifteenth of a pixel, which is a line of
+                            // stray dots rather than a joint; the
+                            // per-board jitter does the work instead.
+                            let (xb, zb, _) = lerp(f0 + (f1 - f0) * b1, 0.0);
                             let c = jit(
                                 [0.31 * dim, 0.22 * dim, 0.15 * dim],
                                 kx * 41 + b,
