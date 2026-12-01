@@ -4889,6 +4889,78 @@ impl BiomeFx {
     }
 }
 
+/// One `biome_fx` every `BIOME_CELL` tiles over a window, read back
+/// bilinearly, plus a ring of slack so the read never runs off the end.
+///
+/// Only the surface has biomes. Underground the whole dimension is one
+/// palette and `ground_base` already carries it, so the lattice
+/// collapses to a meadow - a tint of exactly one - and the recolour
+/// becomes a no-op rather than a special case.
+struct BiomeLattice {
+    /// Where the lattice's own origin sits in the world. Snapped to a
+    /// multiple of `BIOME_CELL`, never hung off the player.
+    ///
+    /// Hung off the player it slid a tile with every step while the
+    /// biomes it samples stayed where they were, so the two palettes
+    /// either side of a border were mixed in different proportions
+    /// each frame: the ground changed colour under the player's feet
+    /// and the line between the two crawled along with them. Snapped
+    /// to the world, `at` is a function of world position alone and a
+    /// step moves the window across the lattice without disturbing it.
+    anchor: (i32, i32),
+    res: i32,
+    span: usize,
+    g: Vec<BiomeFx>,
+}
+
+impl BiomeLattice {
+    fn new(player: (i32, i32), radius: i32, seed: u32, surface: bool) -> Self {
+        let anchor = (
+            player.0.div_euclid(BIOME_CELL) * BIOME_CELL,
+            player.1.div_euclid(BIOME_CELL) * BIOME_CELL,
+        );
+        let res = radius / BIOME_CELL + 3;
+        let span = (res * 2 + 1) as usize;
+        let g = (0..span * span)
+            .map(|k| {
+                if !surface {
+                    return biome_fx(Biome::Meadow);
+                }
+                let ci = (k % span) as i32 - res;
+                let cj = (k / span) as i32 - res;
+                biome_fx(crate::world::cached_biome_at(
+                    anchor.0 + ci * BIOME_CELL,
+                    anchor.1 + cj * BIOME_CELL,
+                    seed,
+                ))
+            })
+            .collect();
+        Self {
+            anchor,
+            res,
+            span,
+            g,
+        }
+    }
+
+    /// Bilinear read at an arbitrary world point, smoothstepped on both
+    /// axes so the lattice does not show up as diamonds the way a raw
+    /// bilinear over a coarse grid does.
+    fn at(&self, wxf: f32, wzf: f32) -> BiomeFx {
+        let gx = (wxf - self.anchor.0 as f32) / BIOME_CELL as f32;
+        let gz = (wzf - self.anchor.1 as f32) / BIOME_CELL as f32;
+        let (i0, j0) = (gx.floor() as i32, gz.floor() as i32);
+        let ss = |x: f32| x * x * (3.0 - 2.0 * x);
+        let u = ss(gx - i0 as f32);
+        let v = ss(gz - j0 as f32);
+        let g = |di: i32, dj: i32| {
+            let (ci, cj) = ((i0 + di).clamp(-self.res, self.res), (j0 + dj).clamp(-self.res, self.res));
+            self.g[(cj + self.res) as usize * self.span + (ci + self.res) as usize]
+        };
+        g(0, 0).mix(g(1, 0), u).mix(g(0, 1).mix(g(1, 1), u), v)
+    }
+}
+
 /// Tiles whose top is open ground and should therefore be recoloured by
 /// the biome. Masonry, stone, water, snow and beach sand are what they
 /// are wherever they stand: a brick is not sandier for being in a desert,
@@ -5953,48 +6025,16 @@ pub fn render(
     };
     // ---- biome lattice ------------------------------------------------
     //
-    // One `biome_fx` per `BIOME_CELL` tiles over the window, plus a ring
-    // of slack so the bilinear read never runs off the end. Built before
-    // the tile pass because every worker reads it, and serially because
-    // it is a few hundred samples against ten thousand tiles.
-    //
-    // Only the surface has biomes. Underground the whole dimension is
-    // one palette and `ground_base` already carries it, so the lattice
-    // collapses to a meadow - i.e. a tint of exactly one - and the
-    // recolour below becomes a no-op rather than a special case.
-    let bres = radius / BIOME_CELL + 3;
-    let bspan = (bres * 2 + 1) as usize;
-    let bat = |ci: i32, cj: i32| -> usize {
-        ((cj.clamp(-bres, bres) + bres) as usize) * bspan + (ci.clamp(-bres, bres) + bres) as usize
-    };
-    let bsurface = world.dim == crate::world::Dimension::Surface;
-    let bgrid: Vec<BiomeFx> = (0..bspan * bspan)
-        .map(|k| {
-            if !bsurface {
-                return biome_fx(Biome::Meadow);
-            }
-            let ci = (k % bspan) as i32 - bres;
-            let cj = (k / bspan) as i32 - bres;
-            biome_fx(crate::world::cached_biome_at(
-                player.0 + ci * BIOME_CELL,
-                player.1 + cj * BIOME_CELL,
-                world.seed,
-            ))
-        })
-        .collect();
-    // Bilinear read at an arbitrary world point, smoothstepped on both
-    // axes so the lattice does not show up as diamonds the way a raw
-    // bilinear over a coarse grid does.
-    let bfx = |wxf: f32, wzf: f32| -> BiomeFx {
-        let gx = (wxf - player.0 as f32) / BIOME_CELL as f32;
-        let gz = (wzf - player.1 as f32) / BIOME_CELL as f32;
-        let (i0, j0) = (gx.floor() as i32, gz.floor() as i32);
-        let ss = |x: f32| x * x * (3.0 - 2.0 * x);
-        let u = ss(gx - i0 as f32);
-        let v = ss(gz - j0 as f32);
-        let g = |di: i32, dj: i32| bgrid[bat(i0 + di, j0 + dj)];
-        g(0, 0).mix(g(1, 0), u).mix(g(0, 1).mix(g(1, 1), u), v)
-    };
+    // Built before the tile pass because every worker reads it, and
+    // serially because it is a few hundred samples against ten thousand
+    // tiles.
+    let blat = BiomeLattice::new(
+        player,
+        radius,
+        world.seed,
+        world.dim == crate::world::Dimension::Surface,
+    );
+    let bfx = |wxf: f32, wzf: f32| -> BiomeFx { blat.at(wxf, wzf) };
 
     let mut hgt = vec![0.0f32; span * span];
     // Second height field, terrain plus whatever stands on it. The
@@ -14818,6 +14858,112 @@ mod tests {
             let c = render(&world, p, w, h, (1.0, 1.0, 1.0), 13.0, 40.0, 0.35, Marks::default());
             ppm(name, &c, w, h);
         }
+        // The same step taken on a biome border, which is where the
+        // ground palette is a blend of two and so the one place the
+        // blend's own anchor can be seen moving.
+        //
+        // Eyeballed, not differenced. Two frames a step apart cannot
+        // be compared pixel for pixel here however the brief reads: a
+        // tile step is 44 output pixels and a rendered pixel is three
+        // of them, so a single step is 14 and two thirds of a pixel
+        // and the whole frame resamples; and the vignette is a
+        // function of where a pixel sits in the window, so it moves
+        // with the camera on purpose and lays a smooth ten-in-255 ramp
+        // across any such difference. Even a three tile step, which is
+        // an exact 132 pixel slide, disagrees on nine pixels in ten
+        // for that reason alone. What can be asked exactly is asked of
+        // the lattice instead: see
+        // `the_biome_blend_is_anchored_to_the_world`.
+        let e = biome_edge(&world).expect("no biome border on dry land");
+        println!("biome border at {e:?}");
+        for (name, p) in [("fxp-edge-a", e), ("fxp-edge-b", (e.0 + 1, e.1 - 1))] {
+            let c = render(&world, p, w, h, (1.0, 1.0, 1.0), 13.0, 40.0, 0.35, Marks::default());
+            ppm(name, &c, w, h);
+        }
+    }
+
+    /// Dry open country with two biomes meeting across it.
+    ///
+    /// Searched for rather than written down, for the reason
+    /// `find_biome` is: a hardcoded pair of coordinates stops being a
+    /// border the first time anyone touches the biome noise, and a
+    /// stability test quietly run on the inside of a meadow proves
+    /// nothing, because one biome blended with itself is flat.
+    #[cfg(test)]
+    fn biome_edge(world: &World) -> Option<(i32, i32)> {
+        for cz in (-900..900).step_by(9) {
+            for cx in (-900..900).step_by(9) {
+                let mut kinds: Vec<Biome> = Vec::new();
+                let mut plain = true;
+                for dz in (-12..=12).step_by(3) {
+                    for dx in (-12..=12).step_by(3) {
+                        let (x, z) = (cx + dx, cz + dz);
+                        // Ground that actually takes the recolour. Sea,
+                        // sand and masonry do not, so a border found
+                        // under them would be a border nothing shows.
+                        if !takes_biome(tile_look(world.get_cached(x, z)).2) {
+                            plain = false;
+                            break;
+                        }
+                        let b = crate::world::cached_biome_at(x, z, world.seed);
+                        if !kinds.contains(&b) {
+                            kinds.push(b);
+                        }
+                    }
+                    if !plain {
+                        break;
+                    }
+                }
+                if plain && kinds.len() >= 2 {
+                    return Some((cx, cz));
+                }
+            }
+        }
+        None
+    }
+
+    /// The ground is a blend of two biome palettes at a border, and
+    /// the blend is read off a lattice. Anchor that lattice on the
+    /// player and every step re-rolls it: the border crawls and the
+    /// colour of a patch of ground changes under the player's feet,
+    /// which is the one thing a procedural ground must never do.
+    ///
+    /// Asked of the lattice rather than of two frames on purpose. A
+    /// tile step is 44 output pixels and a rendered pixel is three of
+    /// them, so a single step is not a whole number of pixels and two
+    /// frames a step apart resample differently no matter what: the
+    /// frame-level question drowns this one in sub-pixel noise. What
+    /// has to hold is that the tint at a world point does not depend
+    /// on where the player is standing, and that is exact.
+    #[test]
+    fn the_biome_blend_is_anchored_to_the_world() {
+        let seed = 0xDEAD_BEEF;
+        let world = World::new(seed);
+        let e = biome_edge(&world).expect("no biome border on dry land");
+        let home = BiomeLattice::new(e, 46, seed, true);
+        let mut moved = 0usize;
+        let mut total = 0usize;
+        // Every offset within a lattice cell and a few beyond it: the
+        // bug was a function of the player's position modulo
+        // `BIOME_CELL`, so a step that happened to be a whole cell hid
+        // it completely.
+        for (dx, dz) in [(1, -1), (2, -2), (1, 0), (0, 1), (-1, 1), (5, -7), (13, 4)] {
+            let there = BiomeLattice::new((e.0 + dx, e.1 + dz), 46, seed, true);
+            for wz in -14..14 {
+                for wx in -14..14 {
+                    let (fx, fz) = (e.0 as f32 + wx as f32 + 0.5, e.1 as f32 + wz as f32 + 0.5);
+                    let (p, q) = (home.at(fx, fz).ground, there.at(fx, fz).ground);
+                    total += 1;
+                    if (0..3).any(|k| (p[k] - q[k]).abs() > 1e-6) {
+                        moved += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!(
+            moved, 0,
+            "{moved} of {total} ground tints at the border {e:?} changed with the player"
+        );
     }
 
     /// The home village from the places the player actually stands in
