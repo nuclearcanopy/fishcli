@@ -3397,6 +3397,9 @@ fn tile_look(t: Tile) -> (f32, [f32; 3], Surf) {
     match t {
         Water | DeepWater => (0.08, [0.13, 0.23, 0.38], Surf::Water),
         MineralWater => (0.08, [0.15, 0.31, 0.38], Surf::Water),
+        // A bath is sunk into its courtyard floor, so it sits a little
+        // below the paving round it rather than at sea level.
+        BathWater => (0.48, [0.20, 0.42, 0.48], Surf::Water),
         Lava => (0.10, [0.55, 0.18, 0.08], Surf::Water),
         Sand | Seabed => (0.52, [0.60, 0.52, 0.35], Surf::Sand),
         // Decks are objects on the water, not ground: giving them a

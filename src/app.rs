@@ -8072,6 +8072,7 @@ fn map_glyph_for(world: &World, x: i32, y: i32) -> (char, Style) {
         Tile::Water => ('~', Color::Rgb(120, 170, 220)),
         Tile::Sand => (',', Color::Rgb(220, 200, 145)),
         Tile::Dock => ('=', Color::Rgb(210, 175, 110)),
+        Tile::BathWater => ('~', Color::Rgb(140, 195, 215)),
         Tile::Well => ('O', Color::Rgb(200, 200, 215)),
         Tile::Wall => ('#', Color::Rgb(180, 145, 95)),
         Tile::Roof => ('#', Color::Rgb(200, 100, 70)),

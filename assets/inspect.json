@@ -8,6 +8,7 @@
   "tile:DoorSchool":   "The Fishing School door. Press f to enter.",
   "tile:DoorHouse":    "A house door. Press f to enter.",
   "tile:Water":        "Open water. Castable.",
+  "tile:BathWater":    "A tiled bath, sunk into the courtyard floor. The water is still and faintly warm.",
   "tile:Dock":         "A wooden dock.",
   "tile:Sand":         "Damp sand.",
   "tile:TreeTrunk":    "A tree trunk.",
