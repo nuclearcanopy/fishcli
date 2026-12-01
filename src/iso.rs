@@ -5109,6 +5109,18 @@ enum Open {
     Door,
     /// Barred slits, high up and every other bay.
     Slits,
+    /// A tall narrow light in every bay, and never a door whatever the
+    /// plan's door cell says.
+    ///
+    /// The rhythm is the point. A house wall is openings at a domestic
+    /// proportion scattered over two thirds of its bays; a nave wall is
+    /// one lancet per bay, all of them, running most of the wall's
+    /// height. That difference is most of what tells a church's flank
+    /// from a long cottage's at this size, and it has to be a mode of
+    /// its own because the way in is through the porch: left on
+    /// `Tiles`, the nave opened a door behind the porch that stood
+    /// over it.
+    Lancet,
     /// One cart-sized opening on the door's own tile.
     Cart,
     /// Solid wall.
@@ -5146,6 +5158,139 @@ struct Mass {
     stack: bool,
     /// Keeps two masses of one building from jittering alike.
     salt: i32,
+}
+
+/// A church's parts, worked out once.
+///
+/// Two passes build off these: the mass pass raises the nave, the
+/// chancel and the porch, and the detail pass raises the tower and
+/// everything standing on it. They each used to work the tower's
+/// rectangle out for themselves, and a spire centred on a tower the
+/// nave was not cut for is a seam down the middle of the building.
+#[derive(Clone, Copy)]
+struct ChurchPlan {
+    nave: (f32, f32, f32, f32),
+    /// Lower and narrower than the nave, at the other end from the
+    /// tower, so the plan steps rather than running out as one
+    /// rectangle. Dropped on a plot too short to spare the length.
+    chancel: Option<(f32, f32, f32, f32)>,
+    /// Over the door, projecting off the camera-facing flank into the
+    /// strip the nave leaves clear. This is what makes the plan a T.
+    porch: Option<(f32, f32, f32, f32)>,
+    tower: (f32, f32, f32, f32),
+    /// Nave ridge runs along x.
+    along: bool,
+    /// Side of the tower's plan, which everything standing on it is
+    /// measured off.
+    ts: f32,
+    nave_eave: f32,
+    nave_slope: f32,
+    nave_over: f32,
+    nave_ridge: f32,
+    chancel_eave: f32,
+    /// Wall head of the tower, which is also the spire's springing and
+    /// the level the parapet stands on.
+    tower_eave: f32,
+    parapet: f32,
+    spire: f32,
+}
+
+/// Lay a church out inside its plot.
+///
+/// `door` is the plan's door cell centre, in the same local
+/// coordinates as `r`: the porch has to stand over the way in, and the
+/// generator always puts that in the middle of the camera-facing row.
+fn church_plan(
+    r: (f32, f32, f32, f32),
+    floor: f32,
+    var: u32,
+    door: (f32, f32),
+) -> ChurchPlan {
+    let (ax0, az0, ax1, az1) = r;
+    let along = ax1 - ax0 >= az1 - az0;
+    // Work in the nave's own frame: u runs down the length of the
+    // building, v across it. Everything below is written once and
+    // mapped back at the end, because a church laid out twice, once
+    // per orientation, is a church whose two orientations drift apart.
+    let (u0, u1, v0, v1) = if along {
+        (ax0, ax1, az0, az1)
+    } else {
+        (az0, az1, ax0, ax1)
+    };
+    let (ld, cd) = (u1 - u0, v1 - v0);
+    let vc = (v0 + v1) * 0.5;
+    // The nave is narrower than the plot. The strip that leaves on the
+    // camera side is where the porch projects and where the buttresses
+    // stand: a nave built out to the plot edge has nowhere to put
+    // either and can only come out as a box.
+    let nd = (cd * 0.68).clamp(1.9, 3.6);
+    // Square in plan and set in from the nave's flanks. A tower as
+    // deep as the nave is not a tower, it is a thicker piece of nave,
+    // and that is exactly what the spire used to stand on.
+    let ts = (nd * 0.76).clamp(1.5, 2.45);
+    // Only where the nave can spare the length, and short when it can.
+    // A chancel sized like a nave gives three masses of one size in a
+    // row, which reads as a terrace rather than as one building: the
+    // length has to stay with the nave and the other two have to be
+    // plainly subordinate to it.
+    let cl = if ld - ts >= 3.6 {
+        (ld * 0.14).clamp(0.9, 1.25)
+    } else {
+        0.0
+    };
+    let nl = ld - ts - cl;
+    // Which end the tower stands on is the plan's own variant, so two
+    // churches in one town do not face the same way.
+    let west = var & 1 == 0;
+    let (tu0, nu0, cu0) = if west {
+        (u0, u0 + ts, u1 - cl)
+    } else {
+        (u1 - ts, u0 + cl, u0)
+    };
+    let cnd = nd * 0.60;
+    let rc = |a: f32, b: f32, c: f32, d: f32| {
+        if along {
+            (a, b, c, d)
+        } else {
+            (b, a, d, c)
+        }
+    };
+    // Strip left over on the camera-facing flank.
+    let strip = (cd - nd) * 0.5;
+    let porch = if strip >= 0.38 && nl >= 1.6 {
+        let du = if along { door.0 } else { door.1 };
+        let pw = (nl * 0.28).clamp(0.95, 1.35);
+        let (lo, hi) = (nu0 + pw * 0.5 + 0.12, nu0 + nl - pw * 0.5 - 0.12);
+        let du = du.clamp(lo, hi.max(lo));
+        // Overlapped into the nave wall by a hair, so the two masses
+        // close rather than leaving a slot of daylight between them.
+        Some(rc(du - pw * 0.5, vc + nd * 0.5 - 0.06, du + pw * 0.5, v1))
+    } else {
+        None
+    };
+    let nave_eave = floor + 1.42 + nd * 0.19;
+    let nave_slope = 1.12;
+    let nave_over = 0.20;
+    let nave_ridge = nave_eave + (nd * 0.5 + nave_over) * nave_slope;
+    ChurchPlan {
+        nave: rc(nu0, vc - nd * 0.5, nu0 + nl, vc + nd * 0.5),
+        chancel: (cl > 0.0).then(|| rc(cu0, vc - cnd * 0.5, cu0 + cl, vc + cnd * 0.5)),
+        porch,
+        tower: rc(tu0, vc - ts * 0.5, tu0 + ts, vc + ts * 0.5),
+        along,
+        ts,
+        nave_eave,
+        nave_slope,
+        nave_over,
+        nave_ridge,
+        chancel_eave: nave_eave - 0.70,
+        // Clear of the nave ridge by a whole belfry stage. The old
+        // tower cleared it by a third of a tile, which is why the
+        // spire read as sitting on the roof rather than on a tower.
+        tower_eave: nave_ridge + 1.45,
+        parapet: 0.42,
+        spire: nave_ridge + 1.45 + ts * 1.42,
+    }
 }
 
 /// The one cell of a planned building that raises the whole model.
@@ -8171,6 +8316,33 @@ pub fn render(
             let occ = shadowed(&occh, &at, radius, dx, dy, floor + 1.1, sun_dir);
             let (mx, mz) = ((ax0 + ax1) * 0.5, (az0 + az1) * 0.5);
             let night = 1.0 - ((sun.0 + sun.1 + sun.2) / 3.0).clamp(0.0, 1.0);
+            // The plan's way in, as a point on the local grid. Only a
+            // kind that puts something *over* its door needs this; the
+            // walls find theirs by reading the tile under each bay.
+            let door = bld
+                .map(|b| {
+                    (
+                        (b.door.0 - player.0) as f32 + 0.5,
+                        (b.door.1 - player.1) as f32 + 0.5,
+                    )
+                })
+                .unwrap_or((mx, az1 - 0.5));
+            // Which cells of the plan a mass stands over, which is how
+            // the wall builder counts its bays and finds its door. A
+            // mass set in from the plot edge still belongs to the cells
+            // it covers, so this is a floor of the rectangle and not a
+            // reading of the plan's corners.
+            let tr_of = |r: (f32, f32, f32, f32)| -> (i32, i32, i32, i32) {
+                let cell = |a: f32, o: f32, lo: i32, hi: i32| {
+                    (lo + (a - o).floor() as i32).clamp(lo, hi)
+                };
+                (
+                    cell(r.0 + 0.001, ax0, hx0, hx1),
+                    cell(r.1 + 0.001, az0, hz0, hz1),
+                    cell(r.2 - 0.001, ax0, hx0, hx1),
+                    cell(r.3 - 0.001, az0, hz0, hz1),
+                )
+            };
 
             // ---- the palette ----------------------------------------
             let stone = jit([0.60, 0.55, 0.47], kx, kz, 0x9101, 0.07);
@@ -8390,10 +8562,11 @@ pub fn render(
                         let u1 = (k + 1) as f32 / ntile as f32;
                         let mid = (u0 + u1) * 0.5;
                         let wq = u1 - u0;
-                        let door = matches!(
-                            tiles[at(ttx, ttz)],
-                            Tile::DoorHouse | Tile::DoorRod | Tile::DoorSchool
-                        );
+                        let door = m.open != Open::Lancet
+                            && matches!(
+                                tiles[at(ttx, ttz)],
+                                Tile::DoorHouse | Tile::DoorRod | Tile::DoorSchool
+                            );
                         if door {
                             // A warehouse's way in is a cart door: as
                             // wide as the bay and up to the eave, which
@@ -8427,6 +8600,21 @@ pub fn render(
                                 mid + sw,
                                 floor + (eave - floor) * 0.26,
                                 floor + (eave - floor) * 0.50,
+                                false,
+                            );
+                            nh += 1;
+                        } else if m.open == Open::Lancet {
+                            // Tall and narrow, in every bay. The width
+                            // is the floor a wall member is allowed:
+                            // asked for its true proportion a lancet
+                            // comes out under a pixel and the whole
+                            // run of them crawls along the wall.
+                            let sw = (PX_WALL * 1.15 / len).max(wq * 0.11);
+                            holes[nh] = (
+                                mid - sw,
+                                mid + sw,
+                                floor + (eave - floor) * 0.22,
+                                floor + (eave - floor) * 0.84,
                                 false,
                             );
                             nh += 1;
@@ -8847,11 +9035,20 @@ pub fn render(
                             // a wall face.
                             let fw = (PX_WALL * 1.25 / len).min(wq * 0.5);
                             let fh = (PX_WALL * 1.25).min((py1 - py0) * 0.3);
-                            // Limewashed timber, or iron on a slit.
-                            let fbase = if m.open == Open::Slits {
-                                [0.30 * dim, 0.29 * dim, 0.30 * dim]
-                            } else {
-                                [0.72 * dim, 0.665 * dim, 0.565 * dim]
+                            // Limewashed timber, iron on a slit, and
+                            // dressed stone on a lancet. The dressing
+                            // is as much of the cue as the proportion
+                            // is: a tall opening in a white-painted
+                            // domestic frame reads as a cottage window
+                            // that happens to be tall.
+                            let fbase = match m.open {
+                                Open::Slits => [0.30 * dim, 0.29 * dim, 0.30 * dim],
+                                Open::Lancet => [
+                                    (wallc[0] * 1.22).min(0.92) * dim,
+                                    (wallc[1] * 1.20).min(0.90) * dim,
+                                    (wallc[2] * 1.16).min(0.88) * dim,
+                                ],
+                                _ => [0.72 * dim, 0.665 * dim, 0.565 * dim],
                             };
                             let fc = jit(
                                 fbase,
@@ -9514,39 +9711,29 @@ pub fn render(
                     );
                 }
                 BuildKind::Church => {
-                    // A long low nave with a tall west tower. Which end
-                    // the tower stands on is the plan's own variant, so
-                    // two churches in one town do not face the same way.
-                    let along = bw >= bd;
-                    let tw = 2.0f32;
-                    let west = var & 1 == 0;
-                    let (nx0, nz0, nx1, nz1) = if along {
-                        if west {
-                            (ax0 + tw, az0, ax1, az1)
-                        } else {
-                            (ax0, az0, ax1 - tw, az1)
-                        }
-                    } else if west {
-                        (ax0, az0 + tw, ax1, az1)
-                    } else {
-                        (ax0, az0, ax1, az1 - tw)
-                    };
+                    // Three masses of different height and width in a
+                    // row, plus a porch across the near flank. The
+                    // tower is raised in the detail pass because it
+                    // carries everything else the kind has.
+                    //
+                    // A pitch far steeper than any house's is doing as
+                    // much work here as the plan is: a village roof
+                    // line is all one angle, and the one roof that
+                    // breaks it is read as the important building
+                    // before any of the detail is resolved.
+                    let cp = church_plan((ax0, az0, ax1, az1), floor, var, door);
                     push(
                         Mass {
-                            r: (nx0, nz0, nx1, nz1),
-                            tr: (
-                                hx0 + (nx0 - ax0) as i32,
-                                hz0 + (nz0 - az0) as i32,
-                                hx0 + (nx1 - ax0) as i32 - 1,
-                                hz0 + (nz1 - az0) as i32 - 1,
-                            ),
-                            eave: floor + 1.72,
+                            r: cp.nave,
+                            tr: tr_of(cp.nave),
+                            eave: cp.nave_eave,
                             wall: ashlar,
                             roofc: slate,
+                            open: Open::Lancet,
                             roof: Roof::Pitch {
-                                along_x: along,
-                                slope: 0.88,
-                                over: 0.22,
+                                along_x: cp.along,
+                                slope: cp.nave_slope,
+                                over: cp.nave_over,
                             },
                             stack: false,
                             ..base
@@ -9554,6 +9741,59 @@ pub fn render(
                         &mut masses,
                         &mut nm,
                     );
+                    if let Some(ch) = cp.chancel {
+                        push(
+                            Mass {
+                                r: ch,
+                                tr: tr_of(ch),
+                                eave: cp.chancel_eave,
+                                wall: ashlar,
+                                roofc: slate,
+                                open: Open::Lancet,
+                                roof: Roof::Pitch {
+                                    along_x: cp.along,
+                                    slope: cp.nave_slope,
+                                    over: cp.nave_over * 0.8,
+                                },
+                                stack: false,
+                                salt: 1,
+                                ..base
+                            },
+                            &mut masses,
+                            &mut nm,
+                        );
+                    }
+                    if let Some(po) = cp.porch {
+                        push(
+                            Mass {
+                                r: po,
+                                tr: tr_of(po),
+                                // Low enough to sit under the nave's
+                                // eave: a porch whose ridge runs into
+                                // the nave wall above the gutter is a
+                                // second building leaning on the
+                                // first.
+                                eave: floor + 1.08,
+                                wall: ashlar,
+                                roofc: slate,
+                                // The doorway is drawn with the rest
+                                // of the kind: a church's way in is an
+                                // arch, and the wall builder only
+                                // knows square-headed leaves.
+                                open: Open::Blind,
+                                roof: Roof::Pitch {
+                                    along_x: !cp.along,
+                                    slope: 1.0,
+                                    over: 0.16,
+                                },
+                                stack: false,
+                                salt: 2,
+                                ..base
+                            },
+                            &mut masses,
+                            &mut nm,
+                        );
+                    }
                 }
                 BuildKind::Prison => {
                     // Squat, and a whole storey of blind wall above the
@@ -9809,76 +10049,368 @@ pub fn render(
                     }
                 }
                 BuildKind::Church => {
-                    // The tower, and the spire on it. Tall enough to be
-                    // the thing you see over the town wall, which is
-                    // what a church tower is for.
-                    let along = bw >= bd;
-                    let tw = 2.0f32;
-                    let west = var & 1 == 0;
-                    let (tx0, tz0, tx1, tz1) = if along {
-                        if west {
-                            (ax0, az0, ax0 + tw, az1)
-                        } else {
-                            (ax1 - tw, az0, ax1, az1)
-                        }
-                    } else if west {
-                        (ax0, az0, ax1, az0 + tw)
-                    } else {
-                        (ax0, az1 - tw, ax1, az1)
-                    };
-                    // Inset, so the tower is a tower and not a thicker
-                    // bit of nave.
-                    let (ix0, iz0, ix1, iz1) = (
-                        tx0 + 0.1,
-                        tz0 + 0.1,
-                        (tx1 - 0.1).max(tx0 + 0.9),
-                        (tz1 - 0.1).max(tz0 + 0.9),
-                    );
-                    let top = floor + 4.3;
+                    // Everything that stands on the nave rather than
+                    // being a nave: the tower, the parapet and
+                    // pinnacles it is capped with, the spire springing
+                    // from inside them, the buttresses down the flank,
+                    // the arch into the porch and the crosses.
+                    //
+                    // A spire set straight on a wall head reads as a
+                    // cone on a box however good the box is, because
+                    // nothing in the silhouette marks where the one
+                    // stops and the other starts. The parapet and the
+                    // pinnacles are that mark.
+                    let cp = church_plan((ax0, az0, ax1, az1), floor, var, door);
+                    let (tx0, tz0, tx1, tz1) = cp.tower;
+                    let top = cp.tower_eave;
                     let tower = Mass {
-                        r: (ix0, iz0, ix1, iz1),
-                        tr: (
-                            hx0 + (tx0 - ax0) as i32,
-                            hz0 + (tz0 - az0) as i32,
-                            hx0 + (tx1 - ax0) as i32 - 1,
-                            hz0 + (tz1 - az0) as i32 - 1,
-                        ),
+                        r: cp.tower,
+                        tr: tr_of(cp.tower),
                         floor,
                         foot,
                         eave: top,
-                        roof: Roof::Bare,
-                        open: Open::Slits,
+                        // Flat, which the mass builder reads as a deck
+                        // behind a parapet: the coping along its two
+                        // visible tops is the line the spire springs
+                        // from.
+                        roof: Roof::Flat {
+                            parapet: cp.parapet,
+                        },
+                        // Pierced below rather than by the wall
+                        // builder. A tower's openings are a belfry
+                        // stage and one tall light, not a row of bays.
+                        open: Open::Blind,
                         wall: ashlar,
-                        roofc: slate,
+                        // Pale, because this is the only mass whose
+                        // "roof" is a walked deck between a parapet
+                        // and the spire's foot. At lead's own value
+                        // the corners the spire leaves uncovered read
+                        // as holes punched in the top of the tower.
+                        roofc: [lead[0] * 1.26, lead[1] * 1.24, lead[2] * 1.20],
                         timber: false,
-                        band: Some(floor + 2.5),
+                        // At the belfry floor, so the top of the tower
+                        // reads as a stage standing on the shaft.
+                        band: Some(top - 1.34),
                         stack: false,
                         salt: 3,
                     };
                     bshadow(sh, &tower);
                     bmass(t, &tower);
-                    // Belfry openings: a tall pair under the parapet,
-                    // dark, so the top of the tower is not a blank box.
-                    let bel = [0.09, 0.10, 0.12];
-                    for (qx0, qz0, qx1, qz1, n) in [
-                        (ix1, iz0 + 0.3, ix1, iz1 - 0.3, V3::new(1.0, 0.0, 0.0)),
-                        (ix0 + 0.3, iz1, ix1 - 0.3, iz1, V3::new(0.0, 0.0, 1.0)),
+                    // A pointed opening on one of the two wall faces
+                    // the camera can see. `fe` picks the face: true is
+                    // the one at +x, false the one at +z, and `a0..a1`
+                    // runs along it.
+                    //
+                    // Drawn proud of the courses rather than sunk into
+                    // them. A recess deep enough to read is deeper
+                    // than `RECESS` allows, and sunk any less the
+                    // stones win the depth test and eat the opening.
+                    let arch = |t: &mut Mesh,
+                                fe: bool,
+                                a0: f32,
+                                a1: f32,
+                                y0: f32,
+                                y1: f32,
+                                dark: [f32; 3]| {
+                        let n = if fe {
+                            V3::new(1.0, 0.0, 0.0)
+                        } else {
+                            V3::new(0.0, 0.0, 1.0)
+                        };
+                        let face = |a: f32, b: f32, q0: f32, q1: f32, o: f32| {
+                            if fe {
+                                [
+                                    p(tx1 + o, q1, a),
+                                    p(tx1 + o, q1, b),
+                                    p(tx1 + o, q0, b),
+                                    p(tx1 + o, q0, a),
+                                ]
+                            } else {
+                                [
+                                    p(a, q1, tz1 + o),
+                                    p(b, q1, tz1 + o),
+                                    p(b, q0, tz1 + o),
+                                    p(a, q0, tz1 + o),
+                                ]
+                            }
+                        };
+                        // Dressed surround, a shade lighter than the
+                        // wall, so the opening is a worked hole and
+                        // not a stain.
+                        let sur = (a1 - a0) * 0.30;
+                        t.quad(
+                            face(a0 - sur, a1 + sur, y0, y1 + sur, 0.024),
+                            shade(
+                                n,
+                                [ashlar[0] * 1.14, ashlar[1] * 1.12, ashlar[2] * 1.08],
+                                occ * 0.5,
+                            ),
+                        );
+                        // Square below the springing, then a head that
+                        // steps in to a point. Three steps: at this
+                        // size a finer taper puts bands under half a
+                        // pixel and some of them simply drop out.
+                        let spring = y0 + (y1 - y0) * 0.72;
+                        t.quad(face(a0, a1, y0, spring, 0.030), shade(n, dark, occ * 0.4));
+                        const NA: i32 = 3;
+                        let (c, hw) = ((a0 + a1) * 0.5, (a1 - a0) * 0.5);
+                        for k in 0..NA {
+                            let f0 = k as f32 / NA as f32;
+                            let f1 = (k + 1) as f32 / NA as f32;
+                            let w = hw * (1.0 - f1 * 0.92);
+                            t.quad(
+                                face(
+                                    c - w,
+                                    c + w,
+                                    spring + (y1 - spring) * f0,
+                                    spring + (y1 - spring) * f1,
+                                    0.030,
+                                ),
+                                shade(n, dark, occ * 0.4),
+                            );
+                        }
+                    };
+                    let bel = [0.085, 0.095, 0.115];
+                    // Belfry: a pair to a face. One opening in the
+                    // middle of a wall reads as a hole knocked in it,
+                    // a pair reads as a belfry.
+                    for fe in [true, false] {
+                        let (q0, q1) = if fe { (tz0, tz1) } else { (tx0, tx1) };
+                        let span = q1 - q0;
+                        for k in 0..2 {
+                            let c = q0 + span * (k as f32 * 0.46 + 0.27);
+                            let hw = (span * 0.115).max(PX_WALL * 1.1);
+                            arch(t, fe, c - hw, c + hw, top - 1.16, top - 0.22, bel);
+                        }
+                        // One tall light down the shaft, because the
+                        // storey under the belfry is otherwise the
+                        // largest blank wall in the village.
+                        let hw = (span * 0.082).max(PX_WALL * 1.1);
+                        let c = q0 + span * 0.5;
+                        let lit = [
+                            0.09 + 0.80 * night,
+                            0.10 + 0.62 * night,
+                            0.13 + 0.30 * night,
+                        ];
+                        arch(t, fe, c - hw, c + hw, top - 3.25, top - 2.05, lit);
+                    }
+                    // Pinnacles. Sized off the rendered pixel rather
+                    // than off the tower: at the true proportion they
+                    // are a quarter of a pixel of stone and all four
+                    // crawl as the camera slides.
+                    let pr = (cp.ts * 0.070).max(PX_WALL * 0.95);
+                    let pinc = [ashlar[0] * 1.08, ashlar[1] * 1.06, ashlar[2] * 1.02];
+                    let ptop = top + cp.parapet + 0.46;
+                    for (qx, qz) in [
+                        (tx0 + pr, tz0 + pr),
+                        (tx1 - pr, tz0 + pr),
+                        (tx0 + pr, tz1 - pr),
+                        (tx1 - pr, tz1 - pr),
                     ] {
-                        let o = 0.02;
+                        post(t, qx, qz, pr, top - 0.30, ptop, pinc);
+                        cone(t, qx, qz, ptop, ptop + 0.34, pr * 1.45, 4, pinc);
+                    }
+                    // Spire. Eight sides, because four reads as a
+                    // tent. Set in from the parapet and springing at
+                    // deck level, so its foot is behind the coping and
+                    // the eye is given a join rather than a balance.
+                    let (cx, cz) = ((tx0 + tx1) * 0.5, (tz0 + tz1) * 0.5);
+                    let rad = cp.ts * 0.5 - 0.09;
+                    cone(t, cx, cz, top, cp.spire, rad, 8, slate);
+                    // A cross on the apex, and another on the chancel
+                    // gable. Both members are sized off `PX_WALL`: a
+                    // cross drawn to scale here is a half-pixel smudge
+                    // and reads as dirt on the spire.
+                    let crossc = [0.30, 0.29, 0.28];
+                    let cross = |t: &mut Mesh, x: f32, z: f32, y: f32, h: f32| {
+                        let r = PX_WALL * 0.62;
+                        post(t, x, z, r, y - 0.05, y + h, crossc);
+                        // The arm runs along the one horizontal world
+                        // direction that is horizontal on screen, so
+                        // the cross is seen as a cross from the only
+                        // view the game has.
+                        let (ex, ez) = (h * 0.30, -h * 0.30);
+                        let ay = y + h * 0.66;
+                        let ry = PX_WALL * 0.95;
+                        let n = V3::new(0.707, 0.0, 0.707);
                         t.quad(
                             [
-                                p(qx0 + o * n.x, top - 0.28, qz0 + o * n.z),
-                                p(qx1 + o * n.x, top - 0.28, qz1 + o * n.z),
-                                p(qx1 + o * n.x, top - 1.00, qz1 + o * n.z),
-                                p(qx0 + o * n.x, top - 1.00, qz0 + o * n.z),
+                                p(x - ex, ay + ry, z - ez),
+                                p(x + ex, ay + ry, z + ez),
+                                p(x + ex, ay - ry, z + ez),
+                                p(x - ex, ay - ry, z - ez),
                             ],
-                            shade(n, bel, occ * 0.4),
+                            shade(n, crossc, occ * 0.4),
+                        );
+                        let (ox, oz) = (ry * 0.9, ry * 0.9);
+                        t.quad(
+                            [
+                                p(x - ex, ay + ry, z - ez),
+                                p(x + ex, ay + ry, z + ez),
+                                p(x + ex + ox, ay + ry, z + ez + oz),
+                                p(x - ex + ox, ay + ry, z - ez + oz),
+                            ],
+                            shade(up, [0.42, 0.41, 0.39], occ * 0.4),
+                        );
+                    };
+                    cross(t, cx, cz, cp.spire, 0.62);
+                    if let Some((qx0, qz0, qx1, qz1)) = cp.chancel {
+                        // On the gable apex at the outward end of the
+                        // ridge, not on the middle of it: a cross
+                        // standing halfway along a roof is a chimney.
+                        let east = if cp.along { qx1 > tx1 } else { qz1 > tz1 };
+                        let cnd = if cp.along { qz1 - qz0 } else { qx1 - qx0 };
+                        let over = cp.nave_over * 0.8;
+                        let u = if east {
+                            (if cp.along { qx1 } else { qz1 }) + over
+                        } else {
+                            (if cp.along { qx0 } else { qz0 }) - over
+                        };
+                        let v = if cp.along {
+                            (qz0 + qz1) * 0.5
+                        } else {
+                            (qx0 + qx1) * 0.5
+                        };
+                        let (gx, gz) = if cp.along { (u, v) } else { (v, u) };
+                        let ridge = cp.chancel_eave + (cnd * 0.5 + over) * cp.nave_slope;
+                        cross(t, gx, gz, ridge + 0.02, 0.38);
+                    }
+                    // Buttresses down the camera-facing flank of the
+                    // nave, at the bay divisions, and clasping the
+                    // tower's two near corners. Two stages rather than
+                    // one: the mass builder draws a post's top as a
+                    // lit horizontal face, so stacking a thinner stage
+                    // on a thicker one gives the set-off for free, and
+                    // the set-off is what tells a buttress from a
+                    // pilaster.
+                    let bc = [ashlar[0] * 1.04, ashlar[1] * 1.03, ashlar[2] * 1.0];
+                    let buttress = |t: &mut Mesh, x: f32, z: f32, r: f32, y1: f32| {
+                        let mid = floor + (y1 - floor) * 0.58;
+                        post(t, x, z, r, foot - 0.3, mid, bc);
+                        post(t, x, z, r * 0.66, mid, y1, bc);
+                    };
+                    let (nx0, nz0, nx1, nz1) = cp.nave;
+                    let (nu0, nu1, nv1) = if cp.along {
+                        (nx0, nx1, nz1)
+                    } else {
+                        (nz0, nz1, nx1)
+                    };
+                    let nl = nu1 - nu0;
+                    let br = 0.19f32;
+                    let nb = ((nl / 1.5).round() as i32).clamp(1, 4);
+                    let porch_u = cp.porch.map(|q| {
+                        if cp.along {
+                            ((q.0 + q.2) * 0.5, q.2 - q.0)
+                        } else {
+                            ((q.1 + q.3) * 0.5, q.3 - q.1)
+                        }
+                    });
+                    for k in 0..=nb {
+                        let u = nu0 + nl * k as f32 / nb as f32;
+                        // Never through the porch: a buttress standing
+                        // in a doorway is a mistake the eye finds
+                        // before it finds anything else.
+                        if porch_u.is_some_and(|(pu, pw)| (u - pu).abs() < pw * 0.5 + br + 0.1) {
+                            continue;
+                        }
+                        let (qx, qz) = if cp.along {
+                            (u, nv1 + br * 0.55)
+                        } else {
+                            (nv1 + br * 0.55, u)
+                        };
+                        buttress(t, qx, qz, br, cp.nave_eave - 0.12);
+                    }
+                    // Clasping the tower's three corners the camera can
+                    // see. The tower carries far more wall than the
+                    // nave and would otherwise be the one unbraced
+                    // thing in the model, and the pair on the
+                    // silhouette edges is what keeps two storeys of
+                    // blank ashlar from reading as a chimney.
+                    for (qx, qz) in [
+                        (tx1 - br * 0.5, tz1 - br * 0.5),
+                        (tx1 - br * 0.5, tz0 + br * 0.5),
+                        (tx0 + br * 0.5, tz1 - br * 0.5),
+                    ] {
+                        buttress(t, qx, qz, br * 1.15, top - 2.1);
+                    }
+                    // The way in: an arch under the porch gable, with
+                    // a step at its foot. Drawn here rather than by
+                    // the wall builder because a church's door is an
+                    // arch and the wall builder only knows square
+                    // heads.
+                    if let Some((qx0, qz0, qx1, qz1)) = cp.porch {
+                        let n = if cp.along {
+                            V3::new(0.0, 0.0, 1.0)
+                        } else {
+                            V3::new(1.0, 0.0, 0.0)
+                        };
+                        let (a0, a1) = if cp.along { (qx0, qx1) } else { (qz0, qz1) };
+                        let (c, hw) = ((a0 + a1) * 0.5, (a1 - a0) * 0.22);
+                        let (dy0, dy1) = (floor, floor + 1.16);
+                        let face = |a: f32, b: f32, y0: f32, y1: f32, o: f32| {
+                            if cp.along {
+                                [
+                                    p(a, y1, qz1 + o),
+                                    p(b, y1, qz1 + o),
+                                    p(b, y0, qz1 + o),
+                                    p(a, y0, qz1 + o),
+                                ]
+                            } else {
+                                [
+                                    p(qx1 + o, y1, a),
+                                    p(qx1 + o, y1, b),
+                                    p(qx1 + o, y0, b),
+                                    p(qx1 + o, y0, a),
+                                ]
+                            }
+                        };
+                        t.quad(
+                            face(c - hw * 1.42, c + hw * 1.42, dy0, dy1 + hw * 0.5, 0.024),
+                            shade(
+                                n,
+                                [ashlar[0] * 1.14, ashlar[1] * 1.12, ashlar[2] * 1.08],
+                                occ * 0.5,
+                            ),
+                        );
+                        let dark = [0.075, 0.070, 0.062];
+                        let spring = dy0 + (dy1 - dy0) * 0.70;
+                        t.quad(face(c - hw, c + hw, dy0, spring, 0.030), shade(n, dark, occ * 0.3));
+                        const NA: i32 = 3;
+                        for k in 0..NA {
+                            let f0 = k as f32 / NA as f32;
+                            let f1 = (k + 1) as f32 / NA as f32;
+                            let w = hw * (1.0 - f1 * 0.92);
+                            t.quad(
+                                face(
+                                    c - w,
+                                    c + w,
+                                    spring + (dy1 - spring) * f0,
+                                    spring + (dy1 - spring) * f1,
+                                    0.030,
+                                ),
+                                shade(n, dark, occ * 0.3),
+                            );
+                        }
+                        // Step, so the arch stands on something.
+                        let st = |a: f32, o: f32| -> (f32, f32) {
+                            if cp.along {
+                                (a, qz1 + o)
+                            } else {
+                                (qx1 + o, a)
+                            }
+                        };
+                        let (s0, s1) = (st(c - hw * 1.5, 0.0), st(c + hw * 1.5, 0.0));
+                        let (s2, s3) = (st(c + hw * 1.5, 0.24), st(c - hw * 1.5, 0.24));
+                        t.quad(
+                            [
+                                p(s0.0, floor, s0.1),
+                                p(s1.0, floor, s1.1),
+                                p(s2.0, floor, s2.1),
+                                p(s3.0, floor, s3.1),
+                            ],
+                            shade(up, [0.56, 0.53, 0.48], occ * 0.6),
                         );
                     }
-                    // Spire. Eight sides, because four reads as a tent.
-                    let (cx, cz) = ((ix0 + ix1) * 0.5, (iz0 + iz1) * 0.5);
-                    let rad = (ix1 - ix0).min(iz1 - iz0) * 0.5 + 0.1;
-                    cone(t, cx, cz, top, top + 2.3, rad, 8, slate);
                 }
                 BuildKind::Lighthouse => {
                     // Tapering round tower, a gallery ring near the
