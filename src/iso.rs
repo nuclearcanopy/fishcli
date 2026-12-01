@@ -12218,10 +12218,85 @@ pub fn render(
             (bx as f32 + 0.5 + off.0, bz as f32 + 0.5 + off.1)
         };
         let line_c = [0.78, 0.80, 0.74];
-        if cv.charge.is_some() {
+        if let Some(ch) = cv.charge {
             // Slack line hanging off the tip, swinging with the rod.
             let end = (tip.0 - rdx * 0.12, tip.1 - 0.52, tip.2 - rdz * 0.12);
             strut(&mut t, tip, end, 0.62, line_c);
+
+            // Power gauge, standing in the world over the player's head.
+            //
+            // Built as solid blocks rather than painted on the screen so
+            // it belongs to the scene: it sits in the same projection as
+            // everything else, takes the same camera, and is occluded by
+            // anything in front of it. A flat overlay at this camera
+            // angle reads as a sticker on the lens.
+            //
+            // The whole bar yaws slowly through a few degrees. That is
+            // the only motion, and it is deliberately small: it is there
+            // so the blocks part and shear against each other and you
+            // read them as solid, not to animate anything.
+            // Resting along screen-horizontal, which in this projection
+            // is world +x/-z, so the five blocks spread across the
+            // picture instead of marching away into it. At the first
+            // angle tried they foreshortened into each other and the
+            // bar read as one smear with a colour ramp down it.
+            let yaw = -std::f32::consts::FRAC_PI_4 + 0.20 * ((phase * 0.055) as f32).sin();
+            let (sy, cy) = yaw.sin_cos();
+            // Along the bar, and across its depth.
+            let (ux, uz) = (cy, sy);
+            let (vx, vz) = (-sy, cy);
+            // Segment and gap are sized off the rendered pixel: a block
+            // thinner than one is a dot that winks in and out as the
+            // camera slides, which is the one thing this must not do
+            // while the player is holding a button down watching it.
+            // Sized against the player, who is about eight rendered
+            // pixels tall: a first pass at a fifth of this came out six
+            // pixels wide in total and was unreadable, and half of it
+            // was lost behind a bush. The bar is deliberately wider
+            // than the figure so it clears whatever the player is
+            // standing in.
+            const SEGS: i32 = 5;
+            const SEG_W: f32 = 0.40;
+            // The gap has to clear a rendered pixel too, or the blocks
+            // fuse into one bar and the segmentation is lost.
+            const GAP: f32 = 0.20;
+            const HALF_H: f32 = 0.22;
+            const HALF_D: f32 = 0.16;
+            let span = SEGS as f32 * SEG_W + (SEGS - 1) as f32 * GAP;
+            let gy0 = pgy + 1.55;
+            // A block, six faces, each shaded by which way it looks so
+            // the form reads without a light to hand.
+            let mut blk = |cx: f32, cz: f32, hu: f32, col: [f32; 3]| {
+                let c = |su: f32, sv: f32, sh: f32| {
+                    pr(
+                        cx + ux * hu * su + vx * HALF_D * sv,
+                        gy0 + HALF_H * sh,
+                        cz + uz * hu * su + vz * HALF_D * sv,
+                    )
+                };
+                let dim = |k: f32| [col[0] * k, col[1] * k, col[2] * k];
+                // Top, then the four sides. The underside is never seen
+                // from a camera that looks down.
+                t.quad([c(-1., -1., 1.), c(1., -1., 1.), c(1., 1., 1.), c(-1., 1., 1.)], dim(1.0));
+                t.quad([c(-1., 1., 1.), c(1., 1., 1.), c(1., 1., -1.), c(-1., 1., -1.)], dim(0.62));
+                t.quad([c(1., -1., 1.), c(1., 1., 1.), c(1., 1., -1.), c(1., -1., -1.)], dim(0.78));
+                t.quad([c(-1., -1., 1.), c(-1., 1., 1.), c(-1., 1., -1.), c(-1., -1., -1.)], dim(0.50));
+                t.quad([c(-1., -1., 1.), c(1., -1., 1.), c(1., -1., -1.), c(-1., -1., -1.)], dim(0.44));
+            };
+            for i in 0..SEGS {
+                let t0 = (i as f32 + 0.5) / SEGS as f32;
+                let off = -span * 0.5 + i as f32 * (SEG_W + GAP) + SEG_W * 0.5;
+                let (cx, cz) = (phx + ux * off, phz + uz * off);
+                // Lit segments run the gauge ramp so the bar says how
+                // hard the throw is as well as how far along it is.
+                let col = if t0 <= ch {
+                    let r = (t0 / 0.5).min(1.0);
+                    [0.30 + 0.62 * r, 0.82 - 0.26 * r, 0.26]
+                } else {
+                    [0.13, 0.15, 0.18]
+                };
+                blk(cx, cz, SEG_W * 0.5, col);
+            }
         } else {
             let (bw, _) = ground(bl_x, bl_z);
             // A fish on the line pulls the float under and lets it bounce
