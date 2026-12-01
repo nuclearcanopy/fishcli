@@ -4988,7 +4988,7 @@ impl App {
     /// Compute the current weather honouring season-filter rules. Used
     /// from all the formerly-direct `weather::weather_for(..)` callers so
     /// they all see the same season-aware value.
-    fn current_weather(&self) -> crate::weather::Weather {
+    pub fn current_weather(&self) -> crate::weather::Weather {
         let secs = self.total_play_secs();
         let day = crate::gametime::game_days(secs);
         let season = crate::gametime::season(secs);
