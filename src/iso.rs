@@ -3883,10 +3883,21 @@ pub fn render(
             None => (x0 + 0.5, z0 + 0.5),
         };
         let (cxp, cyp) = flat_screen(ccx, ccz);
+        // `cyp` is where the tile's *ground* lands, and everything here
+        // is drawn standing up from it, so the object occupies screen
+        // rows above `cyp` and none below. The margins are therefore
+        // lopsided on purpose: a caster whose base has gone off the
+        // bottom still has its crown in view and must survive, while
+        // one off the top has already left entirely.
+        //
+        // The bottom margin used to be the smaller of the two, which is
+        // backwards, and it only started showing when the trees grew
+        // tall enough to reach past it: a conifer based just below the
+        // viewport was culled with its top half still on screen.
         if cxp < -tile_px * 3.0
             || cxp > lw as f32 + tile_px * 3.0
-            || cyp < -tile_px * 9.0
-            || cyp > lh as f32 + tile_px * 5.0
+            || cyp < -tile_px * 4.0
+            || cyp > lh as f32 + tile_px * 14.0
         {
             return;
         }
