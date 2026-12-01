@@ -4021,9 +4021,9 @@ where
         let (rx, rz) = (-fz, fx);
         let sn = f.step.sin();
         // Bob, at twice the step rate: a walker rises on each leg, so
-        // two rises to the cycle. Sized at one rendered pixel of
-        // travel, because anything under that is quantised away by the
-        // upscale and anything over it is a hop.
+        // two rises to the cycle. Sized at about one rendered pixel
+        // of travel, because anything under that is quantised away by
+        // the upscale and anything over it is a hop.
         let bob = f.gait * 0.045 * s * (1.0 - (f.step * 2.0).cos());
         // Weight shifts onto the stance leg once per pace, so this one
         // is at the step rate. Half a pixel, which is as much as a
@@ -4043,7 +4043,7 @@ where
                 oz + rz * a + fz * d,
             ]
         };
-        // How far a foot travels fore and aft. A leg is 0.34 of the
+        // How far a foot travels fore and aft. A leg is 0.32 of the
         // figure, so this is a swing of about twenty degrees each way,
         // and at this size it comes out as a pixel and a half of
         // separation between the feet, which is all there is room for.
