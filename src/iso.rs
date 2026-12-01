@@ -13308,9 +13308,6 @@ mod tests {
     fn village_frame_cost() {
         let world = World::new(0xDEAD_BEEF);
         let (w, h) = (1184, 752);
-        // The home village, and then the nearest procedural town. Only
-        // the town carries the special building kinds, so it is the
-        // only view that measures what they cost.
         // The spawn, the market square (the busiest view in the game:
         // a square of paving, two rows of stalls and the crowd they
         // bring), the two shops, and a run of curtain wall.
@@ -13376,8 +13373,8 @@ mod tests {
         };
         // The home village's hand-placed rampart, which is the castle
         // tier and the one the player sees first.
-        shot("home", (-20, -14));
-        shot("home-corner", (-40, 12));
+        shot("home", (-10, -56));
+        shot("home-corner", (-28, 10));
         // One procedural settlement per tier. The tier is read off the
         // wall itself rather than off the size bucket, so this keeps
         // working if the buckets move.
@@ -13431,13 +13428,15 @@ mod tests {
         let world = World::new(0xDEAD_BEEF);
         let (w, h) = (1332, 940);
         let mut shots: Vec<(String, (i32, i32))> = vec![
-            // Looking north across the plaza at the top rampart, with
-            // the terrace house at (-2..2, -5..-3) in the near field.
-            ("wall".into(), (0, -8)),
-            // The west houses and the west rampart corner in one frame.
-            ("terrace".into(), (-30, -4)),
-            // Along the top rampart, so a long run of wall fills the view.
-            ("rampart".into(), (-20, -14)),
+            // Looking north out of the quay yard at the rod shop and
+            // the school, which stand either side of the spine.
+            ("wall".into(), (0, -4)),
+            // The west side of the high street and the west curtain,
+            // with two turrets on it, in one frame.
+            ("terrace".into(), (-27, -4)),
+            // Along the north curtain, so a long run of wall and three
+            // turrets fill the view.
+            ("rampart".into(), (-10, -56)),
         ];
         // Nearest procedural town, which is where the generated
         // footprints (up to 8x5) actually live.
@@ -13547,22 +13546,27 @@ mod tests {
         // useless for judging a model, and the lamps only have a job
         // after dark.
         let shots: Vec<(&str, (i32, i32), f32)> = vec![
-            // The plaza: the well at (0, -1), benches at x = +-4, the
-            // lamps at y = -5, and the thick of the tutorial NPCs.
+            // The quay yard: the well at (0, -1), benches at x = +-4,
+            // and the thick of the tutorial NPCs.
             ("plaza", (0, 1), 13.0),
             ("plaza-dusk", (0, 1), 20.5),
-            // The smithy: smelter at (-12, 0), forge at (-12, 2), with
-            // the smith himself between them.
-            ("smithy", (-12, 4), 9.0),
+            // The smithy: smelter at (-17, 0), forge at (-17, 2), with
+            // the smith himself between them, on the high street in
+            // front of the smithy's own door.
+            ("smithy", (-17, 4), 9.0),
             // Camera on the fitting itself, so it lands dead centre of
             // the frame and there is no doubt about which pixels are
             // being judged.
-            ("on-forge", (-12, 2), 9.0),
+            ("on-forge", (-17, 2), 9.0),
             ("on-well", (0, -1), 13.0),
-            ("smithy-noon", (-12, 4), 13.0),
-            // The chef's pot at (22, 4) and the bait bench at (-4, 0).
-            ("kitchen", (22, 6), 13.0),
+            ("smithy-noon", (-17, 4), 13.0),
+            // The chef's pot, now a hot-food stall on the market
+            // square, and the bait bench in the quay yard.
+            ("kitchen", (-10, -24), 13.0),
             ("bench", (-4, 2), 13.0),
+            // The market: the hall, both stall rows and the crowd.
+            ("market", (0, -19), 13.0),
+            ("market-dusk", (0, -19), 20.5),
             // The jetty crowd: four fishers and the shipwright.
             ("quay", (0, 14), 13.0),
         ];
@@ -13573,12 +13577,14 @@ mod tests {
         for (x, y) in [
             (0, -1),
             (-4, 0),
-            (3, -5),
-            (-3, -5),
-            (-12, 0),
-            (-12, 2),
-            (22, 3),
-            (-4, -1),
+            (-8, 2),
+            (8, 2),
+            (-17, 0),
+            (-17, 2),
+            (-10, -28),
+            (-4, -2),
+            (-8, -21),
+            (-6, -23),
         ] {
             println!("tile at ({x}, {y}) = {:?}", world.get_cached(x, y).id_str());
         }
@@ -13666,6 +13672,8 @@ mod tests {
             ("boathouse", Boathouse),
             ("tavern", Tavern),
             ("shrine", Shrine),
+            ("rodshop", RodShop),
+            ("fishingschool", FishingSchool),
         ];
         // One sweep of the map, collecting the first instance of each
         // kind and counting how many kinds each town holds, so the mix
