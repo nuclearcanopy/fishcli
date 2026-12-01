@@ -1401,6 +1401,1804 @@ enum Surf {
     Plain,
 }
 
+// ---- dimension entrances ----------------------------------------------
+//
+// Where a dimension begins used to be a tile the renderer had never
+// heard of. `DimPortal`, `PortalFrame`, `MineEntrance`, `MineFrame` and
+// `MountainEntrance` all fell through `tile_look`'s default arm and drew
+// as ordinary grass, so the one landmark worth walking across a
+// continent for was invisible: you found a mineshaft by standing on it.
+//
+// They are built here as *places* rather than as glowing rectangles - a
+// timber adit with a minecart on rails, a stepped pyramid, a voussoir
+// archway, a steaming pool - because a structure you walk into tells you
+// what is on the other side from its silhouette, before any glyph or
+// tooltip gets a chance to.
+//
+// Everything keys off the **anchor** cell, the one the game actually
+// teleports from, and nothing off the frame tiles. The generator writes
+// `PortalFrame` and `MineFrame` as a top-down drawing of a 5x4 or 3x2
+// box - the same sort of plan `house_plan` has to undo - and those cells
+// exist to stop the player walking round the back, not to say where
+// stone goes. Read literally they would give five separate pillars
+// again. So the anchor raises one model over the whole reserved
+// footprint and the frame cells draw nothing at all.
+//
+// Three things the models have to respect, in order of how badly they
+// break the game if ignored:
+//
+//  1. The anchor stays walkable and stays *pickable*. `pick` inverts the
+//     projection against the tile height field, not against this
+//     geometry, and these tiles keep their default ground height in
+//     `tile_look`, so a three-tile arch cannot swallow its own doorway.
+//     Every model also leaves the anchor column itself clear, so the
+//     player walks into a mouth instead of into a wall.
+//  2. Nothing is built south of the anchor. `dim_portal_for` validates
+//     the approach lane at `(x, y + 1)` and nothing else, so that lane
+//     is the one direction a structure may not grow into. Rings are
+//     centred a tile north and left open on the south side.
+//  3. Shape comes from `r01`/`h2` on the anchor's own world coordinates,
+//     never from a counter or a thread-local, so a gateway keeps its
+//     stones between frames and between runs.
+
+use crate::world::Dimension;
+
+/// Unit vector along the camera's right in world space, for the yaw at
+/// the top of the file. Billboarded puffs are built on it, so a wisp of
+/// steam faces the viewer instead of turning edge-on and vanishing.
+const WRIGHT: V3 = V3 {
+    x: 0.70710677,
+    y: 0.0,
+    z: -0.70710677,
+};
+
+/// Which entrance model a cell is asking for.
+///
+/// Three of the four come from a tile that only ever means one thing;
+/// the arched portals all share `DimPortal` and are told apart by where
+/// they lead, which the generator can recompute from the cell alone.
+#[derive(Clone, Copy, PartialEq)]
+enum Gate {
+    /// Timber-framed adit into the Mines.
+    Adit,
+    /// Flooded A-frame shaft into the Lakebed.
+    Shaft,
+    /// Cave mouth in the flank of a river-source mountain.
+    Grotto,
+    /// Arched portal, modelled on its destination.
+    Dim(Dimension),
+}
+
+/// The gate a tile hosts, or `None` for everything else.
+///
+/// `dim_portal_for` is the same call the interact handler uses to decide
+/// where stepping on the tile sends you, so the model and the
+/// destination cannot drift apart: there is one answer and both read it.
+fn gate_at(t: Tile, wx: i32, wy: i32, seed: u32) -> Option<Gate> {
+    match t {
+        Tile::MineEntrance => Some(if crate::world::is_lakebed_entrance_anchor(wx, wy, seed) {
+            Gate::Shaft
+        } else {
+            Gate::Adit
+        }),
+        Tile::MountainEntrance => Some(Gate::Grotto),
+        Tile::DimPortal => crate::world::dim_portal_for(wx, wy, seed).map(Gate::Dim),
+        _ => None,
+    }
+}
+
+/// Everything a gate builder needs about where it is standing.
+///
+/// Generic over the two closures rather than boxing them: the object
+/// pass owns the sun and the live height field as closures over half the
+/// frame's state, and a builder that can sample them directly is a
+/// builder that can sit a column on a slope.
+struct Site<'a, SH, G> {
+    cam: &'a Cam,
+    shade: &'a SH,
+    /// Live ground height at a *local* point, the same one shadows land
+    /// on. Model space is offset from it, see `Site::g`.
+    ground: &'a G,
+    /// Middle of the anchor tile, in the object pass's local coordinates.
+    cx: f32,
+    cz: f32,
+    /// Ground under that middle. Model y is measured from here.
+    gy: f32,
+    /// World coordinates of the anchor, which is the only seed any of
+    /// this is allowed to use.
+    wx: i32,
+    wy: i32,
+    occ: f32,
+    /// Animation phase, in the units the chimney smoke uses.
+    wave: f32,
+    /// False once the gate is far enough off that trimmings cost more
+    /// fill than they buy pixels.
+    detail: bool,
+    throw: Throw,
+    shadow: f32,
+    near: bool,
+}
+
+impl<SH, G> Site<'_, SH, G>
+where
+    SH: Fn(V3, [f32; 3], f32) -> [f32; 3],
+    G: Fn(f32, f32) -> f32,
+{
+    /// Model space to a world point. The origin is the middle of the
+    /// anchor cell at ground level, +x is east, +z is south - which is
+    /// the way the player comes in - and -z is into the structure.
+    fn v(&self, x: f32, y: f32, z: f32) -> V3 {
+        V3::new(self.cx + x, self.gy + y, self.cz + z)
+    }
+
+    fn p(&self, x: f32, y: f32, z: f32) -> (f32, f32, f32) {
+        self.cam.project(self.v(x, y, z))
+    }
+
+    /// Ground at a model-space point, as a model-space height. What
+    /// anything standing off the anchor's own centre has to sit on: the
+    /// ground these gates are built on is not flat, and a ring of
+    /// boulders laid at a single height sinks into the uphill side.
+    fn g(&self, x: f32, z: f32) -> f32 {
+        (self.ground)(self.cx + x, self.cz + z) - self.gy
+    }
+
+    /// Per-instance roll, hashed off the anchor and a salt.
+    fn r(&self, k: u32) -> f32 {
+        r01(self.wx, self.wy, 0x4A00 ^ k)
+    }
+
+    /// One flat-shaded quad in model space. `cull` drops faces pointing
+    /// away from the camera, which is most of the faces of a box.
+    fn face(&self, t: &mut Mesh, q: [[f32; 3]; 4], n: V3, col: [f32; 3], cull: bool) {
+        if cull && n.dot(TOCAM) <= 0.0 {
+            return;
+        }
+        t.quad(
+            q.map(|a| self.p(a[0], a[1], a[2])),
+            (self.shade)(n, col, self.occ),
+        );
+    }
+
+    /// Axis-aligned block, camera-facing faces only. Masonry, timber and
+    /// ice are all cut from this one shape; the three faces a 45-degree
+    /// camera can see are the only ones built, which is what keeps a
+    /// stepped pyramid down to fifteen quads.
+    fn bx(&self, t: &mut Mesh, a: [f32; 3], b: [f32; 3], col: [f32; 3]) {
+        let (x0, x1) = (a[0].min(b[0]), a[0].max(b[0]));
+        let (y0, y1) = (a[1].min(b[1]), a[1].max(b[1]));
+        let (z0, z1) = (a[2].min(b[2]), a[2].max(b[2]));
+        self.face(
+            t,
+            [
+                [x0, y1, z0],
+                [x1, y1, z0],
+                [x1, y1, z1],
+                [x0, y1, z1],
+            ],
+            V3::new(0.0, 1.0, 0.0),
+            [col[0] * 1.08, col[1] * 1.07, col[2] * 1.05],
+            false,
+        );
+        self.face(
+            t,
+            [
+                [x1, y1, z0],
+                [x1, y1, z1],
+                [x1, y0, z1],
+                [x1, y0, z0],
+            ],
+            V3::new(1.0, 0.0, 0.0),
+            col,
+            false,
+        );
+        self.face(
+            t,
+            [
+                [x0, y1, z1],
+                [x1, y1, z1],
+                [x1, y0, z1],
+                [x0, y0, z1],
+            ],
+            V3::new(0.0, 0.0, 1.0),
+            [col[0] * 0.93, col[1] * 0.95, col[2] * 0.98],
+            false,
+        );
+    }
+
+    /// The same block with a doorway-sized gap bitten out of its south
+    /// face, so a mouth built behind it is actually visible.
+    ///
+    /// Drawing the wall whole and the dark opening on top of it is the
+    /// obvious shortcut and it is exactly what makes a structure read as
+    /// a block with a rectangle painted on the front. The gap costs one
+    /// extra quad and buys the only thing that says "you can go in".
+    fn bx_door(&self, t: &mut Mesh, a: [f32; 3], b: [f32; 3], dw: f32, col: [f32; 3]) {
+        let (x0, x1) = (a[0].min(b[0]), a[0].max(b[0]));
+        let (y0, y1) = (a[1].min(b[1]), a[1].max(b[1]));
+        let (z0, z1) = (a[2].min(b[2]), a[2].max(b[2]));
+        self.face(
+            t,
+            [
+                [x0, y1, z0],
+                [x1, y1, z0],
+                [x1, y1, z1],
+                [x0, y1, z1],
+            ],
+            V3::new(0.0, 1.0, 0.0),
+            [col[0] * 1.08, col[1] * 1.07, col[2] * 1.05],
+            false,
+        );
+        self.face(
+            t,
+            [
+                [x1, y1, z0],
+                [x1, y1, z1],
+                [x1, y0, z1],
+                [x1, y0, z0],
+            ],
+            V3::new(1.0, 0.0, 0.0),
+            col,
+            false,
+        );
+        let front = [col[0] * 0.93, col[1] * 0.95, col[2] * 0.98];
+        for (a0, a1) in [(x0, -dw), (dw, x1)] {
+            if a1 - a0 < 0.01 {
+                continue;
+            }
+            self.face(
+                t,
+                [
+                    [a0, y1, z1],
+                    [a1, y1, z1],
+                    [a1, y0, z1],
+                    [a0, y0, z1],
+                ],
+                V3::new(0.0, 0.0, 1.0),
+                front,
+                false,
+            );
+        }
+    }
+
+    /// The hole itself: a recess running north from `z`, drawn as the
+    /// back wall, the one inner side the camera can see past the jamb,
+    /// and a floor. Nearly black, because a mouth has to read as depth
+    /// and not as a dark patch of the same stone.
+    fn mouth(&self, t: &mut Mesh, hw: f32, y0: f32, y1: f32, z: f32, depth: f32, tint: [f32; 3]) {
+        let back = [tint[0] * 0.20, tint[1] * 0.20, tint[2] * 0.24];
+        let zb = z - depth;
+        self.face(
+            t,
+            [
+                [-hw, y1, zb],
+                [hw, y1, zb],
+                [hw, y0, zb],
+                [-hw, y0, zb],
+            ],
+            V3::new(0.0, 0.0, 1.0),
+            back,
+            false,
+        );
+        // Only the west inner wall faces the camera; the other three
+        // inner surfaces point away and would be fill for nothing.
+        self.face(
+            t,
+            [
+                [-hw, y1, zb],
+                [-hw, y1, z],
+                [-hw, y0, z],
+                [-hw, y0, zb],
+            ],
+            V3::new(1.0, 0.0, 0.0),
+            [back[0] * 0.62, back[1] * 0.62, back[2] * 0.72],
+            false,
+        );
+        self.face(
+            t,
+            [
+                [-hw, y0, zb],
+                [hw, y0, zb],
+                [hw, y0, z],
+                [-hw, y0, z],
+            ],
+            V3::new(0.0, 1.0, 0.0),
+            [back[0] * 1.3, back[1] * 1.3, back[2] * 1.4],
+            false,
+        );
+    }
+
+    /// Voussoir arch standing across the doorway, facing south.
+    ///
+    /// Joints that radiate are the whole difference between an arch and a
+    /// doorframe with rounded corners, and they cost nothing here: the
+    /// wedges are a loop over one angle. `pointed` at zero is a Roman
+    /// semicircle; at a half it is a lancet, two arcs struck from centres
+    /// either side of the axis meeting at a point, which is what makes
+    /// the bog cathedral read as a church and the colosseum as a stadium
+    /// from the same twenty lines.
+    #[allow(clippy::too_many_arguments)]
+    fn arch(
+        &self,
+        t: &mut Mesh,
+        span: f32,
+        spring: f32,
+        thick: f32,
+        depth: f32,
+        pointed: f32,
+        col: [f32; 3],
+        salt: u32,
+    ) {
+        let c = pointed * span;
+        let rr = span + c;
+        let fmax = (c / rr).acos();
+        const N: usize = 7;
+        let zf = depth * 0.5;
+        let zb = -depth * 0.5;
+        for (si, side) in [1.0f32, -1.0].into_iter().enumerate() {
+            for k in 0..N {
+                let f0 = fmax * k as f32 / N as f32;
+                let f1 = fmax * (k + 1) as f32 / N as f32;
+                let q = |f: f32, r: f32| -> (f32, f32) {
+                    (side * (r * f.cos() - c), spring + r * f.sin())
+                };
+                let (ox0, oy0) = q(f0, rr);
+                let (ox1, oy1) = q(f1, rr);
+                let (ix0, iy0) = q(f0, rr - thick);
+                let (ix1, iy1) = q(f1, rr - thick);
+                let tint = jit(
+                    col,
+                    self.wx * 5 + k as i32,
+                    self.wy * 5 + si as i32,
+                    salt,
+                    0.10,
+                );
+                self.face(
+                    t,
+                    [
+                        [ox0, oy0, zf],
+                        [ox1, oy1, zf],
+                        [ix1, iy1, zf],
+                        [ix0, iy0, zf],
+                    ],
+                    V3::new(0.0, 0.0, 1.0),
+                    tint,
+                    false,
+                );
+                // Extrados: the outer curve swept back, which is what
+                // gives the arch a thickness you can see over the top.
+                let mid = ((ox0 + ox1) * 0.5 + side * c, (oy0 + oy1) * 0.5 - spring);
+                let n = V3::new(mid.0, mid.1, 0.0).norm();
+                self.face(
+                    t,
+                    [
+                        [ox0, oy0, zf],
+                        [ox0, oy0, zb],
+                        [ox1, oy1, zb],
+                        [ox1, oy1, zf],
+                    ],
+                    n,
+                    [tint[0] * 1.04, tint[1] * 1.03, tint[2] * 1.02],
+                    true,
+                );
+            }
+        }
+    }
+
+    /// Flat horizontal disc: a pool, a pot of lava, a mirror, an apron of
+    /// wet sand. Blended under an alpha of one so what is beneath still
+    /// shows through, opaque at one.
+    #[allow(clippy::too_many_arguments)]
+    fn disc(
+        &self,
+        t: &mut Mesh,
+        x: f32,
+        y: f32,
+        z: f32,
+        rad: f32,
+        sides: usize,
+        col: [f32; 3],
+        alpha: f32,
+    ) {
+        let n = sides.clamp(5, 12);
+        let ctr = self.p(x, y, z);
+        for k in 0..n {
+            let a0 = TAU * k as f32 / n as f32;
+            let a1 = TAU * (k + 1) as f32 / n as f32;
+            let pa = self.p(x + a0.cos() * rad, y, z + a0.sin() * rad);
+            let pb = self.p(x + a1.cos() * rad, y, z + a1.sin() * rad);
+            if alpha >= 1.0 {
+                t.tri(ctr, pa, pb, (self.shade)(V3::new(0.0, 1.0, 0.0), col, self.occ));
+            } else {
+                t.tri_blend(ctr, pa, pb, col, alpha, k % 2 == 1);
+            }
+        }
+    }
+
+    /// Billboarded blended puffs climbing off a point: steam, smoke,
+    /// bubbles. Phase is hashed per gate so two pools next to each other
+    /// do not breathe in time.
+    #[allow(clippy::too_many_arguments)]
+    fn plume(
+        &self,
+        t: &mut Mesh,
+        x: f32,
+        y: f32,
+        z: f32,
+        n: u32,
+        rise: f32,
+        col: [f32; 3],
+        a0: f32,
+        salt: u32,
+    ) {
+        for k in 0..n {
+            let ph = (self.wave * 0.20 + k as f32 / n as f32 + self.r(salt)) % 1.0;
+            let up = ph * rise;
+            let rad = 0.06 + ph * 0.24;
+            let fade = (1.0 - ph) * a0 * (1.0 - self.occ * 0.35);
+            if fade < 0.02 {
+                continue;
+            }
+            let px = x + (ph * 7.0 + k as f32).sin() * 0.09;
+            let py = y + up;
+            t.quad_blend(
+                [
+                    self.p(px - WRIGHT.x * rad, py + rad, z - WRIGHT.z * rad),
+                    self.p(px + WRIGHT.x * rad, py + rad, z + WRIGHT.z * rad),
+                    self.p(px + WRIGHT.x * rad, py - rad, z + WRIGHT.z * rad),
+                    self.p(px - WRIGHT.x * rad, py - rad, z - WRIGHT.z * rad),
+                ],
+                col,
+                fade,
+            );
+        }
+    }
+
+    /// A stone, sitting on the real ground rather than on the anchor's
+    /// height. Rims, talus and ejecta are all this.
+    #[allow(clippy::too_many_arguments)]
+    fn stone(
+        &self,
+        t: &mut Mesh,
+        x: f32,
+        z: f32,
+        rad: f32,
+        tall: f32,
+        sharp: f32,
+        col: [f32; 3],
+        salt: u32,
+    ) {
+        boulder(
+            t,
+            self.cam,
+            self.v(x, self.g(x, z), z),
+            rad,
+            tall,
+            sharp,
+            if self.detail { 6 } else { 4 },
+            h2(self.wx, self.wy, salt),
+            col,
+            self.occ,
+            self.shade,
+        );
+    }
+
+    /// A round pole: timber, a root, a trident shaft, a rail.
+    #[allow(clippy::too_many_arguments)]
+    fn pole(
+        &self,
+        t: &mut Mesh,
+        a: [f32; 3],
+        b: [f32; 3],
+        ra: f32,
+        rb: f32,
+        col: [f32; 3],
+    ) {
+        limb(
+            t,
+            self.cam,
+            self.v(a[0], a[1], a[2]),
+            self.v(b[0], b[1], b[2]),
+            ra,
+            rb,
+            if self.detail { 5 } else { 3 },
+            col,
+            self.occ,
+            self.shade,
+        );
+    }
+
+    /// Lozenge shadow for a lumpy mass.
+    #[allow(clippy::too_many_arguments)]
+    fn lozenge(&self, sh: &mut Mesh, x: f32, z: f32, fr: f32, ty: f32, tr: f32, s: f32) {
+        footprint(
+            sh,
+            self.cam,
+            self.ground,
+            self.throw,
+            (self.cx + x, self.cz + z),
+            fr,
+            ty,
+            tr,
+            self.shadow * s,
+            self.near,
+        );
+    }
+
+    /// Box shadow for masonry, which wants a straight edge and a square
+    /// corner the way a wall does.
+    fn slab_shadow(&self, sh: &mut Mesh, x0: f32, z0: f32, x1: f32, z1: f32, top: f32) {
+        footprint_box(
+            sh,
+            self.cam,
+            self.ground,
+            self.throw,
+            (self.cx + x0, self.cz + z0, self.cx + x1, self.cz + z1),
+            top,
+            self.shadow,
+            self.near,
+        );
+    }
+
+    // ---- the models --------------------------------------------------
+    //
+    // One rule runs through all of them and is worth stating once: a
+    // hole cannot be dug. The terrain mesh is laid down before the
+    // object pass and the depth test is honest, so anything built below
+    // the ground under it is simply not drawn. Every shaft, crevasse,
+    // fissure and pool here is therefore made by *raising* a lip and
+    // putting the dark at ground level inside it, which is also how a
+    // real adit or a real crater actually looks from outside.
+
+    /// Mines: a timber-framed adit driven into a bank.
+    ///
+    /// The generator already lays a halo of `Rock` round the anchor, but
+    /// scattered boulders are not a hillside: without a mass behind it
+    /// the drift is a doorframe standing in a field with daylight on
+    /// both sides. So the model raises its own bank over the back of the
+    /// opening, then cuts the opening into it: two squared uprights, a
+    /// lintel, a headboard, and a cart standing on rails at the mouth
+    /// with the track running out across the approach. The cart is the
+    /// piece that makes it a working mine rather than a hole - it is the
+    /// one part of the model that implies somebody comes out of here.
+    fn adit(&self, t: &mut Mesh, sh: &mut Mesh) {
+        let timber = [0.38, 0.26, 0.16];
+        let spoil = [0.33, 0.31, 0.30];
+        // The bank. Three overlapping masses behind and above the mouth,
+        // tall enough to shut off the view down the drift from a camera
+        // that is looking at the ground from thirty-four degrees up.
+        for (k, (x, z, r, h)) in [
+            (0usize, (0.0f32, -1.45f32, 1.15f32, 1.65f32)),
+            (1, (-1.05, -0.85, 0.80, 1.35)),
+            (2, (1.05, -0.85, 0.80, 1.35)),
+        ] {
+            self.stone(
+                t,
+                x,
+                z,
+                r * (0.9 + 0.2 * self.r(0x10 ^ k as u32)),
+                h * (0.9 + 0.25 * self.r(0x11 ^ k as u32)),
+                0.45,
+                jit(spoil, self.wx + k as i32, self.wy, 0xD301, 0.10),
+                0x5301 ^ k as u32,
+            );
+        }
+        self.lozenge(sh, 0.0, -1.2, 1.5, 1.5, 1.0, 0.9);
+        self.mouth(t, 0.42, -0.05, 1.28, 0.10, 1.05, [0.30, 0.26, 0.22]);
+        // Set and lintel at the mouth, standing proud of the bank.
+        for sx in [-1.0f32, 1.0] {
+            let lean = (self.r(0x12) - 0.5) * 0.07;
+            self.bx(
+                t,
+                [sx * 0.36, 0.0, -0.04],
+                [sx * 0.58 + lean, 1.32, 0.30],
+                timber,
+            );
+        }
+        self.bx(t, [-0.70, 1.32, -0.08], [0.70, 1.58, 0.32], timber);
+        // Headboard: short planks stacked over the lintel, holding back
+        // the spoil above the opening.
+        for k in 0..3 {
+            let y = 1.58 + 0.12 * k as f32;
+            let w = 0.64 - 0.11 * k as f32;
+            let c = jit(timber, self.wx + k, self.wy, 0xD302, 0.16);
+            self.bx(t, [-w, y, 0.02], [w, y + 0.11, 0.24], c);
+        }
+        self.slab_shadow(sh, -0.70, -0.1, 0.70, 0.32, 1.9);
+        // Track: sleepers and two rails, running from inside the drift
+        // out across the approach so the mine reads as connected to
+        // somewhere.
+        let iron = [0.36, 0.33, 0.32];
+        for k in 0..7 {
+            let z = -0.7 + 0.42 * k as f32;
+            let gy = self.g(0.0, z);
+            self.bx(
+                t,
+                [-0.32, gy, z - 0.06],
+                [0.32, gy + 0.07, z + 0.06],
+                jit([0.30, 0.22, 0.15], self.wx + k, self.wy, 0xD303, 0.14),
+            );
+        }
+        for sx in [-1.0f32, 1.0] {
+            for k in 0..6 {
+                let z0 = -0.8 + 0.46 * k as f32;
+                let z1 = z0 + 0.46;
+                let y = self.g(sx * 0.18, (z0 + z1) * 0.5) + 0.07;
+                self.bx(t, [sx * 0.13, y, z0], [sx * 0.23, y + 0.07, z1], iron);
+            }
+        }
+        // The cart, half out of the mouth. Kept inside the arch and
+        // nudged off the centre line, because the anchor is the one tile
+        // the player has to be able to stand on and it should never look
+        // plugged.
+        let cx = (self.r(0x13) - 0.5) * 0.12;
+        let cz = 0.40;
+        let cy = self.g(cx, cz) + 0.14;
+        // Bright for its material, because the cart stands against the
+        // bank and the bank is grey stone in shade: an honest rusted
+        // brown put it a few percent off the rock behind it and the one
+        // piece of the model that says "worked mine" disappeared.
+        let rust = [0.58, 0.31, 0.17];
+        self.bx(
+            t,
+            [cx - 0.30, cy, cz - 0.32],
+            [cx + 0.30, cy + 0.44, cz + 0.32],
+            rust,
+        );
+        // Ore heaped over the lip, in the stone of the vein rather than
+        // in cart-brown, so you can see it is carrying something.
+        self.disc(t, cx, cy + 0.46, cz, 0.25, 6, [0.46, 0.46, 0.50], 1.0);
+        for sx in [-1.0f32, 1.0] {
+            for sz in [-1.0f32, 1.0] {
+                self.pole(
+                    t,
+                    [cx + sx * 0.24, cy - 0.02, cz + sz * 0.22],
+                    [cx + sx * 0.34, cy - 0.02, cz + sz * 0.22],
+                    0.090,
+                    0.090,
+                    iron,
+                );
+            }
+        }
+        self.lozenge(sh, cx, cz, 0.32, 0.46, 0.30, 0.9);
+        // Spoil tipped to one side of the mouth.
+        if self.detail {
+            for k in 0..3 {
+                let sx = 0.95 + 0.25 * self.r(0x14 ^ k);
+                let z = 0.45 - 0.45 * k as f32;
+                self.stone(t, sx, z, 0.20, 0.17, 0.7, spoil, 0x5311 ^ k);
+            }
+        }
+    }
+
+    /// Lakebed: a headframe over a flooded shaft on a lake island.
+    ///
+    /// Same tile as the adit, different world: the generator only places
+    /// these where the cave below is drowned, so the model is the dry
+    /// timber over water standing in the hole. The collar is raised a
+    /// fifth of a tile for the reason at the top of this block - at
+    /// ground level the water would be behind the terrain and the gate
+    /// would be four sticks in a field.
+    fn shaft(&self, t: &mut Mesh, sh: &mut Mesh) {
+        let timber = [0.46, 0.35, 0.22];
+        let collar = 0.24;
+        for (a, b) in [
+            ([-0.60f32, -0.60f32], [0.60f32, -0.36f32]),
+            ([-0.60, 0.36], [0.60, 0.60]),
+            ([-0.60, -0.36], [-0.36, 0.36]),
+            ([0.36, -0.36], [0.60, 0.36]),
+        ] {
+            let c = jit(timber, a[0] as i32 * 7 + self.wx, self.wy, 0xD401, 0.12);
+            self.bx(t, [a[0], 0.0, a[1]], [b[0], collar, b[1]], c);
+        }
+        // Water standing in the collar, and the dark under it.
+        self.disc(t, 0.0, collar - 0.07, 0.0, 0.36, 8, [0.02, 0.05, 0.08], 1.0);
+        self.disc(t, 0.0, collar - 0.05, 0.0, 0.34, 8, [0.14, 0.34, 0.44], 0.70);
+        // Headframe: two pairs of crossed legs with a ridge between
+        // them, which is the silhouette the old 'V' glyph was gesturing
+        // at. Heavy members, because a thin one is a single pixel here.
+        let apex = 1.75 + 0.18 * self.r(0x21);
+        for sz in [-1.0f32, 1.0] {
+            for sx in [-1.0f32, 1.0] {
+                self.pole(
+                    t,
+                    [sx * 0.72, self.g(sx * 0.72, sz * 0.58), sz * 0.58],
+                    [-sx * 0.12, apex, sz * 0.18],
+                    0.090,
+                    0.060,
+                    timber,
+                );
+            }
+        }
+        self.pole(
+            t,
+            [0.0, apex, -0.20],
+            [0.0, apex, 0.20],
+            0.075,
+            0.075,
+            timber,
+        );
+        // Windlass across the legs, and the rope off it hanging into the
+        // water. The wet end is what says the shaft is flooded rather
+        // than merely dark.
+        self.pole(
+            t,
+            [-0.5, apex * 0.52, 0.0],
+            [0.5, apex * 0.52, 0.0],
+            0.10,
+            0.10,
+            [timber[0] * 0.85, timber[1] * 0.85, timber[2] * 0.88],
+        );
+        self.pole(
+            t,
+            [0.10, apex - 0.05, 0.0],
+            [0.10, collar - 0.04, 0.0],
+            0.022,
+            0.022,
+            [0.62, 0.56, 0.40],
+        );
+        self.slab_shadow(sh, -0.6, -0.6, 0.6, 0.6, 0.26);
+        self.lozenge(sh, 0.0, 0.0, 0.62, apex * 0.8, 0.18, 0.85);
+    }
+
+    /// MountainCave: a cave mouth notched into the mountain's flank.
+    ///
+    /// The terrain field already drops from a 2.7-tall mountain to this
+    /// one cell at ground height, so the hole is dug for us; what it
+    /// needed was an edge. A heavy lintel, two jamb stones, a rime of
+    /// snow over the top and meltwater running out south.
+    ///
+    /// Be warned that the generator currently rings this cell with
+    /// mountain on all four sides - see `mountain_at`, which writes the
+    /// entrance at `dy == 1` while `dy == 0` is still inside the
+    /// footprint - so in the world as it stands the model is down a
+    /// well. That is a world bug, not a renderer one, and it is left
+    /// alone here.
+    fn grotto(&self, t: &mut Mesh, sh: &mut Mesh) {
+        let rock = [0.34, 0.33, 0.36];
+        let snow = [0.78, 0.81, 0.87];
+        self.mouth(t, 0.52, -0.08, 1.30, 0.34, 1.20, [0.24, 0.24, 0.28]);
+        for sx in [-1.0f32, 1.0] {
+            self.stone(t, sx * 0.76, 0.22, 0.32, 1.25, 0.85, rock, 0x5401);
+        }
+        // Lintel with a snow course on it: at this altitude the white
+        // band over the opening is most of what picks the mouth out
+        // against the grey behind it.
+        self.bx(t, [-0.84, 1.26, 0.10], [0.84, 1.56, 0.50], rock);
+        self.bx(t, [-0.78, 1.56, 0.12], [0.78, 1.66, 0.48], snow);
+        if self.detail {
+            for k in 0..5 {
+                let x = -0.58 + 0.29 * k as f32;
+                let d = 0.12 + 0.18 * self.r(0x31 ^ k);
+                self.pole(
+                    t,
+                    [x, 1.26, 0.44],
+                    [x, 1.26 - d, 0.44],
+                    0.034,
+                    0.005,
+                    [0.80, 0.88, 0.94],
+                );
+            }
+        }
+        self.disc(t, 0.0, 0.03, 0.66, 0.28, 7, [0.28, 0.44, 0.52], 0.62);
+        self.disc(t, -0.05, 0.03, 1.06, 0.19, 6, [0.28, 0.44, 0.52], 0.45);
+        self.slab_shadow(sh, -0.84, 0.0, 0.84, 0.50, 1.6);
+    }
+
+    /// Pyramid: a pyramid, built as mass.
+    ///
+    /// A flat marker was the complaint, so this is five receding courses
+    /// over the whole reserved footprint with a capstone on top. The
+    /// tall base course carries the doorway, which is a real gap in the
+    /// masonry with a portico standing proud of it, so the entrance
+    /// catches its own shadow instead of being a dark rectangle.
+    fn pyramid(&self, t: &mut Mesh, sh: &mut Mesh) {
+        let sand = [0.68, 0.58, 0.37];
+        // Centred north of the anchor so the base covers the footprint
+        // the frame reserved and the south face lands on the anchor cell.
+        let cz = -1.25;
+        let base = 2.25;
+        let sill = 0.88;
+        self.slab_shadow(sh, -base, cz - base, base, cz + base, 1.8);
+        self.bx_door(
+            t,
+            [-base, 0.0, cz - base],
+            [base, sill, cz + base],
+            0.46,
+            jit(sand, self.wx, self.wy, 0xD501, 0.05),
+        );
+        self.mouth(t, 0.44, -0.04, 0.78, cz + base, 1.1, [0.34, 0.28, 0.20]);
+        const N: usize = 5;
+        for k in 0..N {
+            let hw = base * (1.0 - (k + 1) as f32 / (N + 1) as f32);
+            let y0 = sill + 0.44 * k as f32;
+            let c = jit(sand, self.wx, self.wy + k as i32, 0xD502, 0.07);
+            self.bx(t, [-hw, y0, cz - hw], [hw, y0 + 0.44, cz + hw], c);
+        }
+        let cap = base / (N + 1) as f32;
+        self.bx(
+            t,
+            [-cap, sill + 0.44 * N as f32, cz - cap],
+            [cap, sill + 0.44 * N as f32 + 0.28, cz + cap],
+            [0.80, 0.72, 0.48],
+        );
+        // Portico: two battered jambs and a lintel in a darker stone, so
+        // the doorway has an edge of its own against the face.
+        let trim = [0.50, 0.40, 0.26];
+        for sx in [-1.0f32, 1.0] {
+            self.bx(
+                t,
+                [sx * 0.46, 0.0, cz + base - 0.02],
+                [sx * 0.66, 0.80, cz + base + 0.24],
+                trim,
+            );
+        }
+        self.bx(
+            t,
+            [-0.74, 0.80, cz + base - 0.04],
+            [0.74, 0.98, cz + base + 0.26],
+            trim,
+        );
+        if self.detail {
+            for sx in [-1.0f32, 1.0] {
+                self.stone(
+                    t,
+                    sx * 1.7,
+                    1.05,
+                    0.24,
+                    0.34,
+                    0.9,
+                    [0.60, 0.52, 0.35],
+                    0x5501,
+                );
+            }
+        }
+    }
+
+    /// Colosseum: one bay of a stadium.
+    ///
+    /// A Roman arch between two piers, standing proud of them so the
+    /// voussoirs catch an edge of their own, with an attic storey and a
+    /// jutting cornice over the top. The cornice is doing the
+    /// identifying: a square mass with a line of shadow under its lip is
+    /// a silhouette nothing else in the world has.
+    fn colosseum(&self, t: &mut Mesh, sh: &mut Mesh) {
+        let trav = [0.76, 0.72, 0.62];
+        let spring = 1.55;
+        let span = 0.66;
+        self.mouth(t, 0.52, -0.05, 2.00, 0.38, 1.9, [0.42, 0.40, 0.34]);
+        for sx in [-1.0f32, 1.0] {
+            self.bx(
+                t,
+                [sx * span, -0.08, -0.46],
+                [sx * 1.34, spring, 0.42],
+                jit(trav, self.wx + sx as i32, self.wy, 0xD601, 0.06),
+            );
+            // Engaged half-column, standing clear of the pier face. The
+            // fluted order is beyond this pixel budget; a round shaft
+            // against a flat wall is not.
+            self.pole(
+                t,
+                [sx * 1.10, 0.02, 0.52],
+                [sx * 1.10, spring - 0.10, 0.52],
+                0.19,
+                0.16,
+                [trav[0] * 1.07, trav[1] * 1.06, trav[2] * 1.03],
+            );
+            self.bx(
+                t,
+                [sx * 1.26, spring - 0.12, 0.40],
+                [sx * 0.94, spring + 0.06, 0.62],
+                [trav[0] * 1.1, trav[1] * 1.09, trav[2] * 1.05],
+            );
+        }
+        // Proud of the pier face by a tenth of a tile, which is the whole
+        // difference between an arch and a rounded hole.
+        self.arch(t, span, spring, 0.32, 1.06, 0.0, trav, 0xD602);
+        let apex = spring + span;
+        // String course, attic, cornice.
+        self.bx(
+            t,
+            [-1.42, apex + 0.24, -0.50],
+            [1.42, apex + 0.40, 0.50],
+            [trav[0] * 1.05, trav[1] * 1.04, trav[2] * 1.02],
+        );
+        self.bx(t, [-1.34, apex + 0.40, -0.46], [1.34, apex + 1.08, 0.44], trav);
+        self.bx(
+            t,
+            [-1.54, apex + 1.08, -0.58],
+            [1.54, apex + 1.28, 0.58],
+            [trav[0] * 1.08, trav[1] * 1.06, trav[2] * 1.02],
+        );
+        // Two blind windows in the attic, dark, so the upper storey is
+        // not a blank slab.
+        for sx in [-1.0f32, 1.0] {
+            self.face(
+                t,
+                [
+                    [sx * 0.32, apex + 0.96, 0.45],
+                    [sx * 0.80, apex + 0.96, 0.45],
+                    [sx * 0.80, apex + 0.58, 0.45],
+                    [sx * 0.32, apex + 0.58, 0.45],
+                ],
+                V3::new(0.0, 0.0, 1.0),
+                [0.14, 0.13, 0.12],
+                false,
+            );
+        }
+        self.slab_shadow(sh, -1.54, -0.58, 1.54, 0.58, apex + 1.3);
+    }
+
+    /// BogCathedral: a lancet arch sunk into the mire.
+    ///
+    /// Everything about this one is leaning or drowned: the piers start
+    /// below the mud line so they read as settled rather than placed, a
+    /// column lies where it fell, and standing water puddles round the
+    /// foot. The pointed arch and the broken gable over it are the
+    /// giveaway - a church, half gone.
+    fn bog_cathedral(&self, t: &mut Mesh, sh: &mut Mesh) {
+        let stone = [0.42, 0.46, 0.40];
+        let spring = 1.62;
+        let span = 0.60;
+        self.mouth(t, 0.48, -0.05, 2.10, 0.36, 1.8, [0.26, 0.30, 0.26]);
+        for sx in [-1.0f32, 1.0] {
+            self.bx(
+                t,
+                [sx * span, -0.26, -0.40],
+                [sx * 1.14, spring, 0.40],
+                jit(stone, self.wx + sx as i32, self.wy, 0xD701, 0.07),
+            );
+            // Buttress stage, offset back, so the pier has a profile.
+            self.bx(
+                t,
+                [sx * 0.90, spring, -0.34],
+                [sx * 1.22, spring + 0.80, 0.34],
+                [stone[0] * 0.95, stone[1] * 0.98, stone[2] * 0.93],
+            );
+            self.pole(
+                t,
+                [sx * 1.06, spring + 0.80, 0.0],
+                [sx * 1.06, spring + 1.12, 0.0],
+                0.17,
+                0.03,
+                [stone[0] * 1.06, stone[1] * 1.07, stone[2] * 1.02],
+            );
+        }
+        self.arch(t, span, spring, 0.28, 0.80, 0.52, stone, 0xD702);
+        let apex = spring + ((span + 0.52 * span).powi(2) - (0.52 * span).powi(2)).sqrt();
+        // Broken gable: two courses, the upper one short on one side, so
+        // the ruin reads as having lost its top rather than as having
+        // been built flat.
+        self.bx(
+            t,
+            [-0.96, apex + 0.20, -0.30],
+            [0.96, apex + 0.62, 0.30],
+            stone,
+        );
+        let bite = 0.45 + 0.55 * self.r(0x41);
+        self.bx(
+            t,
+            [-0.66, apex + 0.62, -0.26],
+            [0.66 - bite, apex + 1.26, 0.26],
+            [stone[0] * 1.04, stone[1] * 1.05, stone[2] * 1.0],
+        );
+        self.slab_shadow(sh, -1.22, -0.4, 1.22, 0.4, apex + 1.3);
+        // Fallen column, and the water it is lying in.
+        let fa = TAU * self.r(0x42);
+        let (fx, fz) = (1.75 + 0.2 * self.r(0x43), -0.3 + 0.9 * self.r(0x44));
+        for k in 0..3 {
+            let d = -0.38 + 0.38 * k as f32;
+            let y = self.g(fx, fz) + 0.19;
+            self.pole(
+                t,
+                [fx + fa.cos() * d, y, fz + fa.sin() * d],
+                [fx + fa.cos() * (d + 0.34), y, fz + fa.sin() * (d + 0.34)],
+                0.19,
+                0.19,
+                jit(stone, self.wx + k, self.wy, 0xD703, 0.09),
+            );
+        }
+        self.lozenge(sh, fx, fz, 0.48, 0.3, 0.3, 0.8);
+        for k in 0..3 {
+            let a = TAU * (self.r(0x45) + k as f32 / 3.0);
+            let (x, z) = (a.cos() * 1.5, -0.8 + a.sin() * 1.0);
+            self.disc(
+                t,
+                x,
+                self.g(x, z) + 0.02,
+                z,
+                0.34 + 0.2 * self.r(0x46 ^ k),
+                7,
+                [0.10, 0.15, 0.13],
+                0.76,
+            );
+        }
+    }
+
+    /// Iceshelf: a crevasse between two masses of shelf ice.
+    ///
+    /// Built up rather than cut down, for the reason at the top of this
+    /// block. Two walls of pale ice stand either side of a gap a tile
+    /// wide with nothing but black between them, a snow bridge crosses
+    /// the far end, and two seracs lean in over it. The lit inner wall
+    /// against the black of the slot is what gives it depth; at this
+    /// size there is no point drawing a bottom nobody can see.
+    ///
+    /// The two walls do not start at the same place, and that is the
+    /// whole trick. Built symmetrically the east wall stands exactly
+    /// between the camera and the slot - the view is from the
+    /// south-east - and a trench that is only visible end-on reads as a
+    /// seam in a snowdrift. Holding the east wall two thirds of a tile
+    /// further north opens the near corner and lets the eye all the way
+    /// down the inside.
+    fn crevasse(&self, t: &mut Mesh, sh: &mut Mesh) {
+        let ice = [0.66, 0.78, 0.86];
+        let hw = 0.56;
+        let zn = 0.55;
+        let zf = -2.30;
+        // The dark in the gap, laid on the ground between the two walls.
+        self.face(
+            t,
+            [
+                [-hw, 0.015, zf],
+                [hw, 0.015, zf],
+                [hw, 0.015, zn],
+                [-hw, 0.015, zn],
+            ],
+            V3::new(0.0, 1.0, 0.0),
+            [0.02, 0.03, 0.05],
+            false,
+        );
+        for sx in [-1.0f32, 1.0] {
+            let start = if sx > 0.0 { zn - 0.95 } else { zn };
+            for k in 0..5 {
+                let z1 = start - 0.54 * k as f32;
+                let z0 = z1 - 0.54;
+                let w = 0.70 + 0.36 * self.r(0x51 ^ k);
+                let gy = self.g(sx * (hw + w * 0.5), (z0 + z1) * 0.5);
+                let h = 0.80 + 0.66 * self.r(0x52 ^ k);
+                self.bx(
+                    t,
+                    [sx * hw, gy - 0.25, z0],
+                    [sx * (hw + w), gy + h, z1],
+                    jit(ice, self.wx + k as i32, self.wy + sx as i32, 0xD801, 0.06),
+                );
+            }
+            self.lozenge(sh, sx * 1.1, -0.9, 0.75, 1.2, 0.75, 0.85);
+        }
+        // Shadowed lower courses on the inside of the west wall, which is
+        // the face the open corner looks along: ice loses its light fast
+        // once it is below the lip, and a wall of one tone reads as a
+        // painted flat.
+        for k in 0..4 {
+            let z1 = zn - 0.6 * k as f32;
+            self.face(
+                t,
+                [
+                    [-hw + 0.01, 0.42, z1 - 0.6],
+                    [-hw + 0.01, 0.42, z1],
+                    [-hw + 0.01, 0.015, z1],
+                    [-hw + 0.01, 0.015, z1 - 0.6],
+                ],
+                V3::new(1.0, 0.0, 0.0),
+                [0.22, 0.38, 0.52],
+                false,
+            );
+        }
+        // Snow bridge over the far end, which closes the slot off and
+        // stops it reading as a trench with an exit.
+        self.bx(
+            t,
+            [-hw - 0.3, 0.55, zf],
+            [hw + 0.3, 1.05, zf + 0.75],
+            [0.84, 0.88, 0.93],
+        );
+        // Seracs, leaning in: the two pale wedges over a black line are
+        // the silhouette this gate is recognised by.
+        for sx in [-1.0f32, 1.0] {
+            self.stone(
+                t,
+                sx * (0.95 + 0.2 * self.r(0x53)),
+                -1.6,
+                0.40,
+                1.70 + 0.5 * self.r(0x54),
+                1.0,
+                [ice[0] * 0.96, ice[1] * 1.0, ice[2] * 1.02],
+                0x5801,
+            );
+            self.lozenge(sh, sx * 1.0, -1.6, 0.40, 1.6, 0.25, 0.85);
+        }
+        if self.detail {
+            for k in 0..4 {
+                let a = TAU * (self.r(0x55) + k as f32 / 4.0);
+                let (x, z) = (a.cos() * 1.9, -0.7 + a.sin() * 1.3);
+                self.stone(
+                    t,
+                    x,
+                    z,
+                    0.18 + 0.12 * self.r(0x56 ^ k),
+                    0.26,
+                    1.0,
+                    ice,
+                    0x5802 ^ k,
+                );
+            }
+        }
+    }
+
+    /// Crater: a blasted rim with the stone still in it.
+    ///
+    /// Read from above this is a ring - a raised lip of scorched ejecta,
+    /// a collared hole in the middle of it and splash slabs thrown clear.
+    /// The meteor sits off centre and lights the bowl faintly, which is
+    /// the only colour in an otherwise burnt palette.
+    fn crater(&self, t: &mut Mesh, sh: &mut Mesh) {
+        let burnt = [0.19, 0.17, 0.18];
+        let cz = -0.95;
+        // Scorch, widest and faintest first.
+        self.disc(t, 0.0, 0.02, cz, 1.85, 10, [0.14, 0.12, 0.13], 0.80);
+        self.disc(t, 0.0, 0.03, cz, 1.20, 9, [0.09, 0.08, 0.09], 0.85);
+        // The way down: a collar of upturned slabs with black inside it,
+        // standing proud of the ground rather than sunk into it.
+        for k in 0..8 {
+            let a = TAU * k as f32 / 8.0 + self.r(0x60);
+            let (x, z) = (a.cos() * 0.52, cz + a.sin() * 0.42);
+            self.bx(
+                t,
+                [x - 0.17, self.g(x, z) - 0.1, z - 0.15],
+                [x + 0.17, self.g(x, z) + 0.16 + 0.12 * self.r(0x61 ^ k), z + 0.15],
+                jit(burnt, self.wx + k as i32, self.wy, 0xD902, 0.16),
+            );
+        }
+        self.disc(t, 0.0, 0.05, cz, 0.44, 8, [0.01, 0.01, 0.02], 1.0);
+        // Rim. Open on the south, which is the approach lane and the one
+        // arc nothing may be built on. Ash-pale rather than burnt: a
+        // ring of dark stones on dark scorch is one shape, and the lip
+        // has to be legible against the bowl for the crater to read as a
+        // crater and not as a mud patch.
+        let ash = [0.50, 0.46, 0.46];
+        for k in 0..9 {
+            let a = 0.42 * TAU + TAU * 0.78 * k as f32 / 8.0;
+            let d = 1.45 + 0.24 * self.r(0x62 ^ k);
+            let (x, z) = (a.cos() * d, cz + a.sin() * d * 0.78);
+            self.stone(
+                t,
+                x,
+                z,
+                0.30 + 0.18 * self.r(0x63 ^ k),
+                0.60 + 0.58 * self.r(0x64 ^ k),
+                0.95,
+                jit(ash, self.wx + k as i32, self.wy, 0xD901, 0.16),
+                0x5901 ^ k,
+            );
+        }
+        self.lozenge(sh, 0.0, cz, 1.6, 0.6, 1.6, 0.75);
+        // The stone that made the hole, cracked and faintly lit. One
+        // violet note, matched to the colour this portal has always had
+        // in the flat view.
+        let mx = 0.75 + 0.3 * self.r(0x65);
+        let mz = cz - 0.75 - 0.3 * self.r(0x66);
+        self.stone(t, mx, mz, 0.46, 0.95, 0.95, [0.26, 0.22, 0.32], 0x5902);
+        self.lozenge(sh, mx, mz, 0.46, 0.9, 0.3, 0.9);
+        self.disc(
+            t,
+            mx,
+            self.g(mx, mz) + 0.05,
+            mz,
+            0.62,
+            8,
+            [0.44, 0.27, 0.64],
+            0.34,
+        );
+        if self.detail {
+            self.plume(t, mx, 0.8, mz, 3, 1.0, [0.46, 0.31, 0.60], 0.26, 0x67);
+        }
+    }
+
+    /// HotSpring: a steaming rock pool.
+    ///
+    /// Sinter terraces stacked into a low mound, water too pale and too
+    /// still to be a lake, and steam. The steam is what identifies it: a
+    /// pool ringed with stone could be anything, a pool with a column of
+    /// vapour over it is hot.
+    fn hot_pool(&self, t: &mut Mesh, sh: &mut Mesh) {
+        let rock = [0.46, 0.40, 0.37];
+        let pale = [0.74, 0.68, 0.61];
+        let cz = -1.0;
+        // Terraces, each a shelf of sinter standing on the one below, so
+        // the pool is held above the ground and its water is visible.
+        for (k, (r, y)) in [(0usize, (1.85f32, 0.14f32)), (1, (1.45, 0.30)), (2, (1.12, 0.42))]
+        {
+            let c = jit(pale, self.wx, self.wy + k as i32, 0xDA02, 0.05);
+            for j in 0..10 {
+                let a0 = TAU * j as f32 / 10.0;
+                let a1 = TAU * (j + 1) as f32 / 10.0;
+                let o = |a: f32, yy: f32| [a.cos() * r, yy, cz + a.sin() * r * 0.86];
+                self.face(
+                    t,
+                    [o(a0, y), o(a1, y), o(a1, y - 0.22), o(a0, y - 0.22)],
+                    V3::new((a0 + a1).cos() * 0.5, 0.35, (a0 + a1).sin() * 0.5).norm(),
+                    [c[0] * 0.90, c[1] * 0.90, c[2] * 0.92],
+                    true,
+                );
+            }
+            self.disc(t, 0.0, y, cz, r, 10, c, 1.0);
+        }
+        self.disc(t, 0.0, 0.44, cz, 0.95, 9, [0.50, 0.74, 0.78], 0.82);
+        self.disc(t, 0.0, 0.45, cz, 0.40, 8, [0.05, 0.16, 0.22], 0.92);
+        // Rim stones, open on the south so you can wade in.
+        for k in 0..8 {
+            let a = 0.44 * TAU + TAU * 0.74 * k as f32 / 7.0;
+            let d = 1.70 + 0.22 * self.r(0x71 ^ k);
+            let (x, z) = (a.cos() * d, cz + a.sin() * d * 0.84);
+            self.stone(
+                t,
+                x,
+                z,
+                0.30 + 0.14 * self.r(0x72 ^ k),
+                0.45 + 0.42 * self.r(0x73 ^ k),
+                0.5,
+                jit(rock, self.wx + k as i32, self.wy, 0xDA01, 0.12),
+                0x5A01 ^ k,
+            );
+        }
+        self.lozenge(sh, 0.0, cz, 1.7, 0.7, 1.7, 0.7);
+        for k in 0..3 {
+            let a = TAU * (self.r(0x74) + k as f32 / 3.0);
+            self.plume(
+                t,
+                a.cos() * 0.45,
+                0.5,
+                cz + a.sin() * 0.36,
+                5,
+                1.9,
+                [0.88, 0.90, 0.92],
+                0.42,
+                0x75 ^ k,
+            );
+        }
+    }
+
+    /// MirrorLake: a moon gate over still water.
+    ///
+    /// A full ring standing on a rimmed basin, and water flat enough to
+    /// be a mirror. Still water is the hard thing to say in a renderer
+    /// whose sea is always moving, so it is said with geometry: a circle
+    /// of pale ashlar holding a disc that does not ripple.
+    fn moon_gate(&self, t: &mut Mesh, sh: &mut Mesh) {
+        let pale = [0.74, 0.76, 0.80];
+        let cz = -0.85;
+        // Kerb: spaced blocks, not a continuous wall. Butted together
+        // they merged into one white lump and the water inside them went
+        // with it.
+        for k in 0..8 {
+            let a = 0.46 * TAU + TAU * 0.72 * k as f32 / 7.0;
+            let d = 1.26;
+            let (x, z) = (a.cos() * d, cz + a.sin() * d * 0.8);
+            self.bx(
+                t,
+                [x - 0.19, self.g(x, z) - 0.12, z - 0.16],
+                [x + 0.19, self.g(x, z) + 0.22, z + 0.16],
+                jit(pale, self.wx + k as i32, self.wy, 0xDB01, 0.06),
+            );
+        }
+        self.disc(t, 0.0, 0.14, cz, 1.10, 10, [0.62, 0.72, 0.84], 0.90);
+        // The ring: fourteen segments of a vertical torus, front face and
+        // outer sweep, with its foot buried in the kerb so you walk
+        // through it rather than over it.
+        let rad = 1.20;
+        let thick = 0.20;
+        const N: usize = 14;
+        for k in 0..N {
+            let a0 = TAU * k as f32 / N as f32;
+            let a1 = TAU * (k + 1) as f32 / N as f32;
+            let y = 1.20;
+            let o = |a: f32, r: f32| [a.cos() * r, y + a.sin() * r, cz + 0.55];
+            let tint = jit(pale, self.wx * 3 + k as i32, self.wy * 3, 0xDB02, 0.08);
+            self.face(
+                t,
+                [o(a0, rad), o(a1, rad), o(a1, rad - thick), o(a0, rad - thick)],
+                V3::new(0.0, 0.0, 1.0),
+                tint,
+                false,
+            );
+            let mid = (a0 + a1) * 0.5;
+            let mut b0 = o(a0, rad);
+            let mut b1 = o(a1, rad);
+            b0[2] -= 0.34;
+            b1[2] -= 0.34;
+            self.face(
+                t,
+                [o(a0, rad), b0, b1, o(a1, rad)],
+                V3::new(mid.cos(), mid.sin(), 0.0),
+                [tint[0] * 1.05, tint[1] * 1.04, tint[2] * 1.02],
+                true,
+            );
+        }
+        self.slab_shadow(sh, -1.4, cz - 1.0, 1.4, cz + 1.0, 0.3);
+        self.lozenge(sh, 0.0, cz + 0.55, 1.2, 2.3, 1.2, 0.55);
+    }
+
+    /// SwampCave: a hole under a root mass.
+    ///
+    /// No masonry at all, which is the point: in the swamp the thing you
+    /// go down is a gap under the buttress roots of something enormous,
+    /// with the mud still wet round the lip and vines hanging in the
+    /// way.
+    ///
+    /// Four roots, not seven. The first pass used more and thinner ones
+    /// and they crossed into a brown scribble: at this pixel size an arc
+    /// has to be thick enough to hold its own shading, and two clean
+    /// arcs a side beat a thicket.
+    fn root_arch(&self, t: &mut Mesh, sh: &mut Mesh) {
+        let bark = [0.40, 0.31, 0.20];
+        let moss = [0.26, 0.35, 0.21];
+        // The peat bank the roots grip, dark enough that the pale timber
+        // over it has something to be seen against.
+        for (k, (x, z, r, h)) in [
+            (0usize, (0.0f32, -1.45f32, 1.15f32, 1.45f32)),
+            (1, (-1.25, -0.60, 0.82, 1.05)),
+            (2, (1.25, -0.60, 0.82, 1.05)),
+        ] {
+            self.stone(
+                t,
+                x,
+                z,
+                r,
+                h * (0.9 + 0.25 * self.r(0x80 ^ k as u32)),
+                0.2,
+                jit([0.20, 0.23, 0.14], self.wx + k as i32, self.wy, 0xDC02, 0.10),
+                0x5C21 ^ k as u32,
+            );
+        }
+        self.lozenge(sh, 0.0, -1.1, 1.5, 1.4, 1.1, 0.85);
+        self.mouth(t, 0.52, -0.06, 1.30, 0.34, 1.0, [0.20, 0.22, 0.17]);
+        // Two roots a side, arching over the opening and meeting high and
+        // off centre, so the arch is grown and not built.
+        for k in 0..4 {
+            let sx = if k % 2 == 0 { -1.0f32 } else { 1.0 };
+            let f = (k / 2) as f32;
+            let x = sx * (0.80 + 0.46 * f);
+            let z = 0.46 - 0.80 * f;
+            let top = 1.50 + 0.34 * self.r(0x81 ^ k);
+            let tilt = (self.r(0x82 ^ k) - 0.5) * 0.4;
+            self.pole(
+                t,
+                [x, self.g(x, z) - 0.12, z],
+                [-sx * 0.16 + tilt, top, z - 0.62],
+                0.26,
+                0.095,
+                jit(bark, self.wx + k as i32, self.wy, 0xDC01, 0.10),
+            );
+            self.lozenge(sh, x, z, 0.28, top * 0.7, 0.22, 0.7);
+        }
+        // Mud skirt and standing water, so the ground round the hole is
+        // visibly sodden rather than merely green.
+        self.disc(t, 0.0, 0.03, 0.46, 1.35, 9, [0.24, 0.21, 0.14], 0.78);
+        self.disc(t, 0.40, 0.04, 0.84, 0.46, 7, [0.10, 0.15, 0.11], 0.75);
+        if self.detail {
+            for k in 0..5 {
+                let x = -0.50 + 0.25 * k as f32 + (self.r(0x84 ^ k) - 0.5) * 0.1;
+                let d = 0.34 + 0.46 * self.r(0x85 ^ k);
+                self.pole(
+                    t,
+                    [x, 1.34, 0.30],
+                    [x + (self.r(0x86 ^ k) - 0.5) * 0.1, 1.34 - d, 0.34],
+                    0.034,
+                    0.012,
+                    moss,
+                );
+            }
+        }
+    }
+
+    /// Sewer: a brick culvert with its grate pushed aside.
+    ///
+    /// This is the one gate with no reserved footprint: it is a fixed
+    /// coordinate on the home village's waterfront, so there are no
+    /// frame cells round it and its own geography decides the model.
+    /// Two tiles south of it stand two courses of 1.55-high village sea
+    /// wall, directly between the cell and a camera that comes in at
+    /// thirty-four degrees, so a headwall built on the anchor is behind
+    /// the rampart whatever height it is given short of blocking the
+    /// square. The head is therefore set back a tile north, onto the
+    /// grass the player actually approaches across, with the channel
+    /// running south over the anchor and out through the wall. A
+    /// headwall, an arch, an iron grate leaning where somebody left it,
+    /// and a trickle.
+    fn culvert(&self, t: &mut Mesh, sh: &mut Mesh) {
+        let brick = [0.46, 0.31, 0.25];
+        let iron = [0.24, 0.25, 0.24];
+        let zc = -0.70;
+        self.mouth(t, 0.34, -0.10, 0.74, zc - 0.18, 0.7, [0.18, 0.22, 0.18]);
+        self.bx_door(
+            t,
+            [-0.92, -0.08, zc - 0.58],
+            [0.92, 0.96, zc - 0.18],
+            0.37,
+            brick,
+        );
+        // Coping over the headwall, which is the course that actually
+        // clears the rampart behind it.
+        self.bx(
+            t,
+            [-1.00, 0.96, zc - 0.62],
+            [1.00, 1.12, zc - 0.14],
+            [brick[0] * 1.14, brick[1] * 1.1, brick[2] * 1.06],
+        );
+        // Kerbs channelling the outflow south over the anchor, and the
+        // water in them.
+        for sx in [-1.0f32, 1.0] {
+            self.bx(
+                t,
+                [sx * 0.34, -0.06, zc - 0.12],
+                [sx * 0.48, 0.16, 0.95],
+                [brick[0] * 0.9, brick[1] * 0.92, brick[2] * 0.95],
+            );
+        }
+        self.disc(t, 0.0, 0.03, zc + 0.3, 0.30, 7, [0.14, 0.20, 0.16], 0.82);
+        self.disc(t, 0.0, 0.03, 0.30, 0.30, 7, [0.14, 0.20, 0.16], 0.74);
+        self.disc(t, 0.0, 0.03, 0.80, 0.27, 7, [0.14, 0.20, 0.16], 0.64);
+        // The grate, lifted out and propped against the headwall.
+        // Leaving it over the hole would be prettier and would say the
+        // opposite of what this tile does.
+        let tilt = 0.16 + 0.1 * self.r(0x91);
+        for k in 0..5 {
+            let f = k as f32 / 4.0;
+            self.pole(
+                t,
+                [0.58 + f * 0.32, 0.0, zc + 0.34],
+                [0.58 + f * 0.32 + tilt, 0.70, zc - 0.10],
+                0.028,
+                0.028,
+                iron,
+            );
+        }
+        for k in 0..2 {
+            let y = 0.18 + 0.32 * k as f32;
+            self.pole(
+                t,
+                [0.58 + tilt * y * 1.7, y, zc + 0.34 - y * 0.62],
+                [0.90 + tilt * y * 1.7, y, zc + 0.34 - y * 0.62],
+                0.026,
+                0.026,
+                iron,
+            );
+        }
+        self.slab_shadow(sh, -1.00, zc - 0.62, 1.00, zc - 0.14, 1.18);
+    }
+
+    /// Wreckage: a hull aground, half gone.
+    ///
+    /// This portal sits in open ocean at a fixed coordinate, so the model
+    /// supplies its own ground: an apron of wet shingle over the cell,
+    /// then the ribcage. Ribs are what make a wreck legible - planking
+    /// rots off, frames do not - so the model is a keel, seven frames
+    /// arcing off it with the near strakes still attached, and a snapped
+    /// mast.
+    fn hull(&self, t: &mut Mesh, sh: &mut Mesh) {
+        let oak = [0.28, 0.21, 0.15];
+        self.disc(t, 0.0, 0.0, -0.2, 1.4, 10, [0.42, 0.38, 0.30], 1.0);
+        self.disc(t, 0.0, 0.01, 0.1, 1.0, 9, [0.48, 0.44, 0.34], 1.0);
+        // Keel rising to a stem at the north end: a wreck leans, and the
+        // prow out of the water is the half you read it by.
+        let lean = (self.r(0xA1) - 0.5) * 0.3;
+        self.pole(t, [lean, 0.08, 1.05], [lean * 0.4, 1.25, -1.55], 0.16, 0.11, oak);
+        self.pole(
+            t,
+            [lean * 0.4, 1.25, -1.55],
+            [lean * 0.3, 1.85, -1.15],
+            0.11,
+            0.06,
+            oak,
+        );
+        for k in 0..7 {
+            let f = k as f32 / 6.0;
+            let z = 0.95 - 2.1 * f;
+            let rise = 0.42 + 1.15 * f;
+            let out = 0.60 * (1.0 - 0.52 * f);
+            let keel = 0.08 + 1.15 * f;
+            for sx in [-1.0f32, 1.0] {
+                // Snapped at different heights, so the ribcage has a
+                // broken top line rather than a sheer one.
+                let cut = 0.55 + 0.45 * self.r(0xA2 ^ k);
+                self.pole(
+                    t,
+                    [lean + sx * 0.1, keel, z],
+                    [lean + sx * out, keel + rise * cut, z - 0.1],
+                    0.080,
+                    0.045,
+                    jit(oak, self.wx + k as i32, self.wy + sx as i32, 0xDE01, 0.14),
+                );
+            }
+        }
+        // Strakes still on the near side, as three bands of planking.
+        for k in 0..3 {
+            let y = 0.24 + 0.34 * k as f32;
+            let w = 0.56 - 0.09 * k as f32;
+            self.face(
+                t,
+                [
+                    [lean + w, y + 0.26, 0.7],
+                    [lean + w * 0.62, y + 0.70, -1.0],
+                    [lean + w * 0.62, y + 0.50, -1.0],
+                    [lean + w, y, 0.7],
+                ],
+                V3::new(0.84, 0.3, 0.44),
+                jit(oak, self.wx, self.wy + k, 0xDE02, 0.12),
+                false,
+            );
+        }
+        // Mast, snapped off short and leaning the way the hull does.
+        self.pole(
+            t,
+            [lean - 0.14, 0.32, -0.1],
+            [lean - 0.58, 2.05, 0.30],
+            0.10,
+            0.06,
+            oak,
+        );
+        self.lozenge(sh, lean, -0.2, 0.7, 1.8, 0.35, 0.9);
+    }
+
+    /// Atlantis: a bubble with the sea inside it, and a trident.
+    ///
+    /// The gate to a plane you breathe underwater is a membrane, so this
+    /// is built as one: a blended dome with water standing in the bottom
+    /// of it, brightening toward the top where the film is seen
+    /// edge-on, and bubbles coming off the surface. The trident planted
+    /// beside the doorway is the only hard edge in the model and the
+    /// only gold in the world.
+    ///
+    /// Nothing in the generator currently makes an Atlantis portal - the
+    /// plane is entered by talking to the Sailor - so this one is built
+    /// and unplaced. It is here because the dispatch has to be total and
+    /// because a destination that acquires an anchor later should not
+    /// then be invisible.
+    fn bubble(&self, t: &mut Mesh, sh: &mut Mesh) {
+        let cz = -0.95;
+        let rad = 1.30;
+        for k in 0..8 {
+            let a = 0.44 * TAU + TAU * 0.74 * k as f32 / 7.0;
+            let (x, z) = (a.cos() * (rad + 0.16), cz + a.sin() * (rad + 0.16) * 0.8);
+            self.stone(t, x, z, 0.26, 0.38, 0.4, [0.30, 0.44, 0.44], 0x5B01 ^ k);
+        }
+        // Water inside, filling the lower half.
+        self.disc(t, 0.0, 0.62, cz, rad * 0.86, 10, [0.10, 0.34, 0.52], 1.0);
+        for k in 0..8 {
+            let a0 = TAU * k as f32 / 8.0;
+            let a1 = TAU * (k + 1) as f32 / 8.0;
+            let o = |a: f32, r: f32, y: f32| [a.cos() * r, y, cz + a.sin() * r];
+            self.face(
+                t,
+                [
+                    o(a0, rad * 0.86, 0.62),
+                    o(a1, rad * 0.86, 0.62),
+                    o(a1, rad * 0.5, 0.04),
+                    o(a0, rad * 0.5, 0.04),
+                ],
+                V3::new((a0 + a1).cos() * 0.5, 0.5, (a0 + a1).sin() * 0.5).norm(),
+                [0.08, 0.26, 0.42],
+                true,
+            );
+        }
+        // The membrane: three latitude bands of blended film.
+        for band in 0..3 {
+            let f0 = band as f32 / 3.0;
+            let f1 = (band + 1) as f32 / 3.0;
+            let (y0, r0) = (0.1 + 1.55 * f0, rad * (1.0 - f0 * f0 * 0.55));
+            let (y1, r1) = (0.1 + 1.55 * f1, rad * (1.0 - f1 * f1 * 0.55));
+            for k in 0..9 {
+                let a0 = TAU * k as f32 / 9.0;
+                let a1 = TAU * (k + 1) as f32 / 9.0;
+                t.quad_blend(
+                    [
+                        self.p(a0.cos() * r0, y0, cz + a0.sin() * r0),
+                        self.p(a1.cos() * r0, y0, cz + a1.sin() * r0),
+                        self.p(a1.cos() * r1, y1, cz + a1.sin() * r1),
+                        self.p(a0.cos() * r1, y1, cz + a0.sin() * r1),
+                    ],
+                    [0.66, 0.86, 0.94],
+                    0.14 + 0.10 * band as f32,
+                );
+            }
+        }
+        if self.detail {
+            self.plume(t, 0.2, 0.7, cz, 4, 1.1, [0.80, 0.92, 0.96], 0.26, 0xB1);
+        }
+        // Trident, planted at the right-hand jamb of the way in.
+        let gold = [0.84, 0.68, 0.25];
+        let tx = 0.92;
+        let tz = 0.32;
+        let gy = self.g(tx, tz);
+        self.pole(t, [tx, gy, tz], [tx + 0.05, gy + 1.70, tz], 0.055, 0.046, gold);
+        self.pole(
+            t,
+            [tx - 0.20, gy + 1.70, tz],
+            [tx + 0.30, gy + 1.70, tz],
+            0.038,
+            0.038,
+            gold,
+        );
+        for sx in [-1.0f32, 0.0, 1.0] {
+            self.pole(
+                t,
+                [tx + 0.05 + sx * 0.19, gy + 1.68, tz],
+                [tx + 0.05 + sx * 0.24, gy + 2.28, tz],
+                0.038,
+                0.008,
+                gold,
+            );
+        }
+        self.lozenge(sh, tx, tz, 0.12, 2.2, 0.12, 0.8);
+        self.lozenge(sh, 0.0, cz, rad, 1.0, rad * 0.6, 0.45);
+    }
+
+    /// Inferno: a fissure with the fire still in it.
+    ///
+    /// A crack, not a door. The slot runs north in four jogged segments
+    /// so the line is broken rather than ruled, the glow along the
+    /// bottom is laid at ground level between raised lips of basalt, and
+    /// that one surface is written at full brightness and never handed
+    /// to `shade`: everything else in the frame takes its colour from the
+    /// sun, and this has to look like it is making its own.
+    fn fissure(&self, t: &mut Mesh, sh: &mut Mesh) {
+        let basalt = [0.11, 0.10, 0.10];
+        self.disc(t, 0.0, 0.02, -0.7, 1.7, 10, [0.14, 0.10, 0.09], 0.84);
+        for k in 0..4 {
+            let z1 = 0.35 - 0.55 * k as f32;
+            let z0 = z1 - 0.55;
+            let off = (self.r(0xC1 ^ k) - 0.5) * 0.34;
+            let hw = 0.20 + 0.12 * self.r(0xC2 ^ k);
+            // Lips either side of the crack, which is what gives the
+            // glow between them somewhere to come from.
+            for sx in [-1.0f32, 1.0] {
+                let w = 0.44 + 0.22 * self.r(0xC3 ^ k);
+                let gy = self.g(off + sx * (hw + w * 0.5), (z0 + z1) * 0.5);
+                self.bx(
+                    t,
+                    [off + sx * hw, gy - 0.2, z0],
+                    [
+                        off + sx * (hw + w),
+                        gy + 0.26 + 0.26 * self.r(0xC4 ^ k),
+                        z1,
+                    ],
+                    jit(basalt, self.wx + k as i32, self.wy, 0xDF01, 0.25),
+                );
+            }
+            let glow = 0.62 + 0.38 * ((self.wave * 1.7 + k as f32).sin() * 0.5 + 0.5);
+            t.quad(
+                [
+                    self.p(off - hw, 0.02, z0),
+                    self.p(off + hw, 0.02, z0),
+                    self.p(off + hw, 0.02, z1),
+                    self.p(off - hw, 0.02, z1),
+                ],
+                [1.0, 0.40 * glow, 0.08],
+            );
+        }
+        // Shards of basalt levered up along the crack, leaning away from
+        // it, which is what a fissure does to the rock it opens in.
+        for k in 0..6 {
+            let sx = if k % 2 == 0 { -1.0f32 } else { 1.0 };
+            let x = sx * (0.90 + 0.34 * self.r(0xC5 ^ k));
+            let z = 0.35 - 0.45 * k as f32;
+            self.stone(
+                t,
+                x,
+                z,
+                0.26 + 0.12 * self.r(0xC6 ^ k),
+                0.85 + 0.7 * self.r(0xC7 ^ k),
+                1.0,
+                jit(basalt, self.wx + k as i32, self.wy, 0xDF02, 0.22),
+                0x5C01 ^ k,
+            );
+            self.lozenge(sh, x, z, 0.26, 0.9, 0.16, 0.8);
+        }
+        self.plume(t, 0.0, 0.3, -0.5, 5, 2.0, [0.26, 0.15, 0.13], 0.42, 0xC8);
+    }
+
+    /// AllBlue: monoliths round a hanging crystal.
+    ///
+    /// The last dim in the game gets the most abstract gate: five dark
+    /// blue standing stones with nothing built between them and a
+    /// faceted light held above the middle of the circle. It is the only
+    /// entrance in the world that is not a hole in something.
+    ///
+    /// Unplaced, for the same reason as the Atlantis bubble: the
+    /// generator has no AllBlue anchor yet.
+    fn monoliths(&self, t: &mut Mesh, sh: &mut Mesh) {
+        let blue = [0.17, 0.23, 0.35];
+        let cz = -1.0;
+        for k in 0..5 {
+            let a = 0.46 * TAU + TAU * 0.72 * k as f32 / 4.0;
+            let d = 1.45;
+            let (x, z) = (a.cos() * d, cz + a.sin() * d * 0.8);
+            let tall = 2.0 + 0.7 * self.r(0xE1 ^ k);
+            self.bx(
+                t,
+                [x - 0.24, self.g(x, z) - 0.1, z - 0.19],
+                [x + 0.24, self.g(x, z) + tall, z + 0.19],
+                jit(blue, self.wx + k as i32, self.wy, 0xE001, 0.12),
+            );
+            self.lozenge(sh, x, z, 0.26, tall, 0.22, 0.85);
+        }
+        let hover = 1.45 + 0.14 * (self.wave * 0.9).sin();
+        blob(
+            t,
+            self.cam,
+            self.v(0.0, hover, cz),
+            0.40,
+            0.52,
+            6,
+            h2(self.wx, self.wy, 0x5D01),
+            [0.44, 0.76, 0.94],
+            self.occ * 0.3,
+            self.shade,
+        );
+        self.disc(t, 0.0, 0.04, cz, 1.05, 9, [0.24, 0.56, 0.78], 0.32);
+    }
+
+    /// Everything else: a dressed ashlar gateway.
+    ///
+    /// The fallback is still a *building*, because a portal the
+    /// generator grows a 5x4 stone frame around and the renderer then
+    /// draws as grass is the bug this whole section exists to fix. Two
+    /// piers, a Roman arch, a keystone and a cornice.
+    fn gateway(&self, t: &mut Mesh, sh: &mut Mesh, col: [f32; 3]) {
+        let spring = 1.40;
+        let span = 0.64;
+        self.mouth(t, 0.50, -0.05, 1.85, 0.34, 1.6, col);
+        for sx in [-1.0f32, 1.0] {
+            self.bx(
+                t,
+                [sx * span, -0.1, -0.36],
+                [sx * 1.26, spring, 0.36],
+                jit(col, self.wx + sx as i32, self.wy, 0xE101, 0.07),
+            );
+        }
+        self.arch(t, span, spring, 0.30, 0.86, 0.0, col, 0xE102);
+        let apex = spring + span;
+        self.bx(
+            t,
+            [-0.18, apex + 0.10, -0.22],
+            [0.18, apex + 0.38, 0.26],
+            [col[0] * 1.1, col[1] * 1.09, col[2] * 1.06],
+        );
+        self.bx(t, [-1.36, apex + 0.30, -0.44], [1.36, apex + 0.54, 0.46], col);
+        self.slab_shadow(sh, -1.36, -0.44, 1.36, 0.46, apex + 0.55);
+    }
+
+    /// Raise whichever structure this gate asks for.
+    fn build(&self, t: &mut Mesh, sh: &mut Mesh, g: Gate) {
+        match g {
+            Gate::Adit => self.adit(t, sh),
+            Gate::Shaft => self.shaft(t, sh),
+            Gate::Grotto => self.grotto(t, sh),
+            Gate::Dim(d) => match d {
+                Dimension::Pyramid => self.pyramid(t, sh),
+                Dimension::Colosseum => self.colosseum(t, sh),
+                Dimension::BogCathedral => self.bog_cathedral(t, sh),
+                Dimension::Iceshelf => self.crevasse(t, sh),
+                Dimension::Crater => self.crater(t, sh),
+                Dimension::HotSpring => self.hot_pool(t, sh),
+                Dimension::MirrorLake => self.moon_gate(t, sh),
+                Dimension::SwampCave => self.root_arch(t, sh),
+                Dimension::Sewer => self.culvert(t, sh),
+                Dimension::Wreckage => self.hull(t, sh),
+                Dimension::Atlantis => self.bubble(t, sh),
+                Dimension::Inferno => self.fissure(t, sh),
+                Dimension::AllBlue => self.monoliths(t, sh),
+                // Mines, Lakebed and MountainCave have entrance tiles of
+                // their own and never reach here; Surface is not a
+                // destination. The arch is the right answer for any dim
+                // added later that has not been given a model yet.
+                _ => self.gateway(t, sh, [0.52, 0.50, 0.48]),
+            },
+        }
+    }
+}
+
 // ---- world sampling ---------------------------------------------------
 
 /// Height in world units, base colour and surface kind for a tile.
@@ -3823,7 +5621,18 @@ pub fn render(
                 | Tile::DoorSchool
                 | Tile::LandmarkDoor
         );
-        if !is_struct && !is_rock && !is_deck && !is_tree(tl) && !(dx == 0 && dy == 0) {
+        // Which dimension entrance this cell hosts, if any. Resolved
+        // before the cull because these tiles are in none of the sets
+        // above: falling through to ordinary ground is exactly the bug
+        // that made every mineshaft and pyramid invisible.
+        let gate = gate_at(tl, wx, wy, world.seed);
+        if !is_struct
+            && !is_rock
+            && !is_deck
+            && !is_tree(tl)
+            && gate.is_none()
+            && !(dx == 0 && dy == 0)
+        {
             return;
         }
         // Which house this tile belongs to, if any. Resolved before the
@@ -3949,6 +5758,36 @@ pub fn render(
         let cast_lozenge = |sh: &mut Mesh, fx: f32, fz: f32, fr: f32, ty: f32, tr: f32, s: f32| {
             footprint(sh, &cam, &floor_at, throw, (fx, fz), fr, ty, tr, s, !coarse);
         };
+
+        // ---- a dimension entrance -----------------------------------
+        //
+        // One model per anchor cell, covering the whole footprint the
+        // generator reserved with frame tiles, and nothing drawn for the
+        // frame cells themselves. See the entrances section.
+        if let Some(g) = gate {
+            // Occlusion sampled a metre up rather than at the foot. An
+            // arch is three tiles tall and these things are often cut
+            // into a bank, so testing at ground level put every gateway
+            // in the shade of the slope it is built against.
+            let site = Site {
+                cam: &cam,
+                shade: &shade,
+                ground: &floor_at,
+                cx: x0 + 0.5,
+                cz: z0 + 0.5,
+                gy,
+                wx,
+                wy,
+                occ: shadowed(&occh, &at, radius, dx, dy, gy + 1.0, sun_dir),
+                wave,
+                detail,
+                throw,
+                shadow,
+                near: !coarse,
+            };
+            site.build(&mut *t, sh, g);
+            return;
+        }
 
         // ---- a house, built from its plan ---------------------------
         //
@@ -6801,6 +8640,124 @@ mod tests {
         }
     }
 
+
+    /// Find a real instance of every dimension entrance in the world and
+    /// render each one.
+    ///
+    /// These are the rarest structures in the game: an arched portal is
+    /// one cell in forty-five thousand *before* its biome filter, and the
+    /// mountain cave entrances live five hundred cells west of spawn.
+    /// A model nobody has seen on real terrain is a model that has not
+    /// been verified, so the sites are searched for rather than written
+    /// down, and the search reports what it could not find instead of
+    /// quietly rendering fewer sheets.
+    #[test]
+    #[ignore]
+    fn dump_gates() {
+        let world = World::new(0xDEAD_BEEF);
+        let mut found: Vec<(String, (i32, i32))> = Vec::new();
+        let want = |name: &str, at: (i32, i32), found: &mut Vec<(String, (i32, i32))>| {
+            if !found.iter().any(|(n, _)| n == name) {
+                found.push((name.to_string(), at));
+            }
+        };
+        // Bespoke coordinates first: these two are fixed and would take
+        // a very wide sweep to stumble over.
+        for (x, y) in [
+            crate::world::SEWER_PORTAL_XY,
+            crate::world::WRECKAGE_PORTAL_XY,
+        ] {
+            if let Some(Gate::Dim(d)) = gate_at(world.get_cached(x, y), x, y, world.seed) {
+                want(&format!("{d:?}"), (x, y), &mut found);
+            }
+        }
+        // A lakebed A-frame needs a lake island big enough to hold its
+        // whole frame, which is rare enough that it wants a sweep of its
+        // own: the hash gate rejects in a few instructions, so a region
+        // this size costs less than one `get_cached` pass over a
+        // hundredth of it.
+        let lake: Vec<(i32, i32)> = (-6000..4i32)
+            .into_par_iter()
+            .flat_map_iter(|y| {
+                (-6000..6000i32)
+                    .filter(move |&x| {
+                        crate::world::is_lakebed_entrance_anchor(x, y, 0xDEAD_BEEF)
+                    })
+                    .map(move |x| (x, y))
+            })
+            .collect();
+        if let Some(&(x, y)) = lake.first() {
+            want("Lakebed", (x, y), &mut found);
+        }
+        let hits: Vec<(String, (i32, i32))> = (-2000..4i32)
+            .into_par_iter()
+            .flat_map_iter(|y| {
+                let world = World::new(0xDEAD_BEEF);
+                (-2000..2000i32).filter_map(move |x| {
+                    let g = gate_at(world.get_cached(x, y), x, y, world.seed)?;
+                    Some((
+                        match g {
+                            Gate::Adit => "Mines".to_string(),
+                            Gate::Shaft => "Lakebed".to_string(),
+                            Gate::Grotto => "MountainCave".to_string(),
+                            Gate::Dim(d) => format!("{d:?}"),
+                        },
+                        (x, y),
+                    ))
+                })
+            })
+            .collect();
+        for (name, at) in hits {
+            want(&name, at, &mut found);
+        }
+        found.sort();
+        let (w, h) = (1184, 752);
+        for (name, (x, y)) in &found {
+            println!("{name} at ({x}, {y})");
+            // Standing a tile south of the anchor, which is where the
+            // player has to be to use it, and at mid-morning so the
+            // structures throw a shadow worth looking at.
+            let c = render(
+                &world,
+                (*x, y + 2),
+                w,
+                h,
+                (1.0, 1.0, 1.0),
+                9.5,
+                40.0,
+                Marks {
+                    hover: Some((*x, *y)),
+                    ..Marks::default()
+                },
+            );
+            ppm(&format!("gate-{}", name.to_lowercase()), &c, w, h);
+        }
+        // Lakebed is deliberately not on this list. `surface_get`
+        // returns Grass for any island cell before it ever reaches
+        // `mine_entrance_tile_at`, and a lakebed anchor is required to
+        // be on an island, so the tile can never actually exist. The
+        // model is built and dispatched; the world cannot place it yet.
+        for d in [
+            "Mines",
+            "MountainCave",
+            "Pyramid",
+            "HotSpring",
+            "Iceshelf",
+            "SwampCave",
+            "BogCathedral",
+            "MirrorLake",
+            "Crater",
+            "Colosseum",
+            "Sewer",
+            "Wreckage",
+        ] {
+            assert!(
+                found.iter().any(|(n, _)| n == d),
+                "no {d} entrance in the searched region"
+            );
+        }
+    }
+
     /// Write a canvas out as a PPM. Shared by the dumps below.
     fn ppm(name: &str, c: &Canvas, w: i32, h: i32) {
         use std::io::Write;
@@ -7092,3 +9049,7 @@ mod tests {
         }
     }
 }
+
+
+
+
