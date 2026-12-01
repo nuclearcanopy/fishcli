@@ -1261,6 +1261,202 @@ fn boulder<S: Sink>(
 /// on without reading as a sheet hovering over it.
 const SHADOW_LIFT: f32 = 0.03;
 
+// ---- desert props -----------------------------------------------------
+//
+// `Tile::Cactus` has existed in the generator all along and the renderer
+// never built anything for it: it fell through to a green ground colour
+// and a mound of terrain, so a saguaro was a grassy bump. These are the
+// three shapes a desert needs to stop reading as a recoloured field.
+
+/// Cactus green. Blue-green rather than a leaf green, because against
+/// sand a leaf green reads as a bush that wandered in, and the blue is
+/// what says "this one is holding water".
+const CACTUS_GREEN: [f32; 3] = [0.17, 0.36, 0.23];
+
+/// Dead wood: sun-bleached grey-brown, the colour the tumbleweed and the
+/// dead bushes share because they are the same plant at two ages.
+const DEAD_WOOD: [f32; 3] = [0.56, 0.46, 0.33];
+
+/// A cactus, in one of two species picked from `seed`.
+///
+/// A desert with one silhouette in it reads as a stamp repeated across
+/// the ground, so there is a columnar saguaro with elbowed arms and a
+/// squat barrel, and the two are different enough in outline to tell
+/// apart at a dozen pixels tall.
+///
+/// Six-sided limbs rather than round ones. At this resolution the facets
+/// are what read as the ribs down a cactus, and a smooth column reads as
+/// painted pipe.
+#[allow(clippy::too_many_arguments)]
+fn cactus<S: Sink>(
+    t: &mut S,
+    cam: &Cam,
+    foot: V3,
+    tall: f32,
+    seed: u32,
+    occ: f32,
+    shade: &impl Fn(V3, [f32; 3], f32) -> [f32; 3],
+) {
+    let h = |k: i32| hf(k, 7, seed);
+    let col = |k: i32| {
+        let j = (hf(k, 11, seed) - 0.5) * 0.16;
+        [
+            (CACTUS_GREEN[0] + j * 0.5).max(0.0),
+            (CACTUS_GREEN[1] + j).max(0.0),
+            (CACTUS_GREEN[2] + j * 0.7).max(0.0),
+        ]
+    };
+    // Barrels are the minority. A barrel-only desert has no vertical in
+    // it at all and the horizon goes flat.
+    if h(0) < 0.32 {
+        let rad = tall * (0.30 + 0.12 * h(1));
+        blob(
+            t,
+            cam,
+            V3::new(foot.x, foot.y + tall * 0.20, foot.z),
+            rad,
+            tall * 0.26,
+            6,
+            seed ^ 0xBA11,
+            col(2),
+            occ,
+            shade,
+        );
+        return;
+    }
+
+    // Saguaro. The trunk tapers a little and leans a little, both small:
+    // a cactus is the most upright thing in a desert and that is most of
+    // what makes it legible.
+    let la = h(3) * TAU;
+    let lean = tall * 0.06 * h(4);
+    let top = V3::new(
+        foot.x + la.cos() * lean,
+        foot.y + tall,
+        foot.z + la.sin() * lean,
+    );
+    // Thick. A saguaro at a botanically honest slenderness is three
+    // pixels wide at this zoom and disappears into the sand; the shape
+    // only reads if the column is heavy.
+    let r = tall * (0.15 + 0.04 * h(5));
+    limb(t, cam, foot, top, r * 1.12, r * 0.86, 6, col(6), occ, shade);
+    // Rounded crown, so the trunk does not end on a flat disc.
+    blob(
+        t,
+        cam,
+        V3::new(top.x, top.y - r * 0.2, top.z),
+        r * 0.92,
+        r * 1.05,
+        6,
+        seed ^ 0xC40B,
+        col(7),
+        occ,
+        shade,
+    );
+
+    // Arms. Each is an elbow: out from the trunk, then straight up, with
+    // the upright taller than the reach. Drawn as two limbs and a knuckle
+    // rather than one bent tube, because a tube bent at a joint shears
+    // open at this facet count.
+    let arms = if h(8) < 0.16 {
+        0
+    } else if h(9) < 0.55 {
+        1
+    } else {
+        2
+    };
+    for k in 0..arms {
+        let a = (h(20 + k) + k as f32 * 0.5) * TAU;
+        let (sa, ca) = a.sin_cos();
+        // Up the trunk, never near the foot: an arm off the ground reads
+        // as a second plant growing through the first.
+        let f = 0.26 + 0.20 * h(30 + k);
+        let base = V3::new(
+            foot.x + (top.x - foot.x) * f + ca * r * 0.6,
+            foot.y + tall * f,
+            foot.z + (top.z - foot.z) * f + sa * r * 0.6,
+        );
+        // Long. An arm has to clear the trunk by more than its own
+        // width or it reads as a bulge in the column, which is exactly
+        // what the first pass at this looked like.
+        let reach = tall * (0.42 + 0.20 * h(40 + k));
+        let elbow = V3::new(base.x + ca * reach, base.y + reach * 0.45, base.z + sa * reach);
+        let rise = tall * (0.34 + 0.24 * h(50 + k));
+        let tip = V3::new(elbow.x, elbow.y + rise, elbow.z);
+        let ar = r * (0.70 + 0.14 * h(60 + k));
+        limb(t, cam, base, elbow, ar, ar * 0.92, 5, col(70 + k), occ, shade);
+        limb(t, cam, elbow, tip, ar * 0.96, ar * 0.84, 5, col(80 + k), occ, shade);
+        blob(
+            t,
+            cam,
+            V3::new(tip.x, tip.y - ar * 0.2, tip.z),
+            ar * 0.88,
+            ar,
+            5,
+            seed ^ (0xA2_0000 + k as u32),
+            col(90 + k),
+            occ,
+            shade,
+        );
+    }
+}
+
+/// A dead bush: a sparse tangle of bleached twigs radiating from a point
+/// just above the ground.
+///
+/// Open rather than solid. A blob in this colour is a lump of mud, and
+/// what makes dead scrub read as dead is that you can see ground through
+/// it, so this is spokes with gaps between them and no body at all.
+#[allow(clippy::too_many_arguments)]
+fn dead_bush<S: Sink>(
+    t: &mut S,
+    cam: &Cam,
+    foot: V3,
+    rad: f32,
+    seed: u32,
+    occ: f32,
+    shade: &impl Fn(V3, [f32; 3], f32) -> [f32; 3],
+) {
+    let h = |k: i32| hf(k, 3, seed);
+    let n = 4 + (h(0) * 3.0) as i32;
+    let hub = V3::new(foot.x, foot.y + rad * 0.22, foot.z);
+    for k in 0..n {
+        let a = (k as f32 / n as f32 + h(1) * 0.3) * TAU;
+        let (sa, ca) = a.sin_cos();
+        let l = rad * (0.62 + 0.55 * h(10 + k));
+        let up = rad * (0.45 + 0.85 * h(20 + k));
+        let tip = V3::new(hub.x + ca * l, hub.y + up, hub.z + sa * l);
+        let j = (h(30 + k) - 0.5) * 0.14;
+        let c = [
+            (DEAD_WOOD[0] + j).max(0.0),
+            (DEAD_WOOD[1] + j * 0.9).max(0.0),
+            (DEAD_WOOD[2] + j * 0.8).max(0.0),
+        ];
+        // Twigs are floored rather than scaled all the way down. Below
+        // about a pixel a limb stops being a twig and becomes a dark
+        // speck, and a scatter of dark specks on sand reads as dirt.
+        let tw = (rad * 0.15).max(0.030);
+        limb(t, cam, hub, tip, tw, tw * 0.55, 3, c, occ, shade);
+        // Every other twig forks, which is the difference between a
+        // tangle and a starfish.
+        if h(40 + k) > 0.45 {
+            let b = a + (h(50 + k) - 0.5) * 1.1;
+            let (sb, cb) = b.sin_cos();
+            let mid = V3::new(
+                hub.x + ca * l * 0.55,
+                hub.y + up * 0.55,
+                hub.z + sa * l * 0.55,
+            );
+            let t2 = V3::new(
+                mid.x + cb * l * 0.6,
+                mid.y + up * (0.3 + 0.5 * h(60 + k)),
+                mid.z + sb * l * 0.6,
+            );
+            limb(t, cam, mid, t2, tw * 0.7, tw * 0.4, 3, c, occ, shade);
+        }
+    }
+}
+
 /// Drop a prop's shadow onto the ground along the sun.
 ///
 /// The caster is stood in for by two balls on a vertical line - a foot
@@ -1425,7 +1621,11 @@ fn tile_look(t: Tile) -> (f32, [f32; 3], Surf) {
         Wall | LandmarkWall => (1.55, [0.54, 0.48, 0.40], Surf::Brick),
         Roof => (2.10, [0.46, 0.25, 0.20], Surf::Shingle),
         DoorHouse | DoorRod | DoorSchool | LandmarkDoor => (1.40, [0.30, 0.20, 0.13], Surf::Plank),
-        Cactus => (0.78, [0.26, 0.38, 0.22], Surf::Grass),
+        // Ground, not plant. The cactus itself is built by the object
+        // pass, so what this colour has to be is the desert floor it
+        // stands on - which is why it is the open-ground fallback and
+        // takes the biome recolour like any other patch of ground.
+        Cactus => (1.15, [0.26, 0.31, 0.22], Surf::Grass),
         Kelp | CoralTrunk | CoralCanopy | Anemone => (0.28, [0.20, 0.31, 0.31], Surf::Water),
         _ => (0.58, [0.26, 0.31, 0.22], Surf::Grass),
     }
@@ -1664,6 +1864,10 @@ fn stands_on_ground(t: Tile) -> bool {
             | Tile::Rock
             | Tile::MediumRock
             | Tile::BigRock
+            // A cactus is a plant standing in sand, not a column of
+            // sand. Left in the height field it raised a knee-high
+            // mesa under itself and the plant sat on top of the mound.
+            | Tile::Cactus
     )
 }
 
@@ -3850,6 +4054,22 @@ pub fn render(
                     ),
                 );
             }
+        } else if gra > 0.25 && bio.arid > 0.25 && roll < bio.arid * 0.0048 {
+            // Dead bushes. Rare on purpose: the whole read of a desert
+            // is emptiness with something in it, and at the density
+            // that looks right for tufts these turn the ground into
+            // bracken. They ride the same `arid` weight as everything
+            // else dry, so they thin out into the scrub rather than
+            // stopping on the biome boundary.
+            dead_bush(
+                t,
+                &cam,
+                V3::new(fx, hh, fz),
+                0.30 + 0.22 * r01(wxk, wyk, 0x1AB),
+                h2(wxk, wyk, 0x1AC),
+                occ,
+                &shade,
+            );
         } else if gra > 0.25 && roll < (0.14 + gra * 0.42) * bio.veg {
             // Tufts. Billboarded so a blade never vanishes at this
             // resolution, and leaning so a field has a direction.
@@ -4028,7 +4248,9 @@ pub fn render(
                 | Tile::DoorSchool
                 | Tile::LandmarkDoor
         );
-        if !is_struct && !is_rock && !is_deck && !is_tree(tl) && !(dx == 0 && dy == 0) {
+        let is_cactus = tl == Tile::Cactus;
+        if !is_struct && !is_rock && !is_deck && !is_tree(tl) && !is_cactus && !(dx == 0 && dy == 0)
+        {
             return;
         }
         // Which house this tile belongs to, if any. Resolved before the
@@ -5575,6 +5797,28 @@ pub fn render(
                     );
                 }
             }
+        }
+
+        if is_cactus {
+            // Off-centre for the same reason trunks are: a stand of
+            // cacti on tile centres is a grid of fenceposts.
+            let cx = x0 + 0.5 + (r01(wx, wy, 0x6201) - 0.5) * 0.46;
+            let cz = z0 + 0.5 + (r01(wx, wy, 0x6202) - 0.5) * 0.46;
+            let gy = ground(cx, cz).0;
+            // `th` is what `solid_h` already told the shadow field this
+            // tile is worth, so the plant and its shadow cannot
+            // disagree about how tall it is.
+            let tall = th * (0.78 + 0.44 * r01(wx, wy, 0x6203));
+            cactus(
+                &mut t,
+                &cam,
+                V3::new(cx, gy, cz),
+                tall,
+                h2(wx, wy, 0x6204),
+                occ,
+                &shade,
+            );
+            cast_lozenge(sh, cx, cz, 0.13, tall, 0.11, shadow);
         }
 
         if is_tree(tl) {
