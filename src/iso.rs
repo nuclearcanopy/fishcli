@@ -10804,49 +10804,85 @@ pub fn render(
                 ],
                 shade(up, [gran[0] * 0.92, gran[1] * 0.92, gran[2] * 0.94], occ * 0.6),
             );
-            // Merlons. Only the two runs the camera sees are built; the
-            // far two are behind the tower's own mass.
+            // Merlons, on all four runs of the parapet.
+            //
+            // The previous version built the two runs on the camera's
+            // side of the deck and dropped the other two as hidden
+            // behind the tower's own mass. They are not: a parapet
+            // stands *above* the deck, so what the far two show the
+            // camera is their inner face, over the flagging. Leaving
+            // them out is what made a turret read as fenced on the two
+            // sides facing the player and open to the country on the
+            // two facing out of the town, and it put the tower's
+            // crenellation on the opposite edge of the walk from the
+            // curtain's, which runs its merlons down the outward edge.
+            //
+            // So the cull is per face and not per run, which is what
+            // `bar` does on the curtain: of a box standing on the
+            // deck, the camera sees the +x and the +z side whichever
+            // of the member's own faces those happen to be. For a near
+            // merlon that is its outward face and its end at the
+            // embrasure; for a far one its inward face and its end.
             let mh = 0.46;
+            let d = 0.17;
             for along_x in [true, false] {
                 let span = if along_x { bx1 - bx0 } else { bz1 - bz0 };
                 let n = ((span / 0.52) as i32).clamp(3, 7);
-                let nrm = if along_x {
-                    V3::new(0.0, 0.0, 1.0)
-                } else {
-                    V3::new(1.0, 0.0, 0.0)
-                };
-                let d = 0.17;
-                for k in 0..n {
-                    if k % 2 == 1 {
-                        continue; // the embrasure
+                for far in [true, false] {
+                    for k in 0..n {
+                        if k % 2 == 1 {
+                            continue; // the embrasure
+                        }
+                        let f0 = k as f32 / n as f32;
+                        let f1 = (k + 1) as f32 / n as f32;
+                        let (qx0, qz0, qx1, qz1) = if along_x {
+                            let (a, b) = if far { (bz0, bz0 + d) } else { (bz1 - d, bz1) };
+                            (bx0 + span * f0, a, bx0 + span * f1, b)
+                        } else {
+                            let (a, b) = if far { (bx0, bx0 + d) } else { (bx1 - d, bx1) };
+                            (a, bz0 + span * f0, b, bz0 + span * f1)
+                        };
+                        // The run and the end of the ring both go into
+                        // the key, or a corner merlon would be cut from
+                        // the same stone twice over.
+                        let c = jit(
+                            gran,
+                            wx * 41 + k,
+                            wy * 41 + along_x as i32 + far as i32 * 7,
+                            0x5B03,
+                            0.07,
+                        );
+                        for (fe, dim) in [(true, 0.88f32), (false, 0.64f32)] {
+                            let nrm = if fe {
+                                V3::new(1.0, 0.0, 0.0)
+                            } else {
+                                V3::new(0.0, 0.0, 1.0)
+                            };
+                            let (fx0, fz0, fx1, fz1) = if fe {
+                                (qx1, qz0, qx1, qz1)
+                            } else {
+                                (qx0, qz1, qx1, qz1)
+                            };
+                            t.quad(
+                                [
+                                    p(fx0, top + mh, fz0),
+                                    p(fx1, top + mh, fz1),
+                                    p(fx1, top, fz1),
+                                    p(fx0, top, fz0),
+                                ],
+                                shade(nrm, [c[0] * dim, c[1] * dim, c[2] * dim], occ * 0.6),
+                            );
+                        }
+                        t.quad(
+                            [
+                                p(qx0, top + mh, qz0),
+                                p(qx1, top + mh, qz0),
+                                p(qx1, top + mh, qz1),
+                                p(qx0, top + mh, qz1),
+                            ],
+                            shade(up, [c[0] * 1.10, c[1] * 1.08, c[2] * 1.05], occ * 0.45),
+                        );
                     }
-                    let f0 = k as f32 / n as f32;
-                    let f1 = (k + 1) as f32 / n as f32;
-                    let (qx0, qz0, qx1, qz1) = if along_x {
-                        (bx0 + span * f0, bz1 - d, bx0 + span * f1, bz1)
-                    } else {
-                        (bx1 - d, bz0 + span * f0, bx1, bz0 + span * f1)
-                    };
-                    let c = jit(gran, wx * 41 + k, wy * 41 + along_x as i32, 0x5B03, 0.07);
-                    let dim = if along_x { 0.64f32 } else { 0.88 };
-                    t.quad(
-                        [
-                            p(qx1, top + mh, qz1),
-                            p(qx0, top + mh, qz0),
-                            p(qx0, top, qz0),
-                            p(qx1, top, qz1),
-                        ],
-                        shade(nrm, [c[0] * dim, c[1] * dim, c[2] * dim], occ * 0.6),
-                    );
-                    t.quad(
-                        [
-                            p(qx0, top + mh, qz0),
-                            p(qx1, top + mh, qz1),
-                            p(qx1 - d * nrm.x, top + mh, qz1 - d * nrm.z),
-                            p(qx0 - d * nrm.x, top + mh, qz0 - d * nrm.z),
-                        ],
-                        shade(up, [c[0] * 1.10, c[1] * 1.08, c[2] * 1.05], occ * 0.45),
-                    );
                 }
             }
         };
