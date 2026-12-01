@@ -7089,6 +7089,60 @@ const MARKET_X1: i32 = 15;
 const MARKET_Y0: i32 = -40;
 const MARKET_Y1: i32 = -17;
 
+/// Which way a market stall faces, as a unit step in world cells.
+///
+/// A model that nobody turns faces south, because south is where the
+/// camera is, and twenty-two stalls on a square all facing south are
+/// twenty-two stalls showing the square their backs and selling to the
+/// sea. So the answer is derived, in two parts.
+///
+/// First the rank. `VILLAGE_STALLS` is laid out as rows: two aisles up
+/// either flank of the hall, three cells apart, and a row across each
+/// end of it. A stall's nearest neighbour in the list says which way
+/// its own row runs, and a stall faces *square across* its row - that
+/// is what keeps a row of awnings parallel instead of each one skewed
+/// at its own angle towards a point.
+///
+/// Then the side. Of the two ways across the row, the one that points
+/// at the middle of the square is the one with a customer standing in
+/// it. The window is three cells because the rows are two apart along
+/// an aisle and three apart across an end, which is the only thing that
+/// tells the corner stalls which row they are in.
+pub fn stall_facing(x: i32, y: i32) -> (i32, i32) {
+    let near = |along_x: bool| {
+        VILLAGE_STALLS.iter().any(|&(sx, sy)| {
+            if along_x {
+                sy == y && sx != x && (sx - x).abs() <= 3
+            } else {
+                sx == x && sy != y && (sy - y).abs() <= 3
+            }
+        })
+    };
+    // Centre of the paved square this stall stands on. Every stall is
+    // on the market square; anything that ever stands elsewhere keeps
+    // the old southward facing rather than pointing at nothing.
+    if !in_market_square(x, y) {
+        return (0, 1);
+    }
+    let cx = (MARKET_X0 + MARKET_X1) as f32 * 0.5;
+    let cy = (MARKET_Y0 + MARKET_Y1) as f32 * 0.5;
+    // A row running along x is crossed along y, and the other way
+    // about. With no neighbour at all, fall back to whichever axis the
+    // middle of the square lies further along.
+    let across_y = if near(true) {
+        true
+    } else if near(false) {
+        false
+    } else {
+        (cy - y as f32).abs() >= (cx - x as f32).abs()
+    };
+    if across_y {
+        (0, if cy >= y as f32 { 1 } else { -1 })
+    } else {
+        (if cx >= x as f32 { 1 } else { -1 }, 0)
+    }
+}
+
 // Village wall geometry. Two cells thick all the way round, which is
 // what the wall code reads as `Castle` tier.
 //
@@ -9253,6 +9307,46 @@ mod tests {
                     (x, y)
                 );
             }
+        }
+    }
+
+    /// Every stall on the market square faces into it, and the cell it
+    /// faces is somewhere a customer can actually stand.
+    ///
+    /// The bug this pins down is that an unturned model faces south,
+    /// so the whole market used to serve the sea. "Into the square"
+    /// here means the step in front of the counter is nearer the
+    /// middle of the square than the stall is, and is paving rather
+    /// than a wall of the hall.
+    #[test]
+    fn every_stall_faces_the_square() {
+        let w = World::new(0xDEAD_BEEF);
+        let cx = (MARKET_X0 + MARKET_X1) as f32 * 0.5;
+        let cy = (MARKET_Y0 + MARKET_Y1) as f32 * 0.5;
+        // Four stalls stand level with the middle of the square, so
+        // facing it gains them nothing on that axis; what they must not
+        // do is get further away.
+        for &(x, y) in VILLAGE_STALLS {
+            let (fx, fy) = stall_facing(x, y);
+            assert_eq!(fx.abs() + fy.abs(), 1, "stall at {:?} faces nowhere", (x, y));
+            let d0 = (x as f32 - cx).hypot(y as f32 - cy);
+            let d1 = ((x + fx) as f32 - cx).hypot((y + fy) as f32 - cy);
+            assert!(
+                d1 <= d0,
+                "stall at {:?} faces {:?}, away from the square",
+                (x, y),
+                (fx, fy)
+            );
+            // Paving as the plan lays it, not as the tile reads: a
+            // bench or a lamppost standing on the square is still the
+            // square, and one of the end stalls does face a bench.
+            assert!(
+                village_path(x + fx, y + fy),
+                "stall at {:?} faces {:?}, which is {:?} and off the paving",
+                (x, y),
+                (x + fx, y + fy),
+                w.get_cached(x + fx, y + fy).id_str()
+            );
         }
     }
 

@@ -1202,6 +1202,10 @@ const TOCAM: V3 = V3 {
     z: 0.586,
 };
 
+/// The facing a model gets when nothing turns it: +z, which is the way
+/// the camera looks from. See `Site::turn`.
+const SOUTH: (f32, f32) = (0.0, 1.0);
+
 const TAU: f32 = std::f32::consts::TAU;
 
 /// Two unit vectors perpendicular to `d`. Trunks lean and branches point
@@ -2399,6 +2403,14 @@ struct Site<'a, SH, G> {
     detail: bool,
     throw: Throw,
     shadow: f32,
+    /// Which way the model's own +z points, as a unit vector in world
+    /// plan. `(0, 1)` is south, which is where the camera is and the way
+    /// every model here was drawn before anything asked to be turned.
+    ///
+    /// A market stall is the reason this exists: the stalls on the
+    /// square all faced the sea, because south is the direction a model
+    /// gets when nobody decides. See `Site::rz`.
+    turn: (f32, f32),
 }
 
 // Copy by hand rather than derived: a derive would demand `SH: Copy`
@@ -2416,11 +2428,49 @@ where
     SH: Fn(V3, [f32; 3], f32) -> [f32; 3],
     G: Fn(f32, f32) -> f32,
 {
+    /// Model plan coordinates to world plan coordinates, which is where
+    /// `turn` is applied.
+    ///
+    /// One choke point on purpose. Every model here is drawn in its own
+    /// frame and reaches the world through `v`, `g` and the two shadow
+    /// helpers, so turning the frame here turns the awning, the
+    /// trestles, the goods under them and the shadow as one object. A
+    /// builder that rotated its own posts would have to remember to
+    /// rotate everything else too, and a market stall is twenty-odd
+    /// pieces.
+    fn rz(&self, x: f32, z: f32) -> (f32, f32) {
+        let (fx, fz) = self.turn;
+        (x * fz + z * fx, z * fz - x * fx)
+    }
+
+    /// The same rotation for a direction: a face normal is in the
+    /// model's frame, and shading it unturned lights a turned wall as
+    /// though it still faced the old way.
+    fn rn(&self, n: V3) -> V3 {
+        let (ax, az) = self.rz(n.x, n.z);
+        V3::new(ax, n.y, az)
+    }
+
+    /// Which of each opposed pair of a block's sides is the near one,
+    /// as a sign per model axis. With no turn both are +1, which is the
+    /// pair every model built on `bx` was drawn against.
+    fn near(&self) -> (f32, f32) {
+        let s = |n: V3| {
+            if self.rn(n).dot(TOCAM) >= 0.0 {
+                1.0
+            } else {
+                -1.0
+            }
+        };
+        (s(V3::new(1.0, 0.0, 0.0)), s(V3::new(0.0, 0.0, 1.0)))
+    }
+
     /// Model space to a world point. The origin is the middle of the
     /// anchor cell at ground level, +x is east, +z is south - which is
     /// the way the player comes in - and -z is into the structure.
     fn v(&self, x: f32, y: f32, z: f32) -> V3 {
-        V3::new(self.cx + x, self.gy + y, self.cz + z)
+        let (ax, az) = self.rz(x, z);
+        V3::new(self.cx + ax, self.gy + y, self.cz + az)
     }
 
     fn p(&self, x: f32, y: f32, z: f32) -> (f32, f32, f32) {
@@ -2432,7 +2482,8 @@ where
     /// ground these gates are built on is not flat, and a ring of
     /// boulders laid at a single height sinks into the uphill side.
     fn g(&self, x: f32, z: f32) -> f32 {
-        (self.ground)(self.cx + x, self.cz + z) - self.gy
+        let (ax, az) = self.rz(x, z);
+        (self.ground)(self.cx + ax, self.cz + az) - self.gy
     }
 
     /// Per-instance roll, hashed off the anchor and a salt.
@@ -2443,6 +2494,7 @@ where
     /// One flat-shaded quad in model space. `cull` drops faces pointing
     /// away from the camera, which is most of the faces of a box.
     fn face(&self, t: &mut Mesh, q: [[f32; 3]; 4], n: V3, col: [f32; 3], cull: bool) {
+        let n = self.rn(n);
         if cull && n.dot(TOCAM) <= 0.0 {
             return;
         }
@@ -2460,6 +2512,15 @@ where
         let (x0, x1) = (a[0].min(b[0]), a[0].max(b[0]));
         let (y0, y1) = (a[1].min(b[1]), a[1].max(b[1]));
         let (z0, z1) = (a[2].min(b[2]), a[2].max(b[2]));
+        // Near side per axis rather than always x1 and z1. On an
+        // unturned site those are the same two faces, but a turned one
+        // swings a face away from the camera, and building the far one
+        // leaves a hole where the near one should have been.
+        let (sx, sz) = self.near();
+        let (fx, fz) = (
+            if sx > 0.0 { x1 } else { x0 },
+            if sz > 0.0 { z1 } else { z0 },
+        );
         self.face(
             t,
             [
@@ -2475,24 +2536,24 @@ where
         self.face(
             t,
             [
-                [x1, y1, z0],
-                [x1, y1, z1],
-                [x1, y0, z1],
-                [x1, y0, z0],
+                [fx, y1, z0],
+                [fx, y1, z1],
+                [fx, y0, z1],
+                [fx, y0, z0],
             ],
-            V3::new(1.0, 0.0, 0.0),
+            V3::new(sx, 0.0, 0.0),
             col,
             false,
         );
         self.face(
             t,
             [
-                [x0, y1, z1],
-                [x1, y1, z1],
-                [x1, y0, z1],
-                [x0, y0, z1],
+                [x0, y1, fz],
+                [x1, y1, fz],
+                [x1, y0, fz],
+                [x0, y0, fz],
             ],
-            V3::new(0.0, 0.0, 1.0),
+            V3::new(0.0, 0.0, sz),
             [col[0] * 0.93, col[1] * 0.95, col[2] * 0.98],
             false,
         );
@@ -2803,12 +2864,13 @@ where
     /// Lozenge shadow for a lumpy mass.
     #[allow(clippy::too_many_arguments)]
     fn lozenge(&self, sh: &mut Mesh, x: f32, z: f32, fr: f32, ty: f32, tr: f32, s: f32) {
+        let (ax, az) = self.rz(x, z);
         footprint(
             sh,
             self.cam,
             self.ground,
             self.throw,
-            (self.cx + x, self.cz + z),
+            (self.cx + ax, self.cz + az),
             fr,
             ty,
             tr,
@@ -2819,12 +2881,24 @@ where
     /// Box shadow for masonry, which wants a straight edge and a square
     /// corner the way a wall does.
     fn slab_shadow(&self, sh: &mut Mesh, x0: f32, z0: f32, x1: f32, z1: f32, top: f32) {
+        // `footprint_box` wants an axis-aligned box, so the turned
+        // corners are re-bounded rather than passed through. Exact for
+        // the quarter turns anything here actually takes, and a stall
+        // shadow that stayed put while the stall turned would be the
+        // one piece that gave the trick away.
+        let (ax, az) = self.rz(x0, z0);
+        let (bx, bz) = self.rz(x1, z1);
         footprint_box(
             sh,
             self.cam,
             self.ground,
             self.throw,
-            (self.cx + x0, self.cz + z0, self.cx + x1, self.cz + z1),
+            (
+                self.cx + ax.min(bx),
+                self.cz + az.min(bz),
+                self.cx + ax.max(bx),
+                self.cz + az.max(bz),
+            ),
             top,
             self.shadow,
         );
@@ -4144,6 +4218,15 @@ where
         }
     }
 
+    /// The same site turned to face `(fx, fz)`, which must be a unit
+    /// vector in world plan. See `Site::turn`.
+    fn facing(&self, fx: f32, fz: f32) -> Self {
+        Site {
+            turn: (fx, fz),
+            ..*self
+        }
+    }
+
     /// An oriented block: `bx`, turned to face a direction.
     ///
     /// A person faces the way they are walking, so none of their parts
@@ -4518,12 +4601,21 @@ where
     #[allow(clippy::too_many_arguments)]
     fn glow(&self, t: &mut Mesh, x: f32, y: f32, z: f32, rad: f32, col: [f32; 3], alpha: f32) {
         let r = rad.max(PX);
+        // `WRIGHT` is the camera's right in *world* plan and `p` turns
+        // whatever it is handed, so the billboard axis is turned back
+        // first. Without this a glow on a turned site is a quad lying
+        // at some angle to the screen rather than flat against it.
+        let (fx, fz) = self.turn;
+        let (bx, bz) = (
+            WRIGHT.x * fz - WRIGHT.z * fx,
+            WRIGHT.x * fx + WRIGHT.z * fz,
+        );
         t.quad_blend(
             [
-                self.p(x - WRIGHT.x * r, y + r, z - WRIGHT.z * r),
-                self.p(x + WRIGHT.x * r, y + r, z + WRIGHT.z * r),
-                self.p(x + WRIGHT.x * r, y - r, z + WRIGHT.z * r),
-                self.p(x - WRIGHT.x * r, y - r, z - WRIGHT.z * r),
+                self.p(x - bx * r, y + r, z - bz * r),
+                self.p(x + bx * r, y + r, z + bz * r),
+                self.p(x + bx * r, y - r, z + bz * r),
+                self.p(x - bx * r, y - r, z - bz * r),
             ],
             col,
             alpha,
@@ -4540,7 +4632,14 @@ where
             Fitting::Bait => self.bait_bench(t, sh),
             Fitting::Lamp => self.lamp(t, sh),
             Fitting::Seat => self.seat(t, sh),
-            Fitting::Stall => self.stall(t, sh),
+            // The one fitting that has a front. Which way the square
+            // is comes from `world`, because the stalls' rows are
+            // written there and the renderer has no business guessing
+            // at them: see `stall_facing`.
+            Fitting::Stall => {
+                let (fx, fz) = crate::world::stall_facing(self.wx, self.wy);
+                self.facing(fx as f32, fz as f32).stall(t, sh)
+            }
             Fitting::Grave => self.grave(t, sh),
             Fitting::Chest => self.chest(t, sh),
             Fitting::Curio => self.curio(t, sh),
@@ -9032,6 +9131,7 @@ pub fn render(
                 detail: true,
                 throw,
                 shadow,
+                turn: SOUTH,
             };
             site.person(&mut *t, sh, &folk_at(wx, wy, wave, tint));
         }
@@ -9060,6 +9160,7 @@ pub fn render(
                 detail: true,
                 throw,
                 shadow,
+                turn: SOUTH,
             };
             site.build(&mut *t, sh, g);
             return;
@@ -9087,6 +9188,7 @@ pub fn render(
                 detail: true,
                 throw,
                 shadow,
+                turn: SOUTH,
             };
             site.fit(&mut *t, sh, f);
             return;
@@ -15065,6 +15167,7 @@ pub fn render(
                 // The player's shadow is thrown separately, after the
                 // props: see below. Zero here or it lands twice.
                 shadow: 0.0,
+                turn: SOUTH,
             };
             let fl = (slx * slx + slz * slz).sqrt();
             // Facing, in order of what is actually known: the way he
