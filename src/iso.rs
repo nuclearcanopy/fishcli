@@ -16781,7 +16781,7 @@ mod tests {
                 (1.0, 1.0, 1.0),
                 13.0,
                 40.0 + i as f64 * 5.4,
-                0.35,
+                Air::wind(0.35),
                 Marks::default(),
             );
             let mut f =
