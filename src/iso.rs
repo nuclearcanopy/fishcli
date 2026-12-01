@@ -1734,6 +1734,46 @@ fn folk_at(wx: i32, wy: i32, wave: f32, tint: [f32; 3]) -> Folk {
     }
 }
 
+/// A townsperson with no name, or `None` for a cell nobody is crossing.
+///
+/// The roster in `assets/npcs.json` is hand written: the home village
+/// has forty people in it and every procedural settlement in the world
+/// has exactly three, a smith, a monger and a digger, because those
+/// three are templates the generator stamps. A town of twenty houses
+/// with three people in it reads as abandoned, and the one thing the
+/// renderer was asked for was the people.
+///
+/// So the paving gets walkers. They are scenery: no name, no dialogue,
+/// and the player walks through them. That is a real cost and it is
+/// the reason this is one function and one call - deleting it puts the
+/// towns back to three. The alternative was to invent NPCs in
+/// `world.rs`, which is tile data the whole game reads, for the sake
+/// of a picture.
+///
+/// Surface only. The labyrinth dims spell their corridors with the
+/// same tile, and nobody lives in a pyramid.
+fn stroller_at(t: Tile, wx: i32, wy: i32, dim: Dimension) -> Option<[f32; 3]> {
+    if t != Tile::Path || !matches!(dim, Dimension::Surface) {
+        return None;
+    }
+    let h = h2(wx, wy, 0x9A11);
+    if h % 15 != 0 {
+        return None;
+    }
+    // Workaday colours, and deliberately duller than the roster's.
+    // The named NPCs wear the glyph view's bright livery, and that is
+    // what should catch the eye in a crowd: the person worth walking
+    // over to is the one in red, not the one in fustian.
+    Some(match (h >> 9) % 6 {
+        0 => [0.44, 0.36, 0.26],
+        1 => [0.33, 0.38, 0.30],
+        2 => [0.30, 0.34, 0.44],
+        3 => [0.48, 0.44, 0.38],
+        4 => [0.40, 0.30, 0.28],
+        _ => [0.36, 0.40, 0.42],
+    })
+}
+
 /// What kind of surface a tile presents, which decides how its top and
 /// sides are broken up.
 #[derive(Clone, Copy, PartialEq)]
@@ -3626,8 +3666,13 @@ where
             false,
         );
         // The near one of each opposed pair of sides.
+        // Side normals are tilted up towards the sky rather than left
+        // flat. A figure is four pixels wide, so a true side normal
+        // puts two bright pixels next to two near-black ones and the
+        // eye reads two objects instead of one person. The old player
+        // box did the same thing for the same reason.
         let sa = if rx * TOCAM.x + rz * TOCAM.z >= 0.0 { 1.0 } else { -1.0 };
-        let n = V3::new(rx * sa, 0.0, rz * sa);
+        let n = V3::new(rx * sa, 0.30, rz * sa).norm();
         self.face(
             t,
             [
@@ -3641,7 +3686,7 @@ where
             false,
         );
         let sd = if fx * TOCAM.x + fz * TOCAM.z >= 0.0 { 1.0 } else { -1.0 };
-        let n = V3::new(fx * sd, 0.0, fz * sd);
+        let n = V3::new(fx * sd, 0.30, fz * sd).norm();
         self.face(
             t,
             [
@@ -3716,13 +3761,13 @@ where
             self.blk(
                 t,
                 [
-                    ox + -f.face.1 * sg * 0.165 * s + f.face.0 * sw,
+                    ox + -f.face.1 * sg * 0.152 * s + f.face.0 * sw,
                     y(0.56),
-                    oz + f.face.0 * sg * 0.165 * s + f.face.1 * sw,
+                    oz + f.face.0 * sg * 0.152 * s + f.face.1 * sw,
                 ],
-                [0.040 * s, 0.135 * s, 0.050 * s],
+                [0.034 * s, 0.130 * s, 0.044 * s],
                 f.face,
-                [f.tunic[0] * 0.88, f.tunic[1] * 0.88, f.tunic[2] * 0.90],
+                [f.tunic[0] * 0.94, f.tunic[1] * 0.94, f.tunic[2] * 0.96],
             );
         }
         // Head, and a hat on better than half of them. The hat is the
@@ -3731,7 +3776,7 @@ where
         self.blk(
             t,
             [ox, y(0.855), oz],
-            [0.078 * s, 0.075 * s, 0.072 * s],
+            [0.085 * s, 0.078 * s, 0.078 * s],
             f.face,
             f.skin,
         );
@@ -7242,6 +7287,13 @@ pub fn render(
         // away, so without the exemption the whole roster is invisible
         // however carefully it is modelled.
         let who = folk[i];
+        // The unnamed ones, who are only ever on paving the roster has
+        // left empty.
+        let stroll = if who.is_none() && !(dx == 0 && dy == 0) {
+            stroller_at(tl, wx, wy, world.dim)
+        } else {
+            None
+        };
         if !is_struct
             && !is_rock
             && !is_deck
@@ -7250,6 +7302,7 @@ pub fn render(
             && gate.is_none()
             && fitting.is_none()
             && who.is_none()
+            && stroll.is_none()
             && !(dx == 0 && dy == 0)
         {
             return;
@@ -7393,7 +7446,7 @@ pub fn render(
         // is handed to the site as its ground so the figure's feet,
         // the slope it corrects for and the shadow it throws all agree
         // about what it is standing on.
-        if let Some(n) = who {
+        if let Some(tint) = who.map(|n| folk_rgb(n.render_color())).or(stroll) {
             let walk_at = |x: f32, z: f32| stand(x, z, x.floor() as i32, z.floor() as i32);
             let site = Site {
                 cam: &cam,
@@ -7404,17 +7457,17 @@ pub fn render(
                 gy: walk_at(x0 + 0.5, z0 + 0.5),
                 wx,
                 wy,
-                occ: shadowed(&occh, &at, radius, dx, dy, gy + 0.5, sun_dir),
+                // Softened the way the player's always was. A person
+                // is a few pixels across and standing in full shade
+                // turns them into a silhouette with no colour left in
+                // it, and the colour is how you tell one from another.
+                occ: shadowed(&occh, &at, radius, dx, dy, gy + 0.5, sun_dir) * 0.45,
                 wave,
                 detail: true,
                 throw,
                 shadow,
             };
-            site.person(
-                &mut *t,
-                sh,
-                &folk_at(wx, wy, wave, folk_rgb(n.render_color())),
-            );
+            site.person(&mut *t, sh, &folk_at(wx, wy, wave, tint));
         }
 
         // ---- a dimension entrance -----------------------------------
