@@ -5028,6 +5028,30 @@ enum Roof {
     Bare,
 }
 
+impl Roof {
+    /// Which way the ridge runs over a mass this wide and this deep,
+    /// and how far it stands above the eave.
+    ///
+    /// For the kinds that stand something on the ridge. They used to
+    /// work it out from the same constants they fed the mass, which
+    /// was fine while a kind's pitch was a constant: now that it is
+    /// rolled per building, a vent sized that way floats over the roof
+    /// it is meant to be screwed to.
+    fn ridge(self, bw: f32, bd: f32) -> (bool, f32) {
+        match self {
+            Roof::Pitch {
+                along_x,
+                slope,
+                over,
+            } => (along_x, ((if along_x { bd } else { bw }) * 0.5 + over) * slope),
+            Roof::Hip { slope, over } => (bw >= bd, (bw.min(bd) * 0.5 + over) * slope),
+            // Whatever stands on a flat roof stands on the deck, which
+            // is the eave: the parapet is beside it, not under it.
+            Roof::Flat { .. } | Roof::Bare => (bw >= bd, 0.0),
+        }
+    }
+}
+
 /// What a roof is covered in.
 ///
 /// Colour alone will not carry this: at a tile and a half to the inch a
@@ -10481,11 +10505,16 @@ pub fn render(
                     // distinguishing feature is on the far side is a
                     // long cottage. These are shut, so they promise
                     // nothing the collision map will not honour.
-                    let along = bw >= bd;
-                    let over = 0.30;
-                    let half = (if along { bd } else { bw }) * 0.5 + over;
-                    let eave = floor + 1.94;
-                    let ridge = eave + half * 0.56;
+                    //
+                    // Both read the shed's own mass rather than the
+                    // constants the kind fed it. The pitch and the
+                    // eave are rolled per building now, so a vent
+                    // standing at a height worked out here would miss
+                    // the ridge by however far the roll moved it.
+                    let shed = masses[0].expect("the shed is the mass");
+                    let (along, rise) = shed.roof.ridge(bw, bd);
+                    let eave = shed.eave;
+                    let ridge = eave + rise;
                     for k in 0..3 {
                         let f = (k as f32 + 1.0) / 4.0;
                         let (vx, vz) = if along {
@@ -10512,7 +10541,12 @@ pub fn render(
                         )
                     };
                     let dim = if along { 0.88 } else { 0.64 };
-                    let dtop = eave + 0.30;
+                    // The head goes up into the gable, but only as far
+                    // as the gable goes. Over a shallow roof or a hip
+                    // there is barely any gable there and a head set
+                    // by a constant came out through the shingles.
+                    let gabled = matches!(shed.roof, Roof::Pitch { .. });
+                    let dtop = eave + if gabled { (rise * 0.5).min(0.30) } else { 0.0 };
                     // Two leaves with a joint down the middle and a
                     // header over them.
                     for (f0, f1) in [(0.0f32, 0.485f32), (0.515f32, 1.0f32)] {
