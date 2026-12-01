@@ -8207,24 +8207,44 @@ pub fn render(
                     if len < 0.2 {
                         continue;
                     }
-                    let fq = |a: f32, b: f32, y0: f32, y1: f32, out: f32| -> [(f32, f32, f32); 4] {
+                    // A piece of the face, with its two top corners at
+                    // whatever heights are asked for.
+                    //
+                    // Two, not one, because everything above the eave
+                    // is cut by the rake of the roof, and a rake is a
+                    // straight slope. Given one height the only way to
+                    // follow it is to chop the panel into vertical
+                    // slices each capped at its lower end, which is
+                    // where the staircase along every gable came from.
+                    // Given two, the top edge is the slope itself and
+                    // the rasteriser takes it like any other diagonal.
+                    let fqr = |a: f32,
+                               b: f32,
+                               y0: f32,
+                               ya: f32,
+                               yb: f32,
+                               out: f32|
+                     -> [(f32, f32, f32); 4] {
                         if fe {
                             let xx = ax1 + out;
                             [
-                                p(xx, y1, az0 + a * bd),
-                                p(xx, y1, az0 + b * bd),
+                                p(xx, ya, az0 + a * bd),
+                                p(xx, yb, az0 + b * bd),
                                 p(xx, y0, az0 + b * bd),
                                 p(xx, y0, az0 + a * bd),
                             ]
                         } else {
                             let zz = az1 + out;
                             [
-                                p(ax0 + a * bw, y1, zz),
-                                p(ax0 + b * bw, y1, zz),
+                                p(ax0 + a * bw, ya, zz),
+                                p(ax0 + b * bw, yb, zz),
                                 p(ax0 + b * bw, y0, zz),
                                 p(ax0 + a * bw, y0, zz),
                             ]
                         }
+                    };
+                    let fq = |a: f32, b: f32, y0: f32, y1: f32, out: f32| -> [(f32, f32, f32); 4] {
+                        fqr(a, b, y0, y1, y1, out)
                     };
                     // Whether the ridge runs into this facade, which is
                     // what decides if it carries a gable above the eave.
@@ -8248,6 +8268,15 @@ pub fn render(
                     // roof everywhere except directly under the ridge
                     // itself, and past the roof's silhouette that
                     // corner showed through as a black triangular fin.
+                    //
+                    // Each piece now carries its two ends' own heights
+                    // rather than the lower of them, so the top edge
+                    // is the rake and not a flight of steps. A pitch
+                    // breaks only at the ridge and the ridge is the
+                    // middle of the face, which is a piece boundary,
+                    // so the result is exact. A hip can break
+                    // elsewhere, but a hip has no gable and this is
+                    // all behind the courses there.
                     const NB: i32 = 12;
                     // Lifted from a near-black backing. Now that the
                     // joints are actually seen, a 40% backing read as a
@@ -8260,11 +8289,8 @@ pub fn render(
                     ];
                     for g in 0..NB {
                         let (a, b) = (g as f32 / NB as f32, (g + 1) as f32 / NB as f32);
-                        // The lower of the two ends, so no step of the
-                        // staircase pokes out above the pitch it sits
-                        // under.
                         t.quad_behind(
-                            fq(a, b, foot - 0.4, at_u(a).min(at_u(b)), 0.0),
+                            fqr(a, b, foot - 0.4, at_u(a), at_u(b), 0.0),
                             shade(normal, back, occ * 0.5),
                         );
                     }
@@ -8505,27 +8531,43 @@ pub fn render(
                     }
                     // Wall above the eave on whichever pair of walls
                     // the ridge runs into, and all four of them when
-                    // there is a parapet instead of a roof. Stepped
-                    // finely so its top edge follows the slope rather
-                    // than staircasing under it.
+                    // there is a parapet instead of a roof.
                     if gabled || matches!(m.roof, Roof::Flat { .. }) {
                         let gc = [wallc[0] * 1.06, wallc[1] * 1.04, wallc[2] * 0.98];
-                        // The panel that closes against the pitch. It
-                        // is what gives the gable its silhouette and it
-                        // has to stay: stepped at `NB` it meets the
-                        // slope flush, where a single rectangle hung a
-                        // black fin out past the end of the roof.
+                        // The panel that closes against the pitch.
+                        //
+                        // Two pieces for a gable and one for a
+                        // parapet, each carrying its own two corner
+                        // heights, so the sloping edge is one straight
+                        // line. It was twelve vertical slices capped
+                        // at their lower end: that kept the panel
+                        // under the roof, which is the thing that
+                        // matters because a corner standing proud of
+                        // the pitch shows past the roof's silhouette
+                        // as a black fin, but it made every gable in
+                        // every town a flight of steps. The corners
+                        // sit on the rake exactly, so nothing stands
+                        // proud and there is nothing left to step.
+                        //
+                        // A pitch bends only at the ridge, and the
+                        // roof is the wall plus the same overhang at
+                        // both ends, so the ridge is the middle of the
+                        // face.
                         let mut gtop = eave;
-                        for g in 0..NB {
-                            let a = g as f32 / NB as f32;
-                            let b = (g + 1) as f32 / NB as f32;
-                            let ytop = at_u(a).min(at_u(b)) - 0.03;
-                            if ytop <= eave {
+                        let cut: &[f32] = if gabled {
+                            &[0.0, 0.5, 1.0]
+                        } else {
+                            &[0.0, 1.0]
+                        };
+                        for w in cut.windows(2) {
+                            let (a, b) = (w[0], w[1]);
+                            let (ya, yb) = (at_u(a) - 0.03, at_u(b) - 0.03);
+                            if ya.max(yb) <= eave {
                                 continue;
                             }
-                            gtop = gtop.max(ytop);
+                            gtop = gtop.max(ya.max(yb));
                             t.quad(
-                                fq(a, b, eave - 0.05, ytop, 0.004),
+                                fqr(a, b, eave - 0.05, ya.max(eave), yb.max(eave), 0.004),
                                 shade(normal, [gc[0] * dim, gc[1] * dim, gc[2] * dim], occ * 0.6),
                             );
                         }
@@ -8539,11 +8581,13 @@ pub fn render(
                         // staggering parity, so no bed and no perpend
                         // changes line at the eave.
                         //
-                        // Laid over the stepped panel rather than
-                        // instead of it, and clipped to the lower of
-                        // each stone's two ends, so the thing that
-                        // meets the pitch is still the panel and a
-                        // stone can never cross the slope.
+                        // Laid over the panel rather than instead of
+                        // it, so the thing that meets the pitch is
+                        // still the panel. Each stone is cut by the
+                        // rake at both its ends, which is what a
+                        // course running into a gable's edge actually
+                        // is, and never above it, so none can cross
+                        // the slope.
                         let nrow = (((gtop - eave) / ch).ceil() as i32).clamp(0, 14);
                         for j in 0..nrow {
                             let r = nco + j;
@@ -8560,14 +8604,15 @@ pub fn render(
                                 if b - a < 0.3 / ncol as f32 {
                                     continue;
                                 }
-                                let lid = at_u(a).min(at_u(b)) - 0.03;
-                                let y1 = y1.min(lid);
-                                if y1 - y0 < bedj * 2.0 + PX * 0.5 {
+                                let top = y0 + bedj + PX * 0.5;
+                                let ya = y1.min(at_u(a) - 0.03).max(top);
+                                let yb = y1.min(at_u(b) - 0.03).max(top);
+                                if ya <= top && yb <= top {
                                     continue;
                                 }
                                 let (cc, out) = stone(c, r);
                                 t.quad(
-                                    fq(a + mj, b - mj, y0 + bedj, y1 - bedj, out),
+                                    fqr(a + mj, b - mj, y0 + bedj, ya - bedj, yb - bedj, out),
                                     shade(
                                         normal,
                                         [cc[0] * dim, cc[1] * dim, cc[2] * dim],
