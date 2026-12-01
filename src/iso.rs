@@ -10302,6 +10302,60 @@ pub fn render(
                         shade(n, [0.08, 0.09, 0.11], occ * 0.3),
                     );
                 }
+                // A doorway where the curtain's wall-walk arrives, at
+                // the walk's own level.
+                //
+                // Without it the walk runs up to a blank face and
+                // stops, which is the one thing a route from tower to
+                // tower must not do; with it the tower is plainly what
+                // the walk is going to. Only on a face a run of wall
+                // actually reaches: a corner turret has two faces with
+                // nothing but open country behind them, and a door
+                // onto that is a door into the air.
+                let reach = if fe {
+                    (0..tz).any(|k| matches!(tiles[at(dx + tw, dy + k)], Tile::Wall))
+                } else {
+                    (0..tw).any(|k| matches!(tiles[at(dx + k, dy + tz)], Tile::Wall))
+                };
+                if reach {
+                    let walk = gy + rc.tier.curtain() + 0.13;
+                    // Wide and tall enough to read: about three
+                    // rendered pixels across the opening and five up,
+                    // with jambs that clear a pixel in their own
+                    // right.
+                    let dw = (PX_WALL * 3.0 / span).min(0.34);
+                    let jw = PX_WALL * 1.2 / span;
+                    let cu = 0.5;
+                    let hi = [gran[0] * 1.62, gran[1] * 1.58, gran[2] * 1.50];
+                    // Dressed jambs and a lintel, standing proud, with
+                    // the opening recessed behind them.
+                    //
+                    // A plain dark hole was the obvious thing and it
+                    // disappeared: these two faces of a turret come out
+                    // near black at this sun, so a shadow cut into one
+                    // of them is a shadow on a shadow. What reads is
+                    // the pale surround around it.
+                    for (a, b) in [(cu - dw - jw, cu - dw), (cu + dw, cu + dw + jw)] {
+                        t.quad(
+                            q(a, b, walk - 0.05, walk + 0.86, 0.05),
+                            shade(n, [hi[0] * dim, hi[1] * dim, hi[2] * dim], occ * 0.5),
+                        );
+                    }
+                    t.quad(
+                        q(
+                            cu - dw - jw,
+                            cu + dw + jw,
+                            walk + 0.86,
+                            walk + 1.00,
+                            0.05,
+                        ),
+                        shade(n, [hi[0] * dim, hi[1] * dim, hi[2] * dim], occ * 0.45),
+                    );
+                    t.quad(
+                        q(cu - dw, cu + dw, walk, walk + 0.86, 0.014),
+                        shade(n, [0.09, 0.10, 0.12], occ * 0.3),
+                    );
+                }
             }
             // The wall-walk inside the parapet, which is the surface the
             // merlons stand on.
@@ -10396,6 +10450,12 @@ pub fn render(
                     return;
                 }
             }
+            // A rampart's crown stone, needed before the cap below as
+            // well as by everything standing on the coping.
+            let crown = rampart.map(|rc| match rc.tier {
+                WallTier::Castle => [0.47f32, 0.465, 0.46],
+                _ => [0.53, 0.48, 0.41],
+            });
             let dressed = matches!(tl, Tile::LandmarkWall | Tile::LandmarkDoor);
             // The curtain of a rampart is flat-topped at the tier's own
             // height. Per-tile height noise is itself a seam: every
@@ -10540,8 +10600,22 @@ pub fn render(
             };
             let mortar = [base[0] * 0.34, base[1] * 0.34, base[2] * 0.38];
 
-            // Cap.
-            let cap_rgb = shade(up, [base[0] * 1.10, base[1] * 1.10, base[2] * 1.10], occ);
+            // Cap. On a rampart nothing of it is ever meant to show:
+            // the coping, the parapets and the flagged walk are laid
+            // over the top of it. What it is actually for up there is
+            // to be the colour of any pixel the rasteriser's fill rule
+            // drops at a joint between two of them, and the tile's
+            // generic tan is the one colour it must not be. Tan grit
+            // scattered down the middle of a grey walk is what that
+            // looked like.
+            let cap_rgb = shade(
+                up,
+                match crown {
+                    Some(c) => [c[0] * 0.98, c[1] * 0.98, c[2] * 1.0],
+                    None => [base[0] * 1.10, base[1] * 1.10, base[2] * 1.10],
+                },
+                occ,
+            );
             t.quad(
                 [
                     p(ix0, top, iz0),
@@ -10705,16 +10779,7 @@ pub fn render(
                 // `base` is the generic wall tan, and a grey castle
                 // curtain wearing a tan parapet reads as two buildings
                 // stacked on each other.
-                let cs = jit(
-                    match rc.tier {
-                        WallTier::Castle => [0.47, 0.465, 0.46],
-                        _ => [0.53, 0.48, 0.41],
-                    },
-                    wx,
-                    wy,
-                    0xA11D,
-                    0.05,
-                );
+                let cs = jit(crown.unwrap_or([0.5, 0.5, 0.5]), wx, wy, 0xA11D, 0.05);
                 // Buttress, on the face the wall is seen from.
                 //
                 // The generator gives a pier an extra cell of depth and
@@ -11181,13 +11246,21 @@ pub fn render(
                         for j in 0..nv {
                             let fa = wa + (wb - wa) * j as f32 / nv as f32;
                             let fb = wa + (wb - wa) * (j + 1) as f32 / nv as f32;
-                            let mut c = jit(
-                                flag,
-                                (rc.along * 2 + k) * 13 + j,
-                                rc.depth * 7 + rc.along_x as i32,
-                                0x5C04,
-                                0.13,
-                            );
+                            // Value only, the same shift on all three
+                            // channels. `jit` pulls the hue about as
+                            // well, and a flag that came out both pale
+                            // and warm read as a spot of something
+                            // else spilt on the walk rather than as
+                            // another flag; the stone was asked to
+                            // stay plain grey.
+                            let v = 1.0
+                                + (r01(
+                                    (rc.along * 2 + k) * 13 + j,
+                                    rc.depth * 7 + rc.along_x as i32,
+                                    0x5C04,
+                                ) - 0.5)
+                                    * 0.19;
+                            let mut c = [flag[0] * v, flag[1] * v, flag[2] * v];
                             // The flag against a parapet sits in its
                             // shade. Cheaper than a contact shadow and
                             // it is what rounds the walk off at both
