@@ -50,9 +50,25 @@ thread_local! {
     /// · only populated for tiles whose render is tick-independent. The
     /// gen counter matches the global GET_GEN so chopping a tree or
     /// changing dims invalidates every stale slot implicitly.
+    /// Which settlement, if any, each anchor cell holds. Cells are
+    /// 160x80, so a frame touches a handful of them and this is close to
+    /// a free lookup; without it the overlap resolution would re-roll
+    /// nine neighbours on every tile of a village.
+    static VCELL_CACHE: RefCell<[VCellSlot; VCELL_CACHE_SIZE]> = const {
+        RefCell::new([VCellSlot { key: EMPTY_KEY, seed: 0, v: None }; VCELL_CACHE_SIZE])
+    };
     static GLYPH_CACHE: RefCell<Vec<GlyphSlot>> = RefCell::new(
         vec![GlyphSlot::empty(); CACHE_SIZE]
     );
+}
+
+const VCELL_CACHE_SIZE: usize = 64;
+
+#[derive(Clone, Copy)]
+struct VCellSlot {
+    key: u64,
+    seed: u32,
+    v: Option<PVillage>,
 }
 
 #[derive(Clone, Copy)]
@@ -461,6 +477,10 @@ pub enum Tile {
     /// destination dim.
     PortalFrame,
     Water,
+    /// Still water in a Roman house's courtyard bath. Non-walkable and
+    /// not fishable: it is a bath, and the courtyard it sits in is open
+    /// ground the player can stand on and look at it from.
+    BathWater,
     Dock,
     Sand,
     TreeTrunk,
@@ -602,6 +622,7 @@ impl Tile {
             Tile::DoorSchool => "DoorSchool",
             Tile::DoorHouse => "DoorHouse",
             Tile::Water => "Water",
+            Tile::BathWater => "BathWater",
             Tile::Dock => "Dock",
             Tile::Sand => "Sand",
             Tile::TreeTrunk => "TreeTrunk",
@@ -1365,7 +1386,15 @@ impl World {
         // Overlay a sparse curio when the underlying tile is open floor.
         // Curios block movement; the player stands adjacent and presses
         // `x` while facing one to read its lore.
-        if base.walkable() && curio_at(x, y, self.dim, self.seed).is_some() {
+        //
+        // Never on paving or on decking. A curio is a thing left lying
+        // in a field, and one dropped into a street or onto a jetty is
+        // a bollard: those runs are often a single cell wide, and one
+        // blocked cell there can shut a door or a pier for good.
+        if base.walkable()
+            && !matches!(base, Tile::Path | Tile::Dock)
+            && curio_at(x, y, self.dim, self.seed).is_some()
+        {
             return Tile::Curio;
         }
         base
@@ -1717,6 +1746,14 @@ impl World {
                     .add_modifier(Modifier::BOLD),
             ),
             Tile::Dock => ('=', Style::default().fg(Color::LightYellow)),
+            // Bath water. Still, so it does not animate with the sea,
+            // and pale so it reads as a lined basin rather than a pond.
+            Tile::BathWater => (
+                '~',
+                Style::default()
+                    .fg(Color::Rgb(140, 195, 215))
+                    .bg(Color::Rgb(45, 70, 85)),
+            ),
             Tile::Grass => {
                 let _s = crate::perf::AddScope::new(&crate::perf::WORLD_GRASS_ANIM_NS);
                 grass_anim(x, y, tick, cached_biome_at(x, y, self.seed))
@@ -3801,31 +3838,9 @@ pub fn villages_in_rect(x0: i32, y0: i32, x1: i32, y1: i32, seed: u32) -> Vec<PV
     let mut out = Vec::new();
     for ccy in cy_min..=cy_max {
         for ccx in cx_min..=cx_max {
-            let h = hash2(ccx, ccy, seed.wrapping_add(0xC17F_C17F));
-            if h % 3 != 0 {
-                continue;
+            if let Some(v) = village_in_cell(ccx, ccy, seed) {
+                out.push(v);
             }
-            let ox = ((h >> 4) as i32).rem_euclid(PV_CELL_W);
-            let oy = ((h >> 12) as i32).rem_euclid(PV_CELL_H);
-            let ax = ccx * PV_CELL_W + ox;
-            let ay = ccy * PV_CELL_H + oy;
-            if ax.abs() < 100 && ay > -40 {
-                continue;
-            }
-            if ay > -8 {
-                continue;
-            }
-            let kind = match (h >> 24) % 10 {
-                0..=4 => VillageKind::Hamlet,
-                5..=7 => VillageKind::Town,
-                _ => VillageKind::Floating,
-            };
-            out.push(PVillage {
-                ax,
-                ay,
-                kind,
-                hash: h,
-            });
         }
     }
     out
@@ -4121,71 +4136,173 @@ pub fn proc_village_merchant_id_at(x: i32, y: i32, seed: u32) -> Option<&'static
     None
 }
 
-fn village_anchor_for(x: i32, y: i32, seed: u32) -> Option<PVillage> {
-    // Villages anchor at ay <= -8 and the biggest footprint reaches 46
-    // cells from the anchor on every axis. So any cell at y > 38 can't
-    // possibly be inside a village · skip the 9-cell hash sweep.
-    if y > 38 {
+
+/// Half-extents of the ground a settlement actually occupies, as
+/// opposed to the gate its tile query answers inside. Used to decide
+/// whether two of them are standing in each other.
+fn village_extent(kind: VillageKind, h: u32) -> (i32, i32) {
+    match kind {
+        VillageKind::Hamlet => (HAMLET_RING_W, HAMLET_RING_H),
+        VillageKind::Town => town_half_extents(h),
+        // The lake village's forced water is 80 by 32 with a warped
+        // shore, and the piers reach most of the way across it.
+        VillageKind::Floating => (80, 34),
+    }
+}
+
+/// The settlement rolled for anchor cell `(ccx, ccy)`, before any
+/// neighbour has a say.
+fn village_roll(ccx: i32, ccy: i32, seed: u32) -> Option<PVillage> {
+    let h = hash2(ccx, ccy, seed.wrapping_add(0xC17F_C17F));
+    if h % 3 != 0 {
         return None;
     }
-    let cx = x.div_euclid(PV_CELL_W);
-    let cy = y.div_euclid(PV_CELL_H);
+    let ox = ((h >> 4) as i32).rem_euclid(PV_CELL_W);
+    let oy = ((h >> 12) as i32).rem_euclid(PV_CELL_H);
+    let ax = ccx * PV_CELL_W + ox;
+    let ay = ccy * PV_CELL_H + oy;
+    // skip if too close to the home village or to the ocean
+    if ax.abs() < 100 && ay > -40 {
+        return None;
+    }
+    if ay > -8 {
+        return None;
+    }
+    let kind = match (h >> 24) % 10 {
+        0..=4 => VillageKind::Hamlet,
+        5..=7 => VillageKind::Town,
+        _ => VillageKind::Floating,
+    };
+    Some(PVillage {
+        ax,
+        ay,
+        kind,
+        hash: h,
+    })
+}
+
+/// The settlement in anchor cell `(ccx, ccy)`, with overlaps resolved.
+///
+/// Anchors are rolled anywhere inside a 160x80 cell, so two in
+/// neighbouring cells can end up a handful of tiles apart, and a huge
+/// town reaches 44 cells. Before the tile query composed every
+/// settlement whose gate covered a cell, the collision was merely
+/// invisible: whichever was found first won and the other simply did
+/// not exist over the shared ground. Composed, it is a castle wall
+/// marching through the middle of another town and cutting it in half.
+///
+/// So when two settlements stand in each other, the one with the larger
+/// hash keeps its ground. The comparison is on the raw roll and never on
+/// the resolved answer, so it cannot recurse and both sides agree.
+fn village_in_cell(ccx: i32, ccy: i32, seed: u32) -> Option<PVillage> {
+    let key = pack_xy(ccx, ccy);
+    let idx = cache_index(key) & (VCELL_CACHE_SIZE - 1);
+    VCELL_CACHE.with(|c| {
+        let mut c = c.borrow_mut();
+        if c[idx].key == key && c[idx].seed == seed {
+            return c[idx].v;
+        }
+        let v = village_in_cell_uncached(ccx, ccy, seed);
+        c[idx] = VCellSlot { key, seed, v };
+        v
+    })
+}
+
+fn village_in_cell_uncached(ccx: i32, ccy: i32, seed: u32) -> Option<PVillage> {
+    let v = village_roll(ccx, ccy, seed)?;
+    let (rx, ry) = village_extent(v.kind, v.hash);
     for dcy in -1..=1 {
         for dcx in -1..=1 {
-            let ccx = cx + dcx;
-            let ccy = cy + dcy;
-            let h = hash2(ccx, ccy, seed.wrapping_add(0xC17F_C17F));
-            if h % 3 != 0 {
+            if (dcx, dcy) == (0, 0) {
                 continue;
             }
-            let ox = ((h >> 4) as i32).rem_euclid(PV_CELL_W);
-            let oy = ((h >> 12) as i32).rem_euclid(PV_CELL_H);
-            let ax = ccx * PV_CELL_W + ox;
-            let ay = ccy * PV_CELL_H + oy;
-            // skip if too close to the home village or to the ocean
-            if ax.abs() < 100 && ay > -40 {
+            let Some(o) = village_roll(ccx + dcx, ccy + dcy, seed) else {
                 continue;
-            }
-            if ay > -8 {
-                continue;
-            }
-            let kind = match (h >> 24) % 10 {
-                0..=4 => VillageKind::Hamlet,
-                5..=7 => VillageKind::Town,
-                _ => VillageKind::Floating,
             };
-            let radius = match kind {
-                VillageKind::Hamlet => 22,
-                VillageKind::Town => {
-                    let (hw, hh) = town_half_extents(h);
-                    hw.max(hh) + 4
-                }
-                // Sea-sized floating layout: piers reach 40+ cells out
-                // from the plaza. Gate must comfortably contain them.
-                VillageKind::Floating => 60,
-            };
-            if (x - ax).abs() <= radius && (y - ay).abs() <= radius {
-                return Some(PVillage {
-                    ax,
-                    ay,
-                    kind,
-                    hash: h,
-                });
+            if (o.hash, o.ax, o.ay) <= (v.hash, v.ax, v.ay) {
+                continue;
+            }
+            let (ox, oy) = village_extent(o.kind, o.hash);
+            if (o.ax - v.ax).abs() <= rx + ox + 4 && (o.ay - v.ay).abs() <= ry + oy + 4 {
+                return None;
             }
         }
     }
-    None
+    Some(v)
+}
+
+/// Every settlement whose gate reaches `(x, y)`, in the sweep's own
+/// order. `village_anchor_for` is this with the first answer taken.
+fn village_anchors_for(
+    x: i32,
+    y: i32,
+    seed: u32,
+    out: &mut [Option<PVillage>; 9],
+) -> usize {
+    if y > 38 {
+        return 0;
+    }
+    let cx = x.div_euclid(PV_CELL_W);
+    let cy = y.div_euclid(PV_CELL_H);
+    let mut n = 0;
+    for dcy in -1..=1 {
+        for dcx in -1..=1 {
+            let Some(v) = village_in_cell(cx + dcx, cy + dcy, seed) else {
+                continue;
+            };
+            if (x - v.ax).abs() <= village_gate(v.kind, v.hash)
+                && (y - v.ay).abs() <= village_gate(v.kind, v.hash)
+            {
+                out[n] = Some(v);
+                n += 1;
+            }
+        }
+    }
+    n
+}
+
+/// How far out from its anchor a settlement's tile query can answer.
+/// Wider than the settlement itself, because the lake village's piers
+/// fan a long way out over the water.
+fn village_gate(kind: VillageKind, h: u32) -> i32 {
+    match kind {
+        VillageKind::Hamlet => 22,
+        VillageKind::Town => {
+            let (hw, hh) = town_half_extents(h);
+            hw.max(hh) + 4
+        }
+        VillageKind::Floating => 60,
+    }
+}
+
+fn village_anchor_for(x: i32, y: i32, seed: u32) -> Option<PVillage> {
+    let mut out = [None; 9];
+    let n = village_anchors_for(x, y, seed, &mut out);
+    out[..n].iter().flatten().next().copied()
 }
 
 fn procedural_village_tile(x: i32, y: i32, seed: u32) -> Option<Tile> {
-    let v = village_anchor_for(x, y, seed)?;
-    let dx = x - v.ax;
-    let dy = y - v.ay;
-    match v.kind {
-        VillageKind::Hamlet => hamlet_tile(dx, dy, v.hash),
-        VillageKind::Town => town_tile(dx, dy, v.hash),
-        VillageKind::Floating => floating_tile(dx, dy, v.hash),
+    // Every settlement whose gate reaches this cell gets asked, not just
+    // the first one found. Village gates overlap - a lake village has a
+    // 60-cell reach and a huge town 46 - and taking only the first match
+    // meant the loser's layout silently vanished inside the winner's
+    // gate: a town overlapping a lake village had its whole east end
+    // served as open water, buildings and rampart and all.
+    let mut out = [None; 9];
+    let n = village_anchors_for(x, y, seed, &mut out);
+    for v in out[..n].iter().flatten() {
+        let dx = x - v.ax;
+        let dy = y - v.ay;
+        let t = match v.kind {
+            VillageKind::Hamlet => hamlet_tile(dx, dy, v.hash, v.ax, v.ay, seed),
+            VillageKind::Town => town_tile(dx, dy, v.hash, v.ax, v.ay, seed),
+            VillageKind::Floating => floating_tile(dx, dy, v.hash),
+        };
+        if t.is_some() {
+            return t;
+        }
     }
+    None
 }
 
 /// Town footprint half-width / half-height. Picked from the village
@@ -4195,148 +4312,1394 @@ fn procedural_village_tile(x: i32, y: i32, seed: u32) -> Option<Tile> {
 fn town_half_extents(vhash: u32) -> (i32, i32) {
     // 5 size buckets · tuned so the largest comfortably hosts 15-20
     // procedural houses while staying inside the village radius gate.
+    // Sized to the slot grid rather than to round numbers. A footprint
+    // sits inside a 10x7 slot and needs a cell of doorstep in front of
+    // it, so a town less than about sixteen by ten has rows and columns
+    // of slots that nothing can stand in, and the smallest bucket used
+    // to come out with one or two houses in it or none at all.
     let (hw, hh) = match (vhash >> 18) % 5 {
-        0 => (12, 6),  // tiny
-        1 => (18, 9),  // small (legacy size)
-        2 => (24, 12), // medium
-        3 => (32, 16), // large
-        _ => (42, 20), // huge
+        0 => (16, 10), // small
+        1 => (22, 12),
+        2 => (28, 16), // medium
+        3 => (36, 19),
+        _ => (44, 23), // huge
     };
     (hw, hh)
 }
 
-/// House slot grid for procedural towns. Slot dimensions chosen so the
-/// largest house (8x5) fits with a one-cell gap on each side, leaving
-/// room for paths.
+/// House slot grid for procedural settlements. Slot dimensions chosen so
+/// the largest footprint (8x5) fits with a one-cell gap on each side,
+/// leaving room for paths.
 const HOUSE_SLOT_W: i32 = 10;
 const HOUSE_SLOT_H: i32 = 7;
 
-/// What's at (dx, dy) inside a procedural house? Returns None when the
-/// slot at this position carries no house or the cell falls outside the
-/// chosen footprint. Walls run along the perimeter, roof on the top
-/// row, and the door sits middle-bottom (or middle-side for shops).
-fn town_house_at(dx: i32, dy: i32, vhash: u32) -> Option<Tile> {
-    // Reserve the central cross-paths so the village stays walkable
-    // regardless of which house footprints get rolled into adjacent
-    // slots. The path strip is 3 cells wide (dx in {-1,0,1}).
-    if dx.abs() <= 1 || dy.abs() <= 1 {
+// ---- settlement buildings --------------------------------------------
+//
+// A settlement is planned once, as a list of buildings, and the per-tile
+// query then reads that plan back. The older code rolled a footprint
+// inside the per-tile call, which the player could see going wrong in
+// two ways. The roll never asked whether the plan was clipped, so a
+// footprint that ran into the reserved cross-paths or into the town wall
+// lost those columns and left a partial house standing - and the iso
+// renderer, which recovers a rectangle by walking the roof course, then
+// recovered the wrong rectangle and roofed the house crooked. Nor did
+// anything ask whether the ground under the plan was dry, so towns built
+// over their own ponds.
+//
+// Planning the town up front also happens to be the only way to hold a
+// quota - a quarter of a city is a special building - without a global
+// counter, which the determinism rules forbid.
+
+/// What a settlement building is.
+///
+/// One enum drives both the tile mask the generator writes and the
+/// silhouette the isometric renderer raises, so the two can never
+/// disagree about what a building is. Collision, the 2D glyph view and
+/// the door logic all read the tiles; only the look reads the kind.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BuildKind {
+    // ---- regular housing ----
+    /// Plain rectangle under a pitched roof.
+    Cottage,
+    /// Rectangle with a bite out of one back corner, two ridges meeting
+    /// over the elbow.
+    LHouse,
+    /// Taller walls, a string course between the floors, steeper roof.
+    TwoStorey,
+    /// Deliberately crude: low daub walls, a shaggy thatch, no chimney.
+    DirtHut,
+    /// C-shaped range round an open courtyard with a bath in it. The
+    /// courtyard is outdoor ground the player walks into, so the bath is
+    /// a thing you can stand next to rather than interior content.
+    Roman,
+    // ---- trade ----
+    /// Flat roof behind a parapet, forge stack, no pitch at all.
+    Blacksmith,
+    /// Thatched box on driven posts over water, reached by a jetty.
+    FishersHut,
+    // ---- special ----
+    /// Tall west tower with a spire, long low nave behind it.
+    Church,
+    /// Squat blockhouse, a storey of blind wall above the eave, barred
+    /// slits instead of windows.
+    Prison,
+    /// Tapering round tower with a lantern and a gallery.
+    Lighthouse,
+    /// Long shed, one huge cart door, roof vents.
+    Warehouse,
+    /// Open arcade of piers carrying a wide hipped roof.
+    MarketHall,
+    /// Narrow stone tower with a battlement.
+    Watchtower,
+    /// Round tower with a cap and four sails.
+    Mill,
+    /// Gable end open to the water, slipway running out of it.
+    Boathouse,
+    /// Two storeys with the upper one jettied out over the street, and a
+    /// sign on a bracket.
+    Tavern,
+    /// Stone plinth under a small canopy on four posts.
+    Shrine,
+}
+
+impl BuildKind {
+    /// Counts toward the "at least a quarter of a city" floor. Roman
+    /// houses and the smithy are ordinary fabric of a town, and the
+    /// fisherman's hut belongs to a pond rather than to the street
+    /// grid, so all three sit outside the numerator.
+    pub fn is_special(self) -> bool {
+        use BuildKind::*;
+        !matches!(
+            self,
+            Cottage | LHouse | TwoStorey | DirtHut | Roman | Blacksmith | FishersHut
+        )
+    }
+
+    /// Candidate footprints, widest first, so a slot that is partly wet
+    /// or partly clipped can shrink instead of standing empty.
+    fn foots(self) -> &'static [(i32, i32)] {
+        use BuildKind::*;
+        match self {
+            Cottage => &[(8, 5), (7, 4), (6, 4), (5, 3), (4, 3)],
+            LHouse => &[(8, 5), (7, 5), (6, 4)],
+            TwoStorey => &[(6, 4), (5, 4), (5, 3), (4, 3)],
+            DirtHut => &[(4, 3), (3, 3)],
+            // The courtyard needs a clear column from the street
+            // entrance to the house door plus room for the bath beside
+            // it, which does not fit under seven cells of width.
+            Roman => &[(8, 5), (7, 5)],
+            Blacksmith => &[(6, 4), (5, 3)],
+            FishersHut => &[(3, 3)],
+            Church => &[(8, 5), (7, 4)],
+            Prison => &[(7, 5), (6, 4)],
+            Lighthouse => &[(3, 3)],
+            Warehouse => &[(8, 4), (7, 4), (6, 3)],
+            MarketHall => &[(8, 5), (7, 4)],
+            Watchtower => &[(3, 3)],
+            Mill => &[(4, 4), (3, 3)],
+            Boathouse => &[(6, 4), (5, 3)],
+            Tavern => &[(7, 4), (6, 4), (5, 3)],
+            Shrine => &[(3, 3)],
+        }
+    }
+}
+
+/// One planned building, in world cells.
+///
+/// `x0..=x1`, `y0..=y1` is the bounding box; the mask in `build_tile`
+/// decides which of those cells the building actually occupies. `key`
+/// seeds every roll the renderer makes about this building, so it keeps
+/// its shape between frames and between runs.
+#[derive(Clone, Copy, Debug)]
+pub struct Build {
+    pub kind: BuildKind,
+    pub x0: i32,
+    pub y0: i32,
+    pub x1: i32,
+    pub y1: i32,
+    pub door: (i32, i32),
+    pub door_tile: Tile,
+    pub key: u32,
+    /// Shape variant: which back corner an L loses, which end a church
+    /// puts its tower on, which way a boathouse faces.
+    pub var: u32,
+}
+
+impl Build {
+    pub fn w(&self) -> i32 {
+        self.x1 - self.x0 + 1
+    }
+    pub fn h(&self) -> i32 {
+        self.y1 - self.y0 + 1
+    }
+    fn contains(&self, x: i32, y: i32) -> bool {
+        (self.x0..=self.x1).contains(&x) && (self.y0..=self.y1).contains(&y)
+    }
+}
+
+/// The notch an L-shaped house loses, as `(x0, y0, x1, y1)` inclusive
+/// local offsets, or `None` for every other kind. Shared by the tile
+/// mask and the renderer so the roof covers exactly what is built.
+pub fn l_notch(b: &Build) -> Option<(i32, i32, i32, i32)> {
+    if b.kind != BuildKind::LHouse {
         return None;
     }
-    let sx = dx.div_euclid(HOUSE_SLOT_W);
-    let sy = dy.div_euclid(HOUSE_SLOT_H);
-    // central plaza stays empty
-    if sx == 0 && sy == 0 {
+    let (w, h) = (b.w(), b.h());
+    // Always a *back* corner. The front row carries the door and the
+    // renderer puts the main ridge along it, so biting the front would
+    // have to move both.
+    let nw = (w / 3).max(2);
+    let nh = (h / 2).max(1);
+    if b.var & 1 == 0 {
+        Some((0, 0, nw - 1, nh - 1))
+    } else {
+        Some((w - nw, 0, w - 1, nh - 1))
+    }
+}
+
+/// The courtyard of a Roman house, as inclusive local offsets, plus the
+/// bath inside it. The ranges are one cell of masonry wide on the north
+/// (which is two deep, because the house door goes in its inner face),
+/// so a seven-wide plan leaves a five by two court.
+fn roman_court(b: &Build) -> ((i32, i32, i32, i32), (i32, i32, i32, i32)) {
+    let (w, h) = (b.w(), b.h());
+    let court = (1, 2, w - 2, h - 2);
+    // Bath against the west range, clear of the column the door and the
+    // street entrance share, so the way in is never blocked.
+    let bath = (1, 2, 2, h - 2);
+    (court, bath)
+}
+
+/// Which tile the generator writes at `(x, y)` for this building, or
+/// `None` where the plan does not reach.
+///
+/// The convention the rest of the game reads is unchanged: the back row
+/// is `Roof`, the door is where `Build::door` says, everything else
+/// solid is `Wall`. Only the open parts are new.
+pub fn build_tile(b: &Build, x: i32, y: i32) -> Option<Tile> {
+    if !b.contains(x, y) {
         return None;
     }
-    let slot_hash = hash2(sx, sy, vhash.wrapping_add(0xB0A7_5E11));
-    // density gate · ~70% of slots host a house
-    if slot_hash % 10 < 3 {
-        return None;
+    let (ix, iy) = (x - b.x0, y - b.y0);
+    let (w, h) = (b.w(), b.h());
+    if let Some((nx0, ny0, nx1, ny1)) = l_notch(b) {
+        if (nx0..=nx1).contains(&ix) && (ny0..=ny1).contains(&iy) {
+            return None;
+        }
     }
-    // pick footprint. Smaller is more common so towns aren't full of
-    // mansions. Each slot is 10x7, so even the 8x5 max fits with margin.
-    let (hw, hh) = match (slot_hash >> 4) % 7 {
-        0 | 1 => (4, 3),
-        2 | 3 => (5, 3),
-        4 => (6, 4),
-        5 => (7, 4),
-        _ => (8, 5),
-    };
-    // anchor the house in the top-left of the slot (after a one-cell
-    // gap so adjacent houses don't share walls).
-    let lx = dx.rem_euclid(HOUSE_SLOT_W);
-    let ly = dy.rem_euclid(HOUSE_SLOT_H);
-    if lx < 1 || ly < 1 || lx >= 1 + hw || ly >= 1 + hh {
-        return None;
+    if b.kind == BuildKind::Roman {
+        let ((cx0, cy0, cx1, cy1), (bx0, by0, bx1, by1)) = roman_court(b);
+        let in_court = (cx0..=cx1).contains(&ix) && (cy0..=cy1).contains(&iy);
+        if in_court {
+            if (bx0..=bx1).contains(&ix) && (by0..=by1).contains(&iy) {
+                return Some(Tile::BathWater);
+            }
+            return Some(Tile::Path);
+        }
+        // Street entrance: a gap in the front range on the door's own
+        // column, so the player walks off the street into the court and
+        // then north through the door.
+        if iy == h - 1 && ix == b.door.0 - b.x0 {
+            return Some(Tile::Path);
+        }
     }
-    let in_x = lx - 1;
-    let in_y = ly - 1;
-    // door kind: most are homes, one in eight is a rod shop, one in
-    // twelve is a fishing school. Shops aren't gated to specific slots
-    // so each town's economy lays out differently.
-    let door_kind = match (slot_hash >> 12) % 24 {
-        0..=1 => Tile::DoorRod,
-        2 => Tile::DoorSchool,
-        _ => Tile::DoorHouse,
-    };
-    if in_y == 0 {
+    if (x, y) == b.door {
+        return Some(b.door_tile);
+    }
+    // Market halls are an arcade: the long sides are piers with gaps
+    // between them rather than a wall. The gaps are still blocked (a
+    // pier and its neighbour are one tile apart and the player would
+    // only get wedged), but the renderer reads the mask so the arcade
+    // it builds and the collision agree about where the piers are.
+    if iy == 0 {
         return Some(Tile::Roof);
     }
-    if in_y == hh - 1 && in_x == hw / 2 {
-        return Some(door_kind);
-    }
+    let _ = w;
     Some(Tile::Wall)
 }
 
-fn hamlet_tile(dx: i32, dy: i32, vhash: u32) -> Option<Tile> {
-    // 3-5 huts around a central well; each picks its own footprint from
-    // the village hash so no two hamlets look identical.
-    let count = 3 + ((vhash >> 22) % 3) as usize; // 3..=5
-    let offsets: &[(i32, i32)] = &[(-9, -7), (8, -7), (-1, 6), (-12, 1), (11, 1)];
-    for (i, &(hx, hy)) in offsets.iter().enumerate().take(count) {
-        let slot_hash = hash2(i as i32, 0, vhash.wrapping_add(0xC0FF_EE01));
-        let (hw, hh) = match slot_hash % 4 {
-            0 => (4, 3),
-            1 => (5, 3),
-            2 => (6, 4),
-            _ => (7, 4),
-        };
-        let in_x = dx - hx;
-        let in_y = dy - hy;
-        if in_x < 0 || in_y < 0 || in_x >= hw || in_y >= hh {
+/// Perimeter wall style. A settlement's wall says how big and how rich
+/// it is, so the tier comes off the same size bucket the extents do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WallTier {
+    /// Split logs driven upright, pointed tops, no two the same height.
+    Palisade,
+    /// Coursed stone with a pier every few cells and a coping band.
+    Stone,
+    /// Thick curtain, crenellated, with towers over the corners and
+    /// along each run.
+    Castle,
+}
+
+impl WallTier {
+    /// How many cells deep the curtain runs, measured inward from the
+    /// ring line. Piers and towers stand one cell deeper again.
+    pub fn thickness(self) -> i32 {
+        match self {
+            WallTier::Palisade => 1,
+            WallTier::Stone => 1,
+            WallTier::Castle => 2,
+        }
+    }
+    /// Cells between piers along a run.
+    fn pier_step(self) -> i32 {
+        match self {
+            WallTier::Palisade => 7,
+            WallTier::Stone => 6,
+            WallTier::Castle => 5,
+        }
+    }
+}
+
+/// Which part of the perimeter a wall cell is. A wall that is one
+/// extruded rectangle reads as a slab, so the generator writes the
+/// structure into the tiles and the renderer builds piers, infill
+/// panels and towers as different things.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WallPart {
+    /// Infill between two piers.
+    Panel,
+    /// Pier or buttress, standing proud of the panels and taller.
+    Pier,
+    /// Watchtower, 3x3 and well above the curtain.
+    Tower,
+}
+
+/// Perimeter wall tier for a town, off the same bucket as its extents
+/// so a huge town is never ringed by a garden fence.
+fn town_wall_tier(vhash: u32) -> WallTier {
+    match (vhash >> 18) % 5 {
+        0 | 1 => WallTier::Palisade,
+        2 | 3 => WallTier::Stone,
+        _ => WallTier::Castle,
+    }
+}
+
+/// Tower stations along a ring of half-extents `(hw, hh)`: the four
+/// corners and the quarter points of each run. The quarter points are
+/// deliberately not the midpoints, because the midpoints are where the
+/// gates are and a tower there would seal the town.
+fn tower_stations(hw: i32, hh: i32) -> [(i32, i32); 12] {
+    let (qx, qy) = ((hw / 2).max(4), (hh / 2).max(4));
+    [
+        (-hw, -hh),
+        (hw, -hh),
+        (-hw, hh),
+        (hw, hh),
+        (-qx, -hh),
+        (qx, -hh),
+        (-qx, hh),
+        (qx, hh),
+        (-hw, -qy),
+        (-hw, qy),
+        (hw, -qy),
+        (hw, qy),
+    ]
+}
+
+/// Which part of a ring wall of half-extents `(hw, hh)` sits at the
+/// settlement-local cell `(dx, dy)`, and how deep into the thickness it
+/// is (0 on the outer face).
+///
+/// `gate` is the half-width of the opening left at each cardinal
+/// midpoint. The opening is cut through the whole thickness and through
+/// any tower that would have straddled it, so the cross-paths always
+/// reach the outside.
+fn ring_wall_part(
+    dx: i32,
+    dy: i32,
+    hw: i32,
+    hh: i32,
+    tier: WallTier,
+    gate: i32,
+    towers: bool,
+) -> Option<(WallPart, i32)> {
+    let tn = tier.thickness();
+    let step = tier.pier_step();
+    if towers {
+        for (tx, ty) in tower_stations(hw, hh) {
+            // A tower is 3x3 on the ring line. Never over a gate: the
+            // stations avoid the midpoints, but a small ring could still
+            // put a quarter point within reach of one.
+            if (dx - tx).abs() <= 1 && (dy - ty).abs() <= 1 {
+                let over_gate = (tx.abs() == hw && dy.abs() <= gate)
+                    || (ty.abs() == hh && dx.abs() <= gate);
+                if !over_gate {
+                    return Some((WallPart::Tower, 0));
+                }
+            }
+        }
+    }
+    // Each run in turn: depth inward from its line, position along it.
+    let runs = [
+        (dy + hh, dx, hw),
+        (hh - dy, dx, hw),
+        (dx + hw, dy, hh),
+        (hw - dx, dy, hh),
+    ];
+    let mut best: Option<(WallPart, i32)> = None;
+    for (depth, along, along_max) in runs {
+        if along.abs() > along_max || along.abs() <= gate || depth < 0 {
             continue;
         }
-        if in_y == 0 {
-            return Some(Tile::Roof);
+        let pier = along.abs() == along_max || (along.abs() % step == 0 && along.abs() > gate + 1);
+        let lim = if pier { tn + 1 } else { tn };
+        if depth >= lim {
+            continue;
         }
-        if in_y == hh - 1 && in_x == hw / 2 {
-            return Some(Tile::DoorHouse);
+        let cand = (
+            if pier { WallPart::Pier } else { WallPart::Panel },
+            depth,
+        );
+        // A corner cell is claimed by two runs; the pier wins so the
+        // corner reads as one mass and not as two panels meeting.
+        best = match best {
+            Some((WallPart::Pier, d)) => Some((WallPart::Pier, d.min(cand.1))),
+            _ => Some(cand),
+        };
+    }
+    best
+}
+
+/// Perimeter wall at a world cell, for the renderer. `None` where the
+/// cell is not part of a settlement's ring.
+///
+/// The home village's hand-placed rampart is reported as `Stone` with
+/// piers worked out from position: its tiles are fixed and hand-tuned,
+/// so the piers there are a look and not a change to the layout.
+pub fn village_wall_at(x: i32, y: i32, seed: u32) -> Option<(WallTier, WallPart, i32)> {
+    if in_village_zone(x, y) {
+        if village_perimeter(x, y).is_none() {
+            return None;
         }
-        return Some(Tile::Wall);
+        // Along the top and bottom runs the pier spacing is read off x,
+        // down the sides off y.
+        let along = if y <= WALL_TOP_EDGE + 1 || y >= WALL_BOT_CAP - 1 {
+            x
+        } else {
+            y
+        };
+        let part = if along.rem_euclid(6) == 0 {
+            WallPart::Pier
+        } else {
+            WallPart::Panel
+        };
+        let depth = i32::from(x > WALL_L_OUT && x < WALL_R_OUT && y > WALL_TOP_EDGE);
+        return Some((WallTier::Stone, part, depth));
+    }
+    let v = village_anchor_for(x, y, seed)?;
+    let (dx, dy) = (x - v.ax, y - v.ay);
+    match v.kind {
+        VillageKind::Town => {
+            let (hw, hh) = town_half_extents(v.hash);
+            let tier = town_wall_tier(v.hash);
+            ring_wall_part(dx, dy, hw, hh, tier, 2, tier == WallTier::Castle)
+                .map(|(p, d)| (tier, p, d))
+        }
+        VillageKind::Hamlet => {
+            ring_wall_part(dx, dy, HAMLET_RING_W, HAMLET_RING_H, WallTier::Palisade, 1, false)
+                .map(|(p, d)| (WallTier::Palisade, p, d))
+        }
+        VillageKind::Floating => None,
+    }
+}
+
+/// Hamlet palisade ring. Wide enough to clear every hut (the furthest
+/// reaches x 18 and y 6) and inside the 22-cell village gate.
+const HAMLET_RING_W: i32 = 19;
+const HAMLET_RING_H: i32 = 13;
+
+/// Hut anchors for a hamlet. All five sit in a quadrant: a hut over
+/// either axis would stand on the cross-path and the gate behind it
+/// would be unreachable.
+const HAMLET_HUTS: &[(i32, i32)] = &[(-16, -8), (3, -8), (-16, 3), (11, -8), (3, 3)];
+
+/// A planned settlement: every building in it, indexed by the slot it
+/// stands in so a tile query is a lookup and not a scan.
+pub struct TownPlan {
+    ax: i32,
+    ay: i32,
+    sx0: i32,
+    sy0: i32,
+    sw: i32,
+    sh: i32,
+    slots: Vec<Option<Build>>,
+    /// Buildings that belong to a pond rather than to the slot grid,
+    /// with the jetty cells that reach them.
+    water: Vec<Build>,
+    jetty: Vec<(i32, i32)>,
+    /// Paved cells that are not part of the street grid: the walk from a
+    /// hamlet hut's door to the cross-path, and the run from a jetty's
+    /// landfall inland. Sorted, because a tile query binary-searches it.
+    walks: Vec<(i32, i32)>,
+    pub n_total: u32,
+    pub n_special: u32,
+}
+
+impl TownPlan {
+    /// The building covering a *world* cell. The slot index is worked
+    /// out in settlement-local coordinates, which is what the grid is
+    /// laid out in.
+    fn at(&self, x: i32, y: i32) -> Option<&Build> {
+        let sx = (x - self.ax).div_euclid(HOUSE_SLOT_W);
+        let sy = (y - self.ay).div_euclid(HOUSE_SLOT_H);
+        if sx >= self.sx0 && sx < self.sx0 + self.sw && sy >= self.sy0 && sy < self.sy0 + self.sh {
+            let i = ((sy - self.sy0) * self.sw + (sx - self.sx0)) as usize;
+            if let Some(b) = self.slots[i].as_ref() {
+                if b.contains(x, y) {
+                    return Some(b);
+                }
+            }
+        }
+        self.water.iter().find(|b| b.contains(x, y))
+    }
+
+    fn walk(&self, x: i32, y: i32) -> bool {
+        self.walks.binary_search(&(x, y)).is_ok()
+    }
+
+    fn is_jetty(&self, x: i32, y: i32) -> bool {
+        self.jetty.binary_search(&(x, y)).is_ok()
+    }
+
+    /// Every building in the settlement. Used by the renderer's
+    /// neighbour tests and by the tests that measure the mix.
+    pub fn builds(&self) -> impl Iterator<Item = &Build> {
+        self.slots
+            .iter()
+            .filter_map(|s| s.as_ref())
+            .chain(self.water.iter())
+    }
+}
+
+/// Which regular house a slot gets when it is not carrying a special.
+fn regular_kind(h: u32) -> BuildKind {
+    match h % 10 {
+        0 | 1 | 2 => BuildKind::Cottage,
+        3 | 4 => BuildKind::LHouse,
+        5 | 6 => BuildKind::TwoStorey,
+        7 | 8 => BuildKind::DirtHut,
+        _ => BuildKind::Roman,
+    }
+}
+
+/// Which special a slot gets. A fishing town's specials lean on the
+/// water: a slot with a pond or the sea near it gets the trades that
+/// want a shoreline, the rest get the civic buildings.
+fn special_kind(h: u32, wet_near: bool) -> BuildKind {
+    if wet_near {
+        return match h % 4 {
+            0 => BuildKind::Lighthouse,
+            1 => BuildKind::Boathouse,
+            2 => BuildKind::Warehouse,
+            _ => BuildKind::Mill,
+        };
+    }
+    match h % 18 {
+        0 | 1 | 2 => BuildKind::Church,
+        3 | 4 => BuildKind::Tavern,
+        5 | 6 => BuildKind::MarketHall,
+        7 | 8 => BuildKind::Warehouse,
+        9 => BuildKind::Prison,
+        10 | 11 => BuildKind::Watchtower,
+        12 => BuildKind::Lighthouse,
+        13 | 14 => BuildKind::Shrine,
+        15 => BuildKind::Mill,
+        16 => BuildKind::Boathouse,
+        _ => BuildKind::Church,
+    }
+}
+
+/// Door kind for a building. Most are homes; the shops stay at the old
+/// rates so a town's economy still lays out differently each time.
+fn build_door_tile(kind: BuildKind, h: u32) -> Tile {
+    use BuildKind::*;
+    match kind {
+        Cottage | TwoStorey | LHouse => match h % 24 {
+            0..=1 => Tile::DoorRod,
+            2 => Tile::DoorSchool,
+            _ => Tile::DoorHouse,
+        },
+        Tavern => Tile::DoorRod,
+        Church => Tile::DoorSchool,
+        _ => Tile::DoorHouse,
+    }
+}
+
+/// The smelter and forge anchored to every procedural village's smith,
+/// in settlement-local cells. They are written ahead of the settlement
+/// layout in `surface_get`, so a doorstep or a walk laid over one would
+/// be quietly replaced by a lump of non-walkable ironwork.
+fn smith_station(dx: i32, dy: i32) -> bool {
+    dx == 3 && (dy == -1 || dy == 1)
+}
+
+/// Footprint every slot that passed the survey is guaranteed to take.
+const SMALLEST: [(i32, i32); 1] = [(3, 3)];
+
+/// Which cells of a slot are wet, read once so the fit below can try
+/// every footprint and offset without going back to the terrain. A slot
+/// over a pond would otherwise cost thousands of noise lookups.
+fn slot_wet(ox: i32, oy: i32, ax: i32, ay: i32, seed: u32) -> [bool; (HOUSE_SLOT_W * HOUSE_SLOT_H) as usize] {
+    let mut w = [false; (HOUSE_SLOT_W * HOUSE_SLOT_H) as usize];
+    for ly in 0..HOUSE_SLOT_H {
+        for lx in 0..HOUSE_SLOT_W {
+            w[(ly * HOUSE_SLOT_W + lx) as usize] =
+                cached_water_body_at(ax + ox + lx, ay + oy + ly, seed);
+        }
+    }
+    w
+}
+
+/// Try to stand a building of `kind` inside the slot whose top-left
+/// settlement-local cell is `(ox, oy)`, dodging water, the reserved
+/// cross-paths and the wall.
+///
+/// Returns the footprint as inclusive settlement-local bounds. Widest
+/// footprint first, then each offset the slack allows, so a slot next to
+/// a pond shrinks and shifts rather than standing empty.
+#[allow(clippy::too_many_arguments)]
+fn fit_build(
+    kind: BuildKind,
+    ox: i32,
+    oy: i32,
+    h: u32,
+    in_hw: i32,
+    in_hh: i32,
+    wet: &[bool],
+    ax: i32,
+    ay: i32,
+    seed: u32,
+) -> Option<(i32, i32, i32, i32)> {
+    // The last resort is the smallest footprint in the game. A slot that
+    // survived the survey can take it, so every surviving slot builds
+    // something - which is what makes the special quota and the one
+    // smithy exact rather than approximate.
+    for &(bw, bh) in kind.foots().iter().chain(SMALLEST.iter()) {
+        let (slack_x, slack_y) = (HOUSE_SLOT_W - 2 - bw, HOUSE_SLOT_H - 2 - bh);
+        if slack_x < 0 || slack_y < 0 {
+            continue;
+        }
+        let rot_x = (h >> 4) as i32 % (slack_x + 1);
+        let rot_y = (h >> 9) as i32 % (slack_y + 1);
+        for jy in 0..=slack_y {
+            for jx in 0..=slack_x {
+                let lx0 = 1 + (rot_x + jx) % (slack_x + 1);
+                let ly0 = 1 + (rot_y + jy) % (slack_y + 1);
+                let (bx0, by0) = (ox + lx0, oy + ly0);
+                let (bx1, by1) = (bx0 + bw - 1, by0 + bh - 1);
+                if bx0 < -in_hw || bx1 > in_hw || by0 < -in_hh || by1 > in_hh {
+                    continue;
+                }
+                // Clear of the reserved cross-paths, entirely on one
+                // side of each. A plan that straddles them used to be
+                // silently cut in half, and the renderer then recovered
+                // the wrong rectangle from what was left.
+                if !(bx0 > 1 || bx1 < -1) || !(by0 > 1 || by1 < -1) {
+                    continue;
+                }
+                let dry = (0..bh).all(|k| {
+                    (0..bw).all(|j| !wet[((ly0 + k) * HOUSE_SLOT_W + lx0 + j) as usize])
+                });
+                if !dry {
+                    continue;
+                }
+                // The door faces south, so the cell in front of it has
+                // to be ground the player can stand on: inside the
+                // buildable zone rather than part of the curtain, and
+                // dry. Without this a house backed onto the wall or
+                // onto a pond had a door nobody could reach.
+                let apron = by1 + 1;
+                let col = bx0 + bw / 2;
+                if apron > in_hh
+                    || smith_station(col, apron)
+                    || cached_water_body_at(ax + col, ay + apron, seed)
+                {
+                    continue;
+                }
+                return Some((bx0, by0, bx1, by1));
+            }
+        }
+    }
+    None
+}
+
+/// True if the slot has water in it, or sits far enough south to see
+/// the sea. Decides whether a slot's special is a waterside trade.
+fn wet_near(wet: &[bool], oy: i32, ay: i32) -> bool {
+    wet.iter().any(|&w| w) || ay + oy + HOUSE_SLOT_H >= 0
+}
+
+/// Pave a walk from every building's doorstep back to the settlement's
+/// cross-paths, and report which doorsteps could not be reached at all.
+///
+/// A street grid laid down blind is not enough. A pond can cut a lane in
+/// half, a tree can stand on a doorstep, and either leaves a door nobody
+/// can ever open - which is exactly what a settlement built by rolling
+/// each tile on its own could not notice. So the plan works the routes
+/// out itself, over the dry unbuilt ground it knows about, and paves
+/// what it finds. Walkability stops being a thing we hope for.
+///
+/// `cross` is the settlement's own path network, which is laid whatever
+/// the ground is doing and is therefore the one thing guaranteed
+/// connected. `block` is anything the route may not pass through.
+/// Coordinates in and out are settlement-local.
+fn pave_walks(
+    builds: &[(Build, (i32, i32))],
+    rx: i32,
+    ry: i32,
+    cross: &dyn Fn(i32, i32) -> bool,
+    block: &dyn Fn(i32, i32) -> bool,
+) -> (Vec<(i32, i32)>, Vec<bool>) {
+    let (sw, sh) = (rx * 2 + 1, ry * 2 + 1);
+    let idx = |x: i32, y: i32| ((y + ry) * sw + (x + rx)) as usize;
+    let mut prev = vec![i32::MIN; (sw * sh) as usize];
+    let mut queue: Vec<(i32, i32)> = Vec::new();
+    for y in -ry..=ry {
+        for x in -rx..=rx {
+            if cross(x, y) {
+                prev[idx(x, y)] = -1; // a source
+                queue.push((x, y));
+            }
+        }
+    }
+    let mut head = 0;
+    while head < queue.len() {
+        let (x, y) = queue[head];
+        head += 1;
+        for (ex, ey) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+            let (nx, ny) = (x + ex, y + ey);
+            if nx.abs() > rx || ny.abs() > ry {
+                continue;
+            }
+            let i = idx(nx, ny);
+            if prev[i] != i32::MIN || block(nx, ny) {
+                continue;
+            }
+            prev[i] = idx(x, y) as i32;
+            queue.push((nx, ny));
+        }
+    }
+    let mut walks: Vec<(i32, i32)> = Vec::new();
+    let mut ok = Vec::with_capacity(builds.len());
+    for &(_, (tx, ty)) in builds {
+        if tx.abs() > rx || ty.abs() > ry || prev[idx(tx, ty)] == i32::MIN {
+            ok.push(false);
+            continue;
+        }
+        ok.push(true);
+        // Back along the tree to the first cell that was already a path.
+        let (mut cx, mut cy) = (tx, ty);
+        loop {
+            let p = prev[idx(cx, cy)];
+            if p < 0 {
+                break;
+            }
+            walks.push((cx, cy));
+            cx = p % sw - rx;
+            cy = p / sw - ry;
+        }
+    }
+    walks.sort_unstable();
+    walks.dedup();
+    (walks, ok)
+}
+
+/// Plan a procedural town: the slot grid, the mix of kinds in it, and
+/// one fisherman's hut per pond inside the walls.
+fn plan_town(ax: i32, ay: i32, vhash: u32, seed: u32) -> TownPlan {
+    let (hw, hh) = town_half_extents(vhash);
+    let tier = town_wall_tier(vhash);
+    // Keep clear of the curtain *and* of the piers, which stand one cell
+    // deeper than it.
+    let inset = tier.thickness() + 1;
+    let (in_hw, in_hh) = (hw - inset, hh - inset);
+    let sx0 = (-(hw - 1)).div_euclid(HOUSE_SLOT_W);
+    let sx1 = (hw - 1).div_euclid(HOUSE_SLOT_W);
+    let sy0 = (-(hh - 1)).div_euclid(HOUSE_SLOT_H);
+    let sy1 = (hh - 1).div_euclid(HOUSE_SLOT_H);
+    let (sw, sh) = (sx1 - sx0 + 1, sy1 - sy0 + 1);
+
+    // Pass one: which slots can carry anything at all. Order is
+    // row-major and so is the quota walk below, which is what makes the
+    // mix a function of the seed alone.
+    type Cand = (usize, i32, i32, u32, [bool; (HOUSE_SLOT_W * HOUSE_SLOT_H) as usize]);
+    let mut cand: Vec<Cand> = Vec::new();
+    for sy in sy0..=sy1 {
+        for sx in sx0..=sx1 {
+            if sx == 0 && sy == 0 {
+                continue;
+            }
+            let sh2 = hash2(sx, sy, vhash.wrapping_add(0xB0A7_5E11));
+            // density gate - about 70% of slots host a building
+            if sh2 % 10 < 3 {
+                continue;
+            }
+            let (ox, oy) = (sx * HOUSE_SLOT_W, sy * HOUSE_SLOT_H);
+            let wet = slot_wet(ox, oy, ax, ay, seed);
+            // A slot that cannot take the smallest footprint in the game
+            // is out of the survey entirely, rather than being counted
+            // and then quietly failing to build.
+            if fit_build(BuildKind::DirtHut, ox, oy, sh2, in_hw, in_hh, &wet, ax, ay, seed).is_none() {
+                continue;
+            }
+            let i = ((sy - sy0) * sw + (sx - sx0)) as usize;
+            cand.push((i, ox, oy, sh2, wet));
+        }
+    }
+
+    // Pass two: ponds inside the walls. One hut each, found by a coarse
+    // sweep rather than a flood fill - at this scale two wet cells a
+    // dozen apart are different ponds for every purpose the player has.
+    let mut water: Vec<Build> = Vec::new();
+    let mut jetty: Vec<(i32, i32)> = Vec::new();
+    let mut walks: Vec<(i32, i32)> = Vec::new();
+    // Where each hut's jetty comes ashore, which is the cell the walk
+    // inland has to start from.
+    let mut hut_land: Vec<(i32, i32)> = Vec::new();
+    let hut_cap = (cand.len() / 3).min(3);
+    if hut_cap > 0 {
+        let mut sites: Vec<(i32, i32)> = Vec::new();
+        'sweep: for y in (-in_hh..=in_hh - 4).step_by(2) {
+            for x in (-in_hw..=in_hw - 4).step_by(3) {
+                // A hut wants three by three of open water with dry
+                // land a short walk south of its door, so the jetty is
+                // a jetty and not a causeway.
+                let wet = (y..y + 3).all(|yy| {
+                    (x..x + 3).all(|xx| cached_water_body_at(ax + xx, ay + yy, seed))
+                });
+                if !wet {
+                    continue;
+                }
+                if sites
+                    .iter()
+                    .any(|&(sx, sy)| (sx - x).abs() + (sy - y).abs() < 16)
+                {
+                    continue;
+                }
+                // Off the reserved cross-paths: a hut parked on one
+                // blocks the gate behind it.
+                if !(x > 1 || x + 2 < -1) || !(y > 1 || y + 2 < -1) {
+                    continue;
+                }
+                let door = (x + 1, y + 2);
+                let mut run = Vec::new();
+                let mut landed = false;
+                for k in 1..=10 {
+                    let cy = door.1 + k;
+                    if cy > in_hh {
+                        break;
+                    }
+                    if !cached_water_body_at(ax + door.0, ay + cy, seed) {
+                        landed = true;
+                        break;
+                    }
+                    run.push((door.0, cy));
+                }
+                if !landed {
+                    continue;
+                }
+                sites.push((x, y));
+                hut_land.push((door.0, door.1 + run.len() as i32 + 1));
+                let key = hash2(ax + x, ay + y, seed.wrapping_add(0x51AB_1E55));
+                water.push(Build {
+                    kind: BuildKind::FishersHut,
+                    x0: ax + x,
+                    y0: ay + y,
+                    x1: ax + x + 2,
+                    y1: ay + y + 2,
+                    door: (ax + door.0, ay + door.1),
+                    door_tile: Tile::DoorHouse,
+                    key,
+                    var: key >> 8,
+                });
+                jetty.extend(run.into_iter().map(|(cx, cy)| (ax + cx, ay + cy)));
+                if water.len() >= hut_cap {
+                    break 'sweep;
+                }
+            }
+        }
+    }
+
+    // Pass three: the mix. Specials are allocated first and spread
+    // evenly through the row-major order, then the one smithy, then the
+    // rest take regular housing. Allocating in that order is what makes
+    // the quarter-of-a-city floor hold exactly rather than on average.
+    let n_slot = cand.len();
+    let n_total = n_slot + water.len();
+    let want_special = if n_slot == 0 {
+        0
+    } else {
+        // Thirty percent asked for, so the floor still holds after the
+        // smithy and the huts dilute it.
+        let w = (n_total * 3 + 9) / 10;
+        w.max(1).min(n_slot.max(1) - usize::from(n_slot >= 2))
+    };
+    let rot = if n_slot > 0 {
+        (vhash >> 7) as usize % n_slot
+    } else {
+        0
+    };
+    let mut is_special = vec![false; n_slot];
+    for k in 0..want_special {
+        let pos = if want_special == 0 {
+            0
+        } else {
+            (k * n_slot) / want_special
+        };
+        is_special[(pos + rot) % n_slot] = true;
+    }
+    // The smithy goes in the slot nearest where the smith NPC stands,
+    // which is three cells east of the well, so the forge and the man
+    // who works it are not at opposite ends of town.
+    let smith_slot = cand
+        .iter()
+        .enumerate()
+        .filter(|&(k, _)| !is_special[k])
+        .min_by_key(|(_, c)| (c.1 - 3).abs() + c.2.abs())
+        .map(|(k, _)| k);
+
+    let mut raised: Vec<(Build, (i32, i32))> = Vec::new();
+    for (k, (_, ox, oy, sh2, wet)) in cand.iter().enumerate() {
+        let (ox, oy, sh2) = (*ox, *oy, *sh2);
+        let kind = if is_special[k] {
+            special_kind(sh2 >> 14, wet_near(wet, oy, ay))
+        } else if Some(k) == smith_slot {
+            BuildKind::Blacksmith
+        } else {
+            regular_kind(sh2 >> 14)
+        };
+        let Some((bx0, by0, bx1, by1)) = fit_build(kind, ox, oy, sh2, in_hw, in_hh, wet, ax, ay, seed)
+        else {
+            continue;
+        };
+        // A Roman house whose plan shrank below seven cells cannot hold
+        // a court; fall back to a cottage on the same footprint.
+        let kind = if kind == BuildKind::Roman && bx1 - bx0 + 1 < 7 {
+            BuildKind::Cottage
+        } else {
+            kind
+        };
+        let key = hash2(ax + bx0, ay + by0, seed.wrapping_add(0x8171_D005));
+        let mut b = Build {
+            kind,
+            x0: ax + bx0,
+            y0: ay + by0,
+            x1: ax + bx1,
+            y1: ay + by1,
+            door: (0, 0),
+            door_tile: build_door_tile(kind, key),
+            key,
+            var: key >> 11,
+        };
+        b.door = build_door(&b);
+        // The cell in front of the door is what has to be reachable:
+        // for a Roman house that is the street outside the court
+        // entrance, which is the front of the plan either way.
+        raised.push((b, (b.door.0 - ax, by1 + 1)));
+    }
+    let n_slot_raised = raised.len();
+    for (b, t) in water.iter().zip(hut_land.iter()) {
+        raised.push((*b, *t));
+    }
+    let builds_only: Vec<Build> = raised.iter().map(|r| r.0).collect();
+    let is_wall = |dx: i32, dy: i32| {
+        ring_wall_part(dx, dy, hw, hh, tier, 2, tier == WallTier::Castle).is_some()
+            && !cached_water_body_at(ax + dx, ay + dy, seed)
+    };
+    let jetty_set: Vec<(i32, i32)> = jetty.iter().map(|&(x, y)| (x - ax, y - ay)).collect();
+    let block = |dx: i32, dy: i32| {
+        if jetty_set.contains(&(dx, dy)) {
+            return false;
+        }
+        if cached_water_body_at(ax + dx, ay + dy, seed)
+            || is_wall(dx, dy)
+            || smith_station(dx, dy)
+        {
+            return true;
+        }
+        builds_only.iter().any(|b| {
+            matches!(
+                build_tile(b, ax + dx, ay + dy),
+                Some(t) if t != Tile::Path
+            )
+        })
+    };
+    let cross = |dx: i32, dy: i32| {
+        !smith_station(dx, dy)
+            && ((dx.abs() <= 1 && dy.abs() <= hh - 1) || (dy.abs() <= 1 && dx.abs() <= hw - 1))
+    };
+    let (paved, ok) = pave_walks(&raised, hw, hh, &cross, &block);
+    walks.extend(paved.into_iter().map(|(x, y)| (ax + x, ay + y)));
+
+    let mut slots: Vec<Option<Build>> = vec![None; (sw * sh) as usize];
+    let mut kept_water: Vec<Build> = Vec::new();
+    let mut n_special = 0u32;
+    let mut n_built = 0u32;
+    let mut slot_k = 0usize;
+    for (j, (b, _)) in raised.iter().enumerate() {
+        if !ok[j] {
+            continue;
+        }
+        if b.kind.is_special() {
+            n_special += 1;
+        }
+        n_built += 1;
+        if j < n_slot_raised {
+            // `cand` and `raised` run in the same order, but a slot that
+            // failed to fit left no entry, so walk `cand` forward to the
+            // one this building came from.
+            while slot_k < cand.len() {
+                let c = &cand[slot_k];
+                slot_k += 1;
+                if b.x0 - ax >= c.1 && b.x0 - ax < c.1 + HOUSE_SLOT_W {
+                    slots[c.0] = Some(*b);
+                    break;
+                }
+            }
+        } else {
+            kept_water.push(*b);
+        }
+    }
+    let water = kept_water;
+    jetty.sort_unstable();
+    walks.sort_unstable();
+    TownPlan {
+        ax,
+        ay,
+        sx0,
+        sy0,
+        sw,
+        sh,
+        slots,
+        water,
+        jetty,
+        walks,
+        n_total: n_built,
+        n_special,
+    }
+}
+
+/// Where a building's door goes. The front row for everything, except
+/// the Roman house, whose door faces the court from the inner face of
+/// the back range.
+fn build_door(b: &Build) -> (i32, i32) {
+    let (w, h) = (b.w(), b.h());
+    if b.kind == BuildKind::Roman {
+        return (b.x0 + w / 2, b.y0 + 1);
+    }
+    let mut dx = w / 2;
+    if let Some((nx0, ny0, nx1, ny1)) = l_notch(b) {
+        // Only matters for a notch that reaches the front row, which the
+        // back-corner rule prevents; kept so a future variant that does
+        // cannot put a door in thin air.
+        if (nx0..=nx1).contains(&dx) && (ny0..=ny1).contains(&(h - 1)) {
+            dx = if nx1 < w - 1 { nx1 + 1 } else { nx0 - 1 };
+        }
+    }
+    (b.x0 + dx.clamp(0, w - 1), b.y0 + h - 1)
+}
+
+/// Plan a hamlet: a handful of huts round a well inside a log palisade.
+fn plan_hamlet(ax: i32, ay: i32, vhash: u32, seed: u32) -> TownPlan {
+    let count = 3 + ((vhash >> 22) % 3) as usize; // 3..=5
+    let mut raised: Vec<(Build, (i32, i32))> = Vec::new();
+    for (i, &(hx, hy)) in HAMLET_HUTS.iter().enumerate().take(count) {
+        let sh2 = hash2(i as i32, 0, vhash.wrapping_add(0xC0FF_EE01));
+        let kind = match sh2 % 5 {
+            0 | 1 => BuildKind::DirtHut,
+            2 | 3 => BuildKind::Cottage,
+            _ => BuildKind::Shrine,
+        };
+        // Hut anchors are hand-placed, so the fit only has to dodge
+        // water: shrink through the kind's footprints until one is dry.
+        let mut placed = None;
+        for &(bw, bh) in kind.foots().iter().chain(SMALLEST.iter()) {
+            // A cell of daylight between neighbours, the same gap the
+            // town's slot grid guarantees. Two huts sharing a wall read
+            // as one building with two roofs.
+            if raised.iter().any(|(o, _): &(Build, (i32, i32))| {
+                o.x0 - ax <= hx + bw && hx <= o.x1 - ax + 1 && o.y0 - ay <= hy + bh && hy <= o.y1 - ay + 1
+            }) {
+                continue;
+            }
+            // Inside the palisade with a cell to spare, and clear of the
+            // cross-paths that run out to the gates.
+            if hx + bw - 1 > HAMLET_RING_W - 2 || hy + bh - 1 > HAMLET_RING_H - 2 {
+                continue;
+            }
+            if !(hx > 1 || hx + bw - 1 < -1) || !(hy > 1 || hy + bh - 1 < -1) {
+                continue;
+            }
+            let dry = (hy..hy + bh)
+                .all(|y| (hx..hx + bw).all(|x| !cached_water_body_at(ax + x, ay + y, seed)));
+            // Ground in front of the door, same rule as a town's slots.
+            if dry && !cached_water_body_at(ax + hx + bw / 2, ay + hy + bh, seed) {
+                placed = Some((bw, bh));
+                break;
+            }
+        }
+        let Some((bw, bh)) = placed else { continue };
+        let key = hash2(ax + hx, ay + hy, seed.wrapping_add(0x8171_D005));
+        let mut b = Build {
+            kind,
+            x0: ax + hx,
+            y0: ay + hy,
+            x1: ax + hx + bw - 1,
+            y1: ay + hy + bh - 1,
+            door: (0, 0),
+            door_tile: Tile::DoorHouse,
+            key,
+            var: key >> 11,
+        };
+        b.door = build_door(&b);
+        raised.push((b, (b.door.0 - ax, b.y1 - ay + 1)));
+    }
+    let builds_only: Vec<Build> = raised.iter().map(|r| r.0).collect();
+    let block = |dx: i32, dy: i32| {
+        if cached_water_body_at(ax + dx, ay + dy, seed)
+            || ring_wall_part(
+                dx,
+                dy,
+                HAMLET_RING_W,
+                HAMLET_RING_H,
+                WallTier::Palisade,
+                1,
+                false,
+            )
+            .is_some()
+        {
+            return true;
+        }
+        builds_only
+            .iter()
+            .any(|b| matches!(build_tile(b, ax + dx, ay + dy), Some(t) if t != Tile::Path))
+    };
+    let cross = |dx: i32, dy: i32| {
+        (dx.abs() <= 1 && dy.abs() <= HAMLET_RING_H) || (dy.abs() <= 1 && dx.abs() <= HAMLET_RING_W)
+    };
+    let (paved, ok) = pave_walks(&raised, HAMLET_RING_W, HAMLET_RING_H, &cross, &block);
+    let mut walks: Vec<(i32, i32)> = paved.into_iter().map(|(x, y)| (ax + x, ay + y)).collect();
+    walks.sort_unstable();
+    let mut water: Vec<Build> = Vec::new();
+    let mut n_built = 0u32;
+    for (j, (b, _)) in raised.iter().enumerate() {
+        if ok[j] {
+            water.push(*b);
+            n_built += 1;
+        }
+    }
+    TownPlan {
+        ax,
+        ay,
+        sx0: 0,
+        sy0: 0,
+        sw: 0,
+        sh: 0,
+        slots: Vec::new(),
+        water,
+        jetty: Vec::new(),
+        walks,
+        n_total: n_built,
+        n_special: 0,
+    }
+}
+
+// One planned settlement per thread, keyed on its anchor. A town's plan
+// costs a few hundred cached water lookups to build and every tile of
+// the town then reads it, so it is worth keeping the last few around.
+// Thread-local for the same reason the terrain caches are: the render
+// fans out over rayon and a shared one would need a lock on the hot
+// path.
+const PLAN_CACHE: usize = 4;
+thread_local! {
+    static TOWN_PLANS: RefCell<Vec<(i32, i32, u32, std::rc::Rc<TownPlan>)>> =
+        const { RefCell::new(Vec::new()) };
+}
+
+/// The plan for the settlement anchored at `(ax, ay)`, built on first
+/// use and then reused.
+pub fn settlement_plan(v: &PVillage, seed: u32) -> std::rc::Rc<TownPlan> {
+    TOWN_PLANS.with(|c| {
+        let mut c = c.borrow_mut();
+        if let Some(k) = c
+            .iter()
+            .position(|e| e.0 == v.ax && e.1 == v.ay && e.2 == seed)
+        {
+            let hit = c[k].3.clone();
+            // Most recently used to the front: a frame walks one town.
+            let e = c.remove(k);
+            c.insert(0, e);
+            return hit;
+        }
+        let plan = std::rc::Rc::new(match v.kind {
+            VillageKind::Hamlet => plan_hamlet(v.ax, v.ay, v.hash, seed),
+            _ => plan_town(v.ax, v.ay, v.hash, seed),
+        });
+        c.insert(0, (v.ax, v.ay, seed, plan.clone()));
+        c.truncate(PLAN_CACHE);
+        plan
+    })
+}
+
+/// The building standing at a world cell, for the renderer. Covers the
+/// home village's hand-placed terrace, both procedural settlement
+/// layouts and the lake village's huts, which between them account for
+/// every `Roof` the surface ever writes.
+pub fn build_at(x: i32, y: i32, seed: u32) -> Option<Build> {
+    if in_village_zone(x, y) {
+        return home_build_at(x, y);
+    }
+    // Same sweep order the tile query uses, or the renderer would raise
+    // a building the world does not serve, or miss one it does.
+    let mut out = [None; 9];
+    let n = village_anchors_for(x, y, seed, &mut out);
+    for v in out[..n].iter().flatten() {
+        let (dx, dy) = (x - v.ax, y - v.ay);
+        let b = if v.kind == VillageKind::Floating {
+            floating_build_at(dx, dy, v.ax, v.ay, seed)
+        } else {
+            settlement_plan(v, seed).at(x, y).copied()
+        };
+        if b.is_some() {
+            return b;
+        }
+        // This settlement has no building here, but if it writes
+        // anything at all then the cell is its rampart or its paving and
+        // the next settlement in the sweep never gets a look in. Saying
+        // otherwise would have the renderer raise a building over a tile
+        // that is not one.
+        let t = match v.kind {
+            VillageKind::Hamlet => hamlet_tile(dx, dy, v.hash, v.ax, v.ay, seed),
+            VillageKind::Town => town_tile(dx, dy, v.hash, v.ax, v.ay, seed),
+            VillageKind::Floating => floating_tile(dx, dy, v.hash),
+        };
+        if t.is_some() {
+            return None;
+        }
+    }
+    None
+}
+
+/// The home village's terrace, as buildings. Kinds are assigned by
+/// position rather than rolled: this village is hand-placed and the
+/// player knows it, so the rod shop stays the rod shop.
+fn home_build_at(x: i32, y: i32) -> Option<Build> {
+    const HOMES: &[((i32, i32), (i32, i32), (i32, i32), Tile, BuildKind)] = &[
+        (
+            (-37, -33),
+            (-1, 1),
+            (-35, 1),
+            Tile::DoorHouse,
+            BuildKind::Cottage,
+        ),
+        (
+            (-20, -16),
+            (-1, 1),
+            (-18, 1),
+            Tile::DoorRod,
+            BuildKind::Tavern,
+        ),
+        (
+            (-2, 2),
+            (-5, -3),
+            (0, -3),
+            Tile::DoorHouse,
+            BuildKind::TwoStorey,
+        ),
+        (
+            (-25, -21),
+            (-7, -5),
+            (-23, -5),
+            Tile::DoorHouse,
+            BuildKind::LHouse,
+        ),
+        (
+            (21, 25),
+            (-7, -5),
+            (23, -5),
+            Tile::DoorHouse,
+            BuildKind::Cottage,
+        ),
+        (
+            (16, 20),
+            (-1, 1),
+            (18, 1),
+            Tile::DoorSchool,
+            BuildKind::Church,
+        ),
+        (
+            (33, 37),
+            (-1, 1),
+            (35, 1),
+            Tile::DoorHouse,
+            BuildKind::Cottage,
+        ),
+    ];
+    for &((xa, xb), (ya, yb), door, dt, kind) in HOMES {
+        if (xa..=xb).contains(&x) && (ya..=yb).contains(&y) {
+            let key = hash2(xa, ya, 0x8171_D005);
+            return Some(Build {
+                kind,
+                x0: xa,
+                y0: ya,
+                x1: xb,
+                y1: yb,
+                door,
+                door_tile: dt,
+                key,
+                var: key >> 11,
+            });
+        }
+    }
+    None
+}
+
+/// The lake village's huts, as buildings. They stand over open water, so
+/// the renderer gives them the stilt form.
+fn floating_build_at(dx: i32, dy: i32, ax: i32, ay: i32, _seed: u32) -> Option<Build> {
+    for &(hx, hy, door) in FLOATING_HUTS {
+        if (dx - hx).abs() <= 2 && (dy - hy).abs() <= 1 {
+            let key = hash2(ax + hx, ay + hy, 0x8171_D005);
+            return Some(Build {
+                kind: BuildKind::FishersHut,
+                x0: ax + hx - 2,
+                y0: ay + hy - 1,
+                x1: ax + hx + 2,
+                y1: ay + hy + 1,
+                door: (ax + hx, ay + hy + 1),
+                door_tile: door,
+                key,
+                var: key >> 11,
+            });
+        }
+    }
+    None
+}
+
+fn town_tile(dx: i32, dy: i32, vhash: u32, ax: i32, ay: i32, seed: u32) -> Option<Tile> {
+    let (hw, hh) = town_half_extents(vhash);
+    let tier = town_wall_tier(vhash);
+    // Perimeter. Gates five cells wide at the four cardinal midpoints so
+    // the player walks through without ducking, and nothing where the
+    // ring line runs over water: a rampart marching across a lake reads
+    // as a mistake, and stopping at the shore reads as a shore.
+    if let Some(_) = ring_wall_part(dx, dy, hw, hh, tier, 2, tier == WallTier::Castle) {
+        if !cached_water_body_at(ax + dx, ay + dy, seed) {
+            return Some(Tile::Wall);
+        }
+    }
+    if dx.abs() < hw && dy.abs() < hh {
+        let v = PVillage {
+            ax,
+            ay,
+            kind: VillageKind::Town,
+            hash: vhash,
+        };
+        let plan = settlement_plan(&v, seed);
+        if let Some(b) = plan.at(ax + dx, ay + dy) {
+            if let Some(t) = build_tile(b, ax + dx, ay + dy) {
+                return Some(t);
+            }
+        }
+        if plan.is_jetty(ax + dx, ay + dy) {
+            return Some(Tile::Dock);
+        }
+        if plan.walk(ax + dx, ay + dy) {
+            return Some(Tile::Path);
+        }
     }
     if (dx, dy) == (0, 0) {
         return Some(Tile::Well);
     }
-    if dx.abs() <= 1 && (-4..=4).contains(&dy) {
+    // Main cross paths, run out *through* the gate rather than stopping
+    // a cell short of it: the gate cell itself used to fall through to
+    // whatever the terrain had put there, and a tree or a pond in a
+    // gateway shuts the town.
+    if dx.abs() <= 1 && (-hh..=hh).contains(&dy) {
         return Some(Tile::Path);
     }
-    if dy.abs() <= 1 && (-10..=10).contains(&dx) {
+    if dy.abs() <= 1 && (-hw..=hw).contains(&dx) {
         return Some(Tile::Path);
     }
     None
 }
 
-fn town_tile(dx: i32, dy: i32, vhash: u32) -> Option<Tile> {
-    let (hw, hh) = town_half_extents(vhash);
-    // walled rectangle from (-hw, -hh) to (hw, hh) with gates at the four
-    // cardinal midpoints (gates are 5 cells wide so the player can walk
-    // through without ducking).
-    if dx == -hw || dx == hw {
-        if (-hh..=hh).contains(&dy) && !(-2..=2).contains(&dy) {
-            return Some(Tile::Wall);
-        }
-    }
-    if dy == -hh || dy == hh {
-        if (-hw..=hw).contains(&dx) && !(-2..=2).contains(&dx) {
-            return Some(Tile::Wall);
-        }
-    }
-    // procedural houses inside the walls
-    if dx.abs() < hw && dy.abs() < hh {
-        if let Some(t) = town_house_at(dx, dy, vhash) {
+fn hamlet_tile(dx: i32, dy: i32, vhash: u32, ax: i32, ay: i32, seed: u32) -> Option<Tile> {
+    let v = PVillage {
+        ax,
+        ay,
+        kind: VillageKind::Hamlet,
+        hash: vhash,
+    };
+    let plan = settlement_plan(&v, seed);
+    if let Some(b) = plan.at(ax + dx, ay + dy) {
+        if let Some(t) = build_tile(b, ax + dx, ay + dy) {
             return Some(t);
         }
+    }
+    // Log palisade with a one-cell gate on each axis, broken wherever the
+    // ring line meets water.
+    if ring_wall_part(dx, dy, HAMLET_RING_W, HAMLET_RING_H, WallTier::Palisade, 1, false).is_some()
+        && !cached_water_body_at(ax + dx, ay + dy, seed)
+    {
+        return Some(Tile::Wall);
     }
     if (dx, dy) == (0, 0) {
         return Some(Tile::Well);
     }
-    // main cross paths through the gates
-    if dx.abs() <= 1 && (-(hh - 1)..=hh - 1).contains(&dy) {
+    if plan.walk(ax + dx, ay + dy) && !cached_water_body_at(ax + dx, ay + dy, seed) {
         return Some(Tile::Path);
     }
-    if dy.abs() <= 1 && (-(hw - 1)..=hw - 1).contains(&dx) {
+    // Cross-paths run the whole way to the gates, or the palisade would
+    // shut the hamlet.
+    if dx.abs() <= 1 && (-HAMLET_RING_H..=HAMLET_RING_H).contains(&dy) {
         return Some(Tile::Path);
     }
+    if dy.abs() <= 1 && (-HAMLET_RING_W..=HAMLET_RING_W).contains(&dx) {
+        return Some(Tile::Path);
+    }
+    let _ = vhash;
     None
 }
 
@@ -4345,19 +5708,23 @@ fn town_tile(dx: i32, dy: i32, vhash: u32) -> Option<Tile> {
 /// line from the plaza to its hut, perturbed perpendicular by perlin
 /// noise · so two villages with the same anchor hash never lay out the
 /// same way.
+/// Hut anchors for the lake village, with the door each one carries.
+/// Hoisted out of `floating_tile` so `build_at` can report them to the
+/// renderer as buildings, which is how they end up on stilts.
+const FLOATING_HUTS: &[(i32, i32, Tile)] = &[
+    (-40, -14, Tile::DoorRod),
+    (42, -10, Tile::DoorHouse),
+    (-36, 16, Tile::DoorHouse),
+    (38, 18, Tile::DoorSchool),
+    (0, -28, Tile::DoorHouse),
+    (-8, 30, Tile::DoorHouse),
+    (-22, -6, Tile::DoorHouse),
+    (24, 6, Tile::DoorHouse),
+];
+
 fn floating_tile(dx: i32, dy: i32, vhash: u32) -> Option<Tile> {
-    const HUTS: &[(i32, i32, Tile)] = &[
-        (-40, -14, Tile::DoorRod),
-        (42, -10, Tile::DoorHouse),
-        (-36, 16, Tile::DoorHouse),
-        (38, 18, Tile::DoorSchool),
-        (0, -28, Tile::DoorHouse),
-        (-8, 30, Tile::DoorHouse),
-        (-22, -6, Tile::DoorHouse),
-        (24, 6, Tile::DoorHouse),
-    ];
     // hut walls · 5 wide x 3 tall, door middle-bottom
-    for &(hx, hy, door) in HUTS {
+    for &(hx, hy, door) in FLOATING_HUTS {
         let lx = dx - hx;
         let ly = dy - hy;
         if lx.abs() <= 2 && ly.abs() <= 1 {
@@ -4375,7 +5742,7 @@ fn floating_tile(dx: i32, dy: i32, vhash: u32) -> Option<Tile> {
         return Some(Tile::Dock);
     }
     // winding piers connecting plaza to each hut
-    for &(hx, hy, _) in HUTS {
+    for &(hx, hy, _) in FLOATING_HUTS {
         if on_winding_pier(dx, dy, hx, hy, vhash) {
             return Some(Tile::Dock);
         }
@@ -5988,6 +7355,15 @@ pub fn dim_portal_for(x: i32, y: i32, seed: u32) -> Option<Dimension> {
         if in_village_zone(fx, fy) {
             return None;
         }
+        // And outside a procedural settlement. The frame is written
+        // ahead of the settlement layout and blocks movement, so an arch
+        // that happened to land in a gateway sealed the town: the gate
+        // is five cells wide and the frame is five cells wide. The hash
+        // gate above has already culled all but a handful of cells, so
+        // the anchor sweep here is not on any hot path.
+        if village_anchor_for(fx, fy, seed).is_some() {
+            return None;
+        }
     }
     // Player must be able to walk up to the anchor from the south.
     if cached_water_body_at(x, y + 1, seed) {
@@ -7156,4 +8532,310 @@ pub fn wall_buried(world: &World, x: i32, y: i32) -> bool {
         }
     }
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every town within reach of the origin, for a handful of seeds.
+    /// Enough towns that a rule only holding on average would show up.
+    fn towns(seed: u32) -> Vec<PVillage> {
+        villages_in_rect(-1400, -1800, 1400, -60, seed)
+            .into_iter()
+            .filter(|v| v.kind == VillageKind::Town)
+            .collect()
+    }
+
+    const SEEDS: [u32; 8] = [0xDEAD_BEEF, 1, 7, 42, 1234, 99991, 0x5EED, 0xABCDEF];
+
+    #[test]
+    fn a_quarter_of_every_city_is_a_special_building() {
+        let mut seen = 0;
+        for seed in SEEDS {
+            for v in towns(seed) {
+                let plan = settlement_plan(&v, seed);
+                seen += 1;
+                assert!(plan.n_total > 0, "empty town at {:?}", (v.ax, v.ay));
+                let got = plan.n_special as f32 / plan.n_total as f32;
+                assert!(
+                    got >= 0.25,
+                    "town at {:?} seed {seed:#x}: {}/{} special = {got:.2}",
+                    (v.ax, v.ay),
+                    plan.n_special,
+                    plan.n_total
+                );
+            }
+        }
+        assert!(seen > 20, "only {seen} towns surveyed");
+    }
+
+    #[test]
+    fn a_city_with_a_smith_has_a_smithy() {
+        // Every procedural village hosts a blacksmith NPC three cells
+        // east of the well, so every town has to have the building.
+        for seed in SEEDS {
+            for v in towns(seed) {
+                let plan = settlement_plan(&v, seed);
+                if plan.n_total < 2 {
+                    continue;
+                }
+                assert!(
+                    plan.builds().any(|b| b.kind == BuildKind::Blacksmith),
+                    "no smithy in the town at {:?} seed {seed:#x}",
+                    (v.ax, v.ay)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn footprints_never_overlap() {
+        for seed in SEEDS {
+            for v in towns(seed) {
+                let plan = settlement_plan(&v, seed);
+                let bs: Vec<&Build> = plan.builds().collect();
+                for (i, a) in bs.iter().enumerate() {
+                    for b in &bs[i + 1..] {
+                        let hit = a.x0 <= b.x1 && b.x0 <= a.x1 && a.y0 <= b.y1 && b.y0 <= a.y1;
+                        assert!(
+                            !hit,
+                            "{:?} at {:?} overlaps {:?} at {:?}",
+                            a.kind,
+                            (a.x0, a.y0, a.x1, a.y1),
+                            b.kind,
+                            (b.x0, b.y0, b.x1, b.y1)
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn nothing_is_built_on_water() {
+        for seed in SEEDS {
+            for v in towns(seed) {
+                for b in settlement_plan(&v, seed).builds() {
+                    if b.kind == BuildKind::FishersHut {
+                        continue; // the hut is the point
+                    }
+                    for y in b.y0..=b.y1 {
+                        for x in b.x0..=b.x1 {
+                            if build_tile(b, x, y).is_none() {
+                                continue;
+                            }
+                            assert!(
+                                !cached_water_body_at(x, y, seed),
+                                "{:?} at {:?} stands in water",
+                                b.kind,
+                                (x, y)
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Walk out from the well over walkable ground and insist every door
+    /// in the settlement is reachable. This is the test that catches a
+    /// wall sealing a town, a tower across a gate, a building parked on
+    /// the cross-path and a stilt hut with no jetty, all at once.
+    fn doors_are_reachable(v: &PVillage, seed: u32) {
+        let w = World::new(seed);
+        let (hw, hh) = match v.kind {
+            VillageKind::Town => town_half_extents(v.hash),
+            _ => (HAMLET_RING_W, HAMLET_RING_H),
+        };
+        let (rx, ry) = (hw + 3, hh + 3);
+        let (span_x, span_y) = (rx * 2 + 1, ry * 2 + 1);
+        let idx = |dx: i32, dy: i32| ((dy + ry) * span_x + (dx + rx)) as usize;
+        let mut seen = vec![false; (span_x * span_y) as usize];
+        let mut queue = vec![(0i32, 0i32)];
+        seen[idx(0, 0)] = true;
+        while let Some((dx, dy)) = queue.pop() {
+            for (ex, ey) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+                let (nx, ny) = (dx + ex, dy + ey);
+                if nx.abs() > rx || ny.abs() > ry || seen[idx(nx, ny)] {
+                    continue;
+                }
+                if !w.get(v.ax + nx, v.ay + ny).walkable() {
+                    continue;
+                }
+                seen[idx(nx, ny)] = true;
+                queue.push((nx, ny));
+            }
+        }
+        for b in settlement_plan(v, seed).builds() {
+            let (dx, dy) = (b.door.0 - v.ax, b.door.1 - v.ay);
+            let open = [(1, 0), (-1, 0), (0, 1), (0, -1)].iter().any(|&(ex, ey)| {
+                let (nx, ny) = (dx + ex, dy + ey);
+                nx.abs() <= rx && ny.abs() <= ry && seen[idx(nx, ny)]
+            });
+            assert!(
+                open,
+                "{:?} door at {:?} in the {:?} at {:?} seed {seed:#x} is walled in",
+                b.kind,
+                b.door,
+                v.kind,
+                (v.ax, v.ay)
+            );
+        }
+        // And the gates: the player has to be able to walk out of the
+        // settlement, not just between its houses.
+        for (gx, gy) in [(0, hh), (0, -hh), (hw, 0), (-hw, 0)] {
+            assert!(
+                seen[idx(gx, gy)],
+                "the {:?} gate of {:?} at {:?} seed {seed:#x} is sealed",
+                (gx, gy),
+                v.kind,
+                (v.ax, v.ay)
+            );
+        }
+    }
+
+    #[test]
+    fn every_door_in_a_town_is_reachable() {
+        for seed in SEEDS {
+            for v in towns(seed) {
+                doors_are_reachable(&v, seed);
+            }
+        }
+    }
+
+    #[test]
+    fn every_door_in_a_hamlet_is_reachable() {
+        for seed in SEEDS {
+            for v in villages_in_rect(-1400, -1800, 1400, -60, seed)
+                .into_iter()
+                .filter(|v| v.kind == VillageKind::Hamlet)
+            {
+                doors_are_reachable(&v, seed);
+            }
+        }
+    }
+
+    /// A town wall has to have structure in it, and the structure has to
+    /// stop short of the gates.
+    #[test]
+    fn walls_have_piers_and_open_gates() {
+        for seed in SEEDS {
+            for v in towns(seed) {
+                let (hw, hh) = town_half_extents(v.hash);
+                let tier = town_wall_tier(v.hash);
+                let mut piers = 0;
+                let mut panels = 0;
+                for dx in -hw..=hw {
+                    match ring_wall_part(dx, -hh, hw, hh, tier, 2, tier == WallTier::Castle) {
+                        Some((WallPart::Pier, _)) => piers += 1,
+                        Some((WallPart::Panel, _)) => panels += 1,
+                        _ => {}
+                    }
+                }
+                assert!(piers > 0 && panels > piers, "{tier:?} run: {piers} piers, {panels} panels");
+                for d in -2..=2 {
+                    assert!(
+                        ring_wall_part(d, -hh, hw, hh, tier, 2, true).is_none(),
+                        "north gate blocked at {d}"
+                    );
+                    assert!(
+                        ring_wall_part(-hw, d, hw, hh, tier, 2, true).is_none(),
+                        "west gate blocked at {d}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// Every building kind the generator can roll has to appear
+    /// somewhere, or a silhouette has been written and never shown.
+    #[test]
+    fn every_building_kind_gets_built() {
+        use std::collections::HashSet;
+        let mut seen: HashSet<&'static str> = HashSet::new();
+        for seed in SEEDS {
+            for v in villages_in_rect(-2000, -2600, 2000, -60, seed) {
+                if v.kind == VillageKind::Floating {
+                    seen.insert("FishersHut");
+                    continue;
+                }
+                for b in settlement_plan(&v, seed).builds() {
+                    seen.insert(match b.kind {
+                        BuildKind::Cottage => "Cottage",
+                        BuildKind::LHouse => "LHouse",
+                        BuildKind::TwoStorey => "TwoStorey",
+                        BuildKind::DirtHut => "DirtHut",
+                        BuildKind::Roman => "Roman",
+                        BuildKind::Blacksmith => "Blacksmith",
+                        BuildKind::FishersHut => "FishersHut",
+                        BuildKind::Church => "Church",
+                        BuildKind::Prison => "Prison",
+                        BuildKind::Lighthouse => "Lighthouse",
+                        BuildKind::Warehouse => "Warehouse",
+                        BuildKind::MarketHall => "MarketHall",
+                        BuildKind::Watchtower => "Watchtower",
+                        BuildKind::Mill => "Mill",
+                        BuildKind::Boathouse => "Boathouse",
+                        BuildKind::Tavern => "Tavern",
+                        BuildKind::Shrine => "Shrine",
+                    });
+                }
+            }
+        }
+        for want in [
+            "Cottage", "LHouse", "TwoStorey", "DirtHut", "Roman", "Blacksmith", "FishersHut",
+            "Church", "Prison", "Lighthouse", "Warehouse", "MarketHall", "Watchtower", "Mill",
+            "Boathouse", "Tavern", "Shrine",
+        ] {
+            assert!(seen.contains(want), "{want} is never built; got {seen:?}");
+        }
+    }
+
+    /// The tile mask and the plan must agree: what `build_at` reports is
+    /// what the world actually serves, or the renderer raises a building
+    /// where there is none.
+    #[test]
+    fn the_plan_and_the_tiles_agree() {
+        for seed in [0xDEAD_BEEFu32, 42] {
+            let w = World::new(seed);
+            for v in towns(seed) {
+                for b in settlement_plan(&v, seed).builds() {
+                    for y in b.y0..=b.y1 {
+                        for x in b.x0..=b.x1 {
+                            let Some(want) = build_tile(b, x, y) else {
+                                continue;
+                            };
+                            // `surface_get` puts portal frames and the
+                            // smith's stations ahead of settlements, so
+                            // they legitimately override a building cell.
+                            if portal_frame_at(x, y, seed).is_some()
+                                || dim_portal_for(x, y, seed).is_some()
+                                || blacksmith_station_at(x, y, seed).is_some()
+                            {
+                                continue;
+                            }
+                            // Two settlements' gates can overlap and
+                            // then the first one in the sweep owns the
+                            // cell. What must hold is that `build_at`
+                            // and the tile agree about who won, or the
+                            // renderer raises a building the world does
+                            // not serve.
+                            if build_at(x, y, seed).map(|q| (q.x0, q.y0)) != Some((b.x0, b.y0)) {
+                                continue;
+                            }
+                            assert_eq!(
+                                w.get(x, y),
+                                want,
+                                "{:?} at {:?} expected {want:?}",
+                                b.kind,
+                                (x, y)
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
 }
