@@ -3639,6 +3639,26 @@ where
     Some((x0, z0, x1, z1))
 }
 
+/// The one cell of a planned building that raises the whole model.
+///
+/// First occupied cell in row-major order, not the corner of the
+/// bounding box. Most buildings fill their box and the two are the same
+/// cell, but an L-shaped house has a bite out of a back corner and a
+/// Roman house has a courtyard, and a model anchored on open ground is
+/// a model that is never built. `build_tile` is the same mask the
+/// generator wrote, so the anchor is always a cell the world agrees is
+/// part of the building.
+fn build_anchor(b: &crate::world::Build) -> (i32, i32) {
+    for y in b.y0..=b.y1 {
+        for x in b.x0..=b.x1 {
+            if crate::world::build_tile(b, x, y).is_some() {
+                return (x, y);
+            }
+        }
+    }
+    (b.x0, b.y0)
+}
+
 /// Masonry, doors and loose stone: everything the object pass builds as
 /// a thing *standing on* the ground rather than as a shape the ground
 /// itself takes.
@@ -6187,24 +6207,60 @@ pub fn render(
         {
             return;
         }
-        // Which house this tile belongs to, if any. Resolved before the
-        // cull because the answer for all but one tile of a house is
-        // "nothing to do": the corner tile builds the whole thing.
-        let plan = if matches!(
-            tl,
-            Tile::Wall | Tile::Roof | Tile::DoorHouse | Tile::DoorRod | Tile::DoorSchool
-        ) {
-            house_plan(
+        // Which building this tile belongs to, if any. Resolved before
+        // the cull because the answer for all but one tile of a
+        // building is "nothing to do": one cell raises the whole thing.
+        //
+        // Asked of the settlement plan rather than recovered from the
+        // tiles. The plan is the only place the building's *kind* is
+        // written down, and a renderer that cannot tell a church from a
+        // cottage has to draw them the same. Recovery could not be
+        // taught the kind either, because the tile convention does not
+        // encode it, and it could not survive the two plans that are
+        // not rectangles: `house_plan` walks a roof course and an
+        // L-shaped house has two of them meeting at an elbow.
+        //
+        // The cost is a lookup, not a plan: `settlement_plan` keeps the
+        // last few towns per thread and a tile query is a slot index
+        // into one. It is only asked on the tiles a building is spelt
+        // out with, which is a small part of the window.
+        let bld = if is_building(tl) && world.dim == Dimension::Surface {
+            crate::world::build_at(wx, wy, world.seed)
+        } else {
+            None
+        };
+        // Landmarks and the underground dimensions write house tiles
+        // that no settlement plan covers, so recovery stays as the
+        // fallback for them and they keep the generic house.
+        let plan = match &bld {
+            Some(b) => Some((
+                b.x0 - player.0,
+                b.y0 - player.1,
+                b.x1 - player.0,
+                b.y1 - player.1,
+            )),
+            None if is_building(tl) => house_plan(
                 |ax, az| is_building(tiles[at(ax, az)]),
                 |ax, az| matches!(tiles[at(ax, az)], Tile::Roof),
                 dx,
                 dy,
-            )
-        } else {
-            None
+            ),
+            None => None,
         };
         if let Some((hx0, hz0, _, _)) = plan {
-            if (dx, dy) != (hx0, hz0) {
+            // The anchor is the first cell the building's own mask
+            // occupies, not the corner of its box. An L-shaped house
+            // has a bite out of a back corner and that corner is open
+            // ground, so anchoring on the box would leave the house
+            // waiting for a cell that is never built.
+            let anchor = match &bld {
+                Some(b) => {
+                    let (ax, az) = build_anchor(b);
+                    (ax - player.0, az - player.1)
+                }
+                None => (hx0, hz0),
+            };
+            if (dx, dy) != anchor {
                 return;
             }
         }
@@ -9171,7 +9227,17 @@ mod tests {
     fn village_frame_cost() {
         let world = World::new(0xDEAD_BEEF);
         let (w, h) = (1184, 752);
-        for p in [(0, -8), (-30, -4), (-20, -14)] {
+        // The home village, and then the nearest procedural town. Only
+        // the town carries the special building kinds, so it is the
+        // only view that measures what they cost.
+        let mut spots = vec![(0, -8), (-30, -4), (-20, -14)];
+        if let Some(v) = crate::world::villages_in_rect(-600, -1200, 600, -60, world.seed)
+            .into_iter()
+            .find(|v| matches!(v.kind, crate::world::VillageKind::Town))
+        {
+            spots.push((v.ax + 6, v.ay + 10));
+        }
+        for p in spots {
             let _ = render(
                 &world,
                 p,
