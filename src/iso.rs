@@ -14056,8 +14056,8 @@ pub fn render(
     // appears in none of it. Walk a step and the same drops are in the
     // same places; what changes is which cells are on screen. That is
     // the difference between rain and a screen-space overlay, and it is
-    // what `world_does_not_move_with_the_camera` and `dump_stability`
-    // are there to catch.
+    // what `rain_does_not_swim_with_the_camera` asserts and what
+    // `dump_stability` shows.
     //
     // A drop falls to the top of whatever is standing on its cell rather
     // than to a fixed height under the camera, which settles three
@@ -14065,10 +14065,12 @@ pub fn render(
     // ground everywhere, so a hillside is not drier than a valley; the
     // camera's own ground height never enters the drop's position, so
     // stepping onto a bank does not jolt the entire rainfield through
-    // its cycle; and a cell with a roof on it has its rain land on the
-    // roof, which means no rain inside a building and none through one.
-    // Walls and roofs are the only cover the tile field knows about, so
-    // that is exactly the cover the rain respects.
+    // its cycle; and a cell with something built on it has its rain
+    // land on top of that. A building's plan is wall, door and roof
+    // tiles the whole way across, so the whole of it is cover and
+    // nothing falls inside one or through one. Masonry is the only
+    // cover the tile field knows about, which is exactly the cover the
+    // rain respects: a tree does not keep it off, and it should not.
     //
     // Depth comes from the drop's real world position, so rain in front
     // of a house is drawn and rain behind it is not.
