@@ -10076,7 +10076,10 @@ pub fn render(
                     // quarter of a pixel and crawls, so every member
                     // here is sized off `PX` rather than off metres.
                     let school = kind == BuildKind::FishingSchool;
-                    let cane = jit([0.52, 0.36, 0.19], kx, kz, 0x9270, 0.07);
+                    // Pale cane, not the brown a rod really is: it has
+                    // to tell against the sky behind it and against its
+                    // own blue roof under it, and brown did neither.
+                    let cane = jit([0.74, 0.58, 0.31], kx, kz, 0x9270, 0.05);
                     let iron = [0.22, 0.21, 0.20];
                     // A tapering bar between two points, as two blades
                     // at right angles: one facing south, one facing
@@ -10144,11 +10147,7 @@ pub fn render(
                         };
                         let kne = lerp(0.26);
                         bar(t, butt, kne, 0.175, 0.135, [0.28, 0.20, 0.13]);
-                        // Pale cane, not the brown a rod really is: the
-                        // rod has to tell against both the sky behind
-                        // it and the blue roof under it, and a dark
-                        // brown line does neither.
-                        bar(t, kne, tip, 0.135, 0.075, [0.74, 0.58, 0.31]);
+                        bar(t, kne, tip, 0.135, 0.075, cane);
                         // Line guides. Three bumps down the blank, each
                         // two pixels across, which is what stops the
                         // taper reading as a flagpole.
@@ -10213,7 +10212,7 @@ pub fn render(
                         // The bracket back to the gable, under the rod.
                         bar(t, (ax1 + 0.10, ey - 0.46, zz), root, 0.075, 0.075, iron);
                         bar(t, (ax1 + 0.10, ey - 0.46, zz), (ax1 + 0.10, ey + 0.30, zz), 0.075, 0.075, iron);
-                        bar(t, root, tipx, 0.145, 0.075, [0.74, 0.58, 0.31]);
+                        bar(t, root, tipx, 0.145, 0.075, cane);
                         bar(
                             t,
                             (root.0 - 0.10, root.1 + 0.16, root.2 + 0.12),
@@ -10266,7 +10265,7 @@ pub fn render(
                                 (rx - 0.22, floor + 1.42, az1 + 0.04),
                                 0.10,
                                 PX,
-                                jit([0.70, 0.55, 0.30], kx * 11 + k, kz, 0x9273, 0.08),
+                                jit(cane, kx * 11 + k, kz, 0x9273, 0.08),
                             );
                         }
                     }

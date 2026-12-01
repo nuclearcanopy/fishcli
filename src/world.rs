@@ -9272,9 +9272,9 @@ mod tests {
     #[ignore]
     fn dump_map() {
         let w = World::new(0xDEAD_BEEF);
-        for y in -66..=16 {
+        for y in -80..=16 {
             let mut s = String::new();
-            for x in -40..=40 {
+            for x in -52..=52 {
                 let t = w.get(x, y);
                 s.push(match t {
                     Tile::Wall => '#',
@@ -9304,7 +9304,7 @@ mod tests {
             println!("{y:4} {s}");
         }
         let mut s = String::new();
-        for x in -40..=40 { s.push(if x % 10 == 0 { '|' } else { ' ' }); }
+        for x in -52..=52 { s.push(if x % 10 == 0 { '|' } else { ' ' }); }
         println!("     {s}");
     }
 
