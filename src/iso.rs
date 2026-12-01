@@ -4159,20 +4159,47 @@ pub fn render(
                         ]
                     }
                 };
+                // Whether the ridge runs into this facade, which is what
+                // decides if it carries a gable above the eave.
+                let gabled = if fe { along_x } else { !along_x };
+                // Underside of the roof over a point along this wall.
+                // Both the backing and the gable courses read it, so
+                // neither can disagree with the pitch about where the
+                // wall has to stop.
+                let at_u = |u: f32| {
+                    if fe {
+                        roof_y(ax1, az0 + u * bd)
+                    } else {
+                        roof_y(ax0 + u * bw, az1)
+                    }
+                };
                 // Solid backing behind the courses, so the joints never
                 // open onto the sky or onto the inside of the house.
-                t.quad_behind(
-                    fq(0.0, 1.0, foot - 0.4, ridge, 0.0),
-                    shade(
-                        normal,
-                        [
-                            wallc[0] * 0.40 * dim,
-                            wallc[1] * 0.40 * dim,
-                            wallc[2] * 0.42 * dim,
-                        ],
-                        occ * 0.5,
-                    ),
-                );
+                //
+                // Its top follows the roof. It used to be a single
+                // rectangle carried up to the *ridge*, and a rectangle
+                // at ridge height stands proud of a pitched roof
+                // everywhere except directly under the ridge itself.
+                // Past the roof's silhouette that corner of the panel
+                // showed through as a black triangular fin hanging off
+                // the end of the house, which is what made a row of
+                // houses read as a W.
+                const NB: i32 = 12;
+                let nb = if gabled { NB } else { 1 };
+                let back = [
+                    wallc[0] * 0.40 * dim,
+                    wallc[1] * 0.40 * dim,
+                    wallc[2] * 0.42 * dim,
+                ];
+                for g in 0..nb {
+                    let (a, b) = (g as f32 / nb as f32, (g + 1) as f32 / nb as f32);
+                    // The lower of the two ends, so no step of the
+                    // staircase pokes out above the pitch it sits under.
+                    t.quad_behind(
+                        fq(a, b, foot - 0.4, at_u(a).min(at_u(b)), 0.0),
+                        shade(normal, back, occ * 0.5),
+                    );
+                }
                 // Openings are measured out first so the courses can be
                 // laid *around* them. Drawn over the finished wall
                 // instead they lose the depth test to the stones,
@@ -4274,19 +4301,11 @@ pub fn render(
                 // Gable above the eave on whichever pair of walls the
                 // ridge runs into. Stepped finely so its top edge
                 // follows the slope instead of staircasing under it.
-                if if fe { along_x } else { !along_x } {
-                    const NG: i32 = 12;
+                if gabled {
                     let gc = [wallc[0] * 1.06, wallc[1] * 1.04, wallc[2] * 0.98];
-                    for g in 0..NG {
-                        let a = g as f32 / NG as f32;
-                        let b = (g + 1) as f32 / NG as f32;
-                        let at_u = |u: f32| {
-                            if fe {
-                                roof_y(ax1, az0 + u * bd)
-                            } else {
-                                roof_y(ax0 + u * bw, az1)
-                            }
-                        };
+                    for g in 0..NB {
+                        let a = g as f32 / NB as f32;
+                        let b = (g + 1) as f32 / NB as f32;
                         let ytop = at_u(a).min(at_u(b)) - 0.03;
                         if ytop <= eave {
                             continue;
