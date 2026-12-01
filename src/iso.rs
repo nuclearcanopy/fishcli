@@ -1576,6 +1576,164 @@ fn footprint<G: Fn(f32, f32) -> f32>(
     }
 }
 
+// ---- people -----------------------------------------------------------
+//
+// `grep -c npc src/iso.rs` used to answer zero. The glyph view has had
+// villagers since the beginning and the diorama had never been told
+// about them, so every settlement in the game was an empty set of
+// buildings: you could talk to a blacksmith you could not see.
+//
+// One shape for everybody, the player included. The player was already
+// here as a stack of two boxes, and the temptation was to leave him
+// alone and give the villagers something better, which would have put
+// two different kinds of human in one street. Instead he was moved on
+// to this and everyone is cut from the same figure.
+
+/// Standing height of a person, in tiles.
+///
+/// A tile is one unit and a house wall is 1.55 of them, so this is
+/// about two thirds of a wall, which is roughly right for a one-storey
+/// cottage and is what the house models were drawn against. The player
+/// used to be 0.58 and stood about chest-high to his own front door.
+const FOLK_H: f32 = 0.95;
+
+/// One person, at one instant: where they are standing relative to the
+/// cell they belong to, which way they are looking, and how they are
+/// coloured.
+struct Folk {
+    /// Offset from the middle of the cell, in tiles. Always inside the
+    /// cell: see `folk_at`.
+    off: (f32, f32),
+    /// Unit vector the figure faces.
+    face: (f32, f32),
+    /// Where in the stride, in radians.
+    step: f32,
+    /// How much of a stride to take: 0 standing still, 1 walking.
+    gait: f32,
+    tall: f32,
+    tunic: [f32; 3],
+    trouser: [f32; 3],
+    skin: [f32; 3],
+    hat: Option<[f32; 3]>,
+}
+
+/// The sixteen glyph colours as diorama albedo.
+///
+/// Not the terminal's colours. A terminal red is full saturation and
+/// everything in this renderer is lit, so a pure red villager comes out
+/// as a glowing cherry in a street of muted browns. These are the same
+/// hues taken down to the value range the rest of the palette lives in,
+/// which keeps the one thing the colour is actually for - telling two
+/// people apart at a glance - and loses the fairground.
+fn folk_rgb(c: ratatui::style::Color) -> [f32; 3] {
+    use ratatui::style::Color as C;
+    match c {
+        C::Red => [0.62, 0.22, 0.20],
+        C::LightRed => [0.78, 0.33, 0.28],
+        C::Green => [0.28, 0.48, 0.26],
+        C::LightGreen => [0.44, 0.66, 0.36],
+        C::Yellow => [0.72, 0.60, 0.24],
+        C::LightYellow => [0.86, 0.76, 0.42],
+        C::Blue => [0.24, 0.32, 0.58],
+        C::LightBlue => [0.40, 0.54, 0.76],
+        C::Magenta => [0.52, 0.26, 0.50],
+        C::LightMagenta => [0.72, 0.44, 0.68],
+        C::Cyan => [0.24, 0.52, 0.54],
+        C::LightCyan => [0.44, 0.72, 0.74],
+        C::Gray => [0.52, 0.50, 0.48],
+        C::DarkGray => [0.34, 0.33, 0.33],
+        C::Rgb(r, g, b) => [r as f32 / 300.0, g as f32 / 300.0, b as f32 / 300.0],
+        _ => [0.68, 0.66, 0.62],
+    }
+}
+
+/// How the person on a cell is standing at this instant.
+///
+/// Pure in `(wx, wy, wave)` and nothing else, which is not a style
+/// preference: the frame is only rebuilt when a fingerprint of the
+/// scene changes, so anything that reads a clock the fingerprint does
+/// not know about, or a global generator whose state depends on how
+/// many other people were drawn first, makes the whole view shimmer.
+/// Everything below is a hash of the cell or a function of `wave`.
+///
+/// Motion stays inside the cell on purpose. The glyph view, collision,
+/// and every `f` and `x` the player presses all agree that the person
+/// is *on* this tile, and a renderer that walks them two tiles down the
+/// street would be the only thing in the game that disagreed.
+fn folk_at(wx: i32, wy: i32, wave: f32, tint: [f32; 3]) -> Folk {
+    let k = |s: u32| r01(wx, wy, s);
+    // Half the village has somewhere to be and half is minding a stall.
+    // The merchants are the ones the player walks up to, so the ones
+    // who stand still have to be a real share of them or the street
+    // reads as a crowd milling with nobody serving.
+    let roams = k(0x9001) > 0.45;
+    // One slow closed loop, so they potter about and come back. A
+    // figure-of-eight rather than a circle: a circle at this size is a
+    // wobble, and the eight has two reversals in it, which is what
+    // makes the walk read as a walk and not as a drift.
+    let t = wave * 0.55 + k(0x9002) * TAU;
+    let (ax, az) = (0.26 * (0.6 + 0.4 * k(0x9003)), 0.22 * (0.6 + 0.4 * k(0x9004)));
+    let ph = k(0x9005) * TAU;
+    let (off, vel) = if roams {
+        (
+            (ax * t.sin(), az * (2.0 * t + ph).sin()),
+            (ax * t.cos(), 2.0 * az * (2.0 * t + ph).cos()),
+        )
+    } else {
+        // Standing: a slow weight shift, and no stride at all.
+        let sway = (wave * 0.8 + ph).sin();
+        (
+            ((k(0x9006) - 0.5) * 0.30 + sway * 0.015, (k(0x9007) - 0.5) * 0.30),
+            (0.0, 0.0),
+        )
+    };
+    let sp = (vel.0 * vel.0 + vel.1 * vel.1).sqrt();
+    let face = if sp > 1e-3 {
+        (vel.0 / sp, vel.1 / sp)
+    } else {
+        // Idlers face a fixed way, picked per cell, but spend most of
+        // their time facing south: that is where the camera is, and a
+        // row of merchants all showing the player their backs is the
+        // one arrangement that looks wrong from every angle.
+        let a = (k(0x9008) - 0.5) * 1.9;
+        (a.sin(), a.cos())
+    };
+    // Legs swing several times over one loop of the eight, which is
+    // what sets the apparent walking speed; `gait` then scales the
+    // swing by how fast this instant actually is, so the stride dies
+    // away at the turns instead of mincing on the spot.
+    let gait = (sp / 0.22).min(1.0);
+    Folk {
+        off,
+        face,
+        step: t * 6.0,
+        gait,
+        tall: FOLK_H * (0.90 + 0.18 * k(0x9009)),
+        tunic: tint,
+        // Legs are nobody's accent colour. Kept dark and close to
+        // neutral so the tunic is the thing that identifies a person.
+        trouser: [
+            0.20 + 0.10 * k(0x900A),
+            0.18 + 0.09 * k(0x900B),
+            0.17 + 0.11 * k(0x900C),
+        ],
+        skin: match (k(0x900D) * 4.0) as u32 {
+            0 => [0.88, 0.72, 0.56],
+            1 => [0.74, 0.56, 0.40],
+            2 => [0.56, 0.40, 0.28],
+            _ => [0.80, 0.64, 0.48],
+        },
+        hat: (k(0x900E) > 0.55).then(|| {
+            if k(0x900F) > 0.5 {
+                // Straw, which half the village would be wearing.
+                [0.76, 0.66, 0.38]
+            } else {
+                [tint[0] * 0.55, tint[1] * 0.55, tint[2] * 0.58]
+            }
+        }),
+    }
+}
+
 /// What kind of surface a tile presents, which decides how its top and
 /// sides are broken up.
 #[derive(Clone, Copy, PartialEq)]
@@ -3442,6 +3600,153 @@ where
         }
     }
 
+    /// An oriented block: `bx`, turned to face a direction.
+    ///
+    /// A person faces the way they are walking, so none of their parts
+    /// are axis aligned. Only the three faces a 45-degree camera can
+    /// see are built, picked per axis from the sign of the rotated
+    /// normal, so a turned box still costs three quads and not six.
+    fn blk(&self, t: &mut Mesh, c: [f32; 3], h: [f32; 3], fw: (f32, f32), col: [f32; 3]) {
+        let (fx, fz) = fw;
+        let (rx, rz) = (-fz, fx);
+        // (across, up, along) in the figure's own frame, to model space.
+        let v = |a: f32, b: f32, d: f32| {
+            [c[0] + rx * a + fx * d, c[1] + b, c[2] + rz * a + fz * d]
+        };
+        self.face(
+            t,
+            [
+                v(-h[0], h[1], -h[2]),
+                v(h[0], h[1], -h[2]),
+                v(h[0], h[1], h[2]),
+                v(-h[0], h[1], h[2]),
+            ],
+            V3::new(0.0, 1.0, 0.0),
+            [col[0] * 1.10, col[1] * 1.09, col[2] * 1.07],
+            false,
+        );
+        // The near one of each opposed pair of sides.
+        let sa = if rx * TOCAM.x + rz * TOCAM.z >= 0.0 { 1.0 } else { -1.0 };
+        let n = V3::new(rx * sa, 0.0, rz * sa);
+        self.face(
+            t,
+            [
+                v(sa * h[0], h[1], -h[2]),
+                v(sa * h[0], h[1], h[2]),
+                v(sa * h[0], -h[1], h[2]),
+                v(sa * h[0], -h[1], -h[2]),
+            ],
+            n,
+            col,
+            false,
+        );
+        let sd = if fx * TOCAM.x + fz * TOCAM.z >= 0.0 { 1.0 } else { -1.0 };
+        let n = V3::new(fx * sd, 0.0, fz * sd);
+        self.face(
+            t,
+            [
+                v(-h[0], h[1], sd * h[2]),
+                v(h[0], h[1], sd * h[2]),
+                v(h[0], -h[1], sd * h[2]),
+                v(-h[0], -h[1], sd * h[2]),
+            ],
+            n,
+            [col[0] * 0.93, col[1] * 0.95, col[2] * 0.97],
+            false,
+        );
+    }
+
+    /// A person, standing on this cell.
+    ///
+    /// Seven blocks: two legs, a body, two arms, a head and sometimes a
+    /// hat. That is a lot of parts for something six rendered pixels
+    /// tall, and the count is not about anatomy: it is the only way to
+    /// get a silhouette that changes as the figure turns. A single box
+    /// with a head on it reads as a bollard from every angle, which is
+    /// what the player model was.
+    ///
+    /// The stride is where the rest of the budget goes. At this size a
+    /// swinging leg moves by one pixel, and one pixel moving is the
+    /// difference between a village and a diorama of a village.
+    fn person(&self, t: &mut Mesh, sh: &mut Mesh, f: &Folk) {
+        let (ox, oz) = f.off;
+        // Feet on the ground they are actually standing on, not on the
+        // middle of the cell: a villager on a sloping street would
+        // otherwise be ankle deep in it on the uphill side.
+        let base = self.g(ox, oz);
+        let s = f.tall;
+        let swing = f.gait * 0.14 * s;
+        let lift = f.gait * 0.012 * s * (1.0 - (f.step * 2.0).cos());
+        let y = |u: f32| base + lift + u * s;
+        // Legs, out of phase with each other.
+        for (i, sg) in [(0usize, -1.0f32), (1, 1.0)] {
+            let sw = (f.step + i as f32 * std::f32::consts::PI).sin() * swing;
+            self.blk(
+                t,
+                [
+                    ox + -f.face.1 * sg * 0.075 * s + f.face.0 * sw,
+                    y(0.20),
+                    oz + f.face.0 * sg * 0.075 * s + f.face.1 * sw,
+                ],
+                [0.048 * s, 0.20 * s, 0.055 * s],
+                f.face,
+                f.trouser,
+            );
+        }
+        // Body, tapered by being narrower at the shoulder than the top
+        // of the legs is wide. Two blocks, because one block the full
+        // height of a torso reads as a crate.
+        self.blk(
+            t,
+            [ox, y(0.50), oz],
+            [0.125 * s, 0.11 * s, 0.085 * s],
+            f.face,
+            f.tunic,
+        );
+        self.blk(
+            t,
+            [ox, y(0.68), oz],
+            [0.135 * s, 0.075 * s, 0.09 * s],
+            f.face,
+            [f.tunic[0] * 1.06, f.tunic[1] * 1.05, f.tunic[2] * 1.04],
+        );
+        // Arms, swinging against the legs.
+        for (i, sg) in [(0usize, -1.0f32), (1, 1.0)] {
+            let sw = (f.step + (1 - i) as f32 * std::f32::consts::PI).sin() * swing * 0.8;
+            self.blk(
+                t,
+                [
+                    ox + -f.face.1 * sg * 0.165 * s + f.face.0 * sw,
+                    y(0.56),
+                    oz + f.face.0 * sg * 0.165 * s + f.face.1 * sw,
+                ],
+                [0.040 * s, 0.135 * s, 0.050 * s],
+                f.face,
+                [f.tunic[0] * 0.88, f.tunic[1] * 0.88, f.tunic[2] * 0.90],
+            );
+        }
+        // Head, and a hat on better than half of them. The hat is the
+        // cheapest way to make two people in the same livery read as
+        // two people.
+        self.blk(
+            t,
+            [ox, y(0.855), oz],
+            [0.078 * s, 0.075 * s, 0.072 * s],
+            f.face,
+            f.skin,
+        );
+        if let Some(hc) = f.hat {
+            self.blk(
+                t,
+                [ox, y(0.945), oz],
+                [0.105 * s, 0.028 * s, 0.100 * s],
+                f.face,
+                hc,
+            );
+        }
+        self.lozenge(sh, ox, oz, 0.15 * s, 0.5 * s, 0.13 * s, 0.9);
+    }
+
     /// A billboarded blob of light: a flame, an ember, a lantern.
     ///
     /// Not a disc. `disc` lies flat, and a flat disc seen at the
@@ -5264,6 +5569,14 @@ pub fn render(
     let mut col = vec![[0.0f32; 3]; span * span];
     let mut surf = vec![Surf::Plain; span * span];
     let mut tiles = vec![Tile::Grass; span * span];
+    // Who is standing on each cell. Answered here rather than in the
+    // object pass because `npc_at_dim` is a scan of the roster plus a
+    // settlement lookup, and this pass is already parallel over rows
+    // and already paying the cache miss on the cell: the alternative
+    // was the same query again, per cell, from inside the per-object
+    // closure. Cost is reported as part of the `tiles` stage under
+    // FISHCLI_ISO_PROF.
+    let mut folk: Vec<Option<&'static crate::npc::Npc>> = vec![None; span * span];
     // One rayon task per row. The tile caches are read lock-free from
     // every worker by design, so the window costs one row's latency
     // rather than the whole square's.
@@ -5274,14 +5587,16 @@ pub fn render(
         col.par_chunks_mut(span),
         surf.par_chunks_mut(span),
         tiles.par_chunks_mut(span),
+        folk.par_chunks_mut(span),
     )
         .into_par_iter()
         .enumerate()
-        .for_each(|(j, (hgt, occh, cragh, col, surf, tiles))| {
+        .for_each(|(j, (hgt, occh, cragh, col, surf, tiles, folk))| {
             let wy = player.1 - radius + j as i32;
             for dx in 0..span {
                 let wx = player.0 - radius + dx as i32;
                 let tl = world.get_cached(wx, wy);
+                folk[dx] = crate::npc::npc_at_dim(wx, wy, world.dim, world.seed);
                 let (_, c, sf) = tile_look(tl);
                 // Ground takes its palette from the biome, read at the
                 // tile centre. The tile keeps its own brightness
@@ -6922,6 +7237,11 @@ pub fn render(
         // sets above either, so without this the cull throws it away
         // before anything has a chance to build it.
         let fitting = fitting_at(tl);
+        // And for the people. A villager stands on a path or on open
+        // grass, which are exactly the cells this cull exists to throw
+        // away, so without the exemption the whole roster is invisible
+        // however carefully it is modelled.
+        let who = folk[i];
         if !is_struct
             && !is_rock
             && !is_deck
@@ -6929,6 +7249,7 @@ pub fn render(
             && !is_cactus
             && gate.is_none()
             && fitting.is_none()
+            && who.is_none()
             && !(dx == 0 && dy == 0)
         {
             return;
@@ -7059,6 +7380,42 @@ pub fn render(
         let cast_lozenge = |sh: &mut Mesh, fx: f32, fz: f32, fr: f32, ty: f32, tr: f32, s: f32| {
             footprint(sh, &cam, &floor_at, throw, (fx, fz), fr, ty, tr, s);
         };
+
+        // ---- the people ---------------------------------------------
+        //
+        // Drawn before the tile's own geometry and without returning:
+        // half the roster stands on the quay, and the quay still has
+        // to be built under them.
+        //
+        // A person is the one thing in the object pass that stands on
+        // the *walkable* surface rather than on the terrain, which on
+        // a jetty is the planks. That is what `stand` answers, and it
+        // is handed to the site as its ground so the figure's feet,
+        // the slope it corrects for and the shadow it throws all agree
+        // about what it is standing on.
+        if let Some(n) = who {
+            let walk_at = |x: f32, z: f32| stand(x, z, x.floor() as i32, z.floor() as i32);
+            let site = Site {
+                cam: &cam,
+                shade: &shade,
+                ground: &walk_at,
+                cx: x0 + 0.5,
+                cz: z0 + 0.5,
+                gy: walk_at(x0 + 0.5, z0 + 0.5),
+                wx,
+                wy,
+                occ: shadowed(&occh, &at, radius, dx, dy, gy + 0.5, sun_dir),
+                wave,
+                detail: true,
+                throw,
+                shadow,
+            };
+            site.person(
+                &mut *t,
+                sh,
+                &folk_at(wx, wy, wave, folk_rgb(n.render_color())),
+            );
+        }
 
         // ---- a dimension entrance -----------------------------------
         //
@@ -9068,40 +9425,66 @@ pub fn render(
         }
 
         if dx == 0 && dy == 0 {
-            let cx = x0 + 0.5 + slx;
-            let cz = z0 + 0.5 + slz;
-            // Stand on the planks, not on the seabed under them, and on
-            // whichever tile the slide currently has us over.
-            let gy = stand(cx, cz, cx.floor() as i32, cz.floor() as i32);
-            for (y0f, y1f, rad, c) in [
-                (0.0f32, 0.40f32, 0.14f32, [0.72, 0.29, 0.25]),
-                (0.40, 0.58, 0.11, [0.93, 0.81, 0.63]),
-            ] {
-                for (ax, az, bx2, bz2, nx, nz) in [
-                    (-rad, -rad, rad, -rad, 0.0f32, -1.0f32),
-                    (rad, -rad, rad, rad, 1.0, 0.0),
-                    (rad, rad, -rad, rad, 0.0, 1.0),
-                    (-rad, rad, -rad, -rad, -1.0, 0.0),
-                ] {
-                    t.quad(
-                        [
-                            p(cx + ax, gy + y1f, cz + az),
-                            p(cx + bx2, gy + y1f, cz + bz2),
-                            p(cx + bx2, gy + y0f, cz + bz2),
-                            p(cx + ax, gy + y0f, cz + az),
-                        ],
-                        shade(V3::new(nx, 0.25, nz).norm(), c, occ * 0.4),
-                    );
+            // The player, built from the same figure as everyone else.
+            // He used to be a red box with a smaller pale box on top,
+            // which was fine while he was the only person in the world
+            // and became the odd one out the moment he was not.
+            //
+            // His own motion is real, so none of `folk_at`'s wandering
+            // applies: the offset is the slide between tiles the input
+            // layer already hands over, the facing is the way he is
+            // pointed, and the stride is driven by how fast that slide
+            // is going.
+            let walk_at = |x: f32, z: f32| stand(x, z, x.floor() as i32, z.floor() as i32);
+            let site = Site {
+                cam: &cam,
+                shade: &shade,
+                ground: &walk_at,
+                cx: x0 + 0.5,
+                cz: z0 + 0.5,
+                gy: walk_at(x0 + 0.5 + slx, z0 + 0.5 + slz),
+                wx,
+                wy,
+                occ: occ * 0.4,
+                wave,
+                detail: true,
+                throw,
+                // The player's shadow is thrown separately, after the
+                // props: see below. Zero here or it lands twice.
+                shadow: 0.0,
+            };
+            let fl = (slx * slx + slz * slz).sqrt();
+            // Facing, in order of what is actually known: the way he
+            // is sliding, else the way the rod is pointed, else south
+            // at the camera. There is no general facing in `Marks` and
+            // this is not the place to add one.
+            let face = match (fl > 1e-3, marks.cast) {
+                (true, _) => (slx / fl, slz / fl),
+                (false, Some(cv)) => {
+                    let (fx, fz) = cv.facing;
+                    let m = (((fx * fx + fz * fz) as f32).sqrt()).max(1.0);
+                    (fx as f32 / m, fz as f32 / m)
                 }
-            }
-            t.quad(
-                [
-                    p(cx - 0.11, gy + 0.58, cz - 0.11),
-                    p(cx + 0.11, gy + 0.58, cz - 0.11),
-                    p(cx + 0.11, gy + 0.58, cz + 0.11),
-                    p(cx - 0.11, gy + 0.58, cz + 0.11),
-                ],
-                shade(up, [0.93, 0.81, 0.63], occ * 0.4),
+                _ => (0.0, 1.0),
+            };
+            site.person(
+                &mut *t,
+                &mut Mesh::default(),
+                &Folk {
+                    off: (slx, slz),
+                    face,
+                    // Stride off the slide, so he walks when he walks.
+                    // `slide` runs 1 to 0 across a step, so the phase
+                    // has to be read off its magnitude rather than
+                    // integrated: there is no state to integrate with.
+                    step: (1.0 - fl) * std::f32::consts::PI * 2.0,
+                    gait: (fl * 3.0).min(1.0),
+                    tall: FOLK_H,
+                    tunic: [0.72, 0.29, 0.25],
+                    trouser: [0.26, 0.23, 0.22],
+                    skin: [0.93, 0.81, 0.63],
+                    hat: None,
+                },
             );
         }
     };
