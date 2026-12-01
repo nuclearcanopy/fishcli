@@ -6347,6 +6347,118 @@ pub fn render(
                 }
             }
 
+            // The bite mark: a solid exclamation point standing over the
+            // float, turning on the spot.
+            //
+            // Built as real boxes rather than painted as a sprite, so it
+            // has thickness and the spin reads: at a quarter turn you
+            // see the edge of the stem and at a half turn its back. It
+            // bounces in on an overshoot rather than sliding, because a
+            // mark that arrives at its resting height is a mark the eye
+            // does not catch, and it pulses toward white, which is the
+            // part that carries at this pixel size.
+            //
+            // Lit by its own key light, not by the sun. It is a signal
+            // to the player, and a signal that goes dark at night or
+            // turns its unlit side to the camera every half second is
+            // not doing its job.
+            if cv.biting {
+                let bite = (phase - cv.bit_at).max(0.0) as f32;
+                // Critically damped overshoot: 0 at the instant of the
+                // bite, past 1 a fifth of a second later, settled soon
+                // after. Drives the height and the size together so the
+                // mark springs out of the float.
+                let pop = 1.0 - (-0.30 * bite).exp() * (0.70 * bite).cos();
+                let sz = pop.max(0.05);
+                // Idle bob once the bounce has run out, so it never sits
+                // perfectly still.
+                let lift = 0.52 + 0.50 * pop + 0.03 * (bite * 0.30).sin();
+                let (spin_s, spin_c) = (bite * 0.26).sin_cos();
+                // Red, pulsing toward white and back about every three
+                // seconds. Not all the way to white: the mark is often
+                // over foam, and a white glyph on a breaker is a glyph
+                // nobody can find.
+                let w = (0.5 - 0.5 * (bite * 0.46).cos()) * 0.82;
+                let col = [
+                    0.93 + 0.07 * w,
+                    0.15 + 0.80 * w,
+                    0.11 + 0.82 * w,
+                ];
+                const KEY: V3 = V3 {
+                    x: 0.42,
+                    y: 0.74,
+                    z: -0.52,
+                };
+                let lamp = |n: V3, c: [f32; 3], _occ: f32| -> [f32; 3] {
+                    let k = 0.62 + 0.38 * n.dot(KEY).max(0.0);
+                    [c[0] * k, c[1] * k, c[2] * k]
+                };
+                // One box of the glyph, turned about the vertical by the
+                // spin. `hx0`/`hx1` taper it, which is what makes the
+                // stem a stem and not a post.
+                let mut bar = |y0: f32, y1: f32, hx0: f32, hx1: f32, hz: f32, c: [f32; 3]| {
+                    let ctr = V3::new(bx3, (y0 + y1) * 0.5, bz3);
+                    let v = |ox: f32, oy: f32, oz: f32| {
+                        V3::new(
+                            bx3 + ox * spin_c - oz * spin_s,
+                            oy,
+                            bz3 + ox * spin_s + oz * spin_c,
+                        )
+                    };
+                    let p8 = [
+                        v(-hx0, y0, -hz),
+                        v(hx0, y0, -hz),
+                        v(hx0, y0, hz),
+                        v(-hx0, y0, hz),
+                        v(-hx1, y1, -hz),
+                        v(hx1, y1, -hz),
+                        v(hx1, y1, hz),
+                        v(-hx1, y1, hz),
+                    ];
+                    for f in [
+                        [0, 1, 2, 3],
+                        [4, 7, 6, 5],
+                        [0, 4, 5, 1],
+                        [1, 5, 6, 2],
+                        [2, 6, 7, 3],
+                        [3, 7, 4, 0],
+                    ] {
+                        // Path-qualified: the ground pass further up
+                        // binds its own `facet`.
+                        crate::iso::facet(
+                            &mut t,
+                            &cam,
+                            &[p8[f[0]], p8[f[1]], p8[f[2]], p8[f[3]]],
+                            ctr,
+                            c,
+                            0.0,
+                            &lamp,
+                        );
+                    }
+                };
+                let foot = by + br * 1.5 + lift;
+                // A slab, not a post. The glyph is an extruded `!`:
+                // wide across, thin through. That is what makes the
+                // spin read, because a box with a square plan looks the
+                // same from every quarter turn and a flat one does not.
+                // Sized against the rendered pixel, so the thin edge is
+                // still over a pixel wide when it turns side on.
+                let hz = (0.072 * sz).max(PX * 0.8);
+                let dot_h = 0.17 * sz;
+                let dr = (0.125 * sz).max(PX * 0.9);
+                // Dot at the bottom, then a gap, then the tapered stem.
+                bar(foot, foot + dot_h, dr, dr, hz, col);
+                let s0 = foot + dot_h + 0.16 * sz;
+                bar(
+                    s0,
+                    s0 + 0.58 * sz,
+                    (0.098 * sz).max(PX * 0.8),
+                    (0.175 * sz).max(PX * 1.0),
+                    hz,
+                    col,
+                );
+            }
+
             // Ripples spreading from the float. Blended, so they lie on
             // the water rather than painting over it. Nothing before the
             // bobber has landed: a float in the air is not disturbing
