@@ -1295,7 +1295,6 @@ fn footprint<G: Fn(f32, f32) -> f32>(
     top_y: f32,
     top_r: f32,
     strength: f32,
-    near: bool,
 ) {
     use std::f32::consts::TAU;
     if strength < 0.02 || top_y < 0.02 {
@@ -1323,11 +1322,11 @@ fn footprint<G: Fn(f32, f32) -> f32>(
     // being one straight chord each. Both the silhouette and the way it
     // follows the ground depend on that: a chord a tile and a half long
     // cuts corners off the shape and bridges every dip under it.
-    let n = if near { 10usize } else { 6 };
+    const N: usize = 10;
     let mut out = [(0.0f32, 0.0f32, 0.0f32); 10];
     let mut ins = [(0.0f32, 0.0f32, 0.0f32); 10];
-    for (i, (o, ip)) in out.iter_mut().zip(ins.iter_mut()).take(n).enumerate() {
-        let th = TAU * i as f32 / n as f32;
+    for (i, (o, ip)) in out.iter_mut().zip(ins.iter_mut()).take(N).enumerate() {
+        let th = TAU * i as f32 / N as f32;
         let (s, c) = th.sin_cos();
         let f = (c + 1.0) * 0.5;
         let (ex, ez) = (ux * c + vx * s, uz * c + vz * s);
@@ -1342,25 +1341,21 @@ fn footprint<G: Fn(f32, f32) -> f32>(
         *ip = (cx + ex * r, oy, cz + ez * r);
     }
     let pr = |p: (f32, f32, f32)| cam.project(V3::new(p.0, p.1, p.2));
-    // Far off, the penumbra is a pixel or two wide and not worth a
-    // second pass, so the whole thing is the wide ring at a strength
-    // between the two.
-    let core = if near { &ins } else { &out };
+    // The tight ring is the umbra; the band out to the wide one is the
+    // penumbra.
+    let core = &ins;
     let mc = pr((mid.0, my, mid.1));
-    for i in 0..n {
-        let j = (i + 1) % n;
+    for i in 0..N {
+        let j = (i + 1) % N;
         // The umbra, as a fan off the middle.
         m.tri_blend(
             mc,
             pr(core[i]),
             pr(core[j]),
             [0.0; 3],
-            if near { strength } else { strength * 0.80 },
+            strength,
             false,
         );
-        if !near {
-            continue;
-        }
         // The penumbra, as the band *between* the two rings rather than
         // as a second disc under the first. The disc is the obvious way
         // to write it and costs the whole area of the shadow over
@@ -1695,7 +1690,6 @@ fn footprint_box<G: Fn(f32, f32) -> f32>(
     rect: (f32, f32, f32, f32),
     top_y: f32,
     strength: f32,
-    near: bool,
 ) {
     if strength < 0.02 || top_y < 0.02 {
         return;
@@ -1719,11 +1713,7 @@ fn footprint_box<G: Fn(f32, f32) -> f32>(
     // plan being swept is at least a tile across, so two thirds of a
     // tile is comfortable, and every step past that is the area of the
     // shadow rasterised again for nothing.
-    let steps = if near {
-        ((len / 0.68).ceil() as i32).clamp(1, 6)
-    } else {
-        2
-    };
+    let steps = ((len / 0.68).ceil() as i32).clamp(1, 6);
     for s in 0..=steps {
         let t = s as f32 / steps as f32;
         let rise = (ground(mx + ox * t, mz + oz * t) - g0).clamp(-1.2, 1.2);
@@ -3979,8 +3969,16 @@ pub fn render(
             gy + if stands_on_ground(tl) { th * 0.8 } else { 0.0 },
             sun_dir,
         );
-        let detail = dx * dx + dy * dy < 15 * 15;
         let base = jit(base, wx, wy, 0xA11C, 0.07);
+
+        // Everything here is built at full detail however far away it
+        // is. There used to be a distance switch that dropped bough
+        // tiers, prism sides and shadow rings past fifteen tiles, and
+        // the view reaches fifty: almost all of the screen was the
+        // cheap version, and because the switch was a circle centred on
+        // the player it drew a visible ring that walked around with
+        // them. Any threshold does that, wherever it is put, so there
+        // is no longer one.
 
         // ---- the shadow this tile throws ----------------------------
         //
@@ -3994,17 +3992,12 @@ pub fn render(
         // zero and the footprint builders return without building
         // anything at all.
         let shadow = sun_up * 0.95;
-        // Same idea as `detail`: past this the penumbra and the step
-        // count stop buying anything the eye can resolve, and shadows
-        // are the widest thing in the frame so they are the ones that
-        // can least afford the fill.
-        let coarse = dx * dx + dy * dy >= 17 * 17;
         // The live ground, which is what a shadow lands on: over water
         // that is the swell, so a shadow rides it instead of lying flat
         // across it.
         let floor_at = |x: f32, z: f32| ground(x, z).0;
         let cast_lozenge = |sh: &mut Mesh, fx: f32, fz: f32, fr: f32, ty: f32, tr: f32, s: f32| {
-            footprint(sh, &cam, &floor_at, throw, (fx, fz), fr, ty, tr, s, !coarse);
+            footprint(sh, &cam, &floor_at, throw, (fx, fz), fr, ty, tr, s);
         };
 
         // ---- a house, built from its plan ---------------------------
@@ -4129,7 +4122,6 @@ pub fn render(
                         rect,
                         eave + rise * f - gmid,
                         shadow,
-                        !coarse,
                     );
                 }
             }
@@ -4646,7 +4638,6 @@ pub fn render(
                     (x0, z0, x0 + 1.0, z0 + 1.0),
                     built,
                     shadow,
-                    !coarse,
                 );
             }
             // Inset only where the wall actually ends. Insetting every
@@ -4977,7 +4968,6 @@ pub fn render(
                     (x0, z0, x0 + 1.0, z0 + 1.0),
                     0.62,
                     shadow,
-                    !coarse,
                 );
             }
             // Shadow must be sampled at the deck's own height. Testing
@@ -5368,7 +5358,7 @@ pub fn render(
             if !stal {
                 cast_lozenge(sh, cx, cz, rad * 0.86, tall * 0.55, rad * 0.70, shadow);
             }
-            let sides = if detail { 7 } else { 5 };
+            let sides = 7;
             boulder(
                 &mut t,
                 &cam,
@@ -5395,16 +5385,15 @@ pub fn render(
                     rad * 0.62,
                     tall * (0.45 + 0.28 * r01(wx, wy, 0x5109)),
                     (sharp + 0.25).min(1.0),
-                    if detail { 6 } else { 4 },
+                    6,
                     h2(wx, wy, 0x5111),
                     [base[0] * 0.93, base[1] * 0.94, base[2] * 0.97],
                     occ,
                     &shade,
                 );
             }
-            // Spalled chips around the foot. Near only: at a distance
-            // they are a pixel each and all they buy is fill.
-            if detail && !stal {
+            // Spalled chips around the foot.
+            if !stal {
                 for k in 0..3 {
                     if r01(wx * 7 + k, wy * 7, 0x510A) < 0.55 {
                         continue;
@@ -5564,7 +5553,7 @@ pub fn render(
                         occ,
                         &shade,
                     );
-                    let nt = if detail { 5 } else { 3 };
+                    let nt = 5;
                     let dark = [0.11 + hue * 0.3, 0.27 + hue, 0.14 - hue * 0.3];
                     for k in 0..nt {
                         let f = k as f32 / (nt - 1) as f32;
@@ -5578,11 +5567,11 @@ pub fn render(
                             c0,
                             rad,
                             tall * (0.30 - 0.11 * f),
-                            if detail { 6 } else { 5 },
+                            6,
                             h2(wx, wy, 0x6110 + k as u32),
                             tint(k, [dark[0] * lit, dark[1] * lit, dark[2] * lit]),
                             occ_leaf * (1.0 - 0.22 * f),
-                            detail,
+                            true,
                             &shade,
                         );
                     }
@@ -5617,7 +5606,7 @@ pub fn render(
                     // carrying its own mass of leaves, so the crown is
                     // attached to the tree instead of balanced on it.
                     let fk = ax(fkf);
-                    let nb = if detail { 3 } else { 2 };
+                    let nb = 3;
                     let green = [0.16 + hue * 0.5, 0.36 + hue, 0.15 - hue * 0.4];
                     for k in 0..nb {
                         let a = (k as f32 / nb as f32 + r01(wx, wy, 0x600A)) * TAU;
@@ -5645,7 +5634,7 @@ pub fn render(
                             V3::new(tip.x, tip.y + 0.13 * rs, tip.z),
                             0.52 * rs * (0.82 + 0.36 * hf(wx + k, wy + k, 0x600D)),
                             0.36 * rs,
-                            if detail { 6 } else { 5 },
+                            6,
                             h2(wx, wy, 0x6120 + k as u32),
                             tint(k, green),
                             occ_leaf,
@@ -5660,7 +5649,7 @@ pub fn render(
                         V3::new(fk.x + lx * 0.4, gy + tall * 0.94, fk.z + lz * 0.4),
                         0.46 * rs,
                         0.30 * rs,
-                        if detail { 6 } else { 4 },
+                        6,
                         h2(wx, wy, 0x6124),
                         tint(7, [green[0] * 1.14, green[1] * 1.12, green[2] * 1.10]),
                         occ_leaf * 0.8,
@@ -5707,7 +5696,7 @@ pub fn render(
                     // which is what gives a birch its slim read next to
                     // the broadleaf beside it.
                     let green = [0.27 + hue, 0.45 + hue, 0.17 - hue * 0.4];
-                    let nm = if detail { 3 } else { 2 };
+                    let nm = 3;
                     for k in 0..nm {
                         let c0 = ax(0.60 + 0.18 * k as f32);
                         blob(
@@ -5720,7 +5709,7 @@ pub fn render(
                             ),
                             0.42 * rs * (1.16 - 0.22 * k as f32),
                             0.28 * rs,
-                            if detail { 6 } else { 5 },
+                            6,
                             h2(wx, wy, 0x6130 + k as u32),
                             tint(k, green),
                             occ_leaf * (1.0 - 0.1 * k as f32),
@@ -5769,7 +5758,7 @@ pub fn render(
                         &shade,
                     );
                     let fk = ax(fkf);
-                    let nb = if detail { 4 } else { 2 };
+                    let nb = 4;
                     for k in 0..nb {
                         let a = (k as f32 / nb as f32 + r01(wx, wy, 0x6012)) * TAU;
                         let out = 0.44 * rs * (0.55 + 0.85 * hf(wx + k, wy, 0x6013));
@@ -5805,7 +5794,7 @@ pub fn render(
                             occ,
                             &shade,
                         );
-                        if detail && k % 2 == 0 {
+                        if k % 2 == 0 {
                             let twig = V3::new(
                                 mid.x - sa * out * 0.40,
                                 mid.y + rise * 0.30,
@@ -5833,7 +5822,7 @@ pub fn render(
                     let bend = 0.34 + 0.26 * r01(wx, wy, 0x6016);
                     let (bx, bz) = (ba.cos() * bend, ba.sin() * bend);
                     let seg = |f: f32| V3::new(cx + bx * f * f, gy + tall * f, cz + bz * f * f);
-                    let ns = if detail { 4 } else { 2 };
+                    let ns = 4;
                     for k in 0..ns {
                         let f0 = k as f32 / ns as f32;
                         let f1 = (k + 1) as f32 / ns as f32;
@@ -5853,7 +5842,7 @@ pub fn render(
                         );
                     }
                     let crown = seg(1.0);
-                    let nf = if detail { 8 } else { 5 };
+                    let nf = 8;
                     let green = [0.22 + hue, 0.43 + hue, 0.17 - hue * 0.4];
                     for k in 0..nf {
                         let a = (k as f32 / nf as f32 + r01(wx, wy, 0x6018)) * TAU;
@@ -5902,7 +5891,7 @@ pub fn render(
                         &shade,
                     );
                     let green = [0.19 + hue, 0.38 + hue, 0.15 - hue * 0.4];
-                    let nm = if detail { 3 } else { 1 };
+                    let nm = 3;
                     for k in 0..nm {
                         let a = (k as f32 / nm as f32 + r01(wx, wy, 0x601A)) * TAU;
                         let d = if nm == 1 { 0.0 } else { 0.20 * rs };
@@ -5916,7 +5905,7 @@ pub fn render(
                             ),
                             0.38 * rs,
                             0.22 * rs,
-                            if detail { 6 } else { 5 },
+                            6,
                             h2(wx, wy, 0x6140 + k as u32),
                             tint(k, green),
                             occ_leaf,
@@ -6006,7 +5995,6 @@ pub fn render(
             0.52,
             0.12,
             sun_up * 0.9,
-            true,
         );
         t.shadow(&sh.v, shadow_mul);
     }
