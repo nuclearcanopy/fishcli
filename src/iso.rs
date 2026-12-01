@@ -3684,6 +3684,8 @@ enum Open {
     Cart,
     /// Solid wall.
     Blind,
+    /// No wall at all: the kind stands piers under the roof itself.
+    Arcade,
 }
 
 /// A rectangle of building: coursed wall up to an eave, with a roof.
@@ -6637,7 +6639,15 @@ pub fn render(
                 // ---- the two facades the camera can see -------------
                 //
                 // The other two face away and are never built.
+                //
+                // An arcade has no facade to build: its roof stands on
+                // piers the kind puts under it, and running the wall
+                // builder with every opening suppressed gave a market
+                // hall a solid skirt of masonry where the stalls go.
                 for (fe, dim) in [(true, 0.88f32), (false, 0.64f32)] {
+                    if m.open == Open::Arcade {
+                        break;
+                    }
                     let normal = if fe {
                         V3::new(1.0, 0.0, 0.0)
                     } else {
@@ -6758,11 +6768,15 @@ pub fn render(
                                 continue;
                             }
                             let sw = (PX_WALL * 1.4 / len).max(wq * 0.12);
+                            // Low, under the string course: everything
+                            // above that line is the blind storey and
+                            // putting a slit through it would undo the
+                            // one thing that says blind.
                             holes[nh] = (
                                 mid - sw,
                                 mid + sw,
-                                floor + (eave - floor) * 0.46,
-                                floor + (eave - floor) * 0.72,
+                                floor + (eave - floor) * 0.26,
+                                floor + (eave - floor) * 0.50,
                                 false,
                             );
                             nh += 1;
@@ -7334,7 +7348,11 @@ pub fn render(
                             Some(c) if b % 2 == 1 => c,
                             _ => col,
                         };
-                        let c = jit(base, kx * 13 + s, kz * 13 + b, 0x93A0, 0.07);
+                        // Calm jitter. A facet is already shaded by
+                        // its own normal, which is the whole roundness
+                        // cue; adding much colour noise on top turns a
+                        // tower into a stack of mismatched drums.
+                        let c = jit(base, kx * 13 + s, kz * 13 + b, 0x93A0, 0.03);
                         t.quad(
                             [
                                 p(cx + a0.cos() * rb1, yb1, cz + a0.sin() * rb1),
@@ -7604,14 +7622,19 @@ pub fn render(
                     // ground the player walks into, so nothing is built
                     // over it; only the bath standing in it is.
                     let rc = [0.56, 0.31, 0.24];
-                    let low = floor + 1.26;
+                    // The street range is kept deliberately low and the
+                    // far one tall. At a thirty-four degree camera a
+                    // range of even house height in front of a two-cell
+                    // court hides the court completely, and a courtyard
+                    // house you cannot see the courtyard of is a shed.
+                    let low = floor + 0.92;
                     // North range, two cells deep, carrying the house
                     // door in its inner face.
                     push(
                         Mass {
                             r: (ax0, az0, ax1, az0 + 2.0),
                             tr: (hx0, hz0, hx1, hz0 + 1),
-                            eave: low + 0.22,
+                            eave: low + 0.76,
                             roofc: rc,
                             roof: Roof::Pitch {
                                 along_x: true,
@@ -7786,12 +7809,17 @@ pub fn render(
                     );
                     push(
                         Mass {
-                            r: (ax0, az0, ax1 + 0.30, az1 + 0.30),
-                            foot: floor + 1.44,
+                            r: (ax0, az0, ax1 + 0.24, az1 + 0.24),
+                            // Its own floor, not the ground. Left at
+                            // the ground the upper storey's boards ran
+                            // the whole height of the building and
+                            // covered the storey they are jettied off.
+                            floor: floor + 1.40,
+                            foot: floor + 1.26,
                             eave: floor + 2.74,
                             wall: plank,
                             timber: true,
-                            band: Some(floor + 1.50),
+                            band: Some(floor + 1.42),
                             salt: 1,
                             roof: Roof::Pitch {
                                 along_x: bw >= bd,
@@ -8056,55 +8084,95 @@ pub fn render(
                     crenels(t, tx0, tz0, tx1, tz1, top, 0.42, ashlar);
                 }
                 BuildKind::Mill => {
-                    // Round tower with a cap and four sails. The sails
-                    // face the camera, because a windmill seen edge-on
-                    // is a chimney.
+                    // Round tower, a cap that oversails it, and four
+                    // sails.
+                    //
+                    // The sails are built in the plane that faces the
+                    // camera rather than in world space. A windmill
+                    // modelled honestly turns edge-on for half of every
+                    // revolution, and for that half it is a chimney;
+                    // the viewpoint here never moves, so the plane that
+                    // shows a sail is a fixed one and there is no
+                    // reason to ever leave it.
                     let (cx, cz) = (mx, mz);
                     let r0 = (bw.min(bd) * 0.5 - 0.15).max(0.8);
                     let top = floor + 3.2;
-                    shaft(t, cx, cz, floor - 0.3, top, r0, r0 * 0.70, stone, 4, None);
-                    cone(t, cx, cz, top, top + 0.9, r0 * 0.78, 8, thatch);
-                    // Sails, on a shaft leaning out of the cap toward
-                    // the camera. Each one is a boarded frame, built as
-                    // two quads so it has a near and a far half rather
-                    // than being a line.
-                    let hub = (cx + WRIGHT.x * 0.0 + 0.42, top + 0.52, cz + 0.42);
-                    let arm = 1.55f32;
-                    let spin = (wave * 0.08 + r01(kx, kz, 0x9240) * 6.28) % std::f32::consts::TAU;
+                    let rt = r0 * 0.70;
+                    shaft(t, cx, cz, floor - 0.3, top, r0, rt, stone, 4, None);
+                    cone(t, cx, cz, top, top + 0.85, rt * 1.22, 10, slate);
+                    // The hub stands off the cap toward the viewer, so
+                    // the sails clear the tower instead of being half
+                    // buried in it.
+                    let hub = (
+                        cx + TOCAM.x * (rt * 1.1),
+                        top + 0.30,
+                        cz + TOCAM.z * (rt * 1.1),
+                    );
+                    let arm = 1.7f32;
+                    let spin = (wave * 0.09 + r01(kx, kz, 0x9240) * TAU) % TAU;
+                    // Screen right and screen up, as world vectors.
+                    let sr = WRIGHT;
+                    let su = V3::new(
+                        -TOCAM.x * TOCAM.y,
+                        1.0 - TOCAM.y * TOCAM.y,
+                        -TOCAM.z * TOCAM.y,
+                    )
+                    .norm();
                     for k in 0..4 {
                         let a = spin + k as f32 * std::f32::consts::FRAC_PI_2;
                         let (sa, ca) = a.sin_cos();
-                        // In the plane facing the camera: right is
-                        // WRIGHT, up is world up.
-                        let ex = WRIGHT.x * ca * arm;
-                        let ez = WRIGHT.z * ca * arm;
-                        let ey = sa * arm;
-                        let (wx2, wz2) = (-WRIGHT.z * 0.09, WRIGHT.x * 0.09);
-                        let c = jit(plank, kx * 29 + k, kz * 29, 0x9241, 0.08);
-                        t.quad(
-                            [
-                                p(hub.0 + wx2, hub.1, hub.2 + wz2),
-                                p(hub.0 + ex + wx2, hub.1 + ey, hub.2 + ez + wz2),
-                                p(hub.0 + ex - wx2, hub.1 + ey, hub.2 + ez - wz2),
-                                p(hub.0 - wx2, hub.1, hub.2 - wz2),
-                            ],
-                            shade(V3::new(-WRIGHT.z, 0.3, WRIGHT.x).norm(), c, occ * 0.5),
+                        // Along the arm, and across it.
+                        let d = (
+                            sr.x * ca + su.x * sa,
+                            sr.y * ca + su.y * sa,
+                            sr.z * ca + su.z * sa,
                         );
-                        // The boarded face, broad side to the viewer.
-                        let (bx, bz) = (-WRIGHT.z * 0.21, WRIGHT.x * 0.21);
-                        t.quad(
-                            [
-                                p(hub.0 + ex * 0.28 + bx, hub.1 + ey * 0.28, hub.2 + ez * 0.28 + bz),
-                                p(hub.0 + ex + bx, hub.1 + ey, hub.2 + ez + bz),
-                                p(hub.0 + ex - bx, hub.1 + ey, hub.2 + ez - bz),
-                                p(hub.0 + ex * 0.28 - bx, hub.1 + ey * 0.28, hub.2 + ez * 0.28 - bz),
-                            ],
-                            shade(
-                                V3::new(0.0, 1.0, 0.0),
-                                [c[0] * 0.86, c[1] * 0.84, c[2] * 0.8],
-                                occ * 0.5,
+                        let q = (
+                            -sr.x * sa + su.x * ca,
+                            -sr.y * sa + su.y * ca,
+                            -sr.z * sa + su.z * ca,
+                        );
+                        let c = jit(plank, kx * 29 + k, kz * 29, 0x9241, 0.07);
+                        // The whip, from the hub to the tip, and the
+                        // boarded sail cloth on one side of it. Both
+                        // face the camera square on, so neither can
+                        // come out thinner than it was asked for.
+                        for (r0a, r1a, qa, qb, col) in [
+                            (0.12, arm, -0.055f32, 0.055f32, [c[0] * 0.62, c[1] * 0.56, c[2] * 0.5]),
+                            (
+                                arm * 0.22,
+                                arm,
+                                0.055,
+                                0.34,
+                                [c[0] * 1.18, c[1] * 1.14, c[2] * 1.04],
                             ),
-                        );
+                        ] {
+                            t.quad(
+                                [
+                                    p(
+                                        hub.0 + d.0 * r0a + q.0 * qa,
+                                        hub.1 + d.1 * r0a + q.1 * qa,
+                                        hub.2 + d.2 * r0a + q.2 * qa,
+                                    ),
+                                    p(
+                                        hub.0 + d.0 * r1a + q.0 * qa,
+                                        hub.1 + d.1 * r1a + q.1 * qa,
+                                        hub.2 + d.2 * r1a + q.2 * qa,
+                                    ),
+                                    p(
+                                        hub.0 + d.0 * r1a + q.0 * qb,
+                                        hub.1 + d.1 * r1a + q.1 * qb,
+                                        hub.2 + d.2 * r1a + q.2 * qb,
+                                    ),
+                                    p(
+                                        hub.0 + d.0 * r0a + q.0 * qb,
+                                        hub.1 + d.1 * r0a + q.1 * qb,
+                                        hub.2 + d.2 * r0a + q.2 * qb,
+                                    ),
+                                ],
+                                shade(TOCAM, col, occ * 0.5),
+                            );
+                        }
                     }
                     if shadow > 0.02 {
                         let g = ground(cx, cz).0;
@@ -8134,7 +8202,7 @@ pub fn render(
                             slope: 0.62,
                             over: 0.52,
                         },
-                        open: Open::Blind,
+                        open: Open::Arcade,
                         wall: stone,
                         roofc: clay,
                         timber: false,
@@ -8177,20 +8245,8 @@ pub fn render(
                             post(t, px2, pz2, 0.17, floor, eave, pc);
                         }
                     }
-                    // Now the roof, with no walls under it.
-                    bmass(
-                        t,
-                        &Mass {
-                            // Pulled in to nothing so the mass builds
-                            // its roof and no facades.
-                            r: (ax0, az0, ax1, az1),
-                            eave,
-                            ..Mass {
-                                open: Open::Blind,
-                                ..piers
-                            }
-                        },
-                    );
+                    // Now the roof, which the arcade carries.
+                    bmass(t, &piers);
                 }
                 BuildKind::Shrine => {
                     // A stone plinth under a small canopy on four
@@ -8242,8 +8298,41 @@ pub fn render(
                     // is open is the plan's variant, because a
                     // boathouse has to face the water it was planned
                     // beside.
-                    let along = bw >= bd;
-                    let far = var & 1 == 0;
+                    // Which end is open is settled by where the water
+                    // is, not by the plan's variant. A boathouse is
+                    // defined by the end it launches from, and a plan
+                    // that rolled the wrong way gave one whose mouth
+                    // faced the street with its slipway running up a
+                    // bank. The plan's variant only breaks a tie.
+                    let wet = |fx: i32, fz: i32| -> i32 {
+                        let mut n = 0;
+                        for k in 1..5 {
+                            let (qx, qz) = (dx + fx * k, dy + fz * k);
+                            if matches!(
+                                tiles[at(qx, qz)],
+                                Tile::Water | Tile::DeepWater | Tile::MineralWater | Tile::Seabed
+                            ) {
+                                n += 1;
+                            }
+                        }
+                        n
+                    };
+                    // Camera-facing ends score a point on their own: an
+                    // open gable the player cannot see might as well be
+                    // a wall.
+                    let ends = [
+                        (true, true, wet(-1, 0)),
+                        (true, false, wet(1, 0) + 1),
+                        (false, true, wet(0, -1)),
+                        (false, false, wet(0, 1) + 1),
+                    ];
+                    let mut pick = ends[if var & 1 == 0 { 1 } else { 3 }];
+                    for e in ends {
+                        if e.2 > pick.2 {
+                            pick = e;
+                        }
+                    }
+                    let (along, far) = (pick.0, pick.1);
                     let eave = floor + 1.62;
                     let mouth = [0.07, 0.08, 0.10];
                     // The dark of the inside, cut right up into the
@@ -8311,7 +8400,7 @@ pub fn render(
                     // A sign on a bracket by the door, out over the
                     // street. The one thing on any of these buildings
                     // that says what goes on inside it.
-                    let (sx, sz) = (ax1 + 0.34, az1 - bd * 0.28);
+                    let (sx, sz) = (ax1 + 0.72, az1 - bd * 0.28);
                     let iron = [0.22, 0.21, 0.20];
                     let y = floor + 1.95;
                     t.quad(
@@ -8323,7 +8412,7 @@ pub fn render(
                         ],
                         shade(V3::new(0.0, 0.0, 1.0), iron, occ * 0.5),
                     );
-                    let bw2 = 0.30;
+                    let bw2 = 0.36;
                     let bc = jit([0.46, 0.30, 0.16], kx, kz, 0x9260, 0.08);
                     t.quad(
                         [
@@ -8353,13 +8442,19 @@ pub fn render(
                     );
                 }
                 BuildKind::Warehouse => {
-                    // Roof vents along the ridge, which is how a store
-                    // of fish and grain is told apart from a long house
-                    // at a glance.
+                    // Roof vents along the ridge and a pair of boarded
+                    // cart doors in the gable the camera can see.
+                    //
+                    // The plan's own door can fall on either of the two
+                    // faces that point away, and a warehouse whose one
+                    // distinguishing feature is on the far side is a
+                    // long cottage. These are shut, so they promise
+                    // nothing the collision map will not honour.
                     let along = bw >= bd;
                     let over = 0.30;
                     let half = (if along { bd } else { bw }) * 0.5 + over;
-                    let ridge = floor + 1.94 + half * 0.56;
+                    let eave = floor + 1.94;
+                    let ridge = eave + half * 0.56;
                     for k in 0..3 {
                         let f = (k as f32 + 1.0) / 4.0;
                         let (vx, vz) = if along {
@@ -8367,8 +8462,69 @@ pub fn render(
                         } else {
                             (mx, az0 + f * bd)
                         };
-                        post(t, vx, vz, 0.13, ridge - 0.06, ridge + 0.30, lead);
-                        cone(t, vx, vz, ridge + 0.30, ridge + 0.48, 0.20, 4, lead);
+                        post(t, vx, vz, 0.19, ridge - 0.10, ridge + 0.34, lead);
+                        cone(t, vx, vz, ridge + 0.34, ridge + 0.62, 0.30, 4, lead);
+                    }
+                    // The gable end, on whichever of the two visible
+                    // faces the ridge runs into.
+                    let (ga, gb, gn) = if along {
+                        (
+                            (ax1 + 0.012, az0 + bd * 0.5 - 0.95),
+                            (ax1 + 0.012, az0 + bd * 0.5 + 0.95),
+                            V3::new(1.0, 0.0, 0.0),
+                        )
+                    } else {
+                        (
+                            (ax0 + bw * 0.5 - 0.95, az1 + 0.012),
+                            (ax0 + bw * 0.5 + 0.95, az1 + 0.012),
+                            V3::new(0.0, 0.0, 1.0),
+                        )
+                    };
+                    let dim = if along { 0.88 } else { 0.64 };
+                    let dtop = eave + 0.30;
+                    // Two leaves with a joint down the middle and a
+                    // header over them.
+                    for (f0, f1) in [(0.0f32, 0.485f32), (0.515f32, 1.0f32)] {
+                        for b in 0..5 {
+                            let (b0, b1) = (b as f32 / 5.0, (b + 1) as f32 / 5.0);
+                            let lerp = |f: f32, g: f32| {
+                                (ga.0 + (gb.0 - ga.0) * f, ga.1 + (gb.1 - ga.1) * f, g)
+                            };
+                            let (xa, za, _) = lerp(f0 + (f1 - f0) * b0, 0.0);
+                            let (xb, zb, _) = lerp(f0 + (f1 - f0) * b1 - 0.004, 0.0);
+                            let c = jit(
+                                [0.31 * dim, 0.22 * dim, 0.15 * dim],
+                                kx * 41 + b,
+                                kz * 41 + f0 as i32,
+                                0x9270,
+                                0.14,
+                            );
+                            t.quad(
+                                [
+                                    p(xa, dtop, za),
+                                    p(xb, dtop, zb),
+                                    p(xb, floor, zb),
+                                    p(xa, floor, za),
+                                ],
+                                shade(gn, c, occ * 0.7),
+                            );
+                        }
+                    }
+                    let hd = PX_WALL * 1.3;
+                    for (y0, y1) in [(dtop, dtop + hd), (floor, floor + hd * 0.8)] {
+                        t.quad(
+                            [
+                                p(ga.0 + gn.x * 0.03, y1, ga.1 + gn.z * 0.03),
+                                p(gb.0 + gn.x * 0.03, y1, gb.1 + gn.z * 0.03),
+                                p(gb.0 + gn.x * 0.03, y0, gb.1 + gn.z * 0.03),
+                                p(ga.0 + gn.x * 0.03, y0, ga.1 + gn.z * 0.03),
+                            ],
+                            shade(
+                                V3::new(gn.x, 1.0, gn.z).norm(),
+                                [0.42 * dim, 0.36 * dim, 0.28 * dim],
+                                occ * 0.5,
+                            ),
+                        );
                     }
                 }
                 BuildKind::Roman => {
@@ -8389,20 +8545,21 @@ pub fn render(
                         (rx0, rz0, rx0, rz1, V3::new(-1.0, 0.0, 0.0)),
                         (rx1, rz0, rx1, rz1, V3::new(1.0, 0.0, 0.0)),
                     ] {
-                        let (ox, oz) = (n.x * 0.09, n.z * 0.09);
+                        let (ox, oz) = (n.x * 0.11, n.z * 0.11);
+                        let ky = floor + 0.30;
                         t.quad(
                             [
-                                p(qx0 - ox, floor + 0.20, qz0 - oz),
-                                p(qx1 - ox, floor + 0.20, qz1 - oz),
-                                p(qx1 + ox, floor + 0.20, qz1 + oz),
-                                p(qx0 + ox, floor + 0.20, qz0 + oz),
+                                p(qx0 - ox, ky, qz0 - oz),
+                                p(qx1 - ox, ky, qz1 - oz),
+                                p(qx1 + ox, ky, qz1 + oz),
+                                p(qx0 + ox, ky, qz0 + oz),
                             ],
                             shade(up, kerb, occ * 0.7),
                         );
                         t.quad(
                             [
-                                p(qx0 + ox, floor + 0.20, qz0 + oz),
-                                p(qx1 + ox, floor + 0.20, qz1 + oz),
+                                p(qx0 + ox, ky, qz0 + oz),
+                                p(qx1 + ox, ky, qz1 + oz),
                                 p(qx1 + ox, floor - 0.05, qz1 + oz),
                                 p(qx0 + ox, floor - 0.05, qz0 + oz),
                             ],
@@ -10717,6 +10874,101 @@ mod tests {
                     .collect();
             f.write_all(&rgb).unwrap();
         }
+    }
+
+    /// One frame per building kind, each centred on a real instance of
+    /// it found in a real town.
+    ///
+    /// Deliberately not a synthetic harness. A model only ever seen on
+    /// a flat test plot is not verified: the kinds have to stand on the
+    /// ground the generator actually gives them, next to the neighbours
+    /// it actually gives them, at the sizes the plan actually rolls.
+    /// Two of them (the lighthouse, the boathouse) only appear beside
+    /// water, and a harness would never have shown that.
+    #[test]
+    #[ignore]
+    fn dump_kinds() {
+        use std::io::Write;
+        use crate::world::BuildKind::*;
+        let world = World::new(0xDEAD_BEEF);
+        let (w, h) = (1332, 940);
+        let kinds = [
+            ("cottage", Cottage),
+            ("lhouse", LHouse),
+            ("twostorey", TwoStorey),
+            ("dirthut", DirtHut),
+            ("roman", Roman),
+            ("blacksmith", Blacksmith),
+            ("fishershut", FishersHut),
+            ("church", Church),
+            ("prison", Prison),
+            ("lighthouse", Lighthouse),
+            ("warehouse", Warehouse),
+            ("markethall", MarketHall),
+            ("watchtower", Watchtower),
+            ("mill", Mill),
+            ("boathouse", Boathouse),
+            ("tavern", Tavern),
+            ("shrine", Shrine),
+        ];
+        // One sweep of the map, collecting the first instance of each
+        // kind and counting how many kinds each town holds, so the mix
+        // shot is taken where there is most to see.
+        let mut found: Vec<Option<(i32, i32)>> = vec![None; kinds.len()];
+        let mut best = ((0, 0), 0usize);
+        for v in crate::world::villages_in_rect(-1400, -1400, 1400, 1400, world.seed) {
+            if matches!(v.kind, crate::world::VillageKind::Floating) {
+                continue;
+            }
+            let plan = crate::world::settlement_plan(&v, world.seed);
+            let mut here = std::collections::HashSet::new();
+            for b in plan.builds() {
+                here.insert(format!("{:?}", b.kind));
+                for (i, (_, k)) in kinds.iter().enumerate() {
+                    if b.kind == *k && found[i].is_none() {
+                        found[i] = Some(((b.x0 + b.x1) / 2, (b.y0 + b.y1) / 2));
+                    }
+                }
+            }
+            if here.len() > best.1 {
+                best = ((v.ax, v.ay), here.len());
+            }
+        }
+        // The lake village is the only place a fisherman's hut stands,
+        // and it is not in the slot grid.
+        if found[6].is_none() {
+            if let Some(v) = crate::world::villages_in_rect(-1400, -1400, 1400, 1400, world.seed)
+                .into_iter()
+                .find(|v| matches!(v.kind, crate::world::VillageKind::Floating))
+            {
+                found[6] = Some((v.ax, v.ay));
+            }
+        }
+        let shot = |name: &str, p: (i32, i32)| {
+            let c = render(&world, p, w, h, (1.0, 1.0, 1.0), 13.0, 40.0, Marks::default());
+            let mut f =
+                std::fs::File::create(format!("/tmp/fishcli-kind-{name}.ppm")).unwrap();
+            write!(f, "P6\n{w} {h}\n255\n").unwrap();
+            let rgb: Vec<u8> =
+                c.px.chunks_exact(4)
+                    .flat_map(|p| [p[0], p[1], p[2]])
+                    .collect();
+            f.write_all(&rgb).unwrap();
+        };
+        for (i, (name, _)) in kinds.iter().enumerate() {
+            match found[i] {
+                // A few tiles south-east, because that is where the
+                // camera looks from: standing on the building itself
+                // puts the player inside the model.
+                Some((x, y)) => {
+                    println!("{name} at {:?}", (x, y));
+                    shot(name, (x + 7, y + 9));
+                }
+                None => println!("{name}: NOT FOUND"),
+            }
+        }
+        println!("mix at {:?} with {} kinds", best.0, best.1);
+        shot("mix", (best.0 .0 + 6, best.0 .1 + 10));
     }
 
     /// Render wherever props are packed densest, which is the only view
