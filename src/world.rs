@@ -9090,6 +9090,54 @@ mod tests {
                 (v.ax, v.ay)
             );
         }
+        // A market hall is judged on its floor rather than on a door,
+        // because it has no door. Most of it has to be ground the
+        // player can walk in on, and what is not has to be a pier the
+        // renderer puts a column on.
+        for b in settlement_plan(v, seed).builds() {
+            if b.kind != BuildKind::MarketHall {
+                continue;
+            }
+            let mut open = 0;
+            for y in b.y0..=b.y1 {
+                for x in b.x0..=b.x1 {
+                    let (dx, dy) = (x - v.ax, y - v.ay);
+                    if dx.abs() > rx || dy.abs() > ry {
+                        continue;
+                    }
+                    let pier = market_pier(b, x - b.x0, y - b.y0);
+                    assert_eq!(
+                        w.get(x, y).walkable(),
+                        !pier,
+                        "the market hall at {:?} has {:?} at {:?}, pier {pier}, seed {seed:#x}",
+                        (b.x0, b.y0),
+                        w.get(x, y),
+                        (x, y)
+                    );
+                    if pier {
+                        continue;
+                    }
+                    open += 1;
+                    assert!(
+                        seen[idx(dx, dy)],
+                        "the market hall at {:?} has a floor cell at {:?} the player cannot \
+                         reach, seed {seed:#x}",
+                        (b.x0, b.y0),
+                        (x, y)
+                    );
+                }
+            }
+            // More floor than piers. Not a tighter bound than that:
+            // a slot can shrink a hall to three cells square, and
+            // four corner piers is most of a plan that size.
+            assert!(
+                open * 2 > b.w() * b.h(),
+                "the market hall at {:?} is {}x{} with only {open} cells of floor, seed {seed:#x}",
+                (b.x0, b.y0),
+                b.w(),
+                b.h()
+            );
+        }
         // And the gates: the player has to be able to walk out of the
         // settlement, not just between its houses.
         for (gx, gy) in [(0, hh), (0, -hh), (hw, 0), (-hw, 0)] {
@@ -9349,6 +9397,40 @@ mod tests {
         }
         for &(kind, bx0, by0, _, _) in HOME_BUILDS {
             let b = home_build_at(bx0, by0).unwrap();
+            // The hall at the centre of the square has no door and is
+            // checked on its floor instead: most of it is ground the
+            // player walks in on, and the rest is piers.
+            if kind == BuildKind::MarketHall {
+                let mut open = 0;
+                for y in b.y0..=b.y1 {
+                    for x in b.x0..=b.x1 {
+                        let pier = market_pier(&b, x - b.x0, y - b.y0);
+                        assert_eq!(
+                            w.get(x, y).walkable(),
+                            !pier,
+                            "the market hall has {:?} at {:?}, pier {pier}",
+                            w.get(x, y),
+                            (x, y)
+                        );
+                        if pier {
+                            continue;
+                        }
+                        open += 1;
+                        assert!(
+                            seen[idx(x, y)],
+                            "the market hall's floor at {:?} is cut off",
+                            (x, y)
+                        );
+                    }
+                }
+                assert!(
+                    open * 2 > b.w() * b.h(),
+                    "the market hall is {}x{} with only {open} cells of floor",
+                    b.w(),
+                    b.h()
+                );
+                continue;
+            }
             let (dx, dy) = b.door;
             assert!(
                 seen[idx(dx, dy + 1)],
