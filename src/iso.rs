@@ -16028,7 +16028,17 @@ mod tests {
         let e = biome_edge(&world).expect("no biome border on dry land");
         println!("biome border at {e:?}");
         for (name, p) in [("fxp-edge-a", e), ("fxp-edge-b", (e.0 + 1, e.1 - 1))] {
-            let c = render(&world, p, w, h, (1.0, 1.0, 1.0), 13.0, 40.0, 0.35, Marks::default());
+            let c = render(
+                &world,
+                p,
+                w,
+                h,
+                (1.0, 1.0, 1.0),
+                13.0,
+                40.0,
+                Air::wind(0.35),
+                Marks::default(),
+            );
             ppm(name, &c, w, h);
         }
     }
