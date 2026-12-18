@@ -5804,6 +5804,9 @@ enum Roof {
     /// surface as `Pitch` by measuring the distance in from *all* four
     /// eaves rather than from two.
     Hip { slope: f32, over: f32 },
+    /// A rounded cap: the hip's plan with a circular profile, so it
+    /// swells from the eave and is level at the crown.
+    Dome { over: f32 },
     /// A flat deck behind a parapet standing this far above the eave.
     Flat { parapet: f32 },
     /// Nothing. The kind caps the mass itself, or it is the lower
@@ -5828,6 +5831,7 @@ impl Roof {
                 over,
             } => (along_x, ((if along_x { bd } else { bw }) * 0.5 + over) * slope),
             Roof::Hip { slope, over } => (bw >= bd, (bw.min(bd) * 0.5 + over) * slope),
+            Roof::Dome { over } => (bw >= bd, (bw.min(bd) * 0.5 + over) * 0.9),
             // Whatever stands on a flat roof stands on the deck, which
             // is the eave: the parapet is beside it, not under it.
             Roof::Flat { .. } | Roof::Bare => (bw >= bd, 0.0),
@@ -9477,6 +9481,7 @@ pub fn render(
                         over,
                     } => (over, false, along_x, slope),
                     Roof::Hip { slope, over } => (over, true, bw >= bd, slope),
+                    Roof::Dome { over } => (over, true, bw >= bd, 0.9),
                     _ => (0.0, false, bw >= bd, 0.0),
                 };
                 let (rx0, rx1) = (ax0 - over, ax1 + over);
@@ -9510,6 +9515,11 @@ pub fn render(
                     } else {
                         (x - rx0).min(rx1 - x)
                     };
+                    if matches!(m.roof, Roof::Dome { .. }) {
+                        // Quarter circle: steep at the eave, level at the crown.
+                        let u = 1.0 - (i / half.max(1e-3)).clamp(0.0, 1.0);
+                        return eave + rise * (1.0 - u * u).max(0.0).sqrt();
+                    }
                     eave + slope * i.clamp(0.0, half)
                 };
                 // Where the masonry stops. A parapet carries on past
@@ -10563,6 +10573,7 @@ pub fn render(
                         over,
                     } => (over, along_x, slope, false),
                     Roof::Hip { slope, over } => (over, ax1 - ax0 >= az1 - az0, slope, false),
+                    Roof::Dome { over } => (over, ax1 - ax0 >= az1 - az0, 0.7, false),
                     Roof::Flat { parapet } => (0.0, true, 0.0, parapet > 0.0),
                     Roof::Bare => (0.0, true, 0.0, true),
                 };
@@ -11349,7 +11360,13 @@ pub fn render(
                 // A hip now and then, because a street where every
                 // roof is a gable has one silhouette repeated down
                 // it however the pitches vary.
-                let hipped = !flat && r01(kx, kz, 0x9153) < 0.30;
+                let hipped = !flat && r01(kx, kz, 0x9153) < 0.26;
+                // Rounded roofs on the better-built houses only, and a
+                // gable turned to face the street on a fair share of
+                // the rest, so a row of houses stops sharing one ridge.
+                let domed = !flat && !hipped && st >= 2 && r01(kx, kz, 0x9156) < 0.30
+                    || !flat && !hipped && st == 1 && r01(kx, kz, 0x9156) < 0.12;
+                let turned = r01(kx, kz, 0x9157) < 0.40;
                 let over = 0.16 + 0.22 * r01(kx, kz, 0x9154);
                 for m in masses.iter_mut().flatten() {
                     let Roof::Pitch { along_x, .. } = m.roof else {
@@ -11367,9 +11384,11 @@ pub fn render(
                         }
                     } else if hipped {
                         Roof::Hip { slope, over }
+                    } else if domed {
+                        Roof::Dome { over }
                     } else {
                         Roof::Pitch {
-                            along_x,
+                            along_x: along_x ^ turned,
                             slope,
                             over,
                         }
@@ -11913,20 +11932,39 @@ pub fn render(
                     // shows a sail is a fixed one and there is no
                     // reason to ever leave it.
                     let (cx, cz) = (mx, mz);
-                    let r0 = (bw.min(bd) * 0.5 - 0.15).max(0.8);
-                    let top = floor + 3.2;
-                    let rt = r0 * 0.70;
-                    shaft(t, cx, cz, floor - 0.3, top, r0, rt, stone, 4, None);
-                    cone(t, cx, cz, top, top + 0.85, rt * 1.22, 10, slate);
+                    // A tall tower tapering to a domed cap, with a plinth,
+                    // a gallery, a door and a window, so it stands over
+                    // the roofs round it instead of sitting among them.
+                    let r0 = (bw.min(bd) * 0.5 - 0.05).max(1.0);
+                    let top = floor + 4.7;
+                    let rt = r0 * 0.64;
+                    let dark = [stone[0] * 0.30, stone[1] * 0.27, stone[2] * 0.25];
+                    shaft(t, cx, cz, floor - 0.3, floor + 0.55, r0 * 1.10, r0 * 1.04, [stone[0] * 0.82, stone[1] * 0.80, stone[2] * 0.76], 8, None);
+                    shaft(t, cx, cz, floor + 0.55, top, r0 * 1.0, rt, stone, 8, None);
+                    // Gallery ring, a timber deck round the tower.
+                    let gy = floor + 2.55;
+                    let gr = r0 * 0.86 + 0.28;
+                    shaft(t, cx, cz, gy, gy + 0.12, gr, gr, plank, 8, None);
+                    shaft(t, cx, cz, gy + 0.12, gy + 0.2, gr * 0.9, gr * 0.9, [plank[0] * 0.7, plank[1] * 0.66, plank[2] * 0.6], 8, None);
+                    // Door and a window, on the side the camera sees.
+                    let fx = cx + TOCAM.x * (r0 * 0.96);
+                    let fz = cz + TOCAM.z * (r0 * 0.96);
+                    post(t, fx, fz, 0.17, floor, floor + 0.78, dark);
+                    let wr = r0 * 0.80;
+                    post(t, cx + TOCAM.x * wr, cz + TOCAM.z * wr, 0.10, floor + 3.35, floor + 3.8, dark);
+                    // Domed cap, with a finial.
+                    shaft(t, cx, cz, top, top + 0.16, rt * 1.30, rt * 1.30, [slate[0] * 0.8, slate[1] * 0.8, slate[2] * 0.8], 8, None);
+                    cone(t, cx, cz, top + 0.16, top + 1.2, rt * 1.22, 10, slate);
+                    post(t, cx, cz, 0.05, top + 1.2, top + 1.55, dark);
                     // The hub stands off the cap toward the viewer, so
                     // the sails clear the tower instead of being half
                     // buried in it.
                     let hub = (
                         cx + TOCAM.x * (rt * 1.1),
-                        top + 0.30,
+                        top + 0.45,
                         cz + TOCAM.z * (rt * 1.1),
                     );
-                    let arm = 1.7f32;
+                    let arm = 2.7f32;
                     // A mill is never not turning, and it turns faster
                     // the harder it blows.
                     //
@@ -11983,16 +12021,22 @@ pub fn render(
                         // boarded sail cloth on one side of it. Both
                         // face the camera square on, so neither can
                         // come out thinner than it was asked for.
-                        for (r0a, r1a, qa, qb, col) in [
-                            (0.12, arm, -0.055f32, 0.055f32, [c[0] * 0.62, c[1] * 0.56, c[2] * 0.5]),
-                            (
-                                arm * 0.22,
-                                arm,
-                                0.055,
-                                0.34,
-                                [c[0] * 1.18, c[1] * 1.14, c[2] * 1.04],
-                            ),
-                        ] {
+                        // Alternate sails are canvas, the others bare lattice.
+                        let cloth = if k % 2 == 0 {
+                            [0.86, 0.80, 0.66]
+                        } else {
+                            [c[0] * 1.18, c[1] * 1.14, c[2] * 1.04]
+                        };
+                        let wc = [c[0] * 0.62, c[1] * 0.56, c[2] * 0.5];
+                        let mut parts = vec![
+                            (0.12, arm, -0.055f32, 0.055f32, wc),
+                            (arm * 0.22, arm, 0.055, 0.42, cloth),
+                        ];
+                        // Cross bars over the sail.
+                        for f in [0.34f32, 0.50, 0.66, 0.82, 0.97] {
+                            parts.push((arm * f - 0.035, arm * f + 0.035, -0.055, 0.42, wc));
+                        }
+                        for (r0a, r1a, qa, qb, col) in parts {
                             t.quad(
                                 [
                                     p(
