@@ -158,11 +158,7 @@ impl Cam {
     fn project(&self, p: V3) -> (f32, f32, f32) {
         let d = p.sub(self.origin);
         (
-            self.cx
-                + d.dot(self.rx) / self.rx.dot(self.rx).sqrt() * 0.0
-                + d.x * self.rx.x
-                + d.y * self.rx.y
-                + d.z * self.rx.z,
+            self.cx + d.x * self.rx.x + d.y * self.rx.y + d.z * self.rx.z,
             self.cy - (d.x * self.ry.x + d.y * self.ry.y + d.z * self.ry.z),
             d.x * self.rz.x + d.y * self.rz.y + d.z * self.rz.z,
         )
@@ -9913,15 +9909,32 @@ pub fn render_into(
         // Scatter takes the road's wear with it, or the gravel in a
         // rut comes out the pale colour of the crown and fills the
         // one part of the street that is meant to be worn smooth.
+        let bio = bfx(player.0 as f32 + fx, player.1 as f32 + fz);
+        let roll = r01(wxk, wyk, 0x1A3);
+        let sd = shore(fx, fz);
+        let in_vortex = || {
+            let (wxf, wzf) = (player.0 as f32 + fx, player.1 as f32 + fz);
+            vort.iter().any(|v| {
+                let (dx, dz) = (wxf - v.x, wzf - v.z);
+                dx * dx + dz * dz < v.r * v.r
+            })
+        };
+        // What this spot grows, decided before the costly part: most
+        // spots grow nothing and need neither relief nor occlusion.
+        let stone = st > 0.12 && roll < st * 0.85;
+        let bush = gra > 0.25 && bio.arid > 0.25 && roll < bio.arid * 0.0048;
+        let tuft = gra > 0.25 && roll < (0.14 + gra * 0.42) * bio.veg;
+        let foam = sd < 5.0 || in_vortex();
+        if !(stone || bush || tuft || foam) {
+            return;
+        }
         let c = worn(c, fx, fz);
         let hh = h + relief(fx, fz, wet);
-        let bio = bfx(player.0 as f32 + fx, player.1 as f32 + fz);
         let (sxp, syp, _) = cam.project(V3::new(fx, hh, fz));
         if sxp < -4.0 || sxp > lw as f32 + 4.0 || syp < -12.0 || syp > lh as f32 + 4.0 {
             return;
         }
         let occ = occ_at(fx, fz);
-        let roll = r01(wxk, wyk, 0x1A3);
 
         // Breakers. The colour pass already paints foam on the water; this
         // is the part that makes a wave read as *crashing*, because a
@@ -9934,16 +9947,8 @@ pub fn render_into(
         // whirlpool needs its own way in: a vortex spits spray in deep
         // water, where `sd` is pinned at the maximum. The extra test is
         // a loop over a list that is nearly always empty.
-        let sd = shore(fx, fz);
         let surfy = smoothab(0.34, 0.16, hh);
-        let in_vortex = || {
-            let (wxf, wzf) = (player.0 as f32 + fx, player.1 as f32 + fz);
-            vort.iter().any(|v| {
-                let (dx, dz) = (wxf - v.x, wzf - v.z);
-                dx * dx + dz * dz < v.r * v.r
-            })
-        };
-        if surfy > 0.05 && (sd < 5.0 || in_vortex()) {
+        if surfy > 0.05 && foam {
             let s = surf(fx, fz, sd);
             let (w, shoal, strength) = (s.h, s.shoal, s.strength);
             // Only where the wave is actually breaking. `hh` already
@@ -9979,7 +9984,7 @@ pub fn render_into(
 
         // Cobbles and gravel. Density tracks stoniness, so the path
         // frays into the grass at its edges instead of ending on a line.
-        if st > 0.12 && roll < st * 0.85 {
+        if stone {
             let big = r01(wxk, wyk, 0x1A4);
             let rad = sstep * (0.22 + big * 0.32);
             // Narrow tone range. The old one spanned 0.55x to 1.10x of
@@ -10020,7 +10025,7 @@ pub fn render_into(
                     ),
                 );
             }
-        } else if gra > 0.25 && bio.arid > 0.25 && roll < bio.arid * 0.0048 {
+        } else if bush {
             // Dead bushes. Rare on purpose: the whole read of a desert
             // is emptiness with something in it, and at the density
             // that looks right for tufts these turn the ground into
@@ -10036,7 +10041,7 @@ pub fn render_into(
                 occ,
                 &shade,
             );
-        } else if gra > 0.25 && roll < (0.14 + gra * 0.42) * bio.veg {
+        } else if tuft {
             // Tufts. Billboarded so a blade never vanishes at this
             // resolution, and leaning so a field has a direction.
             //
@@ -10099,6 +10104,7 @@ pub fn render_into(
             m
         })
         .collect();
+    lap("sbuild");
     t.fill(&smeshes);
 
     lap("scatter");
