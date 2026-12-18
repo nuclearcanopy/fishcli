@@ -6912,9 +6912,9 @@ pub struct Air {
     /// How hard the air is moving. Turns the mill sails, and leans the
     /// rain.
     pub wind: f32,
-    /// How hard liquid water is falling. Drives the streaks, the sheen
-    /// on the ground and the rings where it lands, all three off this
-    /// one figure so they cannot disagree about whether it is raining.
+    /// How hard liquid water is falling. Drives the streaks and the
+    /// rings where it lands. Below zero is "stopped a moment ago": see
+    /// `rain_trend`.
     pub rain: f32,
     /// How hard snow is falling. Shares the streak pass with rain and
     /// none of its numbers: see `Weather::snow`.
@@ -6923,6 +6923,18 @@ pub struct Air {
     /// depth, so what is far off goes first: fog, and the whiteout half
     /// of a blizzard.
     pub haze: f32,
+    /// How soaked the ground is. Its own figure, not `rain`: ground
+    /// takes a while to wet through and longer to dry, so puddles come
+    /// up over a shower and linger after it instead of flashing on and
+    /// off with the weather.
+    pub wet: f32,
+    /// How fast `rain` and `snow` are changing, per tick. A drop is
+    /// drawn only if it would have been falling at the amount there was
+    /// when it set off, so a shower that is easing off stops starting
+    /// new drops and lets the ones in the air land, rather than
+    /// deleting them mid-fall.
+    pub rain_trend: f32,
+    pub snow_trend: f32,
 }
 
 impl Air {
@@ -6934,6 +6946,9 @@ impl Air {
             rain: 0.0,
             snow: 0.0,
             haze: 0.0,
+            wet: 0.0,
+            rain_trend: 0.0,
+            snow_trend: 0.0,
         }
     }
 }
@@ -8166,9 +8181,8 @@ pub fn render(
     };
 
     let up = V3::new(0.0, 1.0, 0.0);
-    // How wet the ground is. The same figure the falling rain is drawn
-    // from, so the two cannot disagree about whether it is raining.
-    let wetness = air.rain.clamp(0.0, 1.0);
+    // How wet the ground is: see `Air::wet`.
+    let wetness = air.wet.clamp(0.0, 1.0);
     // Halfway between the sun and the eye: the normal a mirror would
     // need to put one into the other, which is what a specular term
     // measures a surface against. Solved once, because within a frame
@@ -15854,7 +15868,6 @@ pub fn render(
             // always there, which reads as speckle on the ground
             // rather than as water hitting it.
             const LIFE: f64 = 8.0;
-            const SHOW: f32 = 0.45;
             // One impact a cell at a time, even in a cloudburst. A
             // second slot was tried and a storm came out with a ring
             // on every tile at once, which tiles: the rings stop
@@ -15862,9 +15875,6 @@ pub fn render(
             // pattern laid over the ground. A storm gets its weight
             // from the air instead, where there is room for it.
             const PER: u32 = 1;
-            // How many cells splash at all. Well under one, for the
-            // same reason.
-            let dens = 0.35 + 0.65 * rain;
             let mut rings: Vec<Ring> = Vec::with_capacity(1024);
             for dz in -gr..=gr {
                 for dx in -gr..=gr {
@@ -15881,6 +15891,17 @@ pub fn render(
                         continue;
                     }
                     let deck = matches!(tiles[k0], Tile::Dock);
+                    // Rain on open water rings outward and lingers; on
+                    // anything solid it is a small quick spatter. One
+                    // ring for both made every surface splash alike.
+                    // How many cells splash at all is well under one,
+                    // for the reason `PER` is.
+                    let pond = !deck && hgt[k0] < 0.2;
+                    let (show, dens) = if pond {
+                        (0.70f32, 0.08 + 0.17 * rain)
+                    } else {
+                        (0.22f32, 0.05 + 0.12 * rain)
+                    };
                     let (wx, wz) = (player.0 + dx, player.1 + dz);
                     for sl in 0..PER {
                         let o = h2(wx, wz, 0x5F1A_0000 + sl * 0x3B9) & 0xFFFF;
@@ -15916,7 +15937,7 @@ pub fn render(
                         // - the ring is the part worth seeing and a
                         // square-law fade spends the whole splash
                         // before it has opened.
-                        let la = age / SHOW;
+                        let la = age / show;
                         if la >= 1.0 {
                             continue;
                         }
@@ -15925,7 +15946,7 @@ pub fn render(
                         // identical ellipses is as much a giveaway as a
                         // field of identical streaks.
                         let sz = 0.70 + 0.60 * ((g >> 24) & 0xFF) as f32 * (1.0 / 256.0);
-                        let r = (0.04 + 0.34 * la) * sz;
+                        let r = if pond { 0.05 + 0.27 * la } else { 0.03 + 0.09 * la } * sz;
                         let fade = 1.0 - la * la;
                         let lift = cam.project(V3::new(lx, gy + 0.05, lz));
                         rings.push(Ring {
@@ -15935,8 +15956,8 @@ pub fn render(
                             ry: r * scale * sp,
                             d: lift.2,
                             rgb: shade(up, [0.97, 0.99, 1.02], occ_at(lx, lz)),
-                            alpha: fade * (0.50 + 0.30 * rain),
-                            thick: 1.5,
+                            alpha: fade * if pond { 0.20 + 0.16 * rain } else { 0.34 + 0.22 * rain },
+                            thick: if pond { 1.0 } else { 1.5 },
                         });
                     }
                 }
@@ -15948,25 +15969,31 @@ pub fn render(
         for pass in 0..2 {
             let flake = pass == 1;
             let amount = if flake { snowfall } else { rain };
-            if amount <= 0.004 {
-                continue;
-            }
-            // Layers of the lattice, each with its own salt: one drop a
+            let raw = if flake { air.snow } else { air.rain };
+            let trend = if flake { air.snow_trend } else { air.rain_trend };
+            // Slots of the lattice, each with its own salt: one drop a
             // tile is a thin shower and the honest way to thicken it is
             // more drops, not fatter ones. Fattening a streak past a
-            // pixel or two reads as sleet rather than rain.
-            let layers = if flake {
-                1 + (amount * 2.0).round() as i32
-            } else {
-                1 + (amount * 2.0).round() as i32
+            // pixel or two reads as sleet rather than rain. Each slot
+            // has its own threshold, so heavier rain fills slots one
+            // drop at a time instead of stepping a whole layer in.
+            const LAYERS: i32 = 3;
+            // Continuous down to nothing, so the last drops of a shower
+            // thin out rather than all going at once.
+            let share = |a: f32| -> f32 {
+                let a = a.clamp(0.0, 1.0);
+                if flake {
+                    0.85 * a.powf(0.5)
+                } else {
+                    0.42 * a.powf(0.6)
+                }
             };
             // World units of fall a tick. Snow is an order slower, and
             // that one figure is most of what makes it read as snow.
-            let speed = if flake {
-                0.08 + 0.07 * amount
-            } else {
-                0.90 + 0.50 * amount
-            };
+            // Fixed per kind, not off the amount: a drop's place is the
+            // clock times this, so a speed that eased with the weather
+            // would jump every drop on every frame of a change.
+            let speed = if flake { 0.12 } else { 1.20 };
             // Length of the streak, up its own path. Longer than a
             // frame's travel on purpose: a drop drawn as the distance it
             // actually covers in a sixtieth of a second is a dot, and
@@ -15974,7 +16001,7 @@ pub fn render(
             let len = if flake {
                 0.10 + 0.06 * amount
             } else {
-                0.70 + 0.55 * amount
+                0.45 + 0.30 * amount
             };
             // Sideways travel per unit of fall. Snow is light enough to
             // be carried much further by the same air.
@@ -15987,7 +16014,7 @@ pub fn render(
             let alpha = if flake {
                 (0.42 + 0.30 * amount).min(0.85)
             } else {
-                0.17 + 0.16 * amount
+                0.12 + 0.10 * amount
             };
             // Lit through the same path as everything else, so rain at
             // dusk is the colour dusk makes it rather than a fixed
@@ -16006,6 +16033,12 @@ pub fn render(
             // enough ticks in it that an f32 would stop resolving the
             // fraction, which is the one part of it the motion is.
             let rate = speed as f64 / FALL as f64;
+            // Ticks one drop takes to fall.
+            let fall_ticks = (1.0 / rate) as f32;
+            // Nothing falling now and nothing set off within one fall.
+            if raw.max(raw - trend * fall_ticks) <= 0.004 {
+                continue;
+            }
             let tbase = (phase * rate).rem_euclid(1.0) as f32;
             let mut flecks: Vec<Fleck> = Vec::with_capacity(2048);
             // Margins for the tile pre-cull, in low-res pixels. A cell
@@ -16032,7 +16065,7 @@ pub fn render(
                     // stands on it, so a roof catches its own rain.
                     let land = occh[at(dx, dz)];
                     let (wx, wz) = (player.0 + dx, player.1 + dz);
-                    for lyr in 0..layers {
+                    for lyr in 0..LAYERS {
                         let salt = 0x9A17_0000 + (lyr as u32) * 0x0002_F1B5 + (flake as u32) * 7;
                         let k = h2(wx, wz, salt);
                         // Four numbers out of one hash: where in the
@@ -16051,6 +16084,13 @@ pub fn render(
                         // of the projection: it has to be put in.
                         let var = ((k >> 26) & 0x3F) as f32 / 64.0;
                         let age = (tbase + off).fract();
+                        // Drawn at the amount there was when this drop
+                        // set off: see `Air::rain_trend`.
+                        let at_start = raw - trend * age * fall_ticks;
+                        let pick = (h2(wx, wz, salt ^ 0x51ED) & 0xFFFF) as f32 / 65536.0;
+                        if pick >= share(at_start) {
+                            continue;
+                        }
                         // Still to fall, in world units. The drop drifts
                         // downwind as it descends, so it is placed
                         // *upwind* of its cell by what it has left to
@@ -16262,6 +16302,29 @@ pub fn render(
 
 #[cfg(test)]
 mod tests {
+    /// Heavy rain leaves most of the view visible. It used to put a
+    /// streak or a ring over about half the screen at once, which read
+    /// as a curtain rather than as weather.
+    #[test]
+    fn heavy_rain_leaves_the_view_visible() {
+        let _turn = HEAVY.lock().unwrap_or_else(|e| e.into_inner());
+        let world = World::new(0xDEAD_BEEF);
+        let (w, h) = (420, 300);
+        let shot = |air: Air| render(&world, (0, 2), w, h, (1.0, 1.0, 1.0), 13.0, 40.0, air, Marks::default());
+        let dry = shot(Air::wind(0.45));
+        let storm = shot(Air { wind: 1.0, rain: 1.0, ..Air::wind(1.0) });
+        let (mut hit, mut n) = (0, 0);
+        for (a, b) in dry.px.chunks_exact(4).zip(storm.px.chunks_exact(4)) {
+            n += 1;
+            if (0..3).any(|k| a[k].abs_diff(b[k]) > 8) {
+                hit += 1;
+            }
+        }
+        let frac = hit as f64 / n as f64;
+        println!("storm covers {:.1}% of the view", frac * 100.0);
+        assert!(frac < 0.22, "storm covers {:.1}% of the view", frac * 100.0);
+    }
+
     /// The wet-cell cache answers for the world cell asked about, however
     /// far the player has walked since it was filled. It was keyed on the
     /// cell's offset from the player, so after a walk it handed back the
@@ -16478,6 +16541,8 @@ mod tests {
                     rain: 0.60,
                     snow: 0.0,
                     haze: 0.0,
+                    wet: 0.60,
+                    ..Air::default()
                 },
             ),
             (
@@ -16487,6 +16552,8 @@ mod tests {
                     rain: 1.0,
                     snow: 0.0,
                     haze: 0.0,
+                    wet: 1.0,
+                    ..Air::default()
                 },
             ),
             (
@@ -16496,6 +16563,8 @@ mod tests {
                     rain: 0.0,
                     snow: 1.0,
                     haze: 0.45,
+                    wet: 0.0,
+                    ..Air::default()
                 },
             ),
             (
@@ -16505,6 +16574,8 @@ mod tests {
                     rain: 0.0,
                     snow: 0.0,
                     haze: 0.80,
+                    wet: 0.0,
+                    ..Air::default()
                 },
             ),
         ];
@@ -17362,6 +17433,8 @@ mod tests {
                     rain: 0.60,
                     snow: 0.0,
                     haze: 0.0,
+                    wet: 0.60,
+                    ..Air::default()
                 },
             ),
         ] {
@@ -17483,6 +17556,8 @@ mod tests {
             rain: 0.60,
             snow: 0.0,
             haze: 0.0,
+            wet: 0.60,
+            ..Air::default()
         };
         let shot = |p: (i32, i32), slide: (f32, f32), air: Air| {
             render(
@@ -17566,6 +17641,8 @@ mod tests {
                     rain: 0.60,
                     snow: 0.0,
                     haze: 0.0,
+                    wet: 0.60,
+                    ..Air::default()
                 },
             ),
             (
@@ -17575,6 +17652,8 @@ mod tests {
                     rain: 1.0,
                     snow: 0.0,
                     haze: 0.0,
+                    wet: 1.0,
+                    ..Air::default()
                 },
             ),
             (
@@ -17584,6 +17663,8 @@ mod tests {
                     rain: 0.0,
                     snow: 0.55,
                     haze: 0.0,
+                    wet: 0.0,
+                    ..Air::default()
                 },
             ),
             (
@@ -17593,6 +17674,8 @@ mod tests {
                     rain: 0.0,
                     snow: 1.0,
                     haze: 0.45,
+                    wet: 0.0,
+                    ..Air::default()
                 },
             ),
             (
@@ -17602,6 +17685,8 @@ mod tests {
                     rain: 0.0,
                     snow: 0.0,
                     haze: 0.80,
+                    wet: 0.0,
+                    ..Air::default()
                 },
             ),
             // Drizzle, which is the state a weak effect disappears in.
@@ -17612,6 +17697,8 @@ mod tests {
                     rain: 0.22,
                     snow: 0.0,
                     haze: 0.0,
+                    wet: 0.22,
+                    ..Air::default()
                 },
             ),
         ];
@@ -17629,6 +17716,8 @@ mod tests {
             rain: 0.60,
             snow: 0.0,
             haze: 0.0,
+            wet: 0.60,
+            ..Air::default()
         };
         for n in 0..9 {
             let c = render(

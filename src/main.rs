@@ -205,6 +205,9 @@ fn run(terminal: &mut ratatui::DefaultTerminal) -> Result<()> {
                     rain: wx.rain(),
                     snow: wx.snow(),
                     haze: wx.haze(),
+                    wet: wx.rain(),
+                    rain_trend: 0.0,
+                    snow_trend: 0.0,
                 };
                 let scene_key = (app.player.x as u64 & 0xFFFF)
                     | ((app.player.y as u64 & 0xFFFF) << 16)
