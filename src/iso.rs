@@ -120,6 +120,31 @@ impl Cam {
         .scaled(scale)
     }
 
+    /// Put the screen centre on the world's pixel grid.
+    ///
+    /// `origin` is relative to `tile`, the player's tile, and slides
+    /// continuously with the walk. Rasterised as is, every world point
+    /// lands at a new sub-pixel phase each frame and every edge and
+    /// outline flickers. This moves the centre by under half a pixel so
+    /// a world point's screen position is `cx + world . r` minus a whole
+    /// number, the same phase on every frame. Worked in f64 off the
+    /// absolute position: a tile step is 14 and two thirds pixels, so the
+    /// phase has to come from where the eye is in the world, not from
+    /// the slide alone. Returns that whole-pixel camera offset, which
+    /// anchors the dither to the world too.
+    fn snap(&mut self, tile: (i32, i32)) -> (i64, i64) {
+        let o = [
+            tile.0 as f64 + self.origin.x as f64,
+            self.origin.y as f64,
+            tile.1 as f64 + self.origin.z as f64,
+        ];
+        let dot = |r: V3| o[0] * r.x as f64 + o[1] * r.y as f64 + o[2] * r.z as f64;
+        let (px, py) = (dot(self.rx), dot(self.ry));
+        self.cx += (px - px.round()) as f32;
+        self.cy -= (py - py.round()) as f32;
+        (px.round() as i64, py.round() as i64)
+    }
+
     fn scaled(mut self, s: f32) -> Self {
         self.rx = V3::new(self.rx.x * s, self.rx.y * s, self.rx.z * s);
         self.ry = V3::new(self.ry.x * s, self.ry.y * s, self.ry.z * s);
@@ -7410,12 +7435,14 @@ pub fn render(
     let srcf = slx.abs().max(slz.abs()).min(1.0);
     let src = (slx.round() as i32, slz.round() as i32);
     let eye_y = hgt[at(0, 0)] * (1.0 - srcf) + hgt[at(src.0, src.1)] * srcf;
-    let cam = Cam::new(
+    let mut cam = Cam::new(
         lw as f32,
         lh as f32,
         scale,
         V3::new(0.5 + slx, eye_y, 0.5 + slz),
     );
+    let (snap_x, snap_y) = cam.snap(player);
+    let cam = cam;
     // Screen position of a lattice point, ignoring its height. Height
     // only shifts a point upward, so one generous margin covers it.
     let flat_screen = |fx: f32, fz: f32| -> (f32, f32) {
@@ -16139,12 +16166,15 @@ pub fn render(
         .enumerate()
         .for_each(|(y, out)| {
             let ddy2 = (y as f32 - lcy).powi(2);
-            let bay = &BAYER[y & 3];
+            // Dither keyed on the world pixel, not the screen one: a
+            // screen-fixed pattern swims over the scene as it scrolls.
+            let bay = &BAYER[(y as i64 - snap_y).rem_euclid(4) as usize];
+            let dx0 = snap_x.rem_euclid(4) as usize;
             let crow = &t.col[y * lw as usize..][..lw as usize];
             let drow = &t.depth[y * lw as usize..][..lw as usize];
             for x in 0..lw as usize {
                 let vig = 1.0 - 0.52 * ((vigx[x] + ddy2) * inv_r2);
-                let b = bay[x & 3] * (1.0 / 16.0) - 0.5;
+                let b = bay[(x + dx0) & 3] * (1.0 / 16.0) - 0.5;
                 let mut c = crow[x];
                 // Murk, folded in here because this is the one pass
                 // that has both the finished colour and the depth it
@@ -17283,6 +17313,83 @@ mod tests {
     /// what a walking frame looks like, this one answers whether the
     /// weather is nailed down, and it answers it in a tenth of a second
     /// without anyone having to look at a picture.
+    /// A camera that moves a fraction of a rendered pixel must move the
+    /// picture by whole pixels and change nothing else.
+    ///
+    /// The scene is rasterised at a third of the output resolution, so a
+    /// camera sliding smoothly puts every edge at a new sub-pixel phase
+    /// each frame: an outline that covers a pixel centre on one frame
+    /// misses it on the next, and the whole view shimmers while the
+    /// player walks. Snapped to the world's pixel grid instead, two
+    /// frames a fraction of a pixel apart are the same picture moved by
+    /// an integer number of pixels. Compared in the middle of the view
+    /// (the vignette is a smooth screen-space ramp, so the frame edges
+    /// legitimately change a level or two) and away from the walking
+    /// figure, which is mid-stride in one frame and not the other.
+    #[test]
+    fn a_sliding_camera_moves_whole_pixels() {
+        let world = World::new(0xDEAD_BEEF);
+        let (w, h) = (420, 300);
+        let (lw, lh) = ((w / RES_DIV) as usize, (h / RES_DIV) as usize);
+        let low = |slide: (f32, f32)| -> Vec<[u8; 3]> {
+            let c = render(
+                &world,
+                (0, 2),
+                w,
+                h,
+                (1.0, 1.0, 1.0),
+                13.0,
+                40.0,
+                Air::wind(0.35),
+                Marks {
+                    slide,
+                    ..Marks::default()
+                },
+            );
+            let mut v = Vec::with_capacity(lw * lh);
+            for y in 0..lh {
+                for x in 0..lw {
+                    let i = ((y * RES_DIV as usize) * w as usize + x * RES_DIV as usize) * 4;
+                    v.push([c.px[i], c.px[i + 1], c.px[i + 2]]);
+                }
+            }
+            v
+        };
+        let a = low((0.0, 0.0));
+        for slide in [(0.1f32, 0.0f32), (0.0, 0.23), (0.37, -0.12)] {
+            let b = low(slide);
+            let (cx, cy) = (lw as i32 / 2, lh as i32 / 2);
+            let mut best = (usize::MAX, 0usize, (0, 0));
+            for sy in -4..=4i32 {
+                for sx in -4..=4i32 {
+                    let (mut bad, mut n) = (0, 0);
+                    for y in lh as i32 / 4..lh as i32 * 3 / 4 {
+                        for x in lw as i32 / 4..lw as i32 * 3 / 4 {
+                            if (x - cx).abs() < 14 && (cy - 18..cy + 8).contains(&y) {
+                                continue;
+                            }
+                            let (bx, by) = (x + sx, y + sy);
+                            let pa = a[y as usize * lw + x as usize];
+                            let pb = b[by as usize * lw + bx as usize];
+                            n += 1;
+                            if (0..3).any(|k| pa[k].abs_diff(pb[k]) > 4) {
+                                bad += 1;
+                            }
+                        }
+                    }
+                    if bad < best.0 {
+                        best = (bad, n, (sx, sy));
+                    }
+                }
+            }
+            let (bad, n, shift) = best;
+            assert!(
+                bad * 200 < n,
+                "slide {slide:?}: best whole-pixel shift {shift:?} still differs on {bad} of {n} pixels"
+            );
+        }
+    }
+
     #[test]
     fn rain_does_not_swim_with_the_camera() {
         let world = World::new(0xDEAD_BEEF);
@@ -18274,9 +18381,12 @@ mod tests {
             Air::wind(0.35),
             Marks::default(),
         );
-        let start = std::time::Instant::now();
+        // The fastest of N, not the mean: the suite renders on every core
+        // at once, and a mean measured the neighbours as much as this.
         const N: u32 = 5;
+        let mut per = f64::MAX;
         for i in 0..N {
+            let start = std::time::Instant::now();
             let _ = render(
                 &world,
                 (0, 2),
@@ -18300,8 +18410,8 @@ mod tests {
                     slide: (0.0, 0.0),
                 },
             );
+            per = per.min(start.elapsed().as_secs_f64() * 1000.0);
         }
-        let per = start.elapsed().as_secs_f64() * 1000.0 / N as f64;
         println!("iso frame: {per:.1} ms");
         assert!(per < 45.0, "frame too slow: {per:.1} ms");
     }
