@@ -5620,7 +5620,22 @@ pub fn dim_portal_for(x: i32, y: i32, seed: u32) -> Option<Dimension> {
     }
     let dest = dim_portal_candidate(x, y, seed)?;
     // Whole footprint must be on land, outside any village.
-    for &(dx, dy) in PORTAL_FRAME_OFFSETS {
+    let big = dest == Dimension::Pyramid;
+    let offs: &[(i32, i32)] = if big { &[] } else { PORTAL_FRAME_OFFSETS };
+    if big {
+        for dy in -PYR_DEPTH..=0 {
+            for dx in -PYR_HW..=PYR_HW {
+                let (fx, fy) = (x + dx, y + dy);
+                if cached_water_body_at(fx, fy, seed)
+                    || in_village_zone(fx, fy)
+                    || village_anchor_for(fx, fy, seed).is_some()
+                {
+                    return None;
+                }
+            }
+        }
+    }
+    for &(dx, dy) in offs {
         let fx = x + dx;
         let fy = y + dy;
         if cached_water_body_at(fx, fy, seed) {
@@ -5657,9 +5672,63 @@ fn arched_portal_at(x: i32, y: i32, seed: u32) -> Option<Dimension> {
     dim_portal_for(x, y, seed)
 }
 
+/// A pyramid is a monument: `2*PYR_HW+1` cells wide and `PYR_DEPTH+1`
+/// deep, the anchor at the middle of its south edge. The walls are
+/// `PortalFrame` cells like any other arch's, so it blocks the way.
+pub const PYR_HW: i32 = 10;
+pub const PYR_DEPTH: i32 = 20;
+
+thread_local! {
+    static PYRAMIDS: RefCell<std::collections::HashMap<(u32, i32, i32), std::rc::Rc<Vec<(i32, i32)>>>> =
+        RefCell::new(std::collections::HashMap::new());
+}
+
+/// Validated pyramid anchors in a 64x64 chunk, found once per chunk by
+/// a hash sweep that costs no more than the arch check did per cell.
+fn pyramid_anchors(cx: i32, cy: i32, seed: u32) -> std::rc::Rc<Vec<(i32, i32)>> {
+    PYRAMIDS.with(|c| {
+        if let Some(v) = c.borrow().get(&(seed, cx, cy)) {
+            return v.clone();
+        }
+        let mut found = Vec::new();
+        for y in cy * 64..cy * 64 + 64 {
+            for x in cx * 64..cx * 64 + 64 {
+                if hash2(x, y, seed.wrapping_add(0xD17F_02A1)) % 45000 == 13
+                    && dim_portal_for(x, y, seed) == Some(Dimension::Pyramid)
+                {
+                    found.push((x, y));
+                }
+            }
+        }
+        let v = std::rc::Rc::new(found);
+        c.borrow_mut().insert((seed, cx, cy), v.clone());
+        v
+    })
+}
+
+/// Offset of `(x, y)` from the anchor of the pyramid covering it.
+fn pyramid_frame_at(x: i32, y: i32, seed: u32) -> Option<(i32, i32)> {
+    let (c0x, c1x) = ((x - PYR_HW).div_euclid(64), (x + PYR_HW).div_euclid(64));
+    let (c0y, c1y) = (y.div_euclid(64), (y + PYR_DEPTH).div_euclid(64));
+    for cy in c0y..=c1y {
+        for cx in c0x..=c1x {
+            for &(ax, ay) in pyramid_anchors(cx, cy, seed).iter() {
+                let (dx, dy) = (x - ax, y - ay);
+                if dx.abs() <= PYR_HW && (-PYR_DEPTH..=0).contains(&dy) {
+                    return Some((dx, dy));
+                }
+            }
+        }
+    }
+    None
+}
+
 /// If `(x, y)` is a frame stone of some arched portal, return the
 /// destination dim and the cell's (dx, dy) offset from the anchor.
-fn portal_frame_at(x: i32, y: i32, seed: u32) -> Option<(Dimension, i32, i32)> {
+pub fn portal_frame_at(x: i32, y: i32, seed: u32) -> Option<(Dimension, i32, i32)> {
+    if let Some((dx, dy)) = pyramid_frame_at(x, y, seed) {
+        return Some((Dimension::Pyramid, dx, dy));
+    }
     for &(dx, dy) in PORTAL_FRAME_OFFSETS {
         if let Some(dest) = arched_portal_at(x - dx, y - dy, seed) {
             return Some((dest, dx, dy));

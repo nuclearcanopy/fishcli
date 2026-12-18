@@ -2432,6 +2432,8 @@ enum Gate {
     Grotto,
     /// Arched portal, modelled on its destination.
     Dim(Dimension),
+    /// One cell of a pyramid's body, at this offset from its anchor.
+    Pyr(i32, i32),
 }
 
 /// The gate a tile hosts, or `None` for everything else.
@@ -2448,6 +2450,10 @@ fn gate_at(t: Tile, wx: i32, wy: i32, seed: u32) -> Option<Gate> {
         }),
         Tile::MountainEntrance => Some(Gate::Grotto),
         Tile::DimPortal => crate::world::dim_portal_for(wx, wy, seed).map(Gate::Dim),
+        Tile::PortalFrame => match crate::world::portal_frame_at(wx, wy, seed) {
+            Some((Dimension::Pyramid, dx, dy)) => Some(Gate::Pyr(dx, dy)),
+            _ => None,
+        },
         _ => None,
     }
 }
@@ -3159,74 +3165,122 @@ where
         self.slab_shadow(sh, -0.84, 0.0, 0.84, 0.50, 1.6);
     }
 
-    /// Pyramid: a pyramid, built as mass.
-    ///
-    /// A flat marker was the complaint, so this is five receding courses
-    /// over the whole reserved footprint with a capstone on top. The
-    /// tall base course carries the doorway, which is a real gap in the
-    /// masonry with a portico standing proud of it, so the entrance
-    /// catches its own shadow instead of being a dark rectangle.
-    fn pyramid(&self, t: &mut Mesh, sh: &mut Mesh) {
+    /// The stepped courses of a pyramid: (half-width, bottom, top), over
+    /// a square `2*PYR_HW+1` cells across centred `PYR_DEPTH/2` cells
+    /// north of the anchor. The base course is tall for the doorway and
+    /// the last three taper to a point, because a capstone as wide as a
+    /// course reads as a flat top.
+    fn pyramid_courses() -> Vec<(f32, f32, f32)> {
+        let base = crate::world::PYR_HW as f32 + 0.5;
+        let mut v = Vec::new();
+        let sill = 1.7;
+        const N: usize = 13;
+        let step = (base - 1.2) / N as f32;
+        v.push((base, 0.0, sill));
+        for k in 1..N {
+            let y0 = sill + 0.5 * (k - 1) as f32;
+            v.push((base - step * k as f32, y0, y0 + 0.5));
+        }
+        let top = sill + 0.5 * (N - 1) as f32;
+        for (i, hw) in [0.55f32, 0.34, 0.16].into_iter().enumerate() {
+            v.push((hw, top + 0.3 * i as f32, top + 0.3 * (i + 1) as f32));
+        }
+        v
+    }
+
+    /// One cell of the pyramid body: every course's slice of this cell.
+    /// A cell builds only itself, so the monument is still there when
+    /// its anchor, 20 cells south of the apex, is off the screen.
+    fn pyramid_cell(&self, t: &mut Mesh, sh: &mut Mesh, dx: i32, dy: i32) {
         let sand = [0.68, 0.58, 0.37];
-        // Centred north of the anchor so the base covers the footprint
-        // the frame reserved and the south face lands on the anchor cell.
-        let cz = -1.25;
-        let base = 2.25;
-        let sill = 0.88;
-        self.slab_shadow(sh, -base, cz - base, base, cz + base, 1.8);
-        self.bx_door(
-            t,
-            [-base, 0.0, cz - base],
-            [base, sill, cz + base],
-            0.46,
-            jit(sand, self.wx, self.wy, 0xD501, 0.05),
-        );
-        self.mouth(t, 0.44, -0.04, 0.78, cz + base, 1.1, [0.34, 0.28, 0.20]);
-        const N: usize = 5;
-        for k in 0..N {
-            let hw = base * (1.0 - (k + 1) as f32 / (N + 1) as f32);
-            let y0 = sill + 0.44 * k as f32;
-            let c = jit(sand, self.wx, self.wy + k as i32, 0xD502, 0.07);
-            self.bx(t, [-hw, y0, cz - hw], [hw, y0 + 0.44, cz + hw], c);
-        }
-        let cap = base / (N + 1) as f32;
-        self.bx(
-            t,
-            [-cap, sill + 0.44 * N as f32, cz - cap],
-            [cap, sill + 0.44 * N as f32 + 0.28, cz + cap],
-            [0.80, 0.72, 0.48],
-        );
-        // Portico: two battered jambs and a lintel in a darker stone, so
-        // the doorway has an edge of its own against the face.
-        let trim = [0.50, 0.40, 0.26];
-        for sx in [-1.0f32, 1.0] {
-            self.bx(
+        let cz = -(crate::world::PYR_DEPTH as f32) * 0.5;
+        let (cx0, cx1) = (dx as f32 - 0.5, dx as f32 + 0.5);
+        let (cz0, cz1) = (dy as f32 - 0.5, dy as f32 + 0.5);
+        let courses = Self::pyramid_courses();
+        let inside = |hw: f32, x0: f32, z0: f32, x1: f32, z1: f32| {
+            x0 >= -hw - 1e-3 && x1 <= hw + 1e-3 && z0 >= cz - hw - 1e-3 && z1 <= cz + hw + 1e-3
+        };
+        let mut top = 0.0f32;
+        for (k, &(hw, y0, y1)) in courses.iter().enumerate() {
+            let (x0, x1) = (cx0.max(-hw), cx1.min(hw));
+            let (z0, z1) = (cz0.max(cz - hw), cz1.min(cz + hw));
+            if x1 - x0 < 1e-3 || z1 - z0 < 1e-3 {
+                continue;
+            }
+            // Wholly under the next course: nothing of it shows.
+            if let Some(&(nhw, ..)) = courses.get(k + 1) {
+                if inside(nhw, x0, z0, x1, z1) {
+                    continue;
+                }
+            }
+            top = top.max(y1);
+            // Anchor-relative to this cell's own origin.
+            let (ex, ez) = (dx as f32, dy as f32);
+            let (hx1, hz1) = (x1, z1);
+            let (x0, x1, z0, z1) = (x0 - ex, x1 - ex, z0 - ez, z1 - ez);
+            // One colour per course, not per cell: a jitter keyed on the
+            // cell made a checkerboard of separate blocks.
+            let c = jit(sand, 0, k as i32, 0xD502, 0.04);
+            let c = if k >= courses.len() - 3 { [0.80, 0.72, 0.48] } else { c };
+            if k == 0 && dx == 0 && dy == 0 {
+                self.bx_door(t, [x0, y0, z0], [x1, y1, z1], 0.46, c);
+                continue;
+            }
+            // Only the faces that are really the course's edge: where
+            // the slice is clipped by the cell, the neighbour carries on.
+            let edge_x = (hx1 - hw).abs() < 1e-3;
+            let edge_z = (hz1 - (cz + hw)).abs() < 1e-3;
+            self.face(
                 t,
-                [sx * 0.46, 0.0, cz + base - 0.02],
-                [sx * 0.66, 0.80, cz + base + 0.24],
-                trim,
+                [[x0, y1, z0], [x1, y1, z0], [x1, y1, z1], [x0, y1, z1]],
+                V3::new(0.0, 1.0, 0.0),
+                [c[0] * 1.08, c[1] * 1.07, c[2] * 1.05],
+                false,
             );
-        }
-        self.bx(
-            t,
-            [-0.74, 0.80, cz + base - 0.04],
-            [0.74, 0.98, cz + base + 0.26],
-            trim,
-        );
-        if self.detail {
-            for sx in [-1.0f32, 1.0] {
-                self.stone(
+            if edge_x {
+                self.face(
                     t,
-                    sx * 1.7,
-                    1.05,
-                    0.24,
-                    0.34,
-                    0.9,
-                    [0.60, 0.52, 0.35],
-                    0x5501,
+                    [[x1, y1, z0], [x1, y1, z1], [x1, y0, z1], [x1, y0, z0]],
+                    V3::new(1.0, 0.0, 0.0),
+                    c,
+                    false,
                 );
             }
+            if edge_z {
+                self.face(
+                    t,
+                    [[x0, y1, z1], [x1, y1, z1], [x1, y0, z1], [x0, y0, z1]],
+                    V3::new(0.0, 0.0, 1.0),
+                    [c[0] * 0.93, c[1] * 0.95, c[2] * 0.98],
+                    false,
+                );
+            }
+            // Shadow from the outer edge of the base course only, so
+            // there are no seams across the body.
+            if k == 0 && (edge_x || edge_z || x0 + ex <= -hw + 1e-3 || z0 + ez <= cz - hw + 1e-3) {
+                self.slab_shadow(sh, x0, z0, x1, z1, y1);
+            }
         }
+        if (dx, dy) == (0, 0) {
+            // The doorway: a recess behind the gap, a portico of darker
+            // stone round it, and two worn markers either side.
+            self.mouth(t, 0.44, -0.04, 1.55, 0.5, 2.4, [0.34, 0.28, 0.20]);
+            let trim = [0.50, 0.40, 0.26];
+            for sx in [-1.0f32, 1.0] {
+                self.bx(t, [sx * 0.46, 0.0, 0.46], [sx * 0.66, 1.62, 0.74], trim);
+            }
+            self.bx(t, [-0.74, 1.62, 0.44], [0.74, 1.90, 0.76], trim);
+            if self.detail {
+                for sx in [-1.0f32, 1.0] {
+                    self.stone(t, sx * 1.7, 1.05, 0.24, 0.34, 0.9, [0.60, 0.52, 0.35], 0x5501);
+                }
+            }
+        }
+    }
+
+    /// The anchor cell of a pyramid: its slice, with the doorway.
+    fn pyramid(&self, t: &mut Mesh, sh: &mut Mesh) {
+        self.pyramid_cell(t, sh, 0, 0);
     }
 
     /// Colosseum: one bay of a stadium.
@@ -4149,6 +4203,7 @@ where
             Gate::Adit => self.adit(t, sh),
             Gate::Shaft => self.shaft(t, sh),
             Gate::Grotto => self.grotto(t, sh),
+            Gate::Pyr(dx, dy) => self.pyramid_cell(t, sh, dx, dy),
             Gate::Dim(d) => match d {
                 Dimension::Pyramid => self.pyramid(t, sh),
                 Dimension::Colosseum => self.colosseum(t, sh),
@@ -18437,6 +18492,7 @@ mod tests {
                             Gate::Shaft => "Lakebed".to_string(),
                             Gate::Grotto => "MountainCave".to_string(),
                             Gate::Dim(d) => format!("{d:?}"),
+                            Gate::Pyr(..) => return None,
                         },
                         (x, y),
                     ))
@@ -18556,6 +18612,60 @@ mod tests {
         for (name, p) in [("south", (x, y + 8)), ("mid", (x, y - 10)), ("east", (x + 20, y - 8))] {
             let c = render(&world, p, 1332, 940, (1.0, 1.0, 1.0), 10.0, 40.0, Air::wind(0.35), Marks::default());
             ppm(&format!("mountain-{name}"), &c, 1332, 940);
+        }
+    }
+
+    /// The pyramid is raised cell by cell, so the apex shows with the
+    /// anchor 14 cells off the south edge of the view.
+    #[test]
+    fn the_pyramid_apex_shows_without_its_anchor() {
+        let world = World::new(0xDEAD_BEEF);
+        let (ax, ay) = (573, -1991);
+        let count = |at: (i32, i32)| {
+            let c = render(
+                &world,
+                at,
+                400,
+                300,
+                (1.0, 1.0, 1.0),
+                10.0,
+                40.0,
+                Air::wind(0.35),
+                Marks::default(),
+            );
+            // Pale, uniform sand: the masonry's top faces.
+            c.px.chunks_exact(4)
+                .filter(|p| p[0] > 215 && p[1] > 180 && p[2] < 150)
+                .count()
+        };
+        let (on, off) = (count((ax, ay - 20)), count((ax + 60, ay + 40)));
+        assert!(on > off * 3 + 500, "on {on} off {off}");
+    }
+
+    /// The pyramid in full, from the south, and with its anchor scrolled
+    /// out of frame (the body is built cell by cell).
+    #[test]
+    #[ignore]
+    fn dump_pyramid() {
+        let world = World::new(0xDEAD_BEEF);
+        let (ax, ay) = (573, -1991);
+        assert_eq!(
+            crate::world::dim_portal_for(ax, ay, world.seed),
+            Some(Dimension::Pyramid)
+        );
+        for (name, at) in [("south", (ax, ay + 6)), ("north", (ax, ay - 14))] {
+            let c = render(
+                &world,
+                at,
+                1332,
+                940,
+                (1.0, 1.0, 1.0),
+                10.0,
+                40.0,
+                Air::wind(0.35),
+                Marks::default(),
+            );
+            ppm(&format!("pyramid-{name}"), &c, 1332, 940);
         }
     }
 
