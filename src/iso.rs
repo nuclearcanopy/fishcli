@@ -7001,7 +7001,12 @@ pub fn render(
     let sp = PITCH.sin();
     let hx = (lw as f32 / (2.0 * 0.7071 * scale)) as i32 + 3;
     let hy = (lh as f32 / (2.0 * 0.7071 * sp * scale)) as i32 + 7;
-    let radius = hx.max(hy).min(50);
+    // The screen corners are the farthest any tile on screen gets: a
+    // corner sits hx/2 + hy/2 tiles out along one ground axis. Two more
+    // for the walk, which slides the eye up to a tile off the player's
+    // own. It used to be max(hx, hy) capped at 50, and the cap is what
+    // left the corners of a large window empty.
+    let radius = (hx + hy + 1) / 2 + 2;
 
     let span = (radius * 2 + 1) as usize;
     let at = |dx: i32, dy: i32| -> usize {
@@ -16206,6 +16211,10 @@ pub fn render(
         });
 
     lap("post");
+    // Pixels nothing was drawn on: the void past the tile window.
+    #[cfg(test)]
+    tests::VOID.with(|v| v.set(t.depth.iter().filter(|d| d.is_infinite()).count()));
+
     // Point upscale. Each source row is expanded once and then block
     // copied to the rows it covers, rather than recomputing the
     // horizontal mapping for every output pixel. Duplicate rows are the
@@ -16253,6 +16262,44 @@ pub fn render(
 
 #[cfg(test)]
 mod tests {
+    thread_local! {
+        /// Pixels the last `render` on this thread drew nothing on.
+        pub(super) static VOID: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    /// Held by the frame-time test and by the tests that render, so the
+    /// timing measures a frame and not its neighbours.
+    static HEAVY: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// Every pixel of the view gets drawn, at any window size and with
+    /// the camera slid to either end of a step. A tile window too small
+    /// for the screen shows as empty corners.
+    #[test]
+    fn the_view_has_no_void_at_its_corners() {
+        let _turn = HEAVY.lock().unwrap_or_else(|e| e.into_inner());
+        let world = World::new(0xDEAD_BEEF);
+        for (w, h) in [(1184, 752), (1500, 1000), (2100, 1500), (2400, 1500), (2600, 900)] {
+            for slide in [(0.0f32, 0.0f32), (0.9, 0.0), (-0.9, 0.0), (0.0, 0.9), (0.0, -0.9)] {
+                let _ = render(
+                    &world,
+                    (0, 2),
+                    w,
+                    h,
+                    (1.0, 1.0, 1.0),
+                    13.0,
+                    40.0,
+                    Air::wind(0.35),
+                    Marks {
+                        slide,
+                        ..Marks::default()
+                    },
+                );
+                let n = VOID.with(|v| v.get());
+                assert_eq!(n, 0, "{w}x{h} slide {slide:?}: {n} empty pixels");
+            }
+        }
+    }
+
     use super::*;
 
     /// The renderer runs inside a 20fps tick, so a frame has 50ms total
@@ -16999,6 +17046,7 @@ mod tests {
     /// the ones that cross a tile boundary are the ones that broke.
     #[test]
     fn a_click_on_a_pier_picks_the_pier() {
+        let _turn = HEAVY.lock().unwrap_or_else(|e| e.into_inner());
         let world = World::new(0xDEAD_BEEF);
         let player = (0, 2);
         let (w, h) = (1184, 752);
@@ -17339,6 +17387,7 @@ mod tests {
     /// figure, which is mid-stride in one frame and not the other.
     #[test]
     fn a_sliding_camera_moves_whole_pixels() {
+        let _turn = HEAVY.lock().unwrap_or_else(|e| e.into_inner());
         let world = World::new(0xDEAD_BEEF);
         let (w, h) = (420, 300);
         let (lw, lh) = ((w / RES_DIV) as usize, (h / RES_DIV) as usize);
@@ -17403,6 +17452,7 @@ mod tests {
 
     #[test]
     fn rain_does_not_swim_with_the_camera() {
+        let _turn = HEAVY.lock().unwrap_or_else(|e| e.into_inner());
         let world = World::new(0xDEAD_BEEF);
         let (w, h) = (420, 300);
         let wet = Air {
@@ -18223,6 +18273,7 @@ mod tests {
     /// hold across the whole loop including the reversals.
     #[test]
     fn a_stride_is_paced_off_the_ground_covered() {
+        let _turn = HEAVY.lock().unwrap_or_else(|e| e.into_inner());
         // Windowed, not sample by sample. The ruler here is a sum of
         // chords standing in for an arc, and at the tight reversals
         // of the eight one chord is a fraction of the arc it
@@ -18295,6 +18346,7 @@ mod tests {
     /// the sum, this is the thing that says so.
     #[test]
     fn a_villager_clears_their_own_front_door() {
+        let _turn = HEAVY.lock().unwrap_or_else(|e| e.into_inner());
         // From the wall model: the opening runs to 0.78 of the way
         // from the floor to the eave, and the eave is `wall_h`.
         // From the house model: a cottage's eave is 1.48 above its
@@ -18325,6 +18377,7 @@ mod tests {
     /// looks like the shadows are sliding the wrong way round the day.
     #[test]
     fn a_shadow_falls_away_from_the_sun() {
+        let _turn = HEAVY.lock().unwrap_or_else(|e| e.into_inner());
         let radius = 5;
         let span = (radius * 2 + 1) as usize;
         let at = |dx: i32, dy: i32| -> usize {
@@ -18380,6 +18433,7 @@ mod tests {
 
     #[test]
     fn frame_fits_in_the_tick_budget() {
+        let _turn = HEAVY.lock().unwrap_or_else(|e| e.into_inner());
         let world = World::new(0xDEAD_BEEF);
         // Warm the tile caches the way real play would.
         let _ = render(
@@ -18489,6 +18543,7 @@ mod tests {
         }
     }
 }
+
 
 
 
