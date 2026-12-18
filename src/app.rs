@@ -632,6 +632,10 @@ pub struct App {
     /// 30 minutes per harvest. Survives day rollover · the cooldown is the
     /// only gate, since a daily-only lock made the world feel barren.
     pub foraged_cooldown: std::collections::HashMap<(crate::world::Dimension, i32, i32), u64>,
+    /// When the recent forages happened (wall-clock seconds), for the
+    /// diminishing return in `try_forage_at`. Not saved: it only spans
+    /// a couple of minutes.
+    forage_recent: std::collections::VecDeque<u64>,
     /// Scales: persistent token currency. Drops at ~5% per fish catch.
     pub scales: u64,
     /// Per-axis token spend. Read via `scales_bonus(axis)` and applied
@@ -869,6 +873,7 @@ impl App {
             bugs_picked_day_id: 0,
             soil_dug_today: std::collections::HashSet::new(),
             foraged_cooldown: std::collections::HashMap::new(),
+            forage_recent: std::collections::VecDeque::new(),
             scales: 0,
             scales_spent: std::collections::BTreeMap::new(),
             prestige_count: 0,
@@ -7192,6 +7197,22 @@ impl App {
                 return true;
             }
         }
+        // Not every tree has something in it, and a patch picked over
+        // runs dry: the odds fall with each forage in the last couple of
+        // minutes. Without this, right-clicking down a wood filled the
+        // bag, because every tree is its own cooldown.
+        const WINDOW: u64 = 120;
+        while self.forage_recent.front().is_some_and(|&t| now.saturating_sub(t) > WINDOW) {
+            self.forage_recent.pop_front();
+        }
+        let chance = forage_chance(self.forage_recent.len());
+        self.forage_recent.push_back(now);
+        if crate::fish::next_rand_f32(&mut self.rng_state) >= chance {
+            // Searched and empty: this tree is done for a while too.
+            self.foraged_cooldown.insert(key, now + 10 * 60);
+            self.narrator.say(format!("You {} but find nothing.", action.verb()));
+            return true;
+        }
         let Some(bait_id) = crate::forage::pick(table, &mut self.rng_state) else {
             return false;
         };
@@ -9967,6 +9988,13 @@ fn direction_for(code: KeyCode) -> Option<(i32, i32)> {
 /// explore every tile it can reach before giving up. The bound is what
 /// stops that generating terrain until it runs out of memory. What it
 /// no longer does is refuse a destination that is plainly on screen.
+/// Odds a forage finds anything, after `recent` forages in the last
+/// two minutes: 55% fresh, a third of that after four, near nothing
+/// after a dozen.
+fn forage_chance(recent: usize) -> f32 {
+    0.55 / (1.0 + 0.5 * recent as f32 * recent as f32 / 4.0)
+}
+
 const PATH_RADIUS: i32 = 96;
 
 /// Search window for a goal `reach` tiles away: room for a detour of
@@ -12620,6 +12648,15 @@ mod tests {
         // falling then.
         assert!(steps[zero + 50].snow_trend < 0.0, "tail too short");
         assert!(steps.last().unwrap().snow_trend == 0.0, "tail never ended");
+    }
+
+    /// Clearing a wood tree by tree does not fill the bag: a run of
+    /// thirty forages in a couple of minutes finds a handful of things.
+    #[test]
+    fn foraging_a_whole_wood_runs_dry() {
+        let expected: f32 = (0..30).map(super::forage_chance).sum();
+        assert!(expected < 5.0, "about {expected:.1} finds from 30 trees");
+        assert!(super::forage_chance(0) > 0.5, "a first search usually finds something");
     }
 
     /// A burst of clicks between two ticks plans one route, to the last
