@@ -188,10 +188,25 @@ struct Target {
 
 type FrameBufs = (Vec<[f32; 3]>, Vec<f32>, Vec<(f32, f32)>);
 
+/// The tile window of the last frame. See its use in `render_into`.
+#[derive(Default)]
+struct TileWin {
+    key: Option<((i32, i32), i32, u32, Dimension, u64)>,
+    hgt: Vec<f32>,
+    occh: Vec<f32>,
+    cragh: Vec<f32>,
+    col: Vec<[f32; 3]>,
+    surf: Vec<Surf>,
+    tiles: Vec<Tile>,
+    road: Vec<Option<crate::world::RoadCell>>,
+    folk: Vec<Option<&'static crate::npc::Npc>>,
+}
+
 thread_local! {
     /// A rendering thread's framebuffers, between frames. See
     /// `Target::new`.
     static FRAME_BUFS: std::cell::Cell<Option<FrameBufs>> = const { std::cell::Cell::new(None) };
+    static TILE_WIN: std::cell::Cell<Option<TileWin>> = const { std::cell::Cell::new(None) };
 }
 
 impl Drop for Target {
@@ -8287,102 +8302,107 @@ pub fn render_into(
     );
     let bfx = |wxf: f32, wzf: f32| -> BiomeFx { blat.at(wxf, wzf) };
 
-    let mut hgt = vec![0.0f32; span * span];
-    // Second height field, terrain plus whatever stands on it. The
-    // shadow march reads this one so a rampart keeps casting a
-    // rampart's shadow even though the terrain under it is now flat.
-    let mut occh = vec![0.0f32; span * span];
-    // Third field, terrain plus the crags the object pass stacks on top
-    // of it. This is the one the *ground* marches: see `crag_h`. It
-    // deliberately does not carry buildings or boulders, because those
-    // throw a projected footprint on the ground instead.
-    let mut cragh = vec![0.0f32; span * span];
-    let mut col = vec![[0.0f32; 3]; span * span];
-    let mut surf = vec![Surf::Plain; span * span];
-    let mut tiles = vec![Tile::Grass; span * span];
-    // Which cells are carriageway rather than open paving. Resolved
-    // here, with the rest of the per-tile field, because the ground
-    // mesh is four facets to a tile and the scatter nine spots: asked
-    // from either of those the same question would be put four or nine
-    // times over for one answer that cannot vary inside a cell.
-    let mut road: Vec<Option<crate::world::RoadCell>> = vec![None; span * span];
-    // Who is standing on each cell. Answered here rather than in the
-    // object pass because `npc_at_dim` is a scan of the roster plus a
-    // settlement lookup, and this pass is already parallel over rows
-    // and already paying the cache miss on the cell: the alternative
-    // was the same query again, per cell, from inside the per-object
-    // closure. Cost is reported as part of the `tiles` stage under
-    // FISHCLI_ISO_PROF.
-    let mut folk: Vec<Option<&'static crate::npc::Npc>> = vec![None; span * span];
-    // One rayon task per row. The tile caches are read lock-free from
-    // every worker by design, so the window costs one row's latency
-    // rather than the whole square's.
-    (
-        hgt.par_chunks_mut(span),
-        occh.par_chunks_mut(span),
-        cragh.par_chunks_mut(span),
-        col.par_chunks_mut(span),
-        surf.par_chunks_mut(span),
-        tiles.par_chunks_mut(span),
-        road.par_chunks_mut(span),
-        folk.par_chunks_mut(span),
-    )
-        .into_par_iter()
-        .enumerate()
-        .for_each(|(j, (hgt, occh, cragh, col, surf, tiles, road, folk))| {
-            let wy = player.1 - radius + j as i32;
-            for dx in 0..span {
-                let wx = player.0 - radius + dx as i32;
-                let tl = world.get_cached(wx, wy);
-                folk[dx] = crate::npc::npc_at_dim(wx, wy, world.dim, world.seed);
-                let (_, c, sf) = tile_look(tl);
-                // Ground takes its palette from the biome, read at the
-                // tile centre. The tile keeps its own brightness
-                // relative to open grass, which is how the floor of a
-                // wood stays a shade darker than the field beside it
-                // once both have been recoloured.
-                let c = if takes_biome(sf) {
-                    let g = bfx(wx as f32 + 0.5, wy as f32 + 0.5).ground;
-                    let k = luma(c) / luma(tile_look(Tile::Grass).1);
-                    [g[0] * k, g[1] * k, g[2] * k]
-                } else {
-                    c
-                };
-                hgt[dx] = tile_h(tl, wx, wy);
-                occh[dx] = solid_h(tl, wx, wy);
-                cragh[dx] = hgt[dx] + crag_h(tl);
-                // Rock takes its colour from height: dark scree at the
-                // foot, banded strata above it, pale at the crest.
-                let c = if matches!(tl, Tile::Mountain | Tile::MountainSnow) {
-                    let e = hgt[dx];
-                    let k = (e / crate::world::MOUNTAIN_PEAK).clamp(0.0, 1.0);
-                    let band = 0.5 + 0.5 * (e * 3.1 + r01(wx / 4, wy / 4, 0x5712) * 2.0).sin();
-                    let rock = [
-                        0.22 + 0.17 * k + 0.06 * band,
-                        0.23 + 0.17 * k + 0.05 * band,
-                        0.27 + 0.17 * k + 0.05 * band,
-                    ];
-                    if tl == Tile::MountainSnow {
-                        let m = ((e - 7.4) / 2.6).clamp(0.0, 1.0);
-                        [
-                            rock[0] + (0.80 - rock[0]) * (0.55 + 0.45 * m),
-                            rock[1] + (0.83 - rock[1]) * (0.55 + 0.45 * m),
-                            rock[2] + (0.88 - rock[2]) * (0.55 + 0.45 * m),
-                        ]
+    // The tile window depends on nothing but the player's tile, the
+    // view radius and the world, so between steps it is the same window
+    // frame after frame. Kept from the last frame and rebuilt only when
+    // one of those moves; the world's cache generation covers a chopped
+    // tree or an opened chest.
+    let win_key = (player, radius, world.seed, world.dim, crate::world::world_get_gen());
+    let mut win = TILE_WIN.with(|c| c.take()).unwrap_or_default();
+    let fresh = win.key != Some(win_key);
+    let n = span * span;
+    if fresh {
+        win.key = Some(win_key);
+        win.hgt.resize(n, 0.0);
+        win.occh.resize(n, 0.0);
+        win.cragh.resize(n, 0.0);
+        win.col.resize(n, [0.0; 3]);
+        win.surf.resize(n, Surf::Plain);
+        win.tiles.resize(n, Tile::Grass);
+        win.road.resize(n, None);
+        win.folk.resize(n, None);
+    }
+    let TileWin {
+        hgt: ref mut hgt,
+        occh: ref mut occh,
+        cragh: ref mut cragh,
+        col: ref mut col,
+        surf: ref mut surf,
+        tiles: ref mut tiles,
+        road: ref mut road,
+        folk: ref mut folk,
+        ..
+    } = win;
+    if fresh {
+        (
+            hgt.par_chunks_mut(span),
+            occh.par_chunks_mut(span),
+            cragh.par_chunks_mut(span),
+            col.par_chunks_mut(span),
+            surf.par_chunks_mut(span),
+            tiles.par_chunks_mut(span),
+            road.par_chunks_mut(span),
+            folk.par_chunks_mut(span),
+        )
+            .into_par_iter()
+            .enumerate()
+            .for_each(|(j, (hgt, occh, cragh, col, surf, tiles, road, folk))| {
+                let wy = player.1 - radius + j as i32;
+                for dx in 0..span {
+                    let wx = player.0 - radius + dx as i32;
+                    let tl = world.get_cached(wx, wy);
+                    folk[dx] = crate::npc::npc_at_dim(wx, wy, world.dim, world.seed);
+                    let (_, c, sf) = tile_look(tl);
+                    // Ground takes its palette from the biome, read at the
+                    // tile centre. The tile keeps its own brightness
+                    // relative to open grass, which is how the floor of a
+                    // wood stays a shade darker than the field beside it
+                    // once both have been recoloured.
+                    let c = if takes_biome(sf) {
+                        let g = bfx(wx as f32 + 0.5, wy as f32 + 0.5).ground;
+                        let k = luma(c) / luma(tile_look(Tile::Grass).1);
+                        [g[0] * k, g[1] * k, g[2] * k]
                     } else {
-                        rock
-                    }
-                } else {
-                    c
-                };
-                col[dx] = jit(c, wx, wy, 0xA11C, 0.09);
-                surf[dx] = sf;
-                tiles[dx] = tl;
-                road[dx] = (tl == Tile::Path && world.dim == Dimension::Surface)
-                    .then(|| crate::world::road_at(wx, wy))
-                    .flatten();
-            }
-        });
+                        c
+                    };
+                    hgt[dx] = tile_h(tl, wx, wy);
+                    occh[dx] = solid_h(tl, wx, wy);
+                    cragh[dx] = hgt[dx] + crag_h(tl);
+                    // Rock takes its colour from height: dark scree at the
+                    // foot, banded strata above it, pale at the crest.
+                    let c = if matches!(tl, Tile::Mountain | Tile::MountainSnow) {
+                        let e = hgt[dx];
+                        let k = (e / crate::world::MOUNTAIN_PEAK).clamp(0.0, 1.0);
+                        let band = 0.5 + 0.5 * (e * 3.1 + r01(wx / 4, wy / 4, 0x5712) * 2.0).sin();
+                        let rock = [
+                            0.22 + 0.17 * k + 0.06 * band,
+                            0.23 + 0.17 * k + 0.05 * band,
+                            0.27 + 0.17 * k + 0.05 * band,
+                        ];
+                        if tl == Tile::MountainSnow {
+                            let m = ((e - 7.4) / 2.6).clamp(0.0, 1.0);
+                            [
+                                rock[0] + (0.80 - rock[0]) * (0.55 + 0.45 * m),
+                                rock[1] + (0.83 - rock[1]) * (0.55 + 0.45 * m),
+                                rock[2] + (0.88 - rock[2]) * (0.55 + 0.45 * m),
+                            ]
+                        } else {
+                            rock
+                        }
+                    } else {
+                        c
+                    };
+                    col[dx] = jit(c, wx, wy, 0xA11C, 0.09);
+                    surf[dx] = sf;
+                    tiles[dx] = tl;
+                    road[dx] = (tl == Tile::Path && world.dim == Dimension::Surface)
+                        .then(|| crate::world::road_at(wx, wy))
+                        .flatten();
+                }
+            });
+    }
+    let (hgt, occh, cragh, col, surf, tiles, road, folk) =
+        (&*hgt, &*occh, &*cragh, &*col, &*surf, &*tiles, &*road, &*folk);
 
     lap("tiles");
     // Whirlpools that can reach the view. `VR_MAX` of slack so one whose
@@ -17849,6 +17869,7 @@ pub fn render_into(
         }
     });
     lap("post+upscale");
+    TILE_WIN.with(|c| c.set(Some(win)));
 }
 
 #[cfg(test)]
@@ -20504,13 +20525,20 @@ mod tests {
             ((-27, -4), Air { snow: 0.7, ..Air::wind(0.2) }, 17.2),
             ((40, 60), Air { haze: 0.6, ..Air::wind(0.1) }, 6.0),
         ];
-        for (k, (p, air, hour)) in scenes.into_iter().enumerate() {
+        let hash = |p, air, hour| {
             let c = render(&world, p, 1500, 1000, (1.0, 0.97, 0.92), hour, 7.25, air, marks);
             let mut hsh: u64 = 0xcbf29ce484222325;
             for b in &c.px {
                 hsh = (hsh ^ *b as u64).wrapping_mul(0x100000001b3);
             }
-            println!("FRAMEHASH {k} {hsh:016x}");
+            hsh
+        };
+        for (k, (p, air, hour)) in scenes.into_iter().enumerate() {
+            // Twice: the second frame is built from whatever the first
+            // left cached, and has to come out the same.
+            let (a, b) = (hash(p, air, hour), hash(p, air, hour));
+            assert_eq!(a, b, "scene {k}: a frame from cached state differs");
+            println!("FRAMEHASH {k} {a:016x}");
         }
     }
 
@@ -20524,10 +20552,19 @@ mod tests {
         let world = World::new(0xDEAD_BEEF);
         let (w, h) = (2560, 1600);
         let air = |k: usize| if k == 1 { Air { rain: 0.8, wet: 0.8, ..Air::wind(0.5) } } else { Air::wind(0.35) };
-        for k in 0..2 {
+        // 0: standing, dry. 1: standing, rain. 2: walking east, dry, a
+        // tile every four frames, which is the worst case for anything
+        // kept between frames.
+        for k in 0..3 {
             for i in 0..40 {
+                let (p, slide) = if k == 2 {
+                    ((i / 4, 2), (-((i % 4) as f32) / 4.0 + 1.0, 0.0))
+                } else {
+                    ((0, 2), (0.0, 0.0))
+                };
+                let marks = Marks { slide, ..Marks::default() };
                 let start = std::time::Instant::now();
-                let _ = render(&world, (0, 2), w, h, (1.0, 1.0, 1.0), 13.0, i as f64 * 0.37, air(k), Marks::default());
+                let _ = render(&world, p, w, h, (1.0, 1.0, 1.0), 13.0, i as f64 * 0.37, air(k), marks);
                 if i >= 10 {
                     eprintln!("  TOTAL{k}: {:.2} ms", start.elapsed().as_secs_f64() * 1000.0);
                 }

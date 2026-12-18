@@ -715,6 +715,10 @@ fn get_cache_index(packed: u64) -> usize {
 /// Bump the global generation. Every cached entry stamped with a prior
 /// gen is implicitly invalidated. Called after mutable world state
 /// changes that affect tile dispatch (chopped trees, dim-portal flips).
+pub fn world_get_gen() -> u64 {
+    GET_GEN.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 pub fn bump_world_get_gen() {
     GET_GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 }

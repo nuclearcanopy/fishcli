@@ -88,7 +88,19 @@ pub fn npcs() -> &'static [Npc] {
 /// in mines, etc. Procedural villages on the Surface also get a
 /// blacksmith and a fishmonger, looked up by the world generator.
 pub fn npc_at_dim(x: i32, y: i32, dim: Dimension, seed: u32) -> Option<&'static Npc> {
-    if let Some(n) = npcs().iter().find(|n| n.x == x && n.y == y && n.dim == dim) {
+    // Indexed by cell: the renderer asks for every tile in view on every
+    // frame, and the walk planner for every tile it searches, so a scan
+    // of the whole list per call was a million comparisons a frame. The
+    // first NPC listed at a cell wins, as the scan's `find` did.
+    static AT: OnceLock<HashMap<(i32, i32, Dimension), &'static Npc>> = OnceLock::new();
+    let at = AT.get_or_init(|| {
+        let mut m = HashMap::new();
+        for n in npcs() {
+            m.entry((n.x, n.y, n.dim)).or_insert(n);
+        }
+        m
+    });
+    if let Some(n) = at.get(&(x, y, dim)) {
         return Some(n);
     }
     if matches!(dim, Dimension::Surface) {
