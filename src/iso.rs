@@ -18561,9 +18561,18 @@ mod tests {
         );
         // The fastest of N, not the mean: the suite renders on every core
         // at once, and a mean measured the neighbours as much as this.
+        // Up to three rounds a second apart: the app tests generate
+        // whole worlds on every core, and a burst of that is not this
+        // renderer being slow. A real regression is slow in all three.
         const N: u32 = 5;
         let mut per = f64::MAX;
-        for i in 0..N {
+        for i in 0..N * 3 {
+            if i > 0 && i % N == 0 {
+                if per < 45.0 {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_secs(1));
+            }
             let start = std::time::Instant::now();
             let _ = render(
                 &world,

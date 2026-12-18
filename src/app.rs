@@ -575,6 +575,11 @@ pub struct App {
     /// Something right-clicked to be used: the walk goes to a tile beside
     /// it and, on arrival, the player turns to it and interacts.
     pub interact_at: Option<(i32, i32)>,
+    /// The last tile right-clicked since the previous tick. Clicks only
+    /// record and show the target; the route is planned once per tick,
+    /// for whichever click came last, so mashing the button costs one
+    /// search a tick rather than one a click (`resolve_click`).
+    pending_click: Option<(i32, i32)>,
     /// The weather as drawn, eased toward `current_weather` a tick at a
     /// time (`step_air`). `None` until the first tick, which takes the
     /// weather as it stands so a game loaded in a storm opens in one.
@@ -895,6 +900,7 @@ impl App {
             walk_to: None,
             walk_path: std::collections::VecDeque::new(),
             interact_at: None,
+            pending_click: None,
             air: None,
             air_rest: 0,
             walk_stall: 0,
@@ -2730,6 +2736,7 @@ impl App {
 
     pub fn tick(&mut self) {
         self.step_air();
+        self.resolve_click();
         let _tick_scope = crate::perf::Scope::new("tick.total");
         self.anim_tick = self.anim_tick.wrapping_add(1);
         if self.player.valu != self.last_seen_valu {
@@ -3162,6 +3169,23 @@ impl App {
         if !matches!(self.scene, Scene::Overworld) {
             return;
         }
+        // Shown at once; planned on the next tick.
+        self.pending_click = Some(tile);
+        if self.interactable_at(tile.0, tile.1) {
+            self.interact_at = Some(tile);
+        } else {
+            self.interact_at = None;
+            self.walk_to = Some(tile);
+        }
+    }
+
+    /// Plan the walk for the last click since the previous tick.
+    pub fn resolve_click(&mut self) {
+        let Some(tile) = self.pending_click.take() else { return };
+        if !matches!(self.scene, Scene::Overworld) {
+            self.cancel_walk();
+            return;
+        }
         if self.interactable_at(tile.0, tile.1) {
             self.click_use(tile);
             return;
@@ -3236,12 +3260,12 @@ impl App {
             self.use_adjacent(obj);
             return;
         }
-        let best = sides
-            .iter()
-            .filter_map(|&s| self.path_to(s).filter(|p| !p.is_empty()).map(|p| (s, p)))
-            .min_by_key(|(_, p)| p.len());
-        if let Some((side, path)) = best {
-            self.walk_to = Some(side);
+        let reach = (here.0 - obj.0).abs().max((here.1 - obj.1).abs());
+        let path = path_bfs_any(here, path_window(reach), |x, y| self.can_walk(x, y), |x, y| {
+            sides.contains(&(x, y))
+        });
+        if let Some(path) = path.filter(|p| !p.is_empty()) {
+            self.walk_to = path.last().copied();
             self.walk_path = path.into();
             self.interact_at = Some(obj);
         }
@@ -3285,12 +3309,16 @@ impl App {
     /// supplies "can the player stand here".
     fn path_to(&self, goal: (i32, i32)) -> Option<Vec<(i32, i32)>> {
         let start = (self.player.x, self.player.y);
-        path_bfs(start, goal, PATH_RADIUS, |x, y| {
-            let t = self.world.get_cached(x, y);
-            (t.walkable() || (self.player.on_boat && is_boatable(t)))
-                && !self.faceless.iter().any(|&(fx, fy)| fx == x && fy == y)
-                && npc::npc_at_dim(x, y, self.world.dim, self.world.seed).is_none()
-        })
+        let reach = (goal.0 - start.0).abs().max((goal.1 - start.1).abs());
+        path_bfs(start, goal, path_window(reach), |x, y| self.can_walk(x, y))
+    }
+
+    /// Whether the player can stand on a tile, for route planning.
+    fn can_walk(&self, x: i32, y: i32) -> bool {
+        let t = self.world.get_cached(x, y);
+        (t.walkable() || (self.player.on_boat && is_boatable(t)))
+            && !self.faceless.iter().any(|&(fx, fy)| fx == x && fy == y)
+            && npc::npc_at_dim(x, y, self.world.dim, self.world.seed).is_none()
     }
 
     /// Consume one tile of the planned route. Called once per tick.
@@ -9941,6 +9969,14 @@ fn direction_for(code: KeyCode) -> Option<(i32, i32)> {
 /// no longer does is refuse a destination that is plainly on screen.
 const PATH_RADIUS: i32 = 96;
 
+/// Search window for a goal `reach` tiles away: room for a detour of
+/// about the same size again, not the whole `PATH_RADIUS` square. The
+/// full window is 37k tiles, each a terrain lookup and an NPC scan, and
+/// a click on somewhere unreachable used to search all of it.
+fn path_window(reach: i32) -> i32 {
+    (reach * 2 + 12).min(PATH_RADIUS)
+}
+
 /// Eight-connected breadth-first route from `start` to `goal`, confined to
 /// a `r`-tile window around `start`, over tiles `passable` accepts. The
 /// returned route excludes `start` and ends on `goal`.
@@ -9967,6 +10003,20 @@ fn path_bfs(
     if (goal.0 - start.0).abs() > r || (goal.1 - start.1).abs() > r {
         return None;
     }
+    if !passable(goal.0, goal.1) {
+        return None;
+    }
+    path_bfs_any(start, r, passable, |x, y| (x, y) == goal)
+}
+
+/// `path_bfs` to the nearest tile `is_goal` accepts: one search for
+/// "any side of this stall" instead of one per side.
+fn path_bfs_any(
+    start: (i32, i32),
+    r: i32,
+    passable: impl Fn(i32, i32) -> bool,
+    is_goal: impl Fn(i32, i32) -> bool,
+) -> Option<Vec<(i32, i32)>> {
     let span = (r * 2 + 1) as usize;
     let idx = |x: i32, y: i32| ((y - start.1 + r) as usize) * span + (x - start.0 + r) as usize;
     // Memoised: the corner rule re-probes tiles the expansion already
@@ -9984,9 +10034,6 @@ fn path_bfs(
             }
         }
     };
-    if !open(&mut cache, goal.0, goal.1) {
-        return None;
-    }
     // u32::MAX is "unvisited"; the root gets its own marker so the
     // unwind knows where to stop.
     const UNVISITED: u32 = u32::MAX;
@@ -10023,7 +10070,7 @@ fn path_bfs(
                 continue;
             }
             prev[k] = idx(x, y) as u32;
-            if (nx, ny) == goal {
+            if is_goal(nx, ny) {
                 let mut out = vec![(nx, ny)];
                 let mut cur = k;
                 while prev[cur] != ROOT {
@@ -12486,6 +12533,7 @@ mod tests {
         let mut app = App::fresh();
         let goal = (app.player.x + 2, app.player.y + 2);
         app.click_tile(goal);
+        app.resolve_click();
         // Open dock south-east of the spawn, so the route is two diagonal
         // steps · not the four an orthogonal-only search would need.
         assert_eq!(app.walk_path.len(), 2, "route: {:?}", app.walk_path);
@@ -12574,6 +12622,41 @@ mod tests {
         assert!(steps.last().unwrap().snow_trend == 0.0, "tail never ended");
     }
 
+    /// A burst of clicks between two ticks plans one route, to the last
+    /// one, and every click shows its target immediately.
+    #[test]
+    fn mashed_clicks_plan_once_for_the_last() {
+        let mut app = App::fresh();
+        let (px, py) = (app.player.x, app.player.y);
+        for k in 0..50 {
+            let t = (px + 1 + k % 3, py + 1);
+            app.click_tile(t);
+            assert_eq!(app.marks().target.or(app.marks().focus), Some(t));
+        }
+        let last = (px + 1 + 49 % 3, py + 1);
+        app.resolve_click();
+        assert_eq!(app.walk_path.back().copied(), Some(last), "route: {:?}", app.walk_path);
+    }
+
+    /// Clicking somewhere no route reaches is cheap: the search window
+    /// follows the distance clicked rather than always being the whole
+    /// 193-tile square.
+    #[test]
+    fn a_click_on_somewhere_unreachable_is_cheap() {
+        let mut app = App::fresh();
+        let (px, py) = (app.player.x, app.player.y);
+        // Deep water a few tiles off the spawn's pier, walkable for
+        // nobody on foot.
+        let t0 = std::time::Instant::now();
+        for k in 0..40 {
+            app.click_tile((px - 6 - k % 5, py + 8));
+            app.resolve_click();
+        }
+        let per = t0.elapsed().as_secs_f64() * 1000.0 / 40.0;
+        println!("unreachable click: {per:.2} ms");
+        assert!(per < 5.0, "{per:.2} ms per click");
+    }
+
     /// Right-clicking something usable walks to the tile beside it and
     /// uses it on arrival, with the yellow focus on the object (not on
     /// the tile walked to) the whole way.
@@ -12593,6 +12676,7 @@ mod tests {
                     }
                     let mut probe = App::fresh();
                     probe.click_tile((x, y));
+                    probe.resolve_click();
                     if probe.interact_at == Some((x, y)) {
                         found = Some((x, y));
                         break 'search;
@@ -12603,6 +12687,11 @@ mod tests {
         let obj = found.expect("nothing usable within reach of the spawn");
         let said = app.narrator.last().map(str::to_owned);
         app.click_tile(obj);
+        // Outlined the moment it is clicked, before any tick plans the
+        // route.
+        assert_eq!(app.marks().focus, Some(obj));
+        assert!(app.walk_path.is_empty(), "planned inside the click");
+        app.resolve_click();
         assert_eq!(app.interact_at, Some(obj));
         let m = app.marks();
         assert_eq!(m.focus, Some(obj), "the object is outlined");
