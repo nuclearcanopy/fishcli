@@ -572,6 +572,9 @@ pub struct App {
     /// moves at exactly the speed a held key would.
     pub walk_to: Option<(i32, i32)>,
     pub walk_path: std::collections::VecDeque<(i32, i32)>,
+    /// Something right-clicked to be used: the walk goes to a tile beside
+    /// it and, on arrival, the player turns to it and interacts.
+    pub interact_at: Option<(i32, i32)>,
     /// Ticks spent failing to make progress along `walk_path`. Something
     /// can move into the route after it is planned (an NPC, the tide), so
     /// a walk that stops getting anywhere is abandoned rather than
@@ -884,6 +887,7 @@ impl App {
             hover_tile: None,
             walk_to: None,
             walk_path: std::collections::VecDeque::new(),
+            interact_at: None,
             walk_stall: 0,
             saved_play_secs: 0,
             pinned_quest: None,
@@ -3110,9 +3114,15 @@ impl App {
         if !matches!(self.scene, Scene::Overworld) {
             return crate::iso::Marks::default();
         }
+        // A usable thing is outlined in yellow while hovered and for the
+        // whole walk to it; the plain hover and the walk's own target
+        // ring give way to it.
+        let hover_use = self.hover_tile.filter(|&(x, y)| self.interactable_at(x, y));
+        let focus = self.interact_at.or(hover_use);
         crate::iso::Marks {
-            hover: self.hover_tile,
-            target: self.walk_to,
+            hover: self.hover_tile.filter(|_| hover_use.is_none()),
+            target: self.walk_to.filter(|_| self.interact_at.is_none()),
+            focus,
             cast: self.cast.as_ref().map(|c| crate::iso::CastView {
                 bobber: c.bobber,
                 facing: self.player.facing,
@@ -3142,6 +3152,10 @@ impl App {
         if !matches!(self.scene, Scene::Overworld) {
             return;
         }
+        if self.interactable_at(tile.0, tile.1) {
+            self.click_use(tile);
+            return;
+        }
         // A live cast pins the player's feet, and reeling in used to be
         // reachable only from the keyboard. Now that the overworld is
         // driven by the mouse, asking to walk somewhere has to imply
@@ -3161,12 +3175,85 @@ impl App {
         }
     }
 
+    /// Something the player can walk up to and use: a person, a door, a
+    /// station, a portal or a forage spot. Water is left out on purpose:
+    /// it is most of the map, so outlining it on hover would be noise,
+    /// and right-clicking it keeps meaning "walk there".
+    pub fn interactable_at(&self, x: i32, y: i32) -> bool {
+        if (x, y) == (self.player.x, self.player.y) {
+            return false;
+        }
+        let dim = self.world.dim;
+        if npc::npc_at_dim(x, y, dim, self.world.seed).is_some() {
+            return true;
+        }
+        if dim == crate::world::Dimension::Mines && self.faceless.contains(&(x, y)) {
+            return true;
+        }
+        let t = self.world.get_cached(x, y);
+        if matches!(
+            t,
+            Tile::DoorRod
+                | Tile::DoorSchool
+                | Tile::DimPortal
+                | Tile::MineEntrance
+                | Tile::MineExit
+                | Tile::MountainEntrance
+                | Tile::DoorHouse
+                | Tile::Smelter
+                | Tile::Forge
+                | Tile::CookingPot
+                | Tile::BaitBench
+                | Tile::Chest
+                | Tile::OreRock
+                | Tile::Well
+        ) {
+            return true;
+        }
+        crate::forage::forage_at(t, self.world.biome(x, y), dim).is_some()
+    }
+
+    /// Right-click on something usable: walk to the nearest tile beside
+    /// it (four-way, the way `interact_facing` looks), then use it.
+    fn click_use(&mut self, obj: (i32, i32)) {
+        if self.cast.is_some() {
+            self.cancel_cast();
+        }
+        self.cancel_walk();
+        let here = (self.player.x, self.player.y);
+        let sides = [(1, 0), (-1, 0), (0, 1), (0, -1)].map(|(dx, dy)| (obj.0 + dx, obj.1 + dy));
+        if sides.contains(&here) {
+            self.use_adjacent(obj);
+            return;
+        }
+        let best = sides
+            .iter()
+            .filter_map(|&s| self.path_to(s).filter(|p| !p.is_empty()).map(|p| (s, p)))
+            .min_by_key(|(_, p)| p.len());
+        if let Some((side, path)) = best {
+            self.walk_to = Some(side);
+            self.walk_path = path.into();
+            self.interact_at = Some(obj);
+        }
+    }
+
+    /// Turn to a neighbouring tile and use whatever is there.
+    fn use_adjacent(&mut self, obj: (i32, i32)) {
+        let (dx, dy) = (obj.0 - self.player.x, obj.1 - self.player.y);
+        if dx.abs() + dy.abs() != 1 {
+            return;
+        }
+        self.player.facing = (dx, dy);
+        self.interact_facing();
+    }
+
     /// Abandon the route only. Must not touch the cast: `tick_walk`
     /// calls this precisely *because* a cast has started, so cancelling
     /// the cast here reeled the line in on the tick after every throw.
     pub fn cancel_walk(&mut self) {
         self.walk_path.clear();
         self.walk_to = None;
+        self.interact_at = None;
         self.walk_stall = 0;
     }
 
@@ -3215,6 +3302,9 @@ impl App {
             self.walk_stall = 0;
             if self.walk_path.is_empty() {
                 self.walk_to = None;
+                if let Some(obj) = self.interact_at.take() {
+                    self.use_adjacent(obj);
+                }
             }
         } else if now != before {
             // Landed somewhere the route did not expect (a boat dismount,
@@ -12308,6 +12398,73 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
         assert_eq!((app.player.x, app.player.y), goal);
+    }
+
+    /// Right-clicking something usable walks to the tile beside it and
+    /// uses it on arrival, with the yellow focus on the object (not on
+    /// the tile walked to) the whole way.
+    #[test]
+    fn a_right_clicked_object_is_walked_to_and_used() {
+        let mut app = App::fresh();
+        let (px, py) = (app.player.x, app.player.y);
+        // The nearest usable thing a few steps off that has a reachable
+        // side, searched rather than hardcoded so a worldgen change moves
+        // the test with it instead of breaking it.
+        let mut found = None;
+        'search: for r in 2..12 {
+            for y in py - r..=py + r {
+                for x in px - r..=px + r {
+                    if (x - px).abs().max((y - py).abs()) != r || !app.interactable_at(x, y) {
+                        continue;
+                    }
+                    let mut probe = App::fresh();
+                    probe.click_tile((x, y));
+                    if probe.interact_at == Some((x, y)) {
+                        found = Some((x, y));
+                        break 'search;
+                    }
+                }
+            }
+        }
+        let obj = found.expect("nothing usable within reach of the spawn");
+        let said = app.narrator.last().map(str::to_owned);
+        app.click_tile(obj);
+        assert_eq!(app.interact_at, Some(obj));
+        let m = app.marks();
+        assert_eq!(m.focus, Some(obj), "the object is outlined");
+        assert_eq!(m.target, None, "not the tile beside it");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(6);
+        while app.interact_at.is_some() && std::time::Instant::now() < deadline {
+            app.tick();
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        assert_eq!(app.interact_at, None, "never arrived");
+        let d = (obj.0 - app.player.x, obj.1 - app.player.y);
+        assert_eq!(d.0.abs() + d.1.abs(), 1, "stopped beside it");
+        assert_eq!(app.player.facing, d, "facing it");
+        assert!(
+            !matches!(app.scene, Scene::Overworld) || app.narrator.last().map(str::to_owned) != said,
+            "arrived but nothing was used at {obj:?}"
+        );
+    }
+
+    #[test]
+    fn hovering_an_object_outlines_it() {
+        let mut app = App::fresh();
+        let (px, py) = (app.player.x, app.player.y);
+        let obj = (px - 12..=px + 12)
+            .flat_map(|x| (py - 12..=py + 12).map(move |y| (x, y)))
+            .find(|&(x, y)| app.interactable_at(x, y))
+            .expect("nothing usable near the spawn");
+        app.set_hover(Some(obj));
+        let m = app.marks();
+        assert_eq!((m.focus, m.hover), (Some(obj), None));
+        let plain = (px + 1, py);
+        if !app.interactable_at(plain.0, plain.1) {
+            app.set_hover(Some(plain));
+            let m = app.marks();
+            assert_eq!((m.focus, m.hover), (None, Some(plain)));
+        }
     }
 
     #[test]

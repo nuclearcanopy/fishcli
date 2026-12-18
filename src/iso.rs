@@ -6336,6 +6336,11 @@ pub struct Marks {
     pub hover: Option<(i32, i32)>,
     /// Tile the player has clicked and is walking toward.
     pub target: Option<(i32, i32)>,
+    /// Something the player can use: under the cursor, or clicked and
+    /// being walked to. Outlined in the target's yellow and drawn over
+    /// whatever stands on the tile, so a stall or a person reads as
+    /// picked rather than hiding the ring under itself.
+    pub focus: Option<(i32, i32)>,
     pub cast: Option<CastView>,
     /// Where the player visually is, relative to the tile they logically
     /// occupy, in tiles. Movement is tile-based, but snapping the camera
@@ -15711,15 +15716,17 @@ pub fn render(
     // it sits on instead of slicing through a slope. The hover ring is a
     // shadow on the grass; the target ring is a lamp, so it stays legible
     // on sand, stone and water alike.
-    for (mark, rgb, alpha, thick, lift) in [
+    for (mark, rgb, alpha, thick, lift, on_top) in [
         (
             marks.hover,
             [0.02, 0.03, 0.05f32],
             0.60f32,
             0.105f32,
             0.035f32,
+            false,
         ),
-        (marks.target, [1.00, 0.84, 0.26f32], 0.94, 0.115, 0.055),
+        (marks.target, [1.00, 0.84, 0.26f32], 0.94, 0.115, 0.055, false),
+        (marks.focus, [1.00, 0.84, 0.26f32], 0.94, 0.115, 0.055, true),
     ] {
         let Some((mtx, mty)) = mark else { continue };
         let (dx, dy) = (mtx - player.0, mty - player.1);
@@ -15757,7 +15764,10 @@ pub fn render(
                 };
                 let q = pts.map(|(u, v)| {
                     let (lx, lz) = (x0 + u, z0 + v);
-                    cam.project(V3::new(lx, hq(lx, lz), lz))
+                    let p = cam.project(V3::new(lx, hq(lx, lz), lz));
+                    // Wins every depth test: the focus ring is a
+                    // selection, read through what stands on the tile.
+                    if on_top { (p.0, p.1, -1.0e6) } else { p }
                 });
                 t.quad_blend(q, rgb, alpha);
             }
@@ -16268,6 +16278,7 @@ mod tests {
             Air::wind(0.35),
             Marks {
                 hover: Some((2, 1)),
+                focus: None,
                 target: Some((-2, 4)),
                 cast: Some(CastView {
                     bobber: (0, 6),
@@ -17792,6 +17803,7 @@ mod tests {
                 Air::wind(0.35),
                 Marks {
                     hover: None,
+                    focus: None,
                     target: None,
                     cast: Some(CastView {
                         bobber: (stand.0, stand.1 + 4),
@@ -18398,6 +18410,7 @@ mod tests {
                 Air::wind(0.35),
                 Marks {
                     hover: Some((3, 2)),
+                    focus: None,
                     target: Some((-4, 5)),
                     cast: Some(CastView {
                         bobber: (-2, 3),
@@ -18428,6 +18441,7 @@ mod tests {
         let world = World::new(0xDEAD_BEEF);
         let marks = Marks {
             hover: Some((3, 2)),
+            focus: None,
             target: Some((-4, 5)),
             cast: Some(CastView {
                 bobber: (-2, 3),

@@ -59,6 +59,11 @@ impl Narrator {
         }
     }
 
+    #[cfg(test)]
+    pub fn last(&self) -> Option<&str> {
+        self.messages.back().map(String::as_str)
+    }
+
     pub fn say(&mut self, msg: impl Into<String>) {
         if self.messages.len() == MAX {
             self.messages.pop_front();
