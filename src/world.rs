@@ -5960,6 +5960,21 @@ fn mountain_anchor_for_band(band: i32, db: i32, seed: u32, spine: bool) -> Optio
 /// width is MOUNTAIN_HALF_W * (1 - dy / MOUNTAIN_H) · then perlin-warped
 /// so the edge is jagged.
 pub fn mountain_at(x: i32, y: i32, seed: u32) -> Option<Tile> {
+    mountain_cell(x, y, seed).map(|(t, _)| t)
+}
+
+/// Elevation of a mountain cell above the plain, in tile units, or
+/// `None` off the massif. A smooth dome of distance-from-the-edge
+/// (highest in the middle of the footprint) broken up by ridged noise,
+/// so the renderer can lift it as terrain instead of stacking blocks.
+pub fn mountain_elev(x: i32, y: i32, seed: u32) -> Option<f32> {
+    mountain_cell(x, y, seed).map(|(_, e)| e)
+}
+
+/// Peak elevation, for colouring by height.
+pub const MOUNTAIN_PEAK: f32 = 12.0;
+
+fn mountain_cell(x: i32, y: i32, seed: u32) -> Option<(Tile, f32)> {
     let band = y.div_euclid(RIVER_BAND_H);
     for db in -2..=2 {
         for spine in [true, false] {
@@ -5980,15 +5995,26 @@ pub fn mountain_at(x: i32, y: i32, seed: u32) -> Option<Tile> {
             if (dx.abs() as f32) > half_w {
                 continue;
             }
+            // Distance to the nearest edge of the footprint, roughly.
+            let d_side = (half_w - dx.abs() as f32) * 0.8 + 0.5;
+            let d_base = dy as f32 + 0.5;
+            let d_top = (MOUNTAIN_H - dy) as f32 * 0.7 + 0.5;
+            let d = d_side.min(d_base).min(d_top);
+            let dome = (d / 9.0).clamp(0.0, 1.0).powf(0.85);
+            let n = value_noise_fractal(x, y, h ^ 0x3C7E_5EED, 0.16, 3);
+            // Ridged: bright along the creases of the noise.
+            let ridge = 1.0 - (n * 2.0).abs().min(1.0);
+            let elev = (MOUNTAIN_PEAK * dome * (0.80 + 0.30 * n) + 1.6 * ridge * dome.sqrt()).max(0.4);
+            let elev = elev.min(MOUNTAIN_PEAK + 1.0);
             // entrance cell: middle of the base, one row above the base row
             if dx == 0 && dy == 1 {
-                return Some(Tile::MountainEntrance);
+                return Some((Tile::MountainEntrance, elev));
             }
-            // top 30% snow-capped
-            if progress > 0.65 {
-                return Some(Tile::MountainSnow);
+            // Snow lies above the snow line, which wanders with the noise.
+            if elev > 7.4 + 1.5 * n {
+                return Some((Tile::MountainSnow, elev));
             }
-            return Some(Tile::Mountain);
+            return Some((Tile::Mountain, elev));
         }
     }
     None

@@ -6165,8 +6165,16 @@ fn tree_kind(wx: i32, wy: i32, sandy: bool, cold: bool, tundra: bool) -> Tree {
 /// base. Anything the object pass draws standing on the ground is
 /// therefore flattened to `PLOT_H` here and gets its height back as
 /// geometry instead.
+/// World seed the mountain relief is read with; set by `render`/`pick`.
+static MOUNTAIN_SEED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
 #[inline]
 fn tile_h(tl: Tile, wx: i32, wy: i32) -> f32 {
+    // A mountain is terrain: the field carries its whole shape.
+    if matches!(tl, Tile::Mountain | Tile::MountainSnow) {
+        let seed = MOUNTAIN_SEED.load(std::sync::atomic::Ordering::Relaxed);
+        return crate::world::mountain_elev(wx, wy, seed).unwrap_or(2.7);
+    }
     let (th, _, sf) = tile_look(tl);
     let th = if stands_on_ground(tl) { PLOT_H } else { th };
     if sf == Surf::Water {
@@ -6218,7 +6226,7 @@ fn solid_h(tl: Tile, wx: i32, wy: i32) -> f32 {
 fn crag_h(t: Tile) -> f32 {
     use Tile::*;
     match t {
-        CaveWall | OreRock | Stalactite | InfernoWall | Mountain | MountainSnow | Stalagmite => {
+        CaveWall | OreRock | Stalactite | InfernoWall | Stalagmite => {
             tile_look(t).0
         }
         _ => 0.0,
@@ -6579,6 +6587,7 @@ pub fn hover_sprite(
 /// `render` and `pick` so a click resolves through exactly the
 /// projection that drew the pixel under it. Returns the snap offset too.
 fn view_cam(world: &World, player: (i32, i32), lw: i32, lh: i32, slide: (f32, f32)) -> (Cam, (i64, i64)) {
+    MOUNTAIN_SEED.store(world.seed, std::sync::atomic::Ordering::Relaxed);
     let scale = TILE_PX / RES_DIV as f32 / std::f32::consts::SQRT_2;
     let ground = |dx: i32, dz: i32| {
         let (x, z) = (player.0 + dx, player.1 + dz);
@@ -7308,6 +7317,30 @@ pub fn render(
                 hgt[dx] = tile_h(tl, wx, wy);
                 occh[dx] = solid_h(tl, wx, wy);
                 cragh[dx] = hgt[dx] + crag_h(tl);
+                // Rock takes its colour from height: dark scree at the
+                // foot, banded strata above it, pale at the crest.
+                let c = if matches!(tl, Tile::Mountain | Tile::MountainSnow) {
+                    let e = hgt[dx];
+                    let k = (e / crate::world::MOUNTAIN_PEAK).clamp(0.0, 1.0);
+                    let band = 0.5 + 0.5 * (e * 3.1 + r01(wx / 4, wy / 4, 0x5712) * 2.0).sin();
+                    let rock = [
+                        0.22 + 0.17 * k + 0.06 * band,
+                        0.23 + 0.17 * k + 0.05 * band,
+                        0.27 + 0.17 * k + 0.05 * band,
+                    ];
+                    if tl == Tile::MountainSnow {
+                        let m = ((e - 7.4) / 2.6).clamp(0.0, 1.0);
+                        [
+                            rock[0] + (0.80 - rock[0]) * (0.55 + 0.45 * m),
+                            rock[1] + (0.83 - rock[1]) * (0.55 + 0.45 * m),
+                            rock[2] + (0.88 - rock[2]) * (0.55 + 0.45 * m),
+                        ]
+                    } else {
+                        rock
+                    }
+                } else {
+                    c
+                };
                 col[dx] = jit(c, wx, wy, 0xA11C, 0.09);
                 surf[dx] = sf;
                 tiles[dx] = tl;
@@ -9027,8 +9060,6 @@ pub fn render(
             Tile::Wall
                 | Tile::LandmarkWall
                 | Tile::Roof
-                | Tile::Mountain
-                | Tile::MountainSnow
                 | Tile::CaveWall
                 | Tile::OreRock
                 | Tile::Stalactite
@@ -18504,6 +18535,28 @@ mod tests {
             }
         }
         println!("clearings rendered: {n}");
+    }
+
+    /// A river-source mountain from the south and from the side.
+    #[test]
+    #[ignore]
+    fn dump_mountain() {
+        let world = World::new(0xDEAD_BEEF);
+        let mut at = None;
+        'o: for y in -1500..1500 {
+            for x in -800..-500 {
+                if matches!(crate::world::mountain_at(x, y, world.seed), Some(Tile::MountainEntrance)) {
+                    at = Some((x, y));
+                    break 'o;
+                }
+            }
+        }
+        let (x, y) = at.expect("a mountain");
+        println!("mountain entrance at ({x}, {y})");
+        for (name, p) in [("south", (x, y + 8)), ("mid", (x, y - 10)), ("east", (x + 20, y - 8))] {
+            let c = render(&world, p, 1332, 940, (1.0, 1.0, 1.0), 10.0, 40.0, Air::wind(0.35), Marks::default());
+            ppm(&format!("mountain-{name}"), &c, 1332, 940);
+        }
     }
 
     /// Write a canvas out as a PPM. Shared by the dumps below.
