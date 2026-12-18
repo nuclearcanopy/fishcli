@@ -200,6 +200,9 @@ struct TileWin {
     tiles: Vec<Tile>,
     road: Vec<Option<crate::world::RoadCell>>,
     folk: Vec<Option<&'static crate::npc::Npc>>,
+    dist: Vec<f32>,
+    expo: Vec<f32>,
+    fet: Vec<f32>,
 }
 
 thread_local! {
@@ -8331,6 +8334,9 @@ pub fn render_into(
         tiles: ref mut tiles,
         road: ref mut road,
         folk: ref mut folk,
+        dist: ref mut wdist,
+        expo: ref mut wexpo,
+        fet: ref mut wfet,
         ..
     } = win;
     if fresh {
@@ -8418,55 +8424,59 @@ pub fn render_into(
     // the rock, reads as "fully sea". Gating foam on wetness alone put it
     // on the cliff faces instead of on the water.
     const DMAX: f32 = 9.0;
-    let mut dist = vec![0.0f32; span * span];
-    for (k, d) in dist.iter_mut().enumerate() {
-        *d = if hgt[k] < 0.2 { DMAX } else { 0.0 };
-    }
-    for j in 0..span {
-        for i in 0..span {
-            let k = j * span + i;
-            if dist[k] == 0.0 {
-                continue;
-            }
-            let mut d = dist[k];
-            if i > 0 {
-                d = d.min(dist[k - 1] + 1.0);
-            }
-            if j > 0 {
-                d = d.min(dist[k - span] + 1.0);
-                if i > 0 {
-                    d = d.min(dist[k - span - 1] + 1.41);
-                }
-                if i + 1 < span {
-                    d = d.min(dist[k - span + 1] + 1.41);
-                }
-            }
-            dist[k] = d;
+    if fresh {
+        let mut dist = vec![0.0f32; span * span];
+        for (k, d) in dist.iter_mut().enumerate() {
+            *d = if hgt[k] < 0.2 { DMAX } else { 0.0 };
         }
-    }
-    for j in (0..span).rev() {
-        for i in (0..span).rev() {
-            let k = j * span + i;
-            if dist[k] == 0.0 {
-                continue;
-            }
-            let mut d = dist[k];
-            if i + 1 < span {
-                d = d.min(dist[k + 1] + 1.0);
-            }
-            if j + 1 < span {
-                d = d.min(dist[k + span] + 1.0);
-                if i + 1 < span {
-                    d = d.min(dist[k + span + 1] + 1.41);
+        for j in 0..span {
+            for i in 0..span {
+                let k = j * span + i;
+                if dist[k] == 0.0 {
+                    continue;
                 }
+                let mut d = dist[k];
                 if i > 0 {
-                    d = d.min(dist[k + span - 1] + 1.41);
+                    d = d.min(dist[k - 1] + 1.0);
                 }
+                if j > 0 {
+                    d = d.min(dist[k - span] + 1.0);
+                    if i > 0 {
+                        d = d.min(dist[k - span - 1] + 1.41);
+                    }
+                    if i + 1 < span {
+                        d = d.min(dist[k - span + 1] + 1.41);
+                    }
+                }
+                dist[k] = d;
             }
-            dist[k] = d.min(DMAX);
         }
+        for j in (0..span).rev() {
+            for i in (0..span).rev() {
+                let k = j * span + i;
+                if dist[k] == 0.0 {
+                    continue;
+                }
+                let mut d = dist[k];
+                if i + 1 < span {
+                    d = d.min(dist[k + 1] + 1.0);
+                }
+                if j + 1 < span {
+                    d = d.min(dist[k + span] + 1.0);
+                    if i + 1 < span {
+                        d = d.min(dist[k + span + 1] + 1.41);
+                    }
+                    if i > 0 {
+                        d = d.min(dist[k + span - 1] + 1.41);
+                    }
+                }
+                dist[k] = d.min(DMAX);
+            }
+        }
+        // Bilinear read of that field at an arbitrary local point.
+        *wdist = dist;
     }
-    // Bilinear read of that field at an arbitrary local point.
+    let dist: &[f32] = wdist;
     let shore = |fx: f32, fz: f32| -> f32 {
         let gx = fx - 0.5;
         let gz = fz - 0.5;
@@ -8486,29 +8496,32 @@ pub fn render_into(
     // extra `shore` reads it needed were among the most-called things in
     // the frame, and because exposure varies on the scale of a coastline,
     // not of a vertex.
-    let expo: Vec<f32> = {
-        let mut v = vec![1.0f32; span * span];
-        for dy in -radius..=radius {
-            for dx in -radius..=radius {
-                let gx = dist[at(dx + 1, dy)] - dist[at(dx - 1, dy)];
-                let gz = dist[at(dx, dy + 1)] - dist[at(dx, dy - 1)];
-                let gl = (gx * gx + gz * gz).sqrt().max(1e-4);
-                // Negative dot means the outward direction opposes the
-                // swell, i.e. the swell runs into this piece of coast.
-                let facing = (gx * SWELL_DIR.0 + gz * SWELL_DIR.1) / gl;
-                // Hard contrast on purpose. With one swell direction the
-                // only thing left that can still ring an isolated rock
-                // is the foam, which is gated on distance to shore and
-                // so is radial; starving the lee is what stops the back
-                // of the rock getting the same white collar as the face.
-                // Floored above zero all the same: a lee shore is
-                // sheltered, not dead, and a coast with no white water
-                // at all looks wrong.
-                v[at(dx, dy)] = 0.24 + 0.94 * smoothab(0.70, -0.55, facing);
+    if fresh {
+        *wexpo = {
+            let mut v = vec![1.0f32; span * span];
+            for dy in -radius..=radius {
+                for dx in -radius..=radius {
+                    let gx = dist[at(dx + 1, dy)] - dist[at(dx - 1, dy)];
+                    let gz = dist[at(dx, dy + 1)] - dist[at(dx, dy - 1)];
+                    let gl = (gx * gx + gz * gz).sqrt().max(1e-4);
+                    // Negative dot means the outward direction opposes the
+                    // swell, i.e. the swell runs into this piece of coast.
+                    let facing = (gx * SWELL_DIR.0 + gz * SWELL_DIR.1) / gl;
+                    // Hard contrast on purpose. With one swell direction the
+                    // only thing left that can still ring an isolated rock
+                    // is the foam, which is gated on distance to shore and
+                    // so is radial; starving the lee is what stops the back
+                    // of the rock getting the same white collar as the face.
+                    // Floored above zero all the same: a lee shore is
+                    // sheltered, not dead, and a coast with no white water
+                    // at all looks wrong.
+                    v[at(dx, dy)] = 0.24 + 0.94 * smoothab(0.70, -0.55, facing);
+                }
             }
-        }
-        v
-    };
+            v
+        };
+    }
+    let expo: &[f32] = wexpo;
     let expo_at = |fx: f32, fz: f32| -> f32 {
         let (gx, gz) = (fx - 0.5, fz - 0.5);
         let (i0, j0) = (gx.floor() as i32, gz.floor() as i32);
@@ -8570,114 +8583,118 @@ pub fn render_into(
     // most frames inland are exactly that. The field is the only stage
     // that reaches outside the tile window, so skipping it is the
     // difference between a dry frame paying for the sea and not.
-    let any_water = hgt.iter().any(|&h| h < 0.2);
-    let mut fet = vec![0.0f32; fspan * fspan];
-    // Serial: the grid is a few hundred cells and handing it to the pool
-    // cost more in wake-up latency than the work itself.
-    if any_water {
-        for (jj, row) in fet.chunks_mut(fspan).enumerate() {
-            let cj = jj as i32 - fr;
-            let wz = (fc1 + cj) * FSTEP + FSTEP / 2;
-            for (ii, d) in row.iter_mut().enumerate() {
-                let ci = ii as i32 - fr;
-                let wx = (fc0 + ci) * FSTEP + FSTEP / 2;
-                let (dx, dz) = (wx - player.0, wz - player.1);
-                // The tile window is already in memory for the middle of
-                // the field; only the skirt beyond it asks the world.
-                let wet = if dx.abs() <= radius && dz.abs() <= radius {
-                    hgt[at(dx, dz)] < 0.2
-                } else {
-                    cell_is_wet(world, wx, wz)
-                };
-                *d = if wet { FCAP } else { 0.0 };
+    if fresh {
+        let any_water = hgt.iter().any(|&h| h < 0.2);
+        let mut fet = vec![0.0f32; fspan * fspan];
+        // Serial: the grid is a few hundred cells and handing it to the pool
+        // cost more in wake-up latency than the work itself.
+        if any_water {
+            for (jj, row) in fet.chunks_mut(fspan).enumerate() {
+                let cj = jj as i32 - fr;
+                let wz = (fc1 + cj) * FSTEP + FSTEP / 2;
+                for (ii, d) in row.iter_mut().enumerate() {
+                    let ci = ii as i32 - fr;
+                    let wx = (fc0 + ci) * FSTEP + FSTEP / 2;
+                    let (dx, dz) = (wx - player.0, wz - player.1);
+                    // The tile window is already in memory for the middle of
+                    // the field; only the skirt beyond it asks the world.
+                    let wet = if dx.abs() <= radius && dz.abs() <= radius {
+                        hgt[at(dx, dz)] < 0.2
+                    } else {
+                        cell_is_wet(world, wx, wz)
+                    };
+                    *d = if wet { FCAP } else { 0.0 };
+                }
             }
         }
-    }
-    // Two-pass chamfer, in tiles, same shape as the shore distance above.
-    let (fo, fd) = (FSTEP as f32, FSTEP as f32 * 1.41);
-    for j in 0..fspan {
-        for i in 0..fspan {
-            let k = j * fspan + i;
-            if fet[k] == 0.0 {
-                continue;
-            }
-            let mut d = fet[k];
-            if i > 0 {
-                d = d.min(fet[k - 1] + fo);
-            }
-            if j > 0 {
-                d = d.min(fet[k - fspan] + fo);
-                if i > 0 {
-                    d = d.min(fet[k - fspan - 1] + fd);
-                }
-                if i + 1 < fspan {
-                    d = d.min(fet[k - fspan + 1] + fd);
-                }
-            }
-            fet[k] = d;
-        }
-    }
-    for j in (0..fspan).rev() {
-        for i in (0..fspan).rev() {
-            let k = j * fspan + i;
-            if fet[k] == 0.0 {
-                continue;
-            }
-            let mut d = fet[k];
-            if i + 1 < fspan {
-                d = d.min(fet[k + 1] + fo);
-            }
-            if j + 1 < fspan {
-                d = d.min(fet[k + fspan] + fo);
-                if i + 1 < fspan {
-                    d = d.min(fet[k + fspan + 1] + fd);
-                }
-                if i > 0 {
-                    d = d.min(fet[k + fspan - 1] + fd);
-                }
-            }
-            fet[k] = d.min(FCAP);
-        }
-    }
-    // Max filter, separable, so it costs two sweeps rather than a disc.
-    // Written as whole-row passes over slices rather than as a gather
-    // through the clamping index helper: the helper is fine where it is
-    // called a few times per sample and ruinous in a loop that runs the
-    // radius of the filter times over every cell of the field.
-    {
-        let b = FBLUR as usize;
-        let mut tmp = vec![0.0f32; fspan * fspan];
+        // Two-pass chamfer, in tiles, same shape as the shore distance above.
+        let (fo, fd) = (FSTEP as f32, FSTEP as f32 * 1.41);
         for j in 0..fspan {
-            let src = &fet[j * fspan..(j + 1) * fspan];
-            let out = &mut tmp[j * fspan..(j + 1) * fspan];
-            out.copy_from_slice(src);
-            for k in 1..=b {
-                for i in 0..fspan {
-                    out[i] = out[i].max(src[i.saturating_sub(k)]);
-                    out[i] = out[i].max(src[(i + k).min(fspan - 1)]);
+            for i in 0..fspan {
+                let k = j * fspan + i;
+                if fet[k] == 0.0 {
+                    continue;
+                }
+                let mut d = fet[k];
+                if i > 0 {
+                    d = d.min(fet[k - 1] + fo);
+                }
+                if j > 0 {
+                    d = d.min(fet[k - fspan] + fo);
+                    if i > 0 {
+                        d = d.min(fet[k - fspan - 1] + fd);
+                    }
+                    if i + 1 < fspan {
+                        d = d.min(fet[k - fspan + 1] + fd);
+                    }
+                }
+                fet[k] = d;
+            }
+        }
+        for j in (0..fspan).rev() {
+            for i in (0..fspan).rev() {
+                let k = j * fspan + i;
+                if fet[k] == 0.0 {
+                    continue;
+                }
+                let mut d = fet[k];
+                if i + 1 < fspan {
+                    d = d.min(fet[k + 1] + fo);
+                }
+                if j + 1 < fspan {
+                    d = d.min(fet[k + fspan] + fo);
+                    if i + 1 < fspan {
+                        d = d.min(fet[k + fspan + 1] + fd);
+                    }
+                    if i > 0 {
+                        d = d.min(fet[k + fspan - 1] + fd);
+                    }
+                }
+                fet[k] = d.min(FCAP);
+            }
+        }
+        // Max filter, separable, so it costs two sweeps rather than a disc.
+        // Written as whole-row passes over slices rather than as a gather
+        // through the clamping index helper: the helper is fine where it is
+        // called a few times per sample and ruinous in a loop that runs the
+        // radius of the filter times over every cell of the field.
+        {
+            let b = FBLUR as usize;
+            let mut tmp = vec![0.0f32; fspan * fspan];
+            for j in 0..fspan {
+                let src = &fet[j * fspan..(j + 1) * fspan];
+                let out = &mut tmp[j * fspan..(j + 1) * fspan];
+                out.copy_from_slice(src);
+                for k in 1..=b {
+                    for i in 0..fspan {
+                        out[i] = out[i].max(src[i.saturating_sub(k)]);
+                        out[i] = out[i].max(src[(i + k).min(fspan - 1)]);
+                    }
+                }
+            }
+            for j in 0..fspan {
+                let out = &mut fet[j * fspan..(j + 1) * fspan];
+                out.fill(0.0);
+                for k in 0..=2 * b {
+                    let jj = (j + k).saturating_sub(b).min(fspan - 1);
+                    let src = &tmp[jj * fspan..(jj + 1) * fspan];
+                    for i in 0..fspan {
+                        out[i] = out[i].max(src[i]);
+                    }
                 }
             }
         }
-        for j in 0..fspan {
-            let out = &mut fet[j * fspan..(j + 1) * fspan];
-            out.fill(0.0);
-            for k in 0..=2 * b {
-                let jj = (j + k).saturating_sub(b).min(fspan - 1);
-                let src = &tmp[jj * fspan..(jj + 1) * fspan];
-                for i in 0..fspan {
-                    out[i] = out[i].max(src[i]);
-                }
-            }
-        }
+        // How much open water a point has: 0 on a pond or in a river, 1 on
+        // the open sea. `up` looks that many tiles to windward, which is the
+        // water the swell actually crossed on its way in; it is also what
+        // quietens the back of a bay without any extra machinery.
+        //
+        // The band is wide on purpose. A village pond and a river are flat
+        // calm, a tarn ruffles, and only a body with real sea room ahead of
+        // it gets the whole swell.
+        *wfet = fet;
     }
-    // How much open water a point has: 0 on a pond or in a river, 1 on
-    // the open sea. `up` looks that many tiles to windward, which is the
-    // water the swell actually crossed on its way in; it is also what
-    // quietens the back of a bay without any extra machinery.
-    //
-    // The band is wide on purpose. A village pond and a river are flat
-    // calm, a tarn ruffles, and only a body with real sea room ahead of
-    // it gets the whole swell.
+    let fet: &[f32] = wfet;
     let fetch = |lx: f32, lz: f32, up: f32| -> f32 {
         let wx = player.0 as f32 + lx - SWELL_DIR.0 * up;
         let wz = player.1 as f32 + lz - SWELL_DIR.1 * up;
