@@ -214,6 +214,7 @@ fn run(terminal: &mut ratatui::DefaultTerminal) -> Result<()> {
                     | ((anim_frame & 0xFF) << 56)
                     ^ mark_key(marks.hover).wrapping_mul(0x9E37_79B9)
                     ^ mark_key(marks.target).wrapping_mul(0x85EB_CA6B)
+                    ^ mark_key(marks.focus).wrapping_mul(0xD6E8_FEB8)
                     // Quantised: the canvas only needs rebuilding
                     // when the camera has moved enough to change a
                     // pixel, and a full-precision float would
