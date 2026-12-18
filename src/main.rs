@@ -157,6 +157,9 @@ fn run(terminal: &mut ratatui::DefaultTerminal) -> Result<()> {
     let mut dirty = true; // render at least once on startup
     // Scene fingerprint of the last frame pushed to the terminal.
     let mut last_scene = u64::MAX;
+    // What the hover sprite was last drawn for.
+    #[allow(clippy::type_complexity)]
+    let mut last_cursor: Option<(Option<(i32, i32)>, i32, i32, i32, i32, i32, i32, u16, u16)> = None;
     // Counts redraws the presentation clock has asked for. The ambient
     // animation advances continuously now, so this is what tells the
     // fingerprint that the picture has moved even though nothing in the
@@ -185,6 +188,7 @@ fn run(terminal: &mut ratatui::DefaultTerminal) -> Result<()> {
             if spans.is_empty() {
                 crate::kitty::clear();
                 last_scene = u64::MAX;
+                last_cursor = None;
             } else {
                 let (ox, oy, cw, chh) = crate::kitty::world_rect();
                 let (cpw, cph) = crate::kitty::cell_px();
@@ -197,10 +201,14 @@ fn run(terminal: &mut ratatui::DefaultTerminal) -> Result<()> {
                 // `anim_frame` ticks once per redraw the presentation
                 // clock asks for, which is what lets the swell move
                 // at the refresh rate instead of at the simulation's.
-                let marks = app.marks();
+                // The plain hover ring is a sprite over the world
+                // (`kitty::paint_cursor`), not part of the frame, so
+                // moving the mouse does not render the world again.
+                let mut marks = app.marks();
+                let hover = marks.hover.take();
                 // The outlines are part of the picture, so moving the
-                // cursor has to count as the scene changing or the
-                // hover would only appear when something else did.
+                // cursor onto something usable has to count as the
+                // scene changing.
                 let mark_key = |m: Option<(i32, i32)>| match m {
                     Some((x, y)) => {
                         (x as u64 & 0xFFFF) << 16 | (y as u64 & 0xFFFF) | 1 << 32
@@ -229,7 +237,6 @@ fn run(terminal: &mut ratatui::DefaultTerminal) -> Result<()> {
                     | ((chh as u64 & 0xFF) << 40)
                     | ((crate::world::light_tag() & 0xFF) << 48)
                     | ((anim_frame & 0xFF) << 56)
-                    ^ mark_key(marks.hover).wrapping_mul(0x9E37_79B9)
                     ^ mark_key(marks.target).wrapping_mul(0x85EB_CA6B)
                     ^ mark_key(marks.focus).wrapping_mul(0xD6E8_FEB8)
                     // Quantised: the canvas only needs rebuilding
@@ -257,7 +264,8 @@ fn run(terminal: &mut ratatui::DefaultTerminal) -> Result<()> {
                     ^ ((air.snow * 100.0) as u64).wrapping_mul(0x9E37_79B9)
                     ^ ((air.haze * 100.0) as u64).wrapping_mul(0x27D4_EB2D)
                     ^ ((air.wet * 100.0) as u64).wrapping_mul(0x85EB_CA77);
-                if scene_key != last_scene && pw > 0 && ph > 0 {
+                let painted = scene_key != last_scene && pw > 0 && ph > 0;
+                if painted {
                     last_scene = scene_key;
                     let tint = crate::world::light_mul_f32();
                     // Animation time, in ticks but continuous: the
@@ -310,6 +318,16 @@ fn run(terminal: &mut ratatui::DefaultTerminal) -> Result<()> {
                             pt.elapsed().as_secs_f64() * 1000.0
                         );
                     }
+                }
+                // The cursor follows the mouse at once, and follows the
+                // camera whenever the world was repainted under it.
+                let ckey = (hover, (marks.slide.0 * 96.0) as i32, (marks.slide.1 * 96.0) as i32, app.player.x, app.player.y, pw, ph, ox, oy);
+                if painted || last_cursor != Some(ckey) {
+                    last_cursor = Some(ckey);
+                    let sprite = hover.and_then(|t| {
+                        crate::iso::hover_sprite(&app.world, (app.player.x, app.player.y), pw, ph, marks.slide, t)
+                    });
+                    crate::kitty::paint_cursor(sprite.as_ref(), ox, oy, &spans);
                 }
             }
             dirty = false;

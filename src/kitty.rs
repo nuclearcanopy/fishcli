@@ -39,6 +39,8 @@ pub const SENTINEL: Color = Color::Rgb(1, 2, 3);
 /// Image id we own. Arbitrary, just has to not collide with anything else
 /// the terminal is showing.
 const IMAGE_ID: u32 = 7731;
+/// The hover cursor's own image, over the world one.
+const CURSOR_ID: u32 = 7799;
 
 /// Whether the terminal can show the world. Checked once at startup: the
 /// overworld exists only as a bitmap, so without the protocol there is no
@@ -363,7 +365,7 @@ pub fn paint_canvas(px: &mut [u8], w: i32, h: i32, ox: u16, oy: u16, spans: &[Sp
                 out.push_str("\x1b7");
                 out.push_str(&format!("\x1b[{};{}H", oy + 1, ox + 1));
                 out.push_str(&format!(
-                    "\x1b_Ga=T,f=32,s={w},v={h},i={IMAGE_ID},t=f,c={cols},r={rows},z=-1,C=1,q=2;{}\x1b\\",
+                    "\x1b_Ga=T,f=32,s={w},v={h},i={IMAGE_ID},t=f,c={cols},r={rows},z=-2,C=1,q=2;{}\x1b\\",
                     b64(path.as_bytes())
                 ));
                 out.push_str("\x1b8");
@@ -377,11 +379,67 @@ pub fn paint_canvas(px: &mut [u8], w: i32, h: i32, ox: u16, oy: u16, spans: &[Sp
 
 /// Drop every placement we own. Called on exit so the image does not
 /// outlive the game on the user's scrollback.
+/// Show the hover sprite over the world at `(x, y)` output pixels into
+/// the world rect, or take it down with `None`. One small image at
+/// `z=-1` over the world's `z=-2`, so moving it costs a few kilobytes
+/// and no world render. Clipped to the surface cells, or it would sit
+/// over a panel's background.
+pub fn paint_cursor(sprite: Option<&crate::iso::Sprite>, ox: u16, oy: u16, spans: &[Span]) {
+    let mut out = String::new();
+    out.push_str(&format!("\x1b_Ga=d,d=I,i={CURSOR_ID},q=2\x1b\\"));
+    if let Some(s) = sprite {
+        let (cw, ch) = cell_px();
+        if cw > 0 && ch > 0 && s.w > 0 && s.h > 0 {
+            let mut px = s.px.clone();
+            for y in 0..s.h {
+                for x in 0..s.w {
+                    let (cx, cy) = ((s.x + x) / cw + ox as i32, (s.y + y) / ch + oy as i32);
+                    let on = spans.iter().any(|p| {
+                        cx >= p.x as i32 && cx < (p.x + p.w) as i32 && cy >= p.y as i32 && cy < (p.y + p.h) as i32
+                    });
+                    if !on {
+                        px[((y * s.w + x) * 4 + 3) as usize] = 0;
+                    }
+                }
+            }
+            let data = b64(&px);
+            let (col, row) = (ox as i32 + s.x / cw, oy as i32 + s.y / ch);
+            out.push_str("\x1b7");
+            out.push_str(&format!("\x1b[{};{}H", row + 1, col + 1));
+            // Direct data has to come in chunks of at most 4096 bytes.
+            let chunks: Vec<&str> = data
+                .as_bytes()
+                .chunks(4096)
+                .map(|c| std::str::from_utf8(c).unwrap_or(""))
+                .collect();
+            for (k, c) in chunks.iter().enumerate() {
+                let more = (k + 1 < chunks.len()) as u8;
+                if k == 0 {
+                    out.push_str(&format!(
+                        "\x1b_Ga=T,f=32,s={},v={},i={CURSOR_ID},t=d,X={},Y={},z=-1,C=1,q=2,m={more};{c}\x1b\\",
+                        s.w,
+                        s.h,
+                        s.x % cw,
+                        s.y % ch
+                    ));
+                } else {
+                    out.push_str(&format!("\x1b_Gm={more};{c}\x1b\\"));
+                }
+            }
+            out.push_str("\x1b8");
+        }
+    }
+    let mut stdout = std::io::stdout();
+    let _ = stdout.write_all(out.as_bytes());
+    let _ = stdout.flush();
+}
+
 pub fn clear() {
     let mut out = String::new();
     for k in 0..64u32 {
         out.push_str(&format!("\x1b_Ga=d,d=I,i={},q=2\x1b\\", IMAGE_ID + k));
     }
+    out.push_str(&format!("\x1b_Ga=d,d=I,i={CURSOR_ID},q=2\x1b\\"));
     let mut stdout = std::io::stdout();
     let _ = stdout.write_all(out.as_bytes());
     let _ = stdout.flush();

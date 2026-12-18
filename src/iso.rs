@@ -6458,6 +6458,87 @@ pub fn pick(
     out
 }
 
+/// The hover ring as its own small RGBA sprite, in output pixels, with
+/// its top-left corner in the world canvas.
+///
+/// Drawn into the frame, the ring moved only when the whole world was
+/// rendered again, a few tens of milliseconds a time, so the cursor lagged
+/// a fast mouse. As a sprite the terminal can move it on every mouse
+/// event while the world redraws at its own pace. Same look as the old
+/// in-frame ring: a dark diamond outline on the tile, in the frame's
+/// chunky pixels, through the frame's camera.
+pub struct Sprite {
+    pub px: Vec<u8>,
+    pub w: i32,
+    pub h: i32,
+    pub x: i32,
+    pub y: i32,
+}
+
+pub fn hover_sprite(
+    world: &World,
+    player: (i32, i32),
+    w: i32,
+    h: i32,
+    slide: (f32, f32),
+    tile: (i32, i32),
+) -> Option<Sprite> {
+    let (lw, lh) = ((w / RES_DIV).max(1), (h / RES_DIV).max(1));
+    let (cam, _) = view_cam(world, player, lw, lh, slide);
+    let t = world.get_cached(tile.0, tile.1);
+    let y = tile_h(t, tile.0, tile.1) + if matches!(t, Tile::Dock) { DECK_RISE } else { 0.0 } + 0.035;
+    let (dx, dz) = ((tile.0 - player.0) as f32, (tile.1 - player.1) as f32);
+    const THICK: f32 = 0.105;
+    let quad = |i: f32| {
+        [(i, i), (1.0 - i, i), (1.0 - i, 1.0 - i), (i, 1.0 - i)].map(|(u, v)| {
+            let p = cam.project(V3::new(dx + u, y, dz + v));
+            (p.0, p.1)
+        })
+    };
+    let (outer, inner) = (quad(0.0), quad(THICK));
+    let x0 = outer.iter().map(|p| p.0).fold(f32::MAX, f32::min).floor() as i32 - 1;
+    let x1 = outer.iter().map(|p| p.0).fold(f32::MIN, f32::max).ceil() as i32 + 1;
+    let y0 = outer.iter().map(|p| p.1).fold(f32::MAX, f32::min).floor() as i32 - 1;
+    let y1 = outer.iter().map(|p| p.1).fold(f32::MIN, f32::max).ceil() as i32 + 1;
+    let (x0, y0, x1, y1) = (x0.max(0), y0.max(0), x1.min(lw), y1.min(lh));
+    if x0 >= x1 || y0 >= y1 {
+        return None;
+    }
+    // Inside a convex quad: on the same side of all four edges.
+    let inside = |q: &[(f32, f32); 4], px: f32, py: f32| {
+        let mut sign = 0.0f32;
+        for k in 0..4 {
+            let (a, b) = (q[k], q[(k + 1) % 4]);
+            let c = (b.0 - a.0) * (py - a.1) - (b.1 - a.1) * (px - a.0);
+            if c != 0.0 {
+                if sign != 0.0 && c.signum() != sign {
+                    return false;
+                }
+                sign = c.signum();
+            }
+        }
+        true
+    };
+    let (sw, sh) = ((x1 - x0) * RES_DIV, (y1 - y0) * RES_DIV);
+    let mut px = vec![0u8; (sw * sh * 4) as usize];
+    for ly in y0..y1 {
+        for lx in x0..x1 {
+            let (cx, cy) = (lx as f32 + 0.5, ly as f32 + 0.5);
+            if !inside(&outer, cx, cy) || inside(&inner, cx, cy) {
+                continue;
+            }
+            for oy in 0..RES_DIV {
+                for ox in 0..RES_DIV {
+                    let (sx, sy) = ((lx - x0) * RES_DIV + ox, (ly - y0) * RES_DIV + oy);
+                    let i = ((sy * sw + sx) * 4) as usize;
+                    px[i..i + 4].copy_from_slice(&[5, 8, 13, 150]);
+                }
+            }
+        }
+    }
+    Some(Sprite { px, w: sw, h: sh, x: x0 * RES_DIV, y: y0 * RES_DIV })
+}
+
 /// The frame's camera: centred on the player's tile plus the walk
 /// slide, at an eye height eased between the tile being left and the
 /// one being entered, snapped to the world pixel grid. Shared by
@@ -16476,6 +16557,26 @@ mod tests {
             // Not quite all: a tile centre behind a cliff edge shares its
             // pixel with the cliff top in front of it.
             assert!(ok * 100 >= n * 97, "slide {slide:?}: {ok} of {n} picked right");
+        }
+    }
+
+    /// The hover sprite is a ring round the tile the frame draws there:
+    /// the tile's projected centre falls inside the sprite and is clear,
+    /// and the ring itself is ink.
+    #[test]
+    fn the_hover_sprite_rings_its_tile() {
+        let world = World::new(0xDEAD_BEEF);
+        let sp = crate::player::Player::spawn();
+        let player = (sp.x, sp.y);
+        let (w, h) = (1184, 752);
+        for (slide, tile) in [((0.0, 0.0), (player.0 + 2, player.1 + 1)), ((0.6, 0.0), (player.0 - 3, player.1 + 2))] {
+            let s = hover_sprite(&world, player, w, h, slide, tile).expect("on screen");
+            // Through `pick`, the sprite's middle is the tile it rings.
+            let (mx, my) = (s.x + s.w / 2, s.y + s.h / 2);
+            assert_eq!(pick(&world, player, w, h, slide, mx as f32, my as f32), tile);
+            let a = |x: i32, y: i32| s.px[((y * s.w + x) * 4 + 3) as usize];
+            assert_eq!(a(s.w / 2, s.h / 2), 0, "the middle is clear");
+            assert!(s.px.chunks_exact(4).filter(|p| p[3] > 0).count() > 50, "the ring is drawn");
         }
     }
 
