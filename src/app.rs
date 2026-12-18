@@ -204,6 +204,37 @@ const COOKBOOK_MILES: &[EncyclopediaMilestone] = &[
     },
 ];
 
+/// Something the object menu can do. Append new ones here and in
+/// `ObjAction::label` / `App::object_actions` / `App::choose`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ObjAction {
+    Interact,
+    TalkTo,
+    Inspect,
+}
+
+impl ObjAction {
+    pub fn label(self) -> &'static str {
+        match self {
+            ObjAction::Interact => "Interact",
+            ObjAction::TalkTo => "Talk to",
+            ObjAction::Inspect => "Inspect",
+        }
+    }
+}
+
+/// The right-click menu on an object: where it was opened (cells), what
+/// it offers, which row is lit, and where it was drawn (for clicks).
+#[derive(Clone, Debug)]
+pub struct ObjMenu {
+    pub tile: (i32, i32),
+    pub title: String,
+    pub at: (u16, u16),
+    pub items: Vec<ObjAction>,
+    pub sel: usize,
+    pub rect: Option<Rect>,
+}
+
 pub enum Scene {
     Overworld,
     RodShop {
@@ -580,6 +611,10 @@ pub struct App {
     /// for whichever click came last, so mashing the button costs one
     /// search a tick rather than one a click (`resolve_click`).
     pending_click: Option<(i32, i32)>,
+    /// What to do on arriving at `interact_at`.
+    use_kind: ObjAction,
+    /// The open right-click menu, if any.
+    pub menu: Option<ObjMenu>,
     /// The weather as drawn, eased toward `current_weather` a tick at a
     /// time (`step_air`). `None` until the first tick, which takes the
     /// weather as it stands so a game loaded in a storm opens in one.
@@ -906,6 +941,8 @@ impl App {
             walk_path: std::collections::VecDeque::new(),
             interact_at: None,
             pending_click: None,
+            use_kind: ObjAction::Interact,
+            menu: None,
             air: None,
             air_rest: 0,
             walk_stall: 0,
@@ -2869,6 +2906,21 @@ impl App {
     }
 
     pub fn handle_key(&mut self, key: KeyEvent) {
+        if let Some(m) = self.menu.as_mut() {
+            if key.kind == KeyEventKind::Press || key.kind == KeyEventKind::Repeat {
+                match key.code {
+                    KeyCode::Esc => self.menu = None,
+                    KeyCode::Up | KeyCode::Char('k') => m.sel = m.sel.saturating_sub(1),
+                    KeyCode::Down | KeyCode::Char('j') => m.sel = (m.sel + 1).min(m.items.len() - 1),
+                    KeyCode::Enter => {
+                        let m = self.menu.take().unwrap();
+                        self.choose(m.tile, m.items[m.sel]);
+                    }
+                    _ => {}
+                }
+            }
+            return;
+        }
         if matches!(self.scene, Scene::NamePrompt(_)) {
             if key.kind != KeyEventKind::Press && key.kind != KeyEventKind::Repeat {
                 return;
@@ -3136,15 +3188,16 @@ impl App {
         if !matches!(self.scene, Scene::Overworld) {
             return crate::iso::Marks::default();
         }
-        // A usable thing is outlined in yellow while hovered and for the
-        // whole walk to it; the plain hover and the walk's own target
-        // ring give way to it.
-        let hover_use = self.hover_tile.filter(|&(x, y)| self.interactable_at(x, y));
-        let focus = self.interact_at.or(hover_use);
+        // Any object under the cursor gets a grey outline instead of the
+        // ground ring; the one being walked to, or the one a menu is
+        // open on, is yellow. The walk's own target ring gives way to it.
+        let hover_obj = self.hover_tile.filter(|&(x, y)| self.has_object(x, y));
+        let focus = self.interact_at.or(self.menu.as_ref().map(|m| m.tile));
         crate::iso::Marks {
-            hover: self.hover_tile.filter(|_| hover_use.is_none()),
+            hover: self.hover_tile.filter(|_| hover_obj.is_none()),
             target: self.walk_to.filter(|_| self.interact_at.is_none()),
             focus,
+            hover_obj,
             cast: self.cast.as_ref().map(|c| crate::iso::CastView {
                 bobber: c.bobber,
                 facing: self.player.facing,
@@ -3175,6 +3228,7 @@ impl App {
             return;
         }
         // Shown at once; planned on the next tick.
+        self.menu = None;
         self.pending_click = Some(tile);
         if self.interactable_at(tile.0, tile.1) {
             self.interact_at = Some(tile);
@@ -3276,14 +3330,160 @@ impl App {
         }
     }
 
-    /// Turn to a neighbouring tile and use whatever is there.
+    /// Turn to a neighbouring tile and do `use_kind` to it.
     fn use_adjacent(&mut self, obj: (i32, i32)) {
         let (dx, dy) = (obj.0 - self.player.x, obj.1 - self.player.y);
         if dx.abs() + dy.abs() != 1 {
             return;
         }
         self.player.facing = (dx, dy);
-        self.interact_facing();
+        let kind = std::mem::replace(&mut self.use_kind, ObjAction::Interact);
+        match kind {
+            ObjAction::TalkTo => self.talk_to(obj),
+            _ => self.interact_facing(),
+        }
+    }
+
+    /// Whether a tile holds an object the cursor outlines: a model of
+    /// its own, or anything usable.
+    pub fn has_object(&self, x: i32, y: i32) -> bool {
+        (x, y) != (self.player.x, self.player.y)
+            && (crate::iso::has_model(&self.world, x, y) || self.interactable_at(x, y))
+    }
+
+    /// What the menu offers for a tile, in order.
+    pub fn object_actions(&self, x: i32, y: i32) -> Vec<ObjAction> {
+        let mut v = Vec::new();
+        if self.interactable_at(x, y) {
+            v.push(ObjAction::Interact);
+        }
+        if npc::npc_at_dim(x, y, self.world.dim, self.world.seed).is_some() {
+            v.push(ObjAction::TalkTo);
+        }
+        v.push(ObjAction::Inspect);
+        v
+    }
+
+    /// Left click: walk there, or walk up to it and use it.
+    pub fn left_click(&mut self, tile: (i32, i32)) {
+        self.use_kind = ObjAction::Interact;
+        self.click_tile(tile);
+    }
+
+    /// Right click: the object menu, or on bare ground, stop.
+    pub fn right_click(&mut self, tile: (i32, i32), at: (u16, u16)) {
+        if !matches!(self.scene, Scene::Overworld) {
+            return;
+        }
+        if !self.has_object(tile.0, tile.1) {
+            self.menu = None;
+            self.cancel_input();
+            return;
+        }
+        let title = match npc::npc_at_dim(tile.0, tile.1, self.world.dim, self.world.seed) {
+            Some(n) => n.name.clone(),
+            // The tile's own name, "BaitBench" read as "Bait bench".
+            None => {
+                let raw = format!("{:?}", self.world.get_cached(tile.0, tile.1));
+                let mut out = String::new();
+                for (i, ch) in raw.chars().enumerate() {
+                    if i > 0 && ch.is_uppercase() {
+                        out.push(' ');
+                        out.extend(ch.to_lowercase());
+                    } else {
+                        out.push(ch);
+                    }
+                }
+                out
+            }
+        };
+        self.menu = Some(ObjMenu {
+            tile,
+            title,
+            at,
+            items: self.object_actions(tile.0, tile.1),
+            sel: 0,
+            rect: None,
+        });
+    }
+
+    /// Which menu row a cell is on, if it is on one.
+    fn menu_row(&self, col: u16, row: u16) -> Option<usize> {
+        let m = self.menu.as_ref()?;
+        let r = m.rect?;
+        if col <= r.x || col + 1 >= r.x + r.width || row <= r.y || row + 1 >= r.y + r.height {
+            return None;
+        }
+        let i = (row - r.y - 1) as usize;
+        (i < m.items.len()).then_some(i)
+    }
+
+    /// Pointer moved while the menu is open. True if the lit row changed.
+    pub fn menu_hover(&mut self, col: u16, row: u16) -> bool {
+        let Some(i) = self.menu_row(col, row) else { return false };
+        let m = self.menu.as_mut().unwrap();
+        let changed = m.sel != i;
+        m.sel = i;
+        changed
+    }
+
+    /// A click while the menu is open: a row runs it, anywhere else
+    /// closes the menu.
+    pub fn menu_press(&mut self, col: u16, row: u16) {
+        match self.menu_row(col, row) {
+            Some(i) => {
+                let m = self.menu.take().unwrap();
+                self.choose(m.tile, m.items[i]);
+            }
+            None => self.menu = None,
+        }
+    }
+
+    /// Run a menu action on a tile.
+    pub fn choose(&mut self, tile: (i32, i32), act: ObjAction) {
+        self.menu = None;
+        match act {
+            ObjAction::Inspect => {
+                let line = self.describe_at(tile.0, tile.1);
+                self.narrator.say(line);
+            }
+            ObjAction::Interact | ObjAction::TalkTo => {
+                self.use_kind = act;
+                self.click_tile(tile);
+                // `click_tile` resets nothing about the kind: it is read
+                // on arrival.
+                self.use_kind = act;
+            }
+        }
+    }
+
+    /// Plain conversation, whatever else the person does.
+    fn talk_to(&mut self, at: (i32, i32)) {
+        let Some(npc) = npc::npc_at_dim(at.0, at.1, self.world.dim, self.world.seed) else {
+            return;
+        };
+        self.narrator.say(format!("You greet {}.", npc.name));
+        let id = npc.id.clone();
+        self.scene = Scene::Dialogue { npc, line: 0 };
+        self.quest_progress("talk", &id);
+        self.stats.npcs_talked += 1;
+    }
+
+    /// One line about what is at a tile, for Inspect.
+    fn describe_at(&self, x: i32, y: i32) -> String {
+        if self.faceless.iter().any(|&(fx, fy)| fx == x && fy == y) {
+            return crate::inspect_text::get("faceless:inspect").to_string();
+        }
+        if let Some(npc) = npc::npc_at_dim(x, y, self.world.dim, self.world.seed) {
+            return format!("{}. Right-click to talk.", npc.name);
+        }
+        let t = self.world.get(x, y);
+        if matches!(t, Tile::Curio) {
+            if let Some((entry, _)) = crate::world::curio_at(x, y, self.world.dim, self.world.seed) {
+                return crate::inspect_text::get(&format!("curio:{}", entry.0)).to_string();
+            }
+        }
+        t.describe().to_string()
     }
 
     /// Abandon the route only. Must not touch the cast: `tick_walk`
@@ -7804,6 +8004,39 @@ impl App {
         }
         if let Some(s) = saved_scene {
             self.scene = s;
+        }
+
+        // The object menu, beside the pointer, kept on screen.
+        if matches!(self.scene, Scene::Overworld) {
+            if let Some(m) = self.menu.as_mut() {
+                let wide = m
+                    .items
+                    .iter()
+                    .map(|a| a.label().len())
+                    .max()
+                    .unwrap_or(0)
+                    .max(m.title.len() + 4) as u16
+                    + 4;
+                let tall = m.items.len() as u16 + 2;
+                let x = (m.at.0 + 1).min(term.width.saturating_sub(wide));
+                let y = m.at.1.min(term.height.saturating_sub(tall));
+                let rect = Rect::new(x, y, wide.min(term.width), tall.min(term.height));
+                m.rect = Some(rect);
+                frame.render_widget(Clear, rect);
+                let block = crate::theme::popup(m.title.clone());
+                let inner = block.inner(rect);
+                frame.render_widget(block, rect);
+                let lines: Vec<ratatui::text::Line> = m
+                    .items
+                    .iter()
+                    .enumerate()
+                    .map(|(i, a)| {
+                        let st = if i == m.sel { crate::theme::sel_row() } else { crate::theme::row_style(i, false) };
+                        ratatui::text::Line::styled(format!(" {:<w$}", a.label(), w = inner.width as usize - 1), st)
+                    })
+                    .collect();
+                frame.render_widget(Paragraph::new(lines), inner);
+            }
         }
 
         if let Scene::Gear { slot_idx, item_idx } = &self.scene {
@@ -12490,7 +12723,7 @@ fn ease_air(air: Option<crate::iso::Air>, rest: &mut u32, want: crate::iso::Air)
 
 #[cfg(test)]
 mod tests {
-    use super::{format_valu, path_bfs, App, Scene};
+    use super::{format_valu, npc, path_bfs, App, ObjAction, Scene};
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
     /// Rows of `#` (blocked) and `.` (open), with row 0 at y = 0 and
@@ -12659,6 +12892,52 @@ mod tests {
         assert!(super::forage_chance(0) > 0.5, "a first search usually finds something");
     }
 
+    /// Right-clicking a person opens a menu with Interact, Talk to and
+    /// Inspect; Talk to walks over and starts a conversation, Inspect
+    /// just describes them from where the player stands.
+    #[test]
+    fn the_object_menu_talks_and_inspects() {
+        let mut app = App::fresh();
+        let (px, py) = (app.player.x, app.player.y);
+        let npc = (px - 12..=px + 12)
+            .flat_map(|x| (py - 12..=py + 12).map(move |y| (x, y)))
+            .filter(|&(x, y)| npc::npc_at_dim(x, y, app.world.dim, app.world.seed).is_some())
+            .min_by_key(|&(x, y)| (x - px).abs() + (y - py).abs())
+            .expect("nobody near the spawn");
+        app.right_click(npc, (10, 10));
+        let items = app.menu.as_ref().map(|m| m.items.clone());
+        assert_eq!(items, Some(vec![ObjAction::Interact, ObjAction::TalkTo, ObjAction::Inspect]));
+        assert_eq!(app.marks().focus, Some(npc), "the menu's object is lit");
+        // Inspect: a line, no walking.
+        let before = app.narrator.last().map(str::to_owned);
+        app.choose(npc, ObjAction::Inspect);
+        assert!(app.menu.is_none());
+        assert_ne!(app.narrator.last().map(str::to_owned), before);
+        assert!(app.pending_click.is_none() && app.walk_path.is_empty());
+        // Talk to: walk over, then a conversation.
+        app.choose(npc, ObjAction::TalkTo);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+        while !matches!(app.scene, Scene::Dialogue { .. }) && std::time::Instant::now() < deadline {
+            app.tick();
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        assert!(matches!(app.scene, Scene::Dialogue { .. }), "never got talking");
+    }
+
+    /// Right-clicking bare ground opens nothing and stops a walk.
+    #[test]
+    fn a_right_click_on_ground_stops() {
+        let mut app = App::fresh();
+        let goal = (app.player.x + 2, app.player.y + 2);
+        app.left_click(goal);
+        app.resolve_click();
+        assert!(!app.walk_path.is_empty());
+        let ground = (app.player.x + 1, app.player.y + 1);
+        assert!(!app.has_object(ground.0, ground.1));
+        app.right_click(ground, (5, 5));
+        assert!(app.menu.is_none() && app.walk_path.is_empty());
+    }
+
     /// A burst of clicks between two ticks plans one route, to the last
     /// one, and every click shows its target immediately.
     #[test]
@@ -12758,12 +13037,12 @@ mod tests {
             .expect("nothing usable near the spawn");
         app.set_hover(Some(obj));
         let m = app.marks();
-        assert_eq!((m.focus, m.hover), (Some(obj), None));
+        assert_eq!((m.hover_obj, m.hover), (Some(obj), None));
         let plain = (px + 1, py);
-        if !app.interactable_at(plain.0, plain.1) {
+        if !app.has_object(plain.0, plain.1) {
             app.set_hover(Some(plain));
             let m = app.marks();
-            assert_eq!((m.focus, m.hover), (None, Some(plain)));
+            assert_eq!((m.hover_obj, m.hover), (None, Some(plain)));
         }
     }
 

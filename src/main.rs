@@ -106,6 +106,22 @@ fn main() -> Result<()> {
 fn handle_mouse(app: &mut App, m: MouseEvent) -> bool {
     let (ox, oy, cw, ch) = kitty::world_rect();
     let (cpw, cph) = kitty::cell_px();
+    // The pointer's cell, for the text layer (the object menu).
+    let (ccol, crow) = if kitty::pixel_mouse() && cpw > 0 && cph > 0 {
+        ((m.column as i32 / cpw) as u16, (m.row as i32 / cph) as u16)
+    } else {
+        (m.column, m.row)
+    };
+    if app.menu.is_some() {
+        return match m.kind {
+            MouseEventKind::Moved | MouseEventKind::Drag(_) => app.menu_hover(ccol, crow),
+            MouseEventKind::Down(_) => {
+                app.menu_press(ccol, crow);
+                true
+            }
+            _ => false,
+        };
+    }
     // Pointer position in pixels inside the world canvas.
     let (px, py) = if kitty::pixel_mouse() {
         (
@@ -135,14 +151,16 @@ fn handle_mouse(app: &mut App, m: MouseEvent) -> bool {
     );
     match m.kind {
         MouseEventKind::Moved | MouseEventKind::Drag(_) => app.set_hover(Some(tile)),
-        // Right walks, left cancels.
-        MouseEventKind::Down(MouseButton::Right) => {
+        // Left walks there, or up to a thing and uses it; right opens
+        // the thing's menu, or on bare ground stops.
+        MouseEventKind::Down(MouseButton::Left) => {
             app.set_hover(Some(tile));
-            app.click_tile(tile);
+            app.left_click(tile);
             true
         }
-        MouseEventKind::Down(MouseButton::Left) => {
-            app.cancel_input();
+        MouseEventKind::Down(MouseButton::Right) => {
+            app.set_hover(Some(tile));
+            app.right_click(tile, (ccol, crow));
             true
         }
         _ => false,
@@ -239,6 +257,7 @@ fn run(terminal: &mut ratatui::DefaultTerminal) -> Result<()> {
                     | ((anim_frame & 0xFF) << 56)
                     ^ mark_key(marks.target).wrapping_mul(0x85EB_CA6B)
                     ^ mark_key(marks.focus).wrapping_mul(0xD6E8_FEB8)
+                    ^ mark_key(marks.hover_obj).wrapping_mul(0x9E37_79B9)
                     // Quantised: the canvas only needs rebuilding
                     // when the camera has moved enough to change a
                     // pixel, and a full-precision float would

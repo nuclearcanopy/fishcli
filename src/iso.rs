@@ -5684,6 +5684,18 @@ const BIOME_CELL: i32 = 3;
 
 /// True if the tile should be drawn as a prop standing on the ground
 /// rather than as a solid column of terrain.
+/// Whether a tile carries a model of its own (a tree, a rock, a building,
+/// a fitting, a person) rather than being ground: what the cursor
+/// outlines instead of ringing.
+pub fn has_model(world: &World, x: i32, y: i32) -> bool {
+    let t = world.get_cached(x, y);
+    is_tree(t)
+        || is_boulder(t)
+        || is_building(t)
+        || fitting_at(t).is_some()
+        || crate::npc::npc_at_dim(x, y, world.dim, world.seed).is_some()
+}
+
 fn is_tree(t: Tile) -> bool {
     matches!(t, Tile::TreeTrunk | Tile::TreeCanopy)
 }
@@ -6400,6 +6412,9 @@ pub struct Marks {
     /// whatever stands on the tile, so a stall or a person reads as
     /// picked rather than hiding the ring under itself.
     pub focus: Option<(i32, i32)>,
+    /// Any object under the cursor, outlined in grey. `focus` wins when
+    /// both are the same thing.
+    pub hover_obj: Option<(i32, i32)>,
     pub cast: Option<CastView>,
     /// Where the player visually is, relative to the tile they logically
     /// occupy, in tiles. Movement is tile-based, but snapping the camera
@@ -15911,15 +15926,22 @@ pub fn render(
     // of the object the frame shows. Tiles with no geometry of their own
     // (a forage spot on bare ground) keep the ground ring below.
     let mut focus_ring = marks.focus;
-    if let Some((fx, fz)) = marks.focus {
+    let grey = marks.hover_obj.filter(|&h| Some(h) != marks.focus);
+    for (mark, rgb, is_focus) in [
+        (grey, [0.70, 0.72, 0.76], false),
+        (marks.focus, [1.00, 0.84, 0.26], true),
+    ] {
+        let Some((fx, fz)) = mark else { continue };
         let (dx, dz) = (fx - player.0, fz - player.1);
         if dx.abs() < radius && dz.abs() < radius {
             let (mut m, mut sh) = (Mesh::default(), Mesh::default());
             object(&mut m, &mut sh, dx, dz);
             let mask = t.cover(&m.v);
             if mask.iter().any(|&b| b) {
-                t.outline(&mask, [1.00, 0.84, 0.26]);
-                focus_ring = None;
+                t.outline(&mask, rgb);
+                if is_focus {
+                    focus_ring = None;
+                }
             }
         }
     }
@@ -16667,6 +16689,7 @@ mod tests {
             Marks {
                 hover: Some((2, 1)),
                 focus: None,
+                hover_obj: None,
                 target: Some((-2, 4)),
                 cast: Some(CastView {
                     bobber: (0, 6),
@@ -18221,6 +18244,7 @@ mod tests {
                 Marks {
                     hover: None,
                     focus: None,
+                    hover_obj: None,
                     target: None,
                     cast: Some(CastView {
                         bobber: (stand.0, stand.1 + 4),
@@ -18841,6 +18865,7 @@ mod tests {
                 Marks {
                     hover: Some((3, 2)),
                     focus: None,
+                    hover_obj: None,
                     target: Some((-4, 5)),
                     cast: Some(CastView {
                         bobber: (-2, 3),
@@ -18872,6 +18897,7 @@ mod tests {
         let marks = Marks {
             hover: Some((3, 2)),
             focus: None,
+            hover_obj: None,
             target: Some((-4, 5)),
             cast: Some(CastView {
                 bobber: (-2, 3),
