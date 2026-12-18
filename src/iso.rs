@@ -203,6 +203,21 @@ struct TileWin {
     dist: Vec<f32>,
     expo: Vec<f32>,
     fet: Vec<f32>,
+    vbase: Vec<VBase>,
+}
+
+/// The static half of a ground vertex, kept with the tile window and
+/// filled in lazily, the first frame the vertex is on screen.
+#[derive(Clone, Copy, Default)]
+struct VBase {
+    /// 0: nothing yet, 1: position, 2: position and sample.
+    state: u8,
+    fx: f32,
+    fz: f32,
+    h: f32,
+    col: [f32; 3],
+    wet: f32,
+    land: f32,
 }
 
 thread_local! {
@@ -8356,6 +8371,7 @@ pub fn render_into(
         dist: ref mut wdist,
         expo: ref mut wexpo,
         fet: ref mut wfet,
+        vbase: ref mut wvbase,
         ..
     } = win;
     if fresh {
@@ -9310,13 +9326,19 @@ pub fn render_into(
     // tile height while the surface around it moves by a third of a tile
     // is buried in the dips and stilted on the rises, which is what made
     // scattered gravel read as heaps.
-    let relief = |lx: f32, lz: f32, wet: f32| -> f32 {
+    // The land's part of `relief` is static, so it is split out for the
+    // callers that keep it between frames.
+    let land_at = |lx: f32, lz: f32| -> f32 {
+        let wxf = player.0 as f32 + lx;
+        let wzf = player.1 as f32 + lz;
+        ((wxf * 0.37).sin() * (wzf * 0.31).cos()) * 0.26
+            + ((wxf * 1.10).sin() * (wzf * 0.90).cos()) * 0.075
+            + (r01((wxf * 4.0) as i32, (wzf * 4.0) as i32, 0x7731) - 0.5) * 0.05
+    };
+    let relief_on = |lx: f32, lz: f32, wet: f32, land: f32| -> f32 {
         let wxf = player.0 as f32 + lx;
         let wzf = player.1 as f32 + lz;
         let dryv = 1.0 - wet;
-        let land = ((wxf * 0.37).sin() * (wzf * 0.31).cos()) * 0.26
-            + ((wxf * 1.10).sin() * (wzf * 0.90).cos()) * 0.075
-            + (r01((wxf * 4.0) as i32, (wzf * 4.0) as i32, 0x7731) - 0.5) * 0.05;
         if wet < 0.001 {
             return land * dryv;
         }
@@ -9353,6 +9375,7 @@ pub fn render_into(
             - (0.34 * s.swirl * s.swirl + 1.15 * s.swirl.powi(6));
         land * dryv + sea * wet
     };
+    let relief = |lx: f32, lz: f32, wet: f32| -> f32 { relief_on(lx, lz, wet, land_at(lx, lz)) };
     // Ground height at a local point, relief included: the one answer to
     // "where exactly is the surface here".
     let ground = |lx: f32, lz: f32| -> (f32, f32) {
@@ -9411,152 +9434,150 @@ pub fn render_into(
     // each task writes only its own row, so this is the cheapest large
     // win in the frame: the field sampling is pure arithmetic over noise.
     let mut vtx: Vec<Vert> = vec![Vert::default(); vspan * vspan];
-    vtx.par_chunks_mut(vspan).enumerate().for_each(|(jj, row)| {
-        let j = jj as i32 - gr * SUB;
-        for (ii, vert) in row.iter_mut().enumerate() {
-            let i = ii as i32 - gr * SUB;
-            // Displace every interior vertex sideways. A perfectly
-            // regular lattice is the single biggest tell that a world is
-            // made of tiles; jittering it costs nothing and the mesh
-            // stays watertight because neighbours share the moved vertex.
-            // Keyed on the *world* lattice index, for the same reason
-            // the coastline is. Hashing the local index made every
-            // vertex re-roll its offset each time the player's tile
-            // changed, so the entire ground surface crawled and
-            // everything standing on it appeared to warp. One tile is
-            // exactly SUB lattice steps, so this lines up exactly.
-            let (wi, wj) = (player.0 * SUB + i, player.1 * SUB + j);
-            let mut jx = (hf(wi, wj, 0x5E1) - 0.5) * gstep * 0.55;
-            let mut jz = (hf(wi, wj, 0x5E2) - 0.5) * gstep * 0.55;
-            let (bx, bz) = (i as f32 * gstep, j as f32 * gstep);
+    if fresh {
+        wvbase.clear();
+        wvbase.resize(vspan * vspan, VBase::default());
+    }
+    vtx.par_chunks_mut(vspan)
+        .zip(wvbase.par_chunks_mut(vspan))
+        .enumerate()
+        .for_each(|(jj, (row, brow))| {
+            let j = jj as i32 - gr * SUB;
+            for (ii, (vert, vb)) in row.iter_mut().zip(brow.iter_mut()).enumerate() {
+                let i = ii as i32 - gr * SUB;
+                if vb.state == 0 {
+                    let (wi, wj) = (player.0 * SUB + i, player.1 * SUB + j);
+                    let mut jx = (hf(wi, wj, 0x5E1) - 0.5) * gstep * 0.55;
+                    let mut jz = (hf(wi, wj, 0x5E2) - 0.5) * gstep * 0.55;
+                    let (bx, bz) = (i as f32 * gstep, j as f32 * gstep);
 
-            // Snap the lattice onto the waterline.
-            //
-            // The bank the height field describes is a step a few
-            // hundredths of a tile wide and the lattice is half a tile
-            // coarse, so left alone the only thing that can carry that
-            // step is a single facet spanning one vertex on the bank and
-            // one in the water. That comes out as a 45 degree ramp,
-            // whatever the field says, and a 45 degree ramp a tile wide is
-            // exactly the shore "smoothed into the land". The mesh simply
-            // cannot represent a cliff at its own resolution.
-            //
-            // So move the resolution to where the cliff is. Pulling the
-            // two vertices either side of the waterline onto it leaves
-            // them a hair apart in plan with the whole bank height between
-            // them, and the quad they share becomes a vertical ribbon: the
-            // `|_|` the water actually sits in.
-            //
-            // Watertight, because a vertex is shared - moving it moves it
-            // for every facet that uses it, exactly like the jitter above.
-            // Fold-proof for the reason spelled out below: a vertex only
-            // ever walks toward a point that lies on one of its own
-            // lattice edges, so it cannot reach, let alone pass, the
-            // neighbour at the far end of that edge.
-            //
-            // This is a narrow fix for the waterline only. The same
-            // mechanism would sharpen any discontinuity the tile field
-            // has, a wall footing or a boulder as much as a lake bank, but
-            // those are somebody else's tiles.
-            let mut sx = 0.0f32;
-            let mut sz = 0.0f32;
-            // Within reach of a coast? Asked of the tiles rather than of
-            // the blended wetness, because the blend is only fractional
-            // inside the one tile the waterline crosses, and the vertex
-            // that most needs pulling is the one a lattice step *outside*
-            // that tile - it is the far end of the ramp. Gating on the
-            // blend left it where it was and the ramp survived.
-            let near_shore = {
-                let (ci, cj) = ((bx - 0.5).round() as i32, (bz - 0.5).round() as i32);
-                let (mut w, mut d) = (false, false);
-                for dj in -1..=1 {
-                    for di in -1..=1 {
-                        if hgt[at(ci + di, cj + dj)] < 0.2 {
-                            w = true;
-                        } else {
-                            d = true;
+                    // Snap the lattice onto the waterline.
+                    //
+                    // The bank the height field describes is a step a few
+                    // hundredths of a tile wide and the lattice is half a tile
+                    // coarse, so left alone the only thing that can carry that
+                    // step is a single facet spanning one vertex on the bank and
+                    // one in the water. That comes out as a 45 degree ramp,
+                    // whatever the field says, and a 45 degree ramp a tile wide is
+                    // exactly the shore "smoothed into the land". The mesh simply
+                    // cannot represent a cliff at its own resolution.
+                    //
+                    // So move the resolution to where the cliff is. Pulling the
+                    // two vertices either side of the waterline onto it leaves
+                    // them a hair apart in plan with the whole bank height between
+                    // them, and the quad they share becomes a vertical ribbon: the
+                    // `|_|` the water actually sits in.
+                    //
+                    // Watertight, because a vertex is shared - moving it moves it
+                    // for every facet that uses it, exactly like the jitter above.
+                    // Fold-proof for the reason spelled out below: a vertex only
+                    // ever walks toward a point that lies on one of its own
+                    // lattice edges, so it cannot reach, let alone pass, the
+                    // neighbour at the far end of that edge.
+                    //
+                    // This is a narrow fix for the waterline only. The same
+                    // mechanism would sharpen any discontinuity the tile field
+                    // has, a wall footing or a boulder as much as a lake bank, but
+                    // those are somebody else's tiles.
+                    let mut sx = 0.0f32;
+                    let mut sz = 0.0f32;
+                    // Within reach of a coast? Asked of the tiles rather than of
+                    // the blended wetness, because the blend is only fractional
+                    // inside the one tile the waterline crosses, and the vertex
+                    // that most needs pulling is the one a lattice step *outside*
+                    // that tile - it is the far end of the ramp. Gating on the
+                    // blend left it where it was and the ramp survived.
+                    let near_shore = {
+                        let (ci, cj) = ((bx - 0.5).round() as i32, (bz - 0.5).round() as i32);
+                        let (mut w, mut d) = (false, false);
+                        for dj in -1..=1 {
+                            for di in -1..=1 {
+                                if hgt[at(ci + di, cj + dj)] < 0.2 {
+                                    w = true;
+                                } else {
+                                    d = true;
+                                }
+                            }
+                        }
+                        w && d
+                    };
+                    if near_shore {
+                        // Where does the waterline cross the lattice edges that
+                        // leave this vertex?
+                        //
+                        // Asked in exactly those terms, and not as "which way is
+                        // the line and how far", because `edge` is a value field
+                        // and not a distance: its slope is whatever the coastline
+                        // noise happens to be doing locally, so a gradient read
+                        // more than a few hundredths of a tile from the line
+                        // points nowhere useful and the distance it implies is
+                        // nonsense. The lattice edge is the thing that matters
+                        // anyway, because the step is drawn by the facet between
+                        // two vertices.
+                        //
+                        // Both ends of a crossed edge solve the same linear
+                        // crossing and both walk to it, so they meet, and the
+                        // facet between them collapses into the wall. They also
+                        // cannot pass each other doing it, however far they walk,
+                        // because the point they are walking to lies between
+                        // them: that is what makes this safe to run at full
+                        // lattice step where a gradient could not be.
+                        let se = edge_at(bx, bz, wetmix(bx, bz)) - WLINE;
+                        let mut best = f32::MAX;
+                        let mut dir = (0.0f32, 0.0f32);
+                        for (ax, az) in [(1.0f32, 0.0f32), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)] {
+                            let (nx, nz) = (bx + ax * gstep, bz + az * gstep);
+                            let ne = edge_at(nx, nz, wetmix(nx, nz)) - WLINE;
+                            if (ne >= 0.0) == (se >= 0.0) {
+                                continue;
+                            }
+                            let t = (se / (se - ne)).clamp(0.0, 1.0) * gstep;
+                            if t < best {
+                                best = t;
+                                dir = (ax, az);
+                            }
+                        }
+                        if best < f32::MAX {
+                            // Stop a hair short of the line rather than on it. A
+                            // vertex sitting exactly on the waterline has an
+                            // ambiguous height, because the field is mid-step
+                            // there, and a pair of them would average the bank
+                            // away instead of standing it up. Two of these back to
+                            // back is the width of the wall.
+                            let travel = (best - 0.035).clamp(0.0, gstep * 0.98);
+                            sx = dir.0 * travel;
+                            sz = dir.1 * travel;
+                            // Jitter off entirely on a snapped vertex rather than
+                            // scaled down: the no-crossing proof above says
+                            // nothing about a random offset on top, and the
+                            // waterline is ragged enough without it.
+                            jx = 0.0;
+                            jz = 0.0;
                         }
                     }
+                    vb.fx = bx + jx + sx;
+                    vb.fz = bz + jz + sz;
+                    vb.state = 1;
                 }
-                w && d
-            };
-            if near_shore {
-                // Where does the waterline cross the lattice edges that
-                // leave this vertex?
-                //
-                // Asked in exactly those terms, and not as "which way is
-                // the line and how far", because `edge` is a value field
-                // and not a distance: its slope is whatever the coastline
-                // noise happens to be doing locally, so a gradient read
-                // more than a few hundredths of a tile from the line
-                // points nowhere useful and the distance it implies is
-                // nonsense. The lattice edge is the thing that matters
-                // anyway, because the step is drawn by the facet between
-                // two vertices.
-                //
-                // Both ends of a crossed edge solve the same linear
-                // crossing and both walk to it, so they meet, and the
-                // facet between them collapses into the wall. They also
-                // cannot pass each other doing it, however far they walk,
-                // because the point they are walking to lies between
-                // them: that is what makes this safe to run at full
-                // lattice step where a gradient could not be.
-                let se = edge_at(bx, bz, wetmix(bx, bz)) - WLINE;
-                let mut best = f32::MAX;
-                let mut dir = (0.0f32, 0.0f32);
-                for (ax, az) in [(1.0f32, 0.0f32), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)] {
-                    let (nx, nz) = (bx + ax * gstep, bz + az * gstep);
-                    let ne = edge_at(nx, nz, wetmix(nx, nz)) - WLINE;
-                    if (ne >= 0.0) == (se >= 0.0) {
-                        continue;
-                    }
-                    let t = (se / (se - ne)).clamp(0.0, 1.0) * gstep;
-                    if t < best {
-                        best = t;
-                        dir = (ax, az);
-                    }
+                let (fx, fz) = (vb.fx, vb.fz);
+                let (sx, sy) = flat_screen(fx, fz);
+                if sx < -mside || sx > lw as f32 + mside || sy < -mtop || sy > lh as f32 + mbot {
+                    continue;
                 }
-                if best < f32::MAX {
-                    // Stop a hair short of the line rather than on it. A
-                    // vertex sitting exactly on the waterline has an
-                    // ambiguous height, because the field is mid-step
-                    // there, and a pair of them would average the bank
-                    // away instead of standing it up. Two of these back to
-                    // back is the width of the wall.
-                    let travel = (best - 0.035).clamp(0.0, gstep * 0.98);
-                    sx = dir.0 * travel;
-                    sz = dir.1 * travel;
-                    // Jitter off entirely on a snapped vertex rather than
-                    // scaled down: the no-crossing proof above says
-                    // nothing about a random offset on top, and the
-                    // waterline is ragged enough without it.
-                    jx = 0.0;
-                    jz = 0.0;
+                if vb.state == 1 {
+                    let (h, c, _gra, _st, wet) = sample(fx, fz);
+                    (vb.h, vb.col, vb.wet, vb.land) = (h, c, wet, land_at(fx, fz));
+                    vb.state = 2;
                 }
+                let hh = vb.h + relief_on(fx, fz, vb.wet, vb.land);
+                *vert = Vert {
+                    pos: (fx, hh, fz),
+                    col: vb.col,
+                    wet: vb.wet,
+                    ok: true,
+                };
             }
-            let fx = bx + jx + sx;
-            let fz = bz + jz + sz;
-            let (sx, sy) = flat_screen(fx, fz);
-            if sx < -mside || sx > lw as f32 + mside || sy < -mtop || sy > lh as f32 + mbot {
-                continue;
-            }
-            // Sampled at the vertex's own position. Offsetting this by
-            // half a tile (as it was) put the terrain half a tile out of
-            // register with everything standing on it, so a pier or a
-            // house sat at its neighbour's ground height.
-            // One `sample` per vertex. Calling it and then `ground` (which
-            // samples again internally) doubled the cost of the most
-            // expensive function in the frame.
-            let (h, c, _gra, _st, wet) = sample(fx, fz);
-            let hh = h + relief(fx, fz, wet);
-            *vert = Vert {
-                pos: (fx, hh, fz),
-                col: c,
-                wet,
-                ok: true,
-            };
-        }
-    });
+        });
 
     lap("vertices");
     // Back to front, without sorting anything.
@@ -20601,6 +20622,10 @@ mod tests {
         // 0: standing, dry. 1: standing, rain. 2: walking east, dry, a
         // tile every four frames, which is the worst case for anything
         // kept between frames.
+        // One output buffer for every frame, as the game's shared-memory
+        // slots are, so the total does not count page faults the game
+        // never takes.
+        let mut px = vec![0u8; (w * h * 4) as usize];
         for k in 0..3 {
             for i in 0..40 {
                 let (p, slide) = if k == 2 {
@@ -20610,7 +20635,7 @@ mod tests {
                 };
                 let marks = Marks { slide, ..Marks::default() };
                 let start = std::time::Instant::now();
-                let _ = render(&world, p, w, h, (1.0, 1.0, 1.0), 13.0, i as f64 * 0.37, air(k), marks);
+                render_into(&mut px, &world, p, w, h, (1.0, 1.0, 1.0), 13.0, i as f64 * 0.37, air(k), marks);
                 if i >= 10 {
                     eprintln!("  TOTAL{k}: {:.2} ms", start.elapsed().as_secs_f64() * 1000.0);
                 }
