@@ -202,6 +202,65 @@ struct Band<'a> {
 }
 
 impl Target {
+    /// Pixels where any of `prims`' opaque triangles is what the frame
+    /// actually shows: covered, and at the depth that won. Used to find
+    /// the visible silhouette of one object after the whole frame is
+    /// drawn, by rebuilding just that object and testing it against the
+    /// finished depth buffer.
+    fn cover(&self, prims: &[Prim]) -> Vec<bool> {
+        let mut mask = vec![false; (self.w * self.h) as usize];
+        for p in prims.iter().filter(|p| p.alpha < 0.0) {
+            let (a, b, c) = (p.a, p.b, p.c);
+            let min_x = a.0.min(b.0).min(c.0).floor().max(0.0) as i32;
+            let max_x = (a.0.max(b.0).max(c.0).ceil() as i32).min(self.w - 1);
+            let min_y = a.1.min(b.1).min(c.1).floor().max(0.0) as i32;
+            let max_y = (a.1.max(b.1).max(c.1).ceil() as i32).min(self.h - 1);
+            let area = (b.0 - a.0) * (c.1 - a.1) - (b.1 - a.1) * (c.0 - a.0);
+            if min_x > max_x || min_y > max_y || area.abs() < 1e-6 {
+                continue;
+            }
+            let inv = 1.0 / area;
+            for y in min_y..=max_y {
+                let py = y as f32 + 0.5;
+                for x in min_x..=max_x {
+                    let px = x as f32 + 0.5;
+                    let w0 = ((b.0 - a.0) * (py - a.1) - (b.1 - a.1) * (px - a.0)) * inv;
+                    let w1 = ((c.0 - b.0) * (py - b.1) - (c.1 - b.1) * (px - b.0)) * inv;
+                    let w2 = ((a.0 - c.0) * (py - c.1) - (a.1 - c.1) * (px - c.0)) * inv;
+                    if w0 < 0.0 || w1 < 0.0 || w2 < 0.0 {
+                        continue;
+                    }
+                    let d = a.2 * w1 + b.2 * w2 + c.2 * w0 + p.bias;
+                    let i = (y * self.w + x) as usize;
+                    if d <= self.depth[i] + 1e-3 {
+                        mask[i] = true;
+                    }
+                }
+            }
+        }
+        mask
+    }
+
+    /// Paint a one-pixel line round the outside of `mask`.
+    fn outline(&mut self, mask: &[bool], rgb: [f32; 3]) {
+        let (w, h) = (self.w as usize, self.h as usize);
+        for y in 0..h {
+            for x in 0..w {
+                let i = y * w + x;
+                if mask[i] {
+                    continue;
+                }
+                let near = (x > 0 && mask[i - 1])
+                    || (x + 1 < w && mask[i + 1])
+                    || (y > 0 && mask[i - w])
+                    || (y + 1 < h && mask[i + w]);
+                if near {
+                    self.col[i] = rgb;
+                }
+            }
+        }
+    }
+
     fn new(w: i32, h: i32, sky: [f32; 3]) -> Self {
         Self {
             w,
@@ -15762,6 +15821,28 @@ pub fn render(
         }
     }
 
+    // ---- focus outline -------------------------------------------------
+    //
+    // A usable thing gets a line round its own silhouette, not a ring on
+    // the ground under it. The object pass is deterministic per tile, so
+    // the focused tile's geometry is simply built a second time and
+    // tested against the finished depth buffer: what passes is the part
+    // of the object the frame shows. Tiles with no geometry of their own
+    // (a forage spot on bare ground) keep the ground ring below.
+    let mut focus_ring = marks.focus;
+    if let Some((fx, fz)) = marks.focus {
+        let (dx, dz) = (fx - player.0, fz - player.1);
+        if dx.abs() < radius && dz.abs() < radius {
+            let (mut m, mut sh) = (Mesh::default(), Mesh::default());
+            object(&mut m, &mut sh, dx, dz);
+            let mask = t.cover(&m.v);
+            if mask.iter().any(|&b| b) {
+                t.outline(&mask, [1.00, 0.84, 0.26]);
+                focus_ring = None;
+            }
+        }
+    }
+
     // ---- tile markers -------------------------------------------------
     //
     // Click-to-move feedback. Drawn last, blended rather than painted, and
@@ -15779,7 +15860,7 @@ pub fn render(
             false,
         ),
         (marks.target, [1.00, 0.84, 0.26f32], 0.94, 0.115, 0.055, false),
-        (marks.focus, [1.00, 0.84, 0.26f32], 0.94, 0.115, 0.055, true),
+        (focus_ring, [1.00, 0.84, 0.26f32], 0.94, 0.115, 0.055, true),
     ] {
         let Some((mtx, mty)) = mark else { continue };
         let (dx, dy) = (mtx - player.0, mty - player.1);
