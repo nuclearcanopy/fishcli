@@ -653,11 +653,13 @@ impl Target {
 /// anything short standing in it.
 const SHADOW_SLACK: f32 = 0.16;
 
+/// Triangles at most this many pixels wide skip the per-row span clip.
+const NARROW: i32 = 16;
+
 /// Antialiased union rasterisation of one shadow footprint triangle.
 ///
-/// Same half-space walk as `Band::tri_bias` and the same incremental
-/// stepping, but it writes coverage rather than colour, and it writes
-/// *partial* coverage along the edges.
+/// Same half-space walk as `Band::tri_bias`, but it writes coverage
+/// rather than colour, and it writes *partial* coverage along the edges.
 ///
 /// A binary mask is what made every shadow edge that is not axis
 /// aligned a staircase. The step is one rendered pixel, and at
@@ -702,7 +704,6 @@ fn tri_mask(
         (a.0 - c.0, a.1 - c.1, c.0, c.1),
     ];
     let gx = [-ed[0].1 * inv, -ed[1].1 * inv, -ed[2].1 * inv];
-    let gy = [ed[0].0 * inv, ed[1].0 * inv, ed[2].0 * inv];
     // Edge function to pixels of perpendicular distance. `w_k` is the
     // sub-triangle's share of the whole area, so the area over the
     // edge's own length is the height of that sub-triangle standing on
@@ -715,39 +716,42 @@ fn tri_mask(
         half[k] = 0.5 / sc[k].max(1e-6);
     }
     let px0 = min_x as f32 + 0.5;
-    let py0 = min_y as f32 + 0.5;
-    let mut w_row = [0.0f32; 3];
-    for k in 0..3 {
-        w_row[k] = (ed[k].0 * (py0 - ed[k].3) - ed[k].1 * (px0 - ed[k].2)) * inv;
-    }
     let dgx = a.2 * gx[1] + b.2 * gx[2] + c.2 * gx[0];
-    let dgy = a.2 * gy[1] + b.2 * gy[2] + c.2 * gy[0];
-    let mut d_row = a.2 * w_row[1] + b.2 * w_row[2] + c.2 * w_row[0] - SHADOW_SLACK;
     for y in min_y..=max_y {
+        // Each row from scratch rather than stepped from the last, so
+        // a row comes out the same whichever band it falls in.
+        let py = y as f32 + 0.5;
+        let mut w_row = [0.0f32; 3];
+        for k in 0..3 {
+            w_row[k] = (ed[k].0 * (py - ed[k].3) - ed[k].1 * (px0 - ed[k].2)) * inv;
+        }
+        let d_row = a.2 * w_row[1] + b.2 * w_row[2] + c.2 * w_row[0] - SHADOW_SLACK;
         let mut lo = min_x;
         let mut hi = max_x;
         // The clip now has to keep the half pixel outside each edge
         // that still takes some coverage, or the fade would be cut off
         // on the outside and the edge would move in by a pixel.
-        for k in 0..3 {
-            if gx[k] > 1e-9 {
-                lo = lo.max(min_x + ((-w_row[k] - half[k]) / gx[k]).floor() as i32 - 1);
-            } else if gx[k] < -1e-9 {
-                hi = hi.min(min_x + ((-w_row[k] - half[k]) / gx[k]).ceil() as i32 + 1);
-            } else if w_row[k] < -half[k] {
-                lo = max_x + 1;
+        if max_x - min_x >= NARROW {
+            for k in 0..3 {
+                if gx[k] > 1e-9 {
+                    lo = lo.max(min_x + ((-w_row[k] - half[k]) / gx[k]).floor() as i32 - 1);
+                } else if gx[k] < -1e-9 {
+                    hi = hi.min(min_x + ((-w_row[k] - half[k]) / gx[k]).ceil() as i32 + 1);
+                } else if w_row[k] < -half[k] {
+                    lo = max_x + 1;
+                }
             }
         }
         if lo <= hi {
-            let skip = (lo - min_x) as f32;
-            let mut e = [
-                w_row[0] + gx[0] * skip,
-                w_row[1] + gx[1] * skip,
-                w_row[2] + gx[2] * skip,
-            ];
-            let mut d = d_row + dgx * skip;
             let row = ((y - y0) * w) as usize;
             for x in lo..=hi {
+                let fx = (x - min_x) as f32;
+                let e = [
+                    w_row[0] + gx[0] * fx,
+                    w_row[1] + gx[1] * fx,
+                    w_row[2] + gx[2] * fx,
+                ];
+                let d = d_row + dgx * fx;
                 // Whole pixels are the common case by a long way - a
                 // shadow is an area, its edge is a line - so they skip
                 // the coverage arithmetic entirely.
@@ -772,30 +776,23 @@ fn tri_mask(
                         m.0 = (m.0 + amount * cov).min(m.1);
                     }
                 }
-                for k in 0..3 {
-                    e[k] += gx[k];
-                }
-                d += dgx;
             }
         }
-        for k in 0..3 {
-            w_row[k] += gy[k];
-        }
-        d_row += dgy;
     }
 }
 
 impl Band<'_> {
     /// Flat-shaded, z-buffered triangle.
     ///
-    /// Half-space edge walk, but incremental: the three edge functions and
-    /// the interpolated depth are all affine in the pixel centre, so they
-    /// are stepped by a constant instead of re-derived from the vertices
-    /// at every candidate pixel. They are also monotone in x, which makes
-    /// the accepted run on a row a single interval, so the row is entered
-    /// at its left edge rather than walked in from the bounding box. On a
-    /// diamond facet the bounding box is twice the triangle, and this was
-    /// the single most expensive loop in the frame.
+    /// Half-space edge walk. The three edge functions and the
+    /// interpolated depth are all affine in the pixel centre, so a pixel
+    /// costs one multiply-add each from its row's base rather than a
+    /// re-derivation from the vertices. Every value is a function of the
+    /// pixel alone, never of where a band or a span started, so the frame
+    /// does not depend on how the screen was split. They are also
+    /// monotone in x, which makes the accepted run on a row a single
+    /// interval, so a wide row is entered at its left edge rather than
+    /// walked in from the bounding box.
     fn tri(&mut self, a: (f32, f32, f32), b: (f32, f32, f32), c: (f32, f32, f32), rgb: [f32; 3]) {
         self.tri_bias(a, b, c, rgb, 0.0);
     }
@@ -836,60 +833,56 @@ impl Band<'_> {
             (a.0 - c.0, a.1 - c.1, c.0, c.1),
         ];
         let gx = [-ed[0].1 * inv, -ed[1].1 * inv, -ed[2].1 * inv];
-        let gy = [ed[0].0 * inv, ed[1].0 * inv, ed[2].0 * inv];
         let px0 = min_x as f32 + 0.5;
-        let py0 = min_y as f32 + 0.5;
-        let mut w_row = [0.0f32; 3];
-        for k in 0..3 {
-            w_row[k] = (ed[k].0 * (py0 - ed[k].3) - ed[k].1 * (px0 - ed[k].2)) * inv;
-        }
         // Barycentric depth. w1 belongs to a, w2 to b, w0 to c.
         let dgx = a.2 * gx[1] + b.2 * gx[2] + c.2 * gx[0];
-        let dgy = a.2 * gy[1] + b.2 * gy[2] + c.2 * gy[0];
-        // `bias` folds into the base depth and then rides the increments,
-        // so the tie-break costs nothing per pixel.
-        let mut d_row = a.2 * w_row[1] + b.2 * w_row[2] + c.2 * w_row[0] + bias;
+        // `bias` folds into each row's base depth, so the tie-break costs
+        // nothing per pixel.
         for y in min_y..=max_y {
+            // Each row from scratch rather than stepped from the last, so
+            // a row comes out the same whichever band it falls in.
+            let py = y as f32 + 0.5;
+            let mut w_row = [0.0f32; 3];
+            for k in 0..3 {
+                w_row[k] = (ed[k].0 * (py - ed[k].3) - ed[k].1 * (px0 - ed[k].2)) * inv;
+            }
+            let d_row = a.2 * w_row[1] + b.2 * w_row[2] + c.2 * w_row[0] + bias;
             // Clip the row to where all three edges are inside. One pixel
             // of slack on each side so the per-pixel test below, not this
-            // division, decides the boundary.
+            // division, decides the boundary. A narrow triangle skips it:
+            // testing its few pixels is cheaper than the divisions, and a
+            // pixel's value does not depend on where the span starts.
             let mut lo = min_x;
             let mut hi = max_x;
-            for k in 0..3 {
-                if gx[k] > 1e-9 {
-                    lo = lo.max(min_x + (-w_row[k] / gx[k]).floor() as i32 - 1);
-                } else if gx[k] < -1e-9 {
-                    hi = hi.min(min_x + (-w_row[k] / gx[k]).ceil() as i32 + 1);
-                } else if w_row[k] < 0.0 {
-                    lo = max_x + 1; // the whole row is outside this edge
+            if max_x - min_x >= NARROW {
+                for k in 0..3 {
+                    if gx[k] > 1e-9 {
+                        lo = lo.max(min_x + (-w_row[k] / gx[k]).floor() as i32 - 1);
+                    } else if gx[k] < -1e-9 {
+                        hi = hi.min(min_x + (-w_row[k] / gx[k]).ceil() as i32 + 1);
+                    } else if w_row[k] < 0.0 {
+                        lo = max_x + 1; // the whole row is outside this edge
+                    }
                 }
             }
             if lo <= hi {
-                let skip = (lo - min_x) as f32;
-                let mut w = [
-                    w_row[0] + gx[0] * skip,
-                    w_row[1] + gx[1] * skip,
-                    w_row[2] + gx[2] * skip,
-                ];
-                let mut d = d_row + dgx * skip;
                 let row = ((y - self.y0) * self.w) as usize;
                 let span = row + lo as usize..=row + hi as usize;
                 let (dep, col) = (&mut self.depth[span.clone()], &mut self.col[span]);
-                for (dp, cp) in dep.iter_mut().zip(col.iter_mut()) {
+                for (x, (dp, cp)) in (lo - min_x..).zip(dep.iter_mut().zip(col.iter_mut())) {
+                    let fx = x as f32;
+                    let w = [
+                        w_row[0] + gx[0] * fx,
+                        w_row[1] + gx[1] * fx,
+                        w_row[2] + gx[2] * fx,
+                    ];
+                    let d = d_row + dgx * fx;
                     if w[0] >= 0.0 && w[1] >= 0.0 && w[2] >= 0.0 && d < *dp {
                         *dp = d;
                         *cp = rgb;
                     }
-                    for k in 0..3 {
-                        w[k] += gx[k];
-                    }
-                    d += dgx;
                 }
             }
-            for k in 0..3 {
-                w_row[k] += gy[k];
-            }
-            d_row += dgy;
         }
     }
 
@@ -20604,6 +20597,12 @@ mod tests {
             hsh
         };
         for (k, (p, air, hour)) in scenes.into_iter().enumerate() {
+            // FISHCLI_DUMP=<dir> also writes each frame out as raw RGBA,
+            // for measuring what a change that moves the hashes moved.
+            if let Some(dir) = std::env::var_os("FISHCLI_DUMP") {
+                let c = render(&world, p, 1500, 1000, (1.0, 0.97, 0.92), hour, 7.25, air, marks);
+                std::fs::write(std::path::Path::new(&dir).join(format!("{k}.rgba")), &c.px).unwrap();
+            }
             // Twice: the second frame is built from whatever the first
             // left cached, and has to come out the same.
             let (a, b) = (hash(p, air, hour), hash(p, air, hour));
