@@ -1286,6 +1286,10 @@ const TOCAM: V3 = V3 {
     z: 0.586,
 };
 
+/// The facing a model gets when nothing turns it: +z, which is the way
+/// the camera looks from. See `Site::turn`.
+const SOUTH: (f32, f32) = (0.0, 1.0);
+
 const TAU: f32 = std::f32::consts::TAU;
 
 /// Two unit vectors perpendicular to `d`. Trunks lean and branches point
@@ -2006,6 +2010,37 @@ fn footprint<G: Fn(f32, f32) -> f32>(
 /// and that is the trade.
 const FOLK_H: f32 = 1.08;
 
+/// Where a hanging arm sits in the figure's own frame: across to the
+/// figure's own right, and up in fractions of its standing height.
+///
+/// Named, and not inlined into `person`, because `Kit::hand` places a
+/// *working* hand against the same shoulder and the two have to agree.
+/// They did not: the recut above moved the arm out from 0.160 to 0.205
+/// and down from 0.56 to 0.545, the working positions were still
+/// written against the old pair, and every villager holding anything
+/// had the tool growing out of the middle of their chest. Every
+/// position in `Kit::hand` and `Site::tool` is now a reach from here.
+const ARM_OUT: f32 = 0.205;
+const ARM_UP: f32 = 0.545;
+
+/// Ground covered by one whole gait cycle, in tiles, for a figure of
+/// this standing height.
+///
+/// One cycle is two paces, and a pace is a little over half the leg
+/// that takes it. Scaled by height so a tall person covers the same
+/// street in fewer steps.
+///
+/// One function because there are two things walking: villagers round
+/// their own cell, and the watch along a wall-walk. Both drive the
+/// stride off distance covered rather than off a clock, which is the
+/// only way the legs cannot skate, and both used to carry their own
+/// number for how much distance a cycle is worth. Two numbers for one
+/// quantity is two gaits, and they disagreed by a tenth and only one
+/// of them scaled with the figure.
+fn stride_of(tall: f32) -> f32 {
+    0.46 * tall
+}
+
 /// One person, at one instant: where they are standing relative to the
 /// cell they belong to, which way they are looking, and how they are
 /// coloured.
@@ -2044,6 +2079,116 @@ struct Folk {
     /// nothing. Two colours because one solid lump on someone's back
     /// is a hump: the join between the two is what says luggage.
     pack: Option<([f32; 3], [f32; 3])>,
+    /// What they have in their hands, and therefore what they are
+    /// doing. `Kit::None` is everyone who is only walking about.
+    kit: Kit,
+    /// Phase of the work itself, in radians, and nothing to do with
+    /// the stride: a smith hammers at his own rate whether or not he
+    /// is moving, and a sentry's spear does not swing with his legs.
+    work: f32,
+}
+
+/// What a person is holding.
+///
+/// A village of people strolling with their arms swinging is a village
+/// where nothing is being done, and the fix is not more animation: it
+/// is a tool. At four rendered pixels across, a figure's pose carries
+/// almost nothing, but a straight shaft held against the sky carries a
+/// great deal, because it is the one part of a person that can be
+/// longer than the person.
+///
+/// Every member here is floored at one rendered pixel by `Site::limb`,
+/// which is the whole reason that primitive exists.
+#[derive(Clone, Copy, PartialEq)]
+enum Kit {
+    None,
+    /// A sentry's spear: butt on the walk, shaft past the head. Half as
+    /// tall again as the man holding it, which is what makes a row of
+    /// them read as a watch from across the village.
+    Spear,
+    /// A crossbow held level across the body. Honestly marginal at this
+    /// size: the stock and the lath are a pixel each and together they
+    /// read as "carrying something" rather than as a crossbow. It is
+    /// here so the watch is not twenty copies of one man.
+    Crossbow,
+    /// A smith's hammer, rising and falling on the anvil.
+    Hammer,
+    /// A broom, head on the ground, raking back and forth.
+    Broom,
+    /// A rod out over the water.
+    Rod,
+    /// A crate carried at the chest. The one kit whose owner is still
+    /// walking: hauling is the work, so standing still doing it would
+    /// be the opposite of the point.
+    Load,
+    /// Goods held out over a counter. A monger serves from *behind*
+    /// the stall, so this one is always paired with the stall's own
+    /// facing: see `stall_facing`.
+    Wares,
+    /// A ladle over a pot, or a knife over a bench: a short tool
+    /// working close in front of the body.
+    Ladle,
+}
+
+impl Kit {
+    /// Does holding this stop you wandering? Everything but a load is
+    /// work done at one place, and the place is the fitting.
+    fn still(self) -> bool {
+        !matches!(self, Kit::None | Kit::Load)
+    }
+
+    /// Where the working hand is, in the figure's own frame: across to
+    /// its right, up in fractions of its height, and ahead of it.
+    /// `None` leaves both arms swinging with the stride.
+    ///
+    /// The hand goes where the tool is rather than the other way
+    /// about. An arm is one rendered pixel wide and it is not going to
+    /// read as an arm at any angle, but an arm that has *left the
+    /// stride* reads as a person doing something with it, and that is
+    /// the only part of the pose that survives.
+    ///
+    /// Across and up are written as a reach from `ARM_OUT`/`ARM_UP`
+    /// rather than as plain numbers, because they are the same shoulder
+    /// a hanging arm uses and a recut of the figure moves both. The
+    /// third is left absolute: nothing about how far forward a hand
+    /// reaches depends on where the shoulder is.
+    fn hand(self, work: f32) -> Option<(f32, f32, f32)> {
+        let (a, u, d) = match self {
+            Kit::None => return None,
+            Kit::Spear => (0.040, 0.020, 0.06),
+            Kit::Crossbow => (-0.020, 0.020, 0.14),
+            // Rides the swing, which is what makes the shoulder read
+            // as driving the hammer rather than hanging off it.
+            Kit::Hammer => {
+                let u = (0.5 - 0.5 * work.cos()).powf(2.2);
+                (0.010, -0.040 + 0.14 * u, 0.12 + 0.06 * u)
+            }
+            Kit::Broom => (-0.020, 0.060, 0.16),
+            Kit::Rod => (0.000, -0.020, 0.12),
+            // Both arms are under the crate, so this one is the near
+            // arm and the far one is left to the stride: a load that
+            // locked both arms made a walking figure's whole top half
+            // rigid, and the crate was already saying that.
+            Kit::Load => (-0.020, 0.000, 0.18),
+            // Reaching over the counter and back, which is the one
+            // motion a figure this size can make that is unmistakably
+            // a transaction.
+            Kit::Wares => (-0.060, -0.020 + 0.05 * work.sin(), 0.22 + 0.10 * work.sin()),
+            Kit::Ladle => (-0.020, 0.020, 0.14),
+        };
+        Some((ARM_OUT + a, ARM_UP + u, d))
+    }
+}
+
+/// A job somebody is standing at, and the thing they are standing at to
+/// do it.
+#[derive(Clone, Copy)]
+struct Job {
+    kit: Kit,
+    /// The way the work is: the forge, the counter, the water. A worker
+    /// faces their work and stays on it, which is the whole difference
+    /// between somebody working and somebody walking past.
+    face: (f32, f32),
 }
 
 /// The sixteen glyph colours as diorama albedo.
@@ -2089,13 +2234,20 @@ fn folk_rgb(c: ratatui::style::Color) -> [f32; 3] {
 /// and every `f` and `x` the player presses all agree that the person
 /// is *on* this tile, and a renderer that walks them two tiles down the
 /// street would be the only thing in the game that disagreed.
-fn folk_at(wx: i32, wy: i32, wave: f32, tint: [f32; 3]) -> Folk {
+///
+/// `job` is what the cell they are standing on has them doing, and it
+/// overrides the wandering: somebody at work is somebody who stays at
+/// the fitting, facing it. See `chore_at`.
+fn folk_at(wx: i32, wy: i32, wave: f32, tint: [f32; 3], job: Option<Job>) -> Folk {
     let k = |s: u32| r01(wx, wy, s);
     // Half the village has somewhere to be and half is minding a stall.
     // The merchants are the ones the player walks up to, so the ones
     // who stand still have to be a real share of them or the street
     // reads as a crowd milling with nobody serving.
-    let roams = k(0x9001) > 0.45;
+    //
+    // Work wins over both: a smith wanders off his anvil for nobody.
+    let fixed = job.map(|j| j.kit.still()).unwrap_or(false);
+    let roams = !fixed && k(0x9001) > 0.45;
     // One slow closed loop, so they potter about and come back. A
     // figure-of-eight rather than a circle: a circle at this size is a
     // wobble, and the eight has two reversals in it, which is what
@@ -2122,10 +2274,26 @@ fn folk_at(wx: i32, wy: i32, wave: f32, tint: [f32; 3]) -> Folk {
             (0.0, 0.0),
         )
     };
+    // A worker stands a little off the middle of their own cell,
+    // towards the thing they are working at. Half a pace: the fitting
+    // is on the next cell and a smith on the far side of his own
+    // square is a smith standing in the street.
+    // 0x9017 and up: everything below 0x9017 is spoken for by the
+    // appearance block at the bottom of this function, and sharing a
+    // seed does not just correlate two numbers, it makes them equal.
+    let off = match job {
+        Some(j) if j.kit.still() => (
+            j.face.0 * 0.22 + (k(0x9017) - 0.5) * 0.10,
+            j.face.1 * 0.22 + (k(0x9018) - 0.5) * 0.10,
+        ),
+        _ => off,
+    };
     // Speed along the path, used both for which way they are looking
     // and for whether the legs move at all.
     let sp = (vel.0 * vel.0 + vel.1 * vel.1).sqrt();
-    let face = if sp > 1e-3 {
+    let face = if let Some(j) = job.filter(|j| j.kit.still()) {
+        j.face
+    } else if sp > 1e-3 {
         (vel.0 / sp, vel.1 / sp)
     } else {
         // Idlers face a fixed way, picked per cell, but spend most of
@@ -2193,10 +2361,7 @@ fn folk_at(wx: i32, wy: i32, wave: f32, tint: [f32; 3]) -> Folk {
         (total, part)
     };
     let tall = FOLK_H * (0.93 + 0.10 * k(0x9009));
-    // One gait cycle is two paces, and a pace is a little over half
-    // the leg that takes it. Scaled by height so a tall villager
-    // covers the same street in fewer steps.
-    let stride = 0.46 * tall;
+    let stride = stride_of(tall);
     let step = if roams {
         let loops = (t / TAU).floor();
         let (circuit, part) = walked(t - loops * TAU);
@@ -2298,6 +2463,19 @@ fn folk_at(wx: i32, wy: i32, wave: f32, tint: [f32; 3]) -> Folk {
                 [tint[0] * 0.55, tint[1] * 0.55, tint[2] * 0.58]
             }
         }),
+        kit: job.map(|j| j.kit).unwrap_or(Kit::None),
+        // Each trade at its own rate, and offset per cell so a row of
+        // them is not one machine. A hammer is the fast one because a
+        // hammer is the only tool here that strikes.
+        work: wave
+            * match job.map(|j| j.kit) {
+                Some(Kit::Hammer) => 4.2,
+                Some(Kit::Broom) => 2.1,
+                Some(Kit::Ladle) => 1.6,
+                Some(Kit::Wares) => 1.1,
+                _ => 1.0,
+            }
+            + k(0x9012) * TAU,
     }
 }
 
@@ -2319,8 +2497,13 @@ fn folk_at(wx: i32, wy: i32, wave: f32, tint: [f32; 3]) -> Folk {
 ///
 /// Surface only. The labyrinth dims spell their corridors with the
 /// same tile, and nobody lives in a pyramid.
-fn stroller_at(t: Tile, wx: i32, wy: i32, dim: Dimension) -> Option<[f32; 3]> {
-    if t != Tile::Path || !matches!(dim, Dimension::Surface) {
+/// `quay` is a deck cell with open water beside it, which is the only
+/// part of a jetty anyone would be standing on with a rod.
+fn stroller_at(t: Tile, quay: bool, wx: i32, wy: i32, dim: Dimension) -> Option<[f32; 3]> {
+    if !matches!(dim, Dimension::Surface) {
+        return None;
+    }
+    if t != Tile::Path && !(t == Tile::Dock && quay) {
         return None;
     }
     let h = h2(wx, wy, 0x9A11);
@@ -2328,7 +2511,13 @@ fn stroller_at(t: Tile, wx: i32, wy: i32, dim: Dimension) -> Option<[f32; 3]> {
     // street. One in fifteen paving cells is about right for a lane and
     // reads as empty across a square thirty cells wide: the thing that
     // makes a market lively is the count, not the stalls.
-    let step = if crate::world::in_market_square(wx, wy) {
+    //
+    // The jetty's edge is thinner again. Every cell of it is quayside
+    // and a rod is a long thing: at the street's density the pier came
+    // out as a picket fence of anglers.
+    let step = if t == Tile::Dock {
+        13
+    } else if crate::world::in_market_square(wx, wy) {
         7
     } else {
         15
@@ -2347,6 +2536,263 @@ fn stroller_at(t: Tile, wx: i32, wy: i32, dim: Dimension) -> Option<[f32; 3]> {
         3 => [0.48, 0.44, 0.38],
         4 => [0.40, 0.30, 0.28],
         _ => [0.36, 0.40, 0.42],
+    })
+}
+
+/// What the person on this cell is doing, read off what is standing
+/// next to them.
+///
+/// The village's people used to all be doing the same thing, which was
+/// strolling, and a street of strollers reads as a screensaver. The
+/// fix is not a longer list of animations: it is that the work is
+/// *tied to the fitting*. A hammer only means anything swung at a
+/// forge, and a figure stirring in the middle of an empty square is
+/// worse than a figure standing still.
+///
+/// So this asks the four neighbouring cells what is there and hands
+/// back the matching trade, facing it. Nothing here invents a worker
+/// where there is nothing to work at: the last two arms are the only
+/// unanchored ones, and they are both rate-limited, because a street
+/// where everybody is sweeping is as wrong as one where nobody is.
+///
+/// Four tile reads and two hashes, on the people the pass has already
+/// decided to draw. It is not a search.
+fn chore_at<A: Fn(i32, i32) -> usize>(
+    wx: i32,
+    wy: i32,
+    dx: i32,
+    dy: i32,
+    tiles: &[Tile],
+    at: &A,
+    dim: Dimension,
+) -> Option<Job> {
+    if !matches!(dim, Dimension::Surface) {
+        return None;
+    }
+    const SIDES: [(i32, i32); 4] = [(0, -1), (1, 0), (0, 1), (-1, 0)];
+    let mut built = None;
+    let mut water = None;
+    for (ax, ay) in SIDES {
+        let n = tiles[at(dx + ax, dy + ay)];
+        let face = (ax as f32, ay as f32);
+        match n {
+            // The smithy. Both stations count: the smith stands
+            // between his smelter and his forge and works at whichever
+            // he is turned to.
+            Tile::Forge | Tile::Smelter => {
+                return Some(Job {
+                    kit: Kit::Hammer,
+                    face,
+                })
+            }
+            Tile::CookingPot | Tile::BaitBench => {
+                return Some(Job {
+                    kit: Kit::Ladle,
+                    face,
+                })
+            }
+            // A stall is served from behind it. In front of one you
+            // are a customer, and a customer is somebody standing
+            // about, which the square already has plenty of.
+            Tile::Stall => {
+                let (sfx, sfy) = crate::world::stall_facing(wx + ax, wy + ay);
+                if (sfx, sfy) == (ax, ay) {
+                    return Some(Job {
+                        kit: Kit::Wares,
+                        face,
+                    });
+                }
+            }
+            Tile::Water | Tile::DeepWater | Tile::MineralWater => water = Some(face),
+            Tile::Wall | Tile::Roof | Tile::DoorHouse | Tile::DoorRod | Tile::DoorSchool => {
+                built = Some((ax, ay))
+            }
+            _ => {}
+        }
+    }
+    // Off the end of the pier. The rod is the longest thing anybody in
+    // the village carries, so this is the one trade that reads from
+    // right across the bay.
+    if let Some(face) = water {
+        if tiles[at(dx, dy)] == Tile::Dock {
+            return Some(Job {
+                kit: Kit::Rod,
+                face,
+            });
+        }
+    }
+    // Sweeping the step. Faced away from the wall, because a street is
+    // swept outward, and one in three so a terrace is not a chorus.
+    if let Some((ax, ay)) = built.filter(|_| h2(wx, wy, 0x9B01) % 3 == 0) {
+        return Some(Job {
+            kit: Kit::Broom,
+            face: (-ax as f32, -ay as f32),
+        });
+    }
+    // Carrying something somewhere, which is the one job that is not
+    // tied to a place: it is tied to the street. The face is ignored,
+    // since a hauler is still walking and faces the way they are
+    // going.
+    (h2(wx, wy, 0x9B02) % 5 == 0).then_some(Job {
+        kit: Kit::Load,
+        face: (0.0, 1.0),
+    })
+}
+
+/// One guard on a wall-walk at one instant.
+struct Guard {
+    /// Position along the run, in world cells. The cell that draws him
+    /// is its floor: see `watch_on`.
+    u: f32,
+    folk: Folk,
+}
+
+/// How far a guard covers per unit of `wave`.
+///
+/// `wave` runs at 1.2 a second, so this is about two fifths of a cell
+/// a second: an unhurried walk. A patrol that marched read as somebody
+/// late for something, and one slower than this never visibly got
+/// anywhere between two glances at the same wall.
+const PACE: f32 = 0.33;
+
+
+/// Cells of wall-walk per guard, give or take: a beat of eleven is one
+/// man, and a long curtain run gets one for each further eleven. The
+/// home rampart's turrets are about eleven apart, so each of its beats
+/// carries exactly one; a procedural town's runs are unbroken for
+/// thirty or sixty cells and would otherwise read as abandoned.
+const BEAT_PER_GUARD: i32 = 11;
+
+/// Most men one beat will carry. A cap rather than no cap because
+/// this is per cell of walk in the window: see `watch_on`.
+const BEAT_GUARDS_MAX: u32 = 5;
+
+/// The guards standing over this cell of wall-walk, at this instant.
+///
+/// A beat is the clear stretch between the two things a guard turns at
+/// (`world::wall_beat_at`), and a guard is a cosine along it: out to
+/// one end, slowing into the turn, back. The cosine rather than a
+/// triangle because a triangle reverses at full speed, and a figure
+/// that changes direction without decelerating reads as a bounced
+/// ball.
+///
+/// Deterministic in the beat and in `wave`, and in nothing else. That
+/// is what lets the cell he is over be the one that draws him: every
+/// cell of the beat works out the same positions and at most one of
+/// them agrees that the guard is its business.
+fn watch_on(
+    rc: &crate::world::WallCell,
+    wave: f32,
+    seed: u32,
+    wx: i32,
+    wy: i32,
+) -> impl Iterator<Item = Guard> {
+    let beat = crate::world::wall_beat_at(wx, wy, seed);
+    let along = rc.along;
+    let along_x = rc.along_x;
+    (0..BEAT_GUARDS_MAX).filter_map(move |k| {
+        let beat = beat?;
+        let n = (beat.len() / BEAT_PER_GUARD).clamp(1, BEAT_GUARDS_MAX as i32) as u32;
+        if k >= n {
+            return None;
+        }
+        // The guard walks between the middles of the two end cells, so
+        // his floor runs over exactly the cells of the beat and never
+        // one past either end.
+        let span = (beat.len() - 1).max(0) as f32;
+        // Keyed on the beat's own ends, which is a name the whole
+        // stretch agrees on and no single cell owns.
+        let key = (beat.lo * 31 + along_x as i32, beat.hi * 17 + k as i32);
+        let kk = |s: u32| r01(key.0, key.1, s);
+        let cycle = (2.0 * span / PACE).max(1.0);
+        // Two guards on one beat are put half a circuit apart rather
+        // than at a random offset, so they pass each other instead of
+        // walking in step.
+        let phi = (wave / cycle + k as f32 / n as f32 + kk(0x9C01)).rem_euclid(1.0);
+        let (sn, cs) = (TAU * phi).sin_cos();
+        let frac = 0.5 - 0.5 * cs;
+        let u = beat.lo as f32 + 0.5 + span * frac;
+        if u.floor() as i32 != along {
+            return None;
+        }
+        // Distance covered since the start of the circuit: out and
+        // back, so it keeps climbing through the turn.
+        let walked = if phi < 0.5 {
+            span * frac
+        } else {
+            span * (2.0 - frac)
+        };
+        let dir = if sn >= 0.0 { 1.0 } else { -1.0 };
+        let face = if along_x { (dir, 0.0) } else { (0.0, dir) };
+        // A spear in two hands out of three. The crossbow is here so
+        // the watch is not twenty copies of one man; see `Kit`.
+        let kit = if kk(0x9C02) > 0.66 {
+            Kit::Crossbow
+        } else {
+            Kit::Spear
+        };
+        // Livery, and deliberately not the street's browns and
+        // greens. A town pays its watch to be recognisable.
+        let tunic = [
+            0.26 + 0.10 * kk(0x9C03),
+            0.27 + 0.07 * kk(0x9C04),
+            0.33 + 0.12 * kk(0x9C05),
+        ];
+        let tall = FOLK_H * (0.94 + 0.12 * kk(0x9C06));
+        Some(Guard {
+            u,
+            folk: Folk {
+                off: (0.0, 0.0),
+                face,
+                // The same gait the street walks: distance covered
+                // over `stride_of`, so a tall guard paces the walk in
+                // fewer steps exactly as a tall villager does.
+                step: walked / stride_of(tall) * TAU,
+                // Dies away into the turn with the speed, so he stops
+                // marching on the spot at the turret.
+                gait: (sn.abs() * 1.4).min(1.0),
+                tall,
+                build: 0.92 + 0.18 * kk(0x9C08),
+                tunic,
+                trouser: [0.20, 0.19, 0.21],
+                // The same four the street uses, and for the same
+                // reason: the head is a third of the figure now, so a
+                // pale face is a large patch of near-white and the
+                // brighter set read as lamps on a parapet.
+                skin: match (kk(0x9C07) * 4.0) as u32 {
+                    0 => [0.78, 0.64, 0.50],
+                    1 => [0.66, 0.50, 0.36],
+                    2 => [0.50, 0.36, 0.25],
+                    _ => [0.71, 0.57, 0.43],
+                },
+                hair: match (kk(0x9C09) * 4.0) as u32 {
+                    0 => [0.08, 0.06, 0.05],
+                    1 => [0.19, 0.13, 0.09],
+                    2 => [0.34, 0.22, 0.13],
+                    _ => [0.46, 0.24, 0.11],
+                },
+                // Cropped or shaven, never a mop or a tail. The cap
+                // goes over it, so a long cut would be two pixels of
+                // hair escaping from under a helmet, and a watch is
+                // the one body of men in the village who would have
+                // been told to cut it.
+                cut: if kk(0x9C0A) < 0.18 { 0 } else { 1 },
+                beard: match kk(0x9C0B) {
+                    v if v < 0.55 => 0,
+                    v if v < 0.85 => 1,
+                    _ => 2,
+                },
+                // Nothing on the back. A guard on a four-foot walk is
+                // seen against the sky from below, and a pack on that
+                // silhouette reads as a hunchback rather than as kit.
+                pack: None,
+                // A steel cap on all of them, which is the cheapest
+                // pixel that separates the watch from the crowd.
+                hat: Some([0.44, 0.45, 0.48]),
+                kit,
+                work: 0.0,
+            },
+        })
     })
 }
 
@@ -2489,6 +2935,14 @@ struct Site<'a, SH, G> {
     detail: bool,
     throw: Throw,
     shadow: f32,
+    /// Which way the model's own +z points, as a unit vector in world
+    /// plan. `(0, 1)` is south, which is where the camera is and the way
+    /// every model here was drawn before anything asked to be turned.
+    ///
+    /// A market stall is the reason this exists: the stalls on the
+    /// square all faced the sea, because south is the direction a model
+    /// gets when nobody decides. See `Site::rz`.
+    turn: (f32, f32),
 }
 
 // Copy by hand rather than derived: a derive would demand `SH: Copy`
@@ -2506,11 +2960,49 @@ where
     SH: Fn(V3, [f32; 3], f32) -> [f32; 3],
     G: Fn(f32, f32) -> f32,
 {
+    /// Model plan coordinates to world plan coordinates, which is where
+    /// `turn` is applied.
+    ///
+    /// One choke point on purpose. Every model here is drawn in its own
+    /// frame and reaches the world through `v`, `g` and the two shadow
+    /// helpers, so turning the frame here turns the awning, the
+    /// trestles, the goods under them and the shadow as one object. A
+    /// builder that rotated its own posts would have to remember to
+    /// rotate everything else too, and a market stall is twenty-odd
+    /// pieces.
+    fn rz(&self, x: f32, z: f32) -> (f32, f32) {
+        let (fx, fz) = self.turn;
+        (x * fz + z * fx, z * fz - x * fx)
+    }
+
+    /// The same rotation for a direction: a face normal is in the
+    /// model's frame, and shading it unturned lights a turned wall as
+    /// though it still faced the old way.
+    fn rn(&self, n: V3) -> V3 {
+        let (ax, az) = self.rz(n.x, n.z);
+        V3::new(ax, n.y, az)
+    }
+
+    /// Which of each opposed pair of a block's sides is the near one,
+    /// as a sign per model axis. With no turn both are +1, which is the
+    /// pair every model built on `bx` was drawn against.
+    fn near(&self) -> (f32, f32) {
+        let s = |n: V3| {
+            if self.rn(n).dot(TOCAM) >= 0.0 {
+                1.0
+            } else {
+                -1.0
+            }
+        };
+        (s(V3::new(1.0, 0.0, 0.0)), s(V3::new(0.0, 0.0, 1.0)))
+    }
+
     /// Model space to a world point. The origin is the middle of the
     /// anchor cell at ground level, +x is east, +z is south - which is
     /// the way the player comes in - and -z is into the structure.
     fn v(&self, x: f32, y: f32, z: f32) -> V3 {
-        V3::new(self.cx + x, self.gy + y, self.cz + z)
+        let (ax, az) = self.rz(x, z);
+        V3::new(self.cx + ax, self.gy + y, self.cz + az)
     }
 
     fn p(&self, x: f32, y: f32, z: f32) -> (f32, f32, f32) {
@@ -2522,7 +3014,8 @@ where
     /// ground these gates are built on is not flat, and a ring of
     /// boulders laid at a single height sinks into the uphill side.
     fn g(&self, x: f32, z: f32) -> f32 {
-        (self.ground)(self.cx + x, self.cz + z) - self.gy
+        let (ax, az) = self.rz(x, z);
+        (self.ground)(self.cx + ax, self.cz + az) - self.gy
     }
 
     /// Per-instance roll, hashed off the anchor and a salt.
@@ -2533,6 +3026,7 @@ where
     /// One flat-shaded quad in model space. `cull` drops faces pointing
     /// away from the camera, which is most of the faces of a box.
     fn face(&self, t: &mut Mesh, q: [[f32; 3]; 4], n: V3, col: [f32; 3], cull: bool) {
+        let n = self.rn(n);
         if cull && n.dot(TOCAM) <= 0.0 {
             return;
         }
@@ -2550,6 +3044,15 @@ where
         let (x0, x1) = (a[0].min(b[0]), a[0].max(b[0]));
         let (y0, y1) = (a[1].min(b[1]), a[1].max(b[1]));
         let (z0, z1) = (a[2].min(b[2]), a[2].max(b[2]));
+        // Near side per axis rather than always x1 and z1. On an
+        // unturned site those are the same two faces, but a turned one
+        // swings a face away from the camera, and building the far one
+        // leaves a hole where the near one should have been.
+        let (sx, sz) = self.near();
+        let (fx, fz) = (
+            if sx > 0.0 { x1 } else { x0 },
+            if sz > 0.0 { z1 } else { z0 },
+        );
         self.face(
             t,
             [
@@ -2565,24 +3068,24 @@ where
         self.face(
             t,
             [
-                [x1, y1, z0],
-                [x1, y1, z1],
-                [x1, y0, z1],
-                [x1, y0, z0],
+                [fx, y1, z0],
+                [fx, y1, z1],
+                [fx, y0, z1],
+                [fx, y0, z0],
             ],
-            V3::new(1.0, 0.0, 0.0),
+            V3::new(sx, 0.0, 0.0),
             col,
             false,
         );
         self.face(
             t,
             [
-                [x0, y1, z1],
-                [x1, y1, z1],
-                [x1, y0, z1],
-                [x0, y0, z1],
+                [x0, y1, fz],
+                [x1, y1, fz],
+                [x1, y0, fz],
+                [x0, y0, fz],
             ],
-            V3::new(0.0, 0.0, 1.0),
+            V3::new(0.0, 0.0, sz),
             [col[0] * 0.93, col[1] * 0.95, col[2] * 0.98],
             false,
         );
@@ -2893,12 +3396,13 @@ where
     /// Lozenge shadow for a lumpy mass.
     #[allow(clippy::too_many_arguments)]
     fn lozenge(&self, sh: &mut Mesh, x: f32, z: f32, fr: f32, ty: f32, tr: f32, s: f32) {
+        let (ax, az) = self.rz(x, z);
         footprint(
             sh,
             self.cam,
             self.ground,
             self.throw,
-            (self.cx + x, self.cz + z),
+            (self.cx + ax, self.cz + az),
             fr,
             ty,
             tr,
@@ -2909,12 +3413,24 @@ where
     /// Box shadow for masonry, which wants a straight edge and a square
     /// corner the way a wall does.
     fn slab_shadow(&self, sh: &mut Mesh, x0: f32, z0: f32, x1: f32, z1: f32, top: f32) {
+        // `footprint_box` wants an axis-aligned box, so the turned
+        // corners are re-bounded rather than passed through. Exact for
+        // the quarter turns anything here actually takes, and a stall
+        // shadow that stayed put while the stall turned would be the
+        // one piece that gave the trick away.
+        let (ax, az) = self.rz(x0, z0);
+        let (bx, bz) = self.rz(x1, z1);
         footprint_box(
             sh,
             self.cam,
             self.ground,
             self.throw,
-            (self.cx + x0, self.cz + z0, self.cx + x1, self.cz + z1),
+            (
+                self.cx + ax.min(bx),
+                self.cz + az.min(bz),
+                self.cx + ax.max(bx),
+                self.cz + az.max(bz),
+            ),
             top,
             self.shadow,
         );
@@ -4283,6 +4799,15 @@ where
         }
     }
 
+    /// The same site turned to face `(fx, fz)`, which must be a unit
+    /// vector in world plan. See `Site::turn`.
+    fn facing(&self, fx: f32, fz: f32) -> Self {
+        Site {
+            turn: (fx, fz),
+            ..*self
+        }
+    }
+
     /// An oriented block: `bx`, turned to face a direction.
     ///
     /// A person faces the way they are walking, so none of their parts
@@ -4483,11 +5008,27 @@ where
         // they clear the chest by a whole pixel each side. An arm that
         // only reaches the edge of the torso is not an arm, it is a
         // darker stripe down the side of one.
+        //
+        // The working hand leaves the stride and goes where the tool
+        // is; the other arm carries on swinging, which is what keeps a
+        // working figure from reading as a frozen one. `Kit::hand`
+        // answers in the same figure frame `at` takes, so an arm and
+        // the thing it is holding come off one set of numbers instead
+        // of two that have to be kept in step by hand.
+        let hand = f.kit.hand(f.work);
         for (i, sg) in [(0usize, -1.0f32), (1, 1.0)] {
             let sw = (f.step + (1 - i) as f32 * std::f32::consts::PI).sin() * swing * 0.75;
+            // `sg > 0.0` is the figure's own right, and every tool is
+            // held in that hand. `rise` rather than `up` because `up`
+            // is the half-extent closure and shadowing it here is how
+            // an arm ends up a pixel tall.
+            let (across, rise, ahead) = match hand.filter(|_| sg > 0.0) {
+                Some(h) => h,
+                None => (ARM_OUT, ARM_UP, sw),
+            };
             self.blk(
                 t,
-                at(sg * 0.205, 0.545, sw),
+                at(sg * across, rise, ahead),
                 [ax(0.052), up(0.092), ax(0.054)],
                 f.face,
                 [f.tunic[0] * 0.72, f.tunic[1] * 0.72, f.tunic[2] * 0.80],
@@ -4643,7 +5184,227 @@ where
                 hc,
             );
         }
+        self.tool(t, f, &at, s, w);
         self.lozenge(sh, ox, oz, 0.16 * w, 0.95 * s, 0.14 * w, 0.9);
+    }
+
+    /// Whatever is in the working hand, drawn in the figure's own
+    /// frame.
+    ///
+    /// Kept out of `person` because it is the one part that is not
+    /// anatomy, and because every member of it is a *shaft*: a thing
+    /// whose real thickness is a fraction of a pixel and which is only
+    /// here at all because `limb` floors it at one. Nothing below is
+    /// shaded off a surface normal, for the same reason a fishing line
+    /// is not: a one-pixel bar has no side to light.
+    /// `at` is `person`'s own figure-frame mapping, so a tool picks up
+    /// the bob, the sway and the lean of the body holding it for free,
+    /// and `s`/`w` are its height and its across-and-along scale, for
+    /// the two members here that are boxes rather than shafts.
+    fn tool<F>(&self, t: &mut Mesh, f: &Folk, at: &F, s: f32, w: f32)
+    where
+        F: Fn(f32, f32, f32) -> [f32; 3],
+    {
+        // Holding nothing is the one state with no geometry, and it is
+        // `hand` that defines it, so the early out is read off `hand`
+        // rather than tested separately against `Kit::None`.
+        let Some((ha, hu, hd)) = f.kit.hand(f.work) else {
+            return;
+        };
+        // Where the shaft is actually gripped. Read back out of `hand`
+        // instead of written again here: these were the same three
+        // numbers in two places, and the recut of the figure moved one
+        // copy and left the other, which is how a hammer ended up
+        // being swung from a point beside the smith.
+        let grip = at(ha, hu, hd);
+        // Half-extents on the figure's own convention: across and
+        // along through `build`, up never. See `person`.
+        let ax = |v: f32| (v * w).max(Self::WIDE);
+        let up = |v: f32| (v * s).max(Self::HIGH);
+        // Lit flat off the sky. A shaft seen end-on at this size is one
+        // or two pixels and the eye reads it as a silhouette, so what
+        // matters is that it sits in the frame's own light range and
+        // not that it has a correct face normal.
+        let lit = |c: [f32; 3]| (self.shade)(V3::new(0.0, 1.0, 0.0), c, self.occ);
+        // Dark, and darker than real ash. Everything a shaft is seen
+        // against here is pale - coping stone, a plastered wall, the
+        // sky - so the only value that reads at one pixel wide is one
+        // well below all of them. A mid-brown shaft came out the same
+        // tone as the walk it was standing on and vanished.
+        let ash = lit([0.26, 0.19, 0.11]);
+        let iron = lit([0.30, 0.31, 0.35]);
+        // One rendered pixel across. `limb` takes a half-width in them,
+        // so a half of one is the floor and anything less flickers.
+        const W: f32 = 0.55;
+        // Across of the working shoulder, which is what every shaft
+        // hangs off. Written against `ARM_OUT` so that moving the arm
+        // takes the tool with it.
+        let out = ARM_OUT;
+        match f.kit {
+            Kit::None => {}
+            Kit::Spear => {
+                // Butt on the deck beside the outside foot, shaft past
+                // the head. The length is the point: a person is eight
+                // rendered pixels tall and the shaft takes that to
+                // twelve, which is what survives being seen over a
+                // parapet from the far side of a village.
+                // Carried a little in front of the body rather than
+                // flat against its side. Held at the side the shaft
+                // passes behind the torso at half the camera angles
+                // and comes out as two short dashes with a gap, which
+                // reads as damage rather than as a spear.
+                //
+                // The two heights are absolute up the figure and not
+                // reaches from the shoulder: one end is on the ground
+                // and the other has to clear the crown, and a recut of
+                // the body between them moves neither.
+                let a = at(out + 0.040, -0.02, 0.17);
+                let b = at(out + 0.060, 1.52, 0.21);
+                self.limb(t, a, b, W, ash);
+                // A head, as a second short bar laid over the top of
+                // the shaft and a touch wider. A leaf blade would be
+                // two pixels of nothing.
+                let c = at(out + 0.055, 1.28, 0.198);
+                self.limb(t, c, b, W * 1.9, iron);
+            }
+            Kit::Crossbow => {
+                // Stock level across the body, lath square to it. Both
+                // are one pixel, so what this actually reads as is a
+                // short cross held at chest height.
+                let butt = at(out - 0.140, ARM_UP + 0.020, -0.10);
+                let nose = at(out + 0.100, ARM_UP + 0.040, 0.34);
+                self.limb(t, butt, nose, W * 1.3, ash);
+                self.limb(
+                    t,
+                    at(out - 0.280, ARM_UP + 0.100, 0.44),
+                    at(out + 0.440, ARM_UP - 0.020, 0.20),
+                    W,
+                    iron,
+                );
+            }
+            Kit::Hammer => {
+                // Rises over the shoulder and comes down on the anvil.
+                // Eased at the top and snapped at the bottom: a hammer
+                // that swings as a plain sine spends as long rising as
+                // falling, and the blow is the only part of it anyone
+                // reads.
+                let u = (0.5 - 0.5 * f.work.cos()).powf(2.2);
+                // The head pivots about the grip, from just under it to
+                // well over the shoulder, so its height is a reach from
+                // the same shoulder the grip is: the blow landing a
+                // fixed distance below the hand is what makes the swing
+                // read, not where it lands up the figure.
+                let hy = ARM_UP - 0.100 + 0.62 * u;
+                let hd = 0.46 - 0.18 * u;
+                let head = at(out + 0.030, hy, hd);
+                self.limb(t, grip, head, W, ash);
+                self.limb(
+                    t,
+                    at(out + 0.030, hy + 0.035, hd - 0.05),
+                    at(out + 0.030, hy - 0.035, hd + 0.05),
+                    W * 2.2,
+                    iron,
+                );
+            }
+            Kit::Broom => {
+                // Head on the ground and raking across in front, which
+                // at this size is the whole animation: the shaft is a
+                // line that changes angle once a second.
+                let u = f.work.sin();
+                let head = at(out - 0.100 + 0.34 * u, 0.01, 0.56);
+                self.limb(t, grip, head, W, ash);
+                self.limb(
+                    t,
+                    at(out - 0.200 + 0.34 * u, 0.02, 0.52),
+                    at(out + 0.000 + 0.34 * u, 0.02, 0.60),
+                    W * 1.8,
+                    lit([0.58, 0.48, 0.26]),
+                );
+            }
+            Kit::Rod => {
+                // Out over the water and springy with it. No line: a
+                // line is a quarter-pixel thing that would be drawn as
+                // a whole one, and a whole pixel of monofilament at
+                // this range is a wire.
+                let u = (f.work * 0.6).sin();
+                self.limb(
+                    t,
+                    grip,
+                    at(out + 0.060, 1.02 + 0.06 * u, 1.10),
+                    W,
+                    ash,
+                );
+            }
+            Kit::Load => {
+                // A crate held against the chest, as a block rather
+                // than a shaft: this one is big enough to be a box.
+                // Centred across, because it is carried in both arms.
+                self.blk(
+                    t,
+                    at(0.0, ARM_UP, 0.26),
+                    [ax(0.16), up(0.13), ax(0.11)],
+                    f.face,
+                    [0.40, 0.30, 0.19],
+                );
+            }
+            Kit::Wares => {
+                // A flat parcel over the counter. Short and wide, so
+                // it reads as something handed across rather than as
+                // a second head. Taken straight off the grip and set a
+                // little further out, so the parcel reaches over the
+                // counter with the hand instead of on its own timing.
+                self.blk(
+                    t,
+                    at(ha, hu, hd + 0.12),
+                    [ax(0.13), up(0.05), ax(0.09)],
+                    f.face,
+                    [0.62, 0.56, 0.40],
+                );
+            }
+            Kit::Ladle => {
+                // Short, worked close in front of the body, and
+                // circling rather than swinging: stirring and chopping
+                // are the same two pixels at this size, so the motion
+                // is the only thing telling them apart from a man
+                // standing still.
+                let (c, sn) = (f.work.cos(), f.work.sin());
+                self.limb(
+                    t,
+                    grip,
+                    at(out + 0.020 + 0.10 * c, ARM_UP - 0.260 + 0.07 * sn, 0.44),
+                    W,
+                    ash,
+                );
+            }
+        }
+    }
+
+    /// A thin straight member between two model points, thickened in
+    /// *screen* space so it survives at any angle.
+    ///
+    /// A spear shaft is three centimetres across and a person is four
+    /// rendered pixels wide, so at its true thickness the shaft is a
+    /// quarter of a pixel: it covers a pixel centre for some camera
+    /// positions and not others, and winks on and off as the camera
+    /// slides. `w` is a half-width in rendered pixels and a half is
+    /// the floor, which is the same rule the fishing line is built to
+    /// and the same one the villagers' arms had to be fixed to.
+    fn limb(&self, t: &mut Mesh, a: [f32; 3], b: [f32; 3], w: f32, col: [f32; 3]) {
+        let (ax, ay, az) = self.p(a[0], a[1], a[2]);
+        let (bx, by, bz) = self.p(b[0], b[1], b[2]);
+        let (ex, ey) = (bx - ax, by - ay);
+        let l = (ex * ex + ey * ey).sqrt().max(1e-4);
+        let w = w.max(0.5);
+        let (nx, ny) = (-ey / l * w, ex / l * w);
+        t.quad(
+            [
+                (ax + nx, ay + ny, az),
+                (bx + nx, by + ny, bz),
+                (bx - nx, by - ny, bz),
+                (ax - nx, ay - ny, az),
+            ],
+            col,
+        );
     }
 
     /// A billboarded blob of light: a flame, an ember, a lantern.
@@ -4657,12 +5418,21 @@ where
     #[allow(clippy::too_many_arguments)]
     fn glow(&self, t: &mut Mesh, x: f32, y: f32, z: f32, rad: f32, col: [f32; 3], alpha: f32) {
         let r = rad.max(PX);
+        // `WRIGHT` is the camera's right in *world* plan and `p` turns
+        // whatever it is handed, so the billboard axis is turned back
+        // first. Without this a glow on a turned site is a quad lying
+        // at some angle to the screen rather than flat against it.
+        let (fx, fz) = self.turn;
+        let (bx, bz) = (
+            WRIGHT.x * fz - WRIGHT.z * fx,
+            WRIGHT.x * fx + WRIGHT.z * fz,
+        );
         t.quad_blend(
             [
-                self.p(x - WRIGHT.x * r, y + r, z - WRIGHT.z * r),
-                self.p(x + WRIGHT.x * r, y + r, z + WRIGHT.z * r),
-                self.p(x + WRIGHT.x * r, y - r, z + WRIGHT.z * r),
-                self.p(x - WRIGHT.x * r, y - r, z - WRIGHT.z * r),
+                self.p(x - bx * r, y + r, z - bz * r),
+                self.p(x + bx * r, y + r, z + bz * r),
+                self.p(x + bx * r, y - r, z + bz * r),
+                self.p(x - bx * r, y - r, z - bz * r),
             ],
             col,
             alpha,
@@ -4679,7 +5449,14 @@ where
             Fitting::Bait => self.bait_bench(t, sh),
             Fitting::Lamp => self.lamp(t, sh),
             Fitting::Seat => self.seat(t, sh),
-            Fitting::Stall => self.stall(t, sh),
+            // The one fitting that has a front. Which way the square
+            // is comes from `world`, because the stalls' rows are
+            // written there and the renderer has no business guessing
+            // at them: see `stall_facing`.
+            Fitting::Stall => {
+                let (fx, fz) = crate::world::stall_facing(self.wx, self.wy);
+                self.facing(fx as f32, fz as f32).stall(t, sh)
+            }
             Fitting::Grave => self.grave(t, sh),
             Fitting::Chest => self.chest(t, sh),
             Fitting::Curio => self.curio(t, sh),
@@ -5318,6 +6095,49 @@ where
             self.bx(t, [0.12, yy - r, 0.14 - r], [0.40, yy + r, 0.14 + r], c);
         }
         self.slab_shadow(sh, -0.48, -0.34, 0.48, 0.34, ridge);
+    }
+
+    /// A kerb down one or both edges of a street.
+    ///
+    /// The one piece of road that is geometry rather than paint. The
+    /// paving already differed from the grass in colour and the
+    /// complaint was still that none of it read as a road, which is
+    /// fair: at this scale a change of colour is a change of ground,
+    /// and what says *made road* is an edge with a height to it. A
+    /// kerb is also the only part of a street that catches the sun on
+    /// one face and shades the other, so it draws a line the eye can
+    /// follow for the whole length of a lane.
+    ///
+    /// Each member spans a little past its own cell at both ends and
+    /// butts into its neighbour's, the same trick the wall-walk uses:
+    /// a kerb that restarted at every tile boundary would be a dotted
+    /// line, which is the artefact this renderer keeps being bitten
+    /// by.
+    fn kerb(&self, t: &mut Mesh, along_x: bool, lo: bool, hi: bool) {
+        // Dressed stone, paler and a touch cooler than the cobble it
+        // edges: a kerb is cut and laid, the road surface is not.
+        let stone = jit([0.54, 0.52, 0.49], self.wx, self.wy, 0xF901, 0.06);
+        // Both floored at a rendered pixel. A world unit is about 7.33
+        // of them across the ground plane and 8.6 up, so these come
+        // out at about 1.6 across and 1.2 high: any less and the kerb
+        // is a scatter of dots along the verge.
+        let wide = (0.22f32).max(PX * 2.0);
+        let high = (0.14f32).max(PX_WALL);
+        for (side, on) in [(-1.0f32, lo), (1.0, hi)] {
+            if !on {
+                continue;
+            }
+            let (a, b) = (side * 0.5, side * (0.5 - wide));
+            let (x0, z0, x1, z1) = if along_x {
+                (-0.52, a.min(b), 0.52, a.max(b))
+            } else {
+                (a.min(b), -0.52, a.max(b), 0.52)
+            };
+            // Bedded below the paving rather than stood on it, so a
+            // kerb on a street with any fall in it does not end up
+            // standing on one leg at the downhill end.
+            self.bx(t, [x0, -0.12, z0], [x1, high, z1], stone);
+        }
     }
 
     /// A tombstone in the crypt: a leaning slab over a low mound.
@@ -7328,6 +8148,12 @@ pub fn render(
     let mut col = vec![[0.0f32; 3]; span * span];
     let mut surf = vec![Surf::Plain; span * span];
     let mut tiles = vec![Tile::Grass; span * span];
+    // Which cells are carriageway rather than open paving. Resolved
+    // here, with the rest of the per-tile field, because the ground
+    // mesh is four facets to a tile and the scatter nine spots: asked
+    // from either of those the same question would be put four or nine
+    // times over for one answer that cannot vary inside a cell.
+    let mut road: Vec<Option<crate::world::RoadCell>> = vec![None; span * span];
     // Who is standing on each cell. Answered here rather than in the
     // object pass because `npc_at_dim` is a scan of the roster plus a
     // settlement lookup, and this pass is already parallel over rows
@@ -7346,11 +8172,12 @@ pub fn render(
         col.par_chunks_mut(span),
         surf.par_chunks_mut(span),
         tiles.par_chunks_mut(span),
+        road.par_chunks_mut(span),
         folk.par_chunks_mut(span),
     )
         .into_par_iter()
         .enumerate()
-        .for_each(|(j, (hgt, occh, cragh, col, surf, tiles, folk))| {
+        .for_each(|(j, (hgt, occh, cragh, col, surf, tiles, road, folk))| {
             let wy = player.1 - radius + j as i32;
             for dx in 0..span {
                 let wx = player.0 - radius + dx as i32;
@@ -7399,6 +8226,9 @@ pub fn render(
                 col[dx] = jit(c, wx, wy, 0xA11C, 0.09);
                 surf[dx] = sf;
                 tiles[dx] = tl;
+                road[dx] = (tl == Tile::Path && world.dim == Dimension::Surface)
+                    .then(|| crate::world::road_at(wx, wy))
+                    .flatten();
             }
         });
 
@@ -8197,6 +9027,76 @@ pub fn render(
         }
     };
 
+    // ---- road wear ----------------------------------------------------
+    //
+    // What actually makes paving read as a *road* at this scale is not
+    // its colour: the cobble was already a different colour from the
+    // grass and the complaint was that none of it looked like a street.
+    // It is the two ruts running down it. A road the eye can follow is
+    // a road with a direction, and a pair of darker lines a cart's axle
+    // apart is the cheapest direction there is.
+    //
+    // Painted into the ground mesh rather than laid over it as
+    // geometry. The mesh is already there, it already follows the
+    // slope, and a strip of quads floating a hair above it would fight
+    // the terrain for depth down the whole length of every street.
+    // Facets are half a tile, which is about four rendered pixels, so a
+    // rut lands on one or two of them: that is the resolution this can
+    // have and it is enough for a line.
+    //
+    // The ruts wander. Dead straight they read as a painted road
+    // marking, which is the one thing they must not; the wander is
+    // keyed on world position so a street keeps its own wear.
+    //
+    // Gauge: two thirds of a cell either side of the crown. A cell is
+    // roughly a person, so that is a cart's track.
+    const RUT_GAUGE: f32 = 0.66;
+    const RUT_HALF: f32 = 0.30;
+    let worn = |c: [f32; 3], lx: f32, lz: f32| -> [f32; 3] {
+        let k = at(lx.floor() as i32, lz.floor() as i32);
+        let Some(r) = road[k] else { return c };
+        // Half a cell back, because the two coordinate systems here
+        // disagree by exactly that: a point's world coordinate puts
+        // cell `n` over `n..n+1`, while the plan's rectangles - and so
+        // `RoadCell::mid` - are in cell indices, where `n` *is* the
+        // middle of that cell. Left unconverted the crown sits on the
+        // kerb of its own road.
+        let (wxf, wzf) = (
+            player.0 as f32 + lx - 0.5,
+            player.1 as f32 + lz - 0.5,
+        );
+        let (across, along) = if r.along_x { (wzf, wxf) } else { (wxf, wzf) };
+        // Crown: the middle of a made road stands a shade paler,
+        // because that is the part nothing runs over and nothing
+        // stands on. It is also what separates the two ruts into two
+        // lines rather than one wide dark band.
+        let d = (across - r.mid).abs();
+        // Only inside the carriageway. Past the kerb the wear stops
+        // dead, which is half of what makes the kerb read as an edge
+        // and not as a stone that happens to be lying there.
+        if d > r.half {
+            return c;
+        }
+        if r.junction {
+            // Scoured flat. A junction with ruts through it has four
+            // roads' worth of them crossing, which reads as a mess.
+            return [c[0] * 1.03, c[1] * 1.02, c[2] * 1.0];
+        }
+        let crown = (1.0 - (d / (RUT_GAUGE * 0.55)).min(1.0)).powi(2);
+        // The wander costs a noise sample and this runs once per
+        // ground facet and once per scatter spot over the whole view,
+        // so it is only paid where a rut could actually land. Off the
+        // track the answer is the crown and nothing else.
+        let rut = if (d - RUT_GAUGE).abs() < RUT_HALF + 0.30 {
+            let wob = (fbm(along * 0.23, r.mid * 0.5, 0x4D01, 2) - 0.5) * 0.52;
+            (1.0 - ((d - RUT_GAUGE - wob).abs() / RUT_HALF).min(1.0)).powf(0.7)
+        } else {
+            0.0
+        };
+        let v = (1.0 - 0.30 * rut) * (1.0 + 0.07 * crown);
+        [c[0] * v, c[1] * v, c[2] * v * 1.004]
+    };
+
     // Fine relief on top of the tile field. Everything that sits on the
     // ground goes through this, not just the mesh: a stone seated at the
     // tile height while the surface around it moves by a third of a tile
@@ -8725,6 +9625,7 @@ pub fn render(
             }
         }
         let cc = jit(cc, player.0 * SUB + i, player.1 * SUB + j, 0x4411, 0.05);
+        let cc = worn(cc, (a.0 + c.0) * 0.5, (a.2 + c.2) * 0.5);
         let occ = occ_at((a.0 + c.0) * 0.5, (a.2 + c.2) * 0.5);
         let mut lit = shade(nrm, cc, occ);
         if soak > 0.01 {
@@ -8820,6 +9721,10 @@ pub fn render(
             return;
         }
         let (h, c, gra, st, wet) = sample(fx, fz);
+        // Scatter takes the road's wear with it, or the gravel in a
+        // rut comes out the pale colour of the crown and fills the
+        // one part of the street that is meant to be worn smooth.
+        let c = worn(c, fx, fz);
         let hh = h + relief(fx, fz, wet);
         let bio = bfx(player.0 as f32 + fx, player.1 as f32 + fz);
         let (sxp, syp, _) = cam.project(V3::new(fx, hh, fz));
@@ -9143,10 +10048,25 @@ pub fn render(
         // away, so without the exemption the whole roster is invisible
         // however carefully it is modelled.
         let who = folk[i];
+        // Does this cell of street carry a kerb, and on which side?
+        // Resolved before the cull for the same reason a fitting is:
+        // paving is exactly what the cull exists to throw away.
+        let kerb = road[i]
+            .map(|r| (r.along_x, crate::world::road_kerbs(wx, wy, &r)))
+            .filter(|(_, (a, b))| *a || *b);
         // The unnamed ones, who are only ever on paving the roster has
-        // left empty.
+        // left empty, or on the lip of the jetty.
         let stroll = if who.is_none() && !(dx == 0 && dy == 0) {
-            stroller_at(tl, wx, wy, world.dim)
+            let quay = tl == Tile::Dock
+                && [(0, -1), (1, 0), (0, 1), (-1, 0)]
+                    .iter()
+                    .any(|(a, b)| {
+                        matches!(
+                            tiles[at(dx + a, dy + b)],
+                            Tile::Water | Tile::DeepWater | Tile::MineralWater
+                        )
+                    });
+            stroller_at(tl, quay, wx, wy, world.dim)
         } else {
             None
         };
@@ -9159,6 +10079,7 @@ pub fn render(
             && fitting.is_none()
             && who.is_none()
             && stroll.is_none()
+            && kerb.is_none()
             && !(dx == 0 && dy == 0)
         {
             return;
@@ -9377,8 +10298,10 @@ pub fn render(
                 detail: true,
                 throw,
                 shadow,
+                turn: SOUTH,
             };
-            site.person(&mut *t, sh, &folk_at(wx, wy, wave, tint));
+            let job = chore_at(wx, wy, dx, dy, &tiles, &at, world.dim);
+            site.person(&mut *t, sh, &folk_at(wx, wy, wave, tint, job));
         }
 
         // ---- a dimension entrance -----------------------------------
@@ -9405,9 +10328,40 @@ pub fn render(
                 detail: true,
                 throw,
                 shadow,
+                turn: SOUTH,
             };
             site.build(&mut *t, sh, g);
             return;
+        }
+
+        // ---- the kerb -----------------------------------------------
+        //
+        // Before the fitting and without returning: a lamppost stands
+        // on the verge of a street and the street still has an edge
+        // where it does.
+        if let Some((along_x, (klo, khi))) = kerb {
+            let site = Site {
+                cam: &cam,
+                shade: &shade,
+                ground: &floor_at,
+                cx: x0 + 0.5,
+                cz: z0 + 0.5,
+                gy,
+                wx,
+                wy,
+                occ: shadowed(&occh, &at, radius, dx, dy, gy + 0.2, sun_dir),
+                wave,
+                detail: true,
+                throw,
+                // No cast shadow. A kerb is two rendered pixels tall
+                // and its own shading is the shadow; a projected
+                // footprint off every one of them would lay a second
+                // dark line down the verge of every street in the
+                // village.
+                shadow: 0.0,
+                turn: SOUTH,
+            };
+            site.kerb(&mut *t, along_x, klo, khi);
         }
 
         // ---- a village fitting --------------------------------------
@@ -9432,6 +10386,7 @@ pub fn render(
                 detail: true,
                 throw,
                 shadow,
+                turn: SOUTH,
             };
             site.fit(&mut *t, sh, f);
             return;
@@ -14344,6 +15299,80 @@ pub fn render(
                         }
                     }
                 }
+
+                // ---- the watch ----------------------------------------
+                //
+                // Guards, on the walk the parapets were built to fence.
+                // A rampart with a continuous route along it and nobody
+                // on it is a model of a rampart.
+                //
+                // Three things make this different from the villagers
+                // below, and all three come out of the fact that a
+                // patrol *travels*:
+                //
+                //  1. The route is the beat, not the cell.
+                //     `wall_beat_at` reports the clear stretch between
+                //     the two things a guard has to turn at - a turret
+                //     or a gateway - and the guard is a wave along it.
+                //     He is drawn by whichever cell he happens to be
+                //     over, which is why nothing here is owned by a
+                //     tile and why only the outer course raises one: on
+                //     a two-thick curtain the inner course would put a
+                //     second man in the same boots.
+                //  2. Everything about him is hashed on the *beat*,
+                //     never on the cell. Keyed on the cell, his tunic
+                //     and his height would change as he walked from one
+                //     to the next.
+                //  3. The stride is driven by distance covered rather
+                //     than by a clock, so the legs cannot skate: one
+                //     gait cycle per `stride_of` of walk, which is the
+                //     same rule and the same number the street walks
+                //     to.
+                if rc.depth == 0 && rc.tier != WallTier::Palisade {
+                    // Across the run: the middle of the walk, which on
+                    // a two-thick curtain is over the joint between the
+                    // two courses rather than inside either. Measured
+                    // off the same parapet thicknesses the members were
+                    // built from, so a guard cannot end up standing in
+                    // a merlon however those are retuned.
+                    let s0 = -e + pt_out;
+                    let s1 = tn as f32 + e - pt_in;
+                    let vmid = rvo - os * (s0 + s1) * 0.5;
+                    let fy = coped + 0.035;
+                    let walkf = |_x: f32, _z: f32| fy;
+                    for g in watch_on(&rc, wave, world.seed, wx, wy) {
+                        let gu = ru0 + (g.u - rc.along as f32);
+                        let (gx, gz) = if rc.along_x {
+                            (gu, vmid)
+                        } else {
+                            (vmid, gu)
+                        };
+                        let site = Site {
+                            cam: &cam,
+                            shade: &shade,
+                            ground: &walkf,
+                            cx: gx,
+                            cz: gz,
+                            gy: fy,
+                            wx,
+                            wy,
+                            // Same softening the street gets: a figure
+                            // four pixels across in full shade is a
+                            // silhouette, and the livery is how the
+                            // watch reads as the watch.
+                            occ: occ * 0.45,
+                            wave,
+                            detail: true,
+                            throw,
+                            // Thrown onto the walk rather than onto the
+                            // ground forty feet below, which is what
+                            // the flat `walkf` above is for.
+                            shadow: shadow * 0.6,
+                            turn: SOUTH,
+                        };
+                        site.person(&mut *t, sh, &g.folk);
+                    }
+                }
             }
 
             // ---- openings -------------------------------------------
@@ -15475,6 +16504,7 @@ pub fn render(
                 // The player's shadow is thrown separately, after the
                 // props: see below. Zero here or it lands twice.
                 shadow: 0.0,
+                turn: SOUTH,
             };
             let fl = (slx * slx + slz * slz).sqrt();
             // Facing, in order of what is actually known: the way he
@@ -15523,6 +16553,11 @@ pub fn render(
                     // other pack in the world is on someone standing
                     // still.
                     pack: Some(([0.33, 0.25, 0.17], [0.52, 0.44, 0.32])),
+                    // The player's own tackle is drawn after the
+                    // objects, out of `marks.cast`, and is a great
+                    // deal more than a stick: see the rod section.
+                    kit: Kit::None,
+                    work: 0.0,
                 },
             );
         }
@@ -17144,6 +18179,100 @@ mod tests {
         }
         for (t, k) in want {
             println!("{t:?} {k:?}: NOT FOUND");
+        }
+    }
+
+    /// The street network: a crossroads, a length of the spine, and
+    /// the lane behind the high street, which are the three kinds of
+    /// road the village has.
+    #[test]
+    #[ignore]
+    fn dump_roads() {
+        use std::io::Write;
+        let world = World::new(0xDEAD_BEEF);
+        let (w, h) = (1332, 940);
+        for (name, p) in [
+            // The crossroads where the spine meets the high street.
+            ("cross", (0, 6)),
+            // A length of the spine between the two squares.
+            ("spine", (0, -10)),
+            // The north lane, a three-wide street with open ground on
+            // one side of it: the clearest view of a kerb there is.
+            ("lane", (-6, -46)),
+            // Down the market square's west flank, where a street runs
+            // inside a square and has to be told from it.
+            ("flank", (-18, -22)),
+        ] {
+            let c = render(
+                &world,
+                p,
+                w,
+                h,
+                (1.0, 1.0, 1.0),
+                13.0,
+                40.0,
+                Air::wind(0.35),
+                Marks::default(),
+            );
+            let mut f = std::fs::File::create(format!("/tmp/fishcli-road-{name}.ppm")).unwrap();
+            write!(f, "P6\n{w} {h}\n255\n").unwrap();
+            let rgb: Vec<u8> =
+                c.px.chunks_exact(4)
+                    .flat_map(|p| [p[0], p[1], p[2]])
+                    .collect();
+            f.write_all(&rgb).unwrap();
+        }
+    }
+
+    /// Things that move, over a sequence of phases.
+    ///
+    /// One still cannot show a patrol or a trade. The only thing that
+    /// says a guard is walking the circuit rather than standing on a
+    /// plinth, or that a smith is working rather than posed, is that
+    /// the thing is somewhere else in the next frame, and the only way
+    /// to judge that is a strip of frames an equal time apart.
+    ///
+    /// The watch gets four seconds between frames, which at `PACE` is
+    /// about a cell and a half; the trades get half a second, because
+    /// a hammer blow is over in less than that.
+    #[test]
+    #[ignore]
+    fn dump_watch() {
+        use std::io::Write;
+        let world = World::new(0xDEAD_BEEF);
+        let (w, h) = (1332, 940);
+        for (name, p, step) in [
+            ("north", (-10, -57), 80),
+            ("west", (-29, -30), 80),
+            // The smith, between his smelter and his forge on the high
+            // street. Ten ticks apart, so the hammer is caught at
+            // different points of the same swing.
+            ("smith", (-17, 2), 10),
+            // The market, for the mongers behind the stalls.
+            ("market", (0, -19), 10),
+        ] {
+            for k in 0..6 {
+                // `wave` is `phase * 0.06` and a tick is 50 ms.
+                let c = render(
+                    &world,
+                    p,
+                    w,
+                    h,
+                    (1.0, 1.0, 1.0),
+                    13.0,
+                    (k * step) as f64,
+                    Air::wind(0.35),
+                    Marks::default(),
+                );
+                let mut f =
+                    std::fs::File::create(format!("/tmp/fishcli-watch-{name}-{k}.ppm")).unwrap();
+                write!(f, "P6\n{w} {h}\n255\n").unwrap();
+                let rgb: Vec<u8> =
+                    c.px.chunks_exact(4)
+                        .flat_map(|p| [p[0], p[1], p[2]])
+                        .collect();
+                f.write_all(&rgb).unwrap();
+            }
         }
     }
 
@@ -18974,7 +20103,7 @@ mod tests {
             let (mut lo, mut hi) = (f32::MAX, 0.0f32);
             let mut moved = 0.0f32;
             for i in 0..10000 {
-                let f = folk_at(cell.0, cell.1, i as f32 * 0.0008, [0.5, 0.5, 0.5]);
+                let f = folk_at(cell.0, cell.1, i as f32 * 0.0008, [0.5, 0.5, 0.5], None);
                 if let Some((ps, po)) = prev {
                     let d = ((f.off.0 - po.0).powi(2) + (f.off.1 - po.1).powi(2)).sqrt();
                     // The phase only ever runs forwards; a backwards
@@ -18997,7 +20126,7 @@ mod tests {
             if moved < 0.5 {
                 // A stander, who must not be pacing on the spot.
                 standers += 1;
-                let f = folk_at(cell.0, cell.1, 7.3, [0.5, 0.5, 0.5]);
+                let f = folk_at(cell.0, cell.1, 7.3, [0.5, 0.5, 0.5], None);
                 assert_eq!(f.step, 0.0, "a stander at {cell:?} is walking on the spot");
                 assert_eq!(f.gait, 0.0, "a stander at {cell:?} has a stride");
                 continue;
@@ -19009,7 +20138,7 @@ mod tests {
             );
             // And the rate is the one the stride length asks for.
             let want = std::f32::consts::TAU
-                / (0.46 * folk_at(cell.0, cell.1, 1.0, [0.5; 3]).tall);
+                / (0.46 * folk_at(cell.0, cell.1, 1.0, [0.5; 3], None).tall);
             assert!(
                 (lo - want).abs() < want * 0.06,
                 "stride at {cell:?} is {lo} radians a tile, wanted {want}"
@@ -19038,7 +20167,7 @@ mod tests {
         let mut tallest = 0.0f32;
         for x in 0..64 {
             for y in 0..64 {
-                let f = folk_at(x * 7, y * 11, 3.0, [0.5, 0.5, 0.5]);
+                let f = folk_at(x * 7, y * 11, 3.0, [0.5, 0.5, 0.5], None);
                 // 1.026 is the top of the hat crown in `person`, in
                 // units of the standing height.
                 let top = f.tall * if f.hat.is_some() { 1.026 } else { 1.0 };
