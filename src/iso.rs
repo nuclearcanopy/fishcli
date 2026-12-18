@@ -85,6 +85,7 @@ impl V3 {
 }
 
 /// Orthographic isometric camera. World space is x east, y up, z south.
+#[derive(Clone, Copy)]
 struct Cam {
     /// Screen-space basis, premultiplied by the pixel scale.
     rx: V3,
@@ -132,7 +133,7 @@ impl Cam {
     /// phase has to come from where the eye is in the world, not from
     /// the slide alone. Returns that whole-pixel camera offset, which
     /// anchors the dither to the world too.
-    fn snap(&mut self, tile: (i32, i32)) -> (i64, i64) {
+    fn snap(&mut self, tile: (i32, i32)) -> ((i64, i64), (f32, f32)) {
         let o = [
             tile.0 as f64 + self.origin.x as f64,
             self.origin.y as f64,
@@ -140,9 +141,10 @@ impl Cam {
         ];
         let dot = |r: V3| o[0] * r.x as f64 + o[1] * r.y as f64 + o[2] * r.z as f64;
         let (px, py) = (dot(self.rx), dot(self.ry));
-        self.cx += (px - px.round()) as f32;
-        self.cy -= (py - py.round()) as f32;
-        (px.round() as i64, py.round() as i64)
+        let (fx, fy) = ((px - px.round()) as f32, (py - py.round()) as f32);
+        self.cx += fx;
+        self.cy -= fy;
+        ((px.round() as i64, py.round() as i64), (fx, fy))
     }
 
     fn scaled(mut self, s: f32) -> Self {
@@ -7343,19 +7345,18 @@ pub fn pick(
     px: f32,
     py: f32,
 ) -> (i32, i32) {
-    let lw = (w / RES_DIV).max(1);
-    let lh = (h / RES_DIV).max(1);
-    // The very camera the frame was drawn with: walk slide, eye height
-    // and pixel snap included. Rebuilt from scratch here, it ignored the
-    // slide (up to a tile while walking) and took the eye height off the
-    // deck where the renderer takes it off the water, and clicks landed
-    // a tile or two from the cursor.
-    let (cam, _) = view_cam(world, player, lw, lh, slide);
+    // The very camera the frame was drawn with: walk slide, eye height,
+    // pixel snap and glide included. Rebuilt from scratch here, it
+    // ignored the slide (up to a tile while walking) and took the eye
+    // height off the deck where the renderer takes it off the water, and
+    // clicks landed a tile or two from the cursor.
+    let view = View::new(world, player, w, h, slide);
+    let cam = view.cam;
     let surf_h = |x: i32, y: i32| -> f32 {
         let t = world.get_cached(x, y);
         tile_h(t, x, y) + if matches!(t, Tile::Dock) { DECK_RISE } else { 0.0 }
     };
-    let (sx, sy) = (px / RES_DIV as f32, py / RES_DIV as f32);
+    let (sx, sy) = view.to_low(px, py);
     let (a, b, c, d) = (cam.rx.x, cam.rx.z, cam.ry.x, cam.ry.z);
     let det = a * d - b * c;
     let mut y = cam.origin.y;
@@ -7400,8 +7401,11 @@ pub fn hover_sprite(
     slide: (f32, f32),
     tile: (i32, i32),
 ) -> Option<Sprite> {
-    let (lw, lh) = ((w / RES_DIV).max(1), (h / RES_DIV).max(1));
-    let (cam, _) = view_cam(world, player, lw, lh, slide);
+    let view = View::new(world, player, w, h, slide);
+    let cam = view.cam;
+    // Rendered pixels whose output block lands inside the canvas.
+    let (lo_x, lo_y) = view.to_low(0.0, 0.0);
+    let (hi_x, hi_y) = view.to_low(w as f32, h as f32);
     let t = world.get_cached(tile.0, tile.1);
     let y = tile_h(t, tile.0, tile.1) + if matches!(t, Tile::Dock) { DECK_RISE } else { 0.0 } + 0.035;
     let (dx, dz) = ((tile.0 - player.0) as f32, (tile.1 - player.1) as f32);
@@ -7417,7 +7421,8 @@ pub fn hover_sprite(
     let x1 = outer.iter().map(|p| p.0).fold(f32::MIN, f32::max).ceil() as i32 + 1;
     let y0 = outer.iter().map(|p| p.1).fold(f32::MAX, f32::min).floor() as i32 - 1;
     let y1 = outer.iter().map(|p| p.1).fold(f32::MIN, f32::max).ceil() as i32 + 1;
-    let (x0, y0, x1, y1) = (x0.max(0), y0.max(0), x1.min(lw), y1.min(lh));
+    let (x0, y0) = (x0.max(lo_x.ceil() as i32), y0.max(lo_y.ceil() as i32));
+    let (x1, y1) = (x1.min(hi_x.floor() as i32), y1.min(hi_y.floor() as i32));
     if x0 >= x1 || y0 >= y1 {
         return None;
     }
@@ -7453,15 +7458,23 @@ pub fn hover_sprite(
             }
         }
     }
-    Some(Sprite { px, w: sw, h: sh, x: x0 * RES_DIV, y: y0 * RES_DIV })
+    let (ox, oy) = view.to_out(x0 as f32, y0 as f32);
+    Some(Sprite { px, w: sw, h: sh, x: ox as i32, y: oy as i32 })
 }
 
 /// The frame's camera: centred on the player's tile plus the walk
 /// slide, at an eye height eased between the tile being left and the
 /// one being entered, snapped to the world pixel grid. Shared by
 /// `render` and `pick` so a click resolves through exactly the
-/// projection that drew the pixel under it. Returns the snap offset too.
-fn view_cam(world: &World, player: (i32, i32), lw: i32, lh: i32, slide: (f32, f32)) -> (Cam, (i64, i64)) {
+/// projection that drew the pixel under it. Returns the snap offset and
+/// the fraction of a rendered pixel the snap took off, too.
+fn view_cam(
+    world: &World,
+    player: (i32, i32),
+    lw: f32,
+    lh: f32,
+    slide: (f32, f32),
+) -> (Cam, (i64, i64), (f32, f32)) {
     MOUNTAIN_SEED.store(world.seed, std::sync::atomic::Ordering::Relaxed);
     let scale = TILE_PX / RES_DIV as f32 / std::f32::consts::SQRT_2;
     let ground = |dx: i32, dz: i32| {
@@ -7480,9 +7493,68 @@ fn view_cam(world: &World, player: (i32, i32), lw: i32, lh: i32, slide: (f32, f3
     let dir = |s: f32| if s.abs() < 1e-6 { 0 } else { s.signum() as i32 };
     let src = (dir(slx), dir(slz));
     let eye_y = ground(0, 0) * (1.0 - srcf) + ground(src.0, src.1) * srcf;
-    let mut cam = Cam::new(lw as f32, lh as f32, scale, V3::new(0.5 + slx, eye_y, 0.5 + slz));
-    let snap = cam.snap(player);
-    (cam, snap)
+    let mut cam = Cam::new(lw, lh, scale, V3::new(0.5 + slx, eye_y, 0.5 + slz));
+    let (snap, frac) = cam.snap(player);
+    (cam, snap, frac)
+}
+
+/// Rendered pixels of border round the frame, so the glide never pulls
+/// an edge into view.
+const MARGIN: i32 = 1;
+
+/// How one frame maps onto the output: its camera, the size of the
+/// rendered buffer, and the glide.
+///
+/// The camera is snapped to the rendered pixel grid so edges do not
+/// shimmer, which on its own moves the picture in steps of `RES_DIV`
+/// output pixels: coarse enough to read as judder while walking. The
+/// snap is a pure translation, so the part it removed is put back at
+/// the upscale instead, in whole output pixels. The rendered image is
+/// identical between snaps and the whole grid slides over the screen
+/// one monitor pixel at a time.
+#[derive(Clone, Copy)]
+struct View {
+    cam: Cam,
+    lw: i32,
+    lh: i32,
+    snap: (i64, i64),
+    /// Output pixels the upscale samples ahead by, in x and y.
+    glide: (i32, i32),
+}
+
+impl View {
+    fn new(world: &World, player: (i32, i32), w: i32, h: i32, slide: (f32, f32)) -> Self {
+        let r = RES_DIV as f32;
+        let m = MARGIN as f32;
+        // The centre stays the output's centre; the buffer is the
+        // output plus the margin, and one more pixel for the rounding.
+        let (fw, fh) = (w.max(1) as f32 / r + 2.0 * m, h.max(1) as f32 / r + 2.0 * m);
+        let lw = (w.max(1) + RES_DIV - 1) / RES_DIV + 2 * MARGIN + 1;
+        let lh = (h.max(1) + RES_DIV - 1) / RES_DIV + 2 * MARGIN + 1;
+        let (cam, snap, (fx, fy)) = view_cam(world, player, fw, fh, slide);
+        // The snapped frame is the true one moved by (fx, -fy) rendered
+        // pixels, so sampling that far ahead puts it back.
+        let glide = ((fx * r).round() as i32, (-fy * r).round() as i32);
+        Self { cam, lw, lh, snap, glide }
+    }
+
+    /// Output pixel coordinate to rendered pixel coordinate.
+    fn to_low(&self, x: f32, y: f32) -> (f32, f32) {
+        let r = RES_DIV as f32;
+        (
+            (x + self.glide.0 as f32) / r + MARGIN as f32,
+            (y + self.glide.1 as f32) / r + MARGIN as f32,
+        )
+    }
+
+    /// Rendered pixel coordinate to output pixel coordinate.
+    fn to_out(&self, lx: f32, ly: f32) -> (f32, f32) {
+        let r = RES_DIV as f32;
+        (
+            (lx - MARGIN as f32) * r - self.glide.0 as f32,
+            (ly - MARGIN as f32) * r - self.glide.1 as f32,
+        )
+    }
 }
 
 // ---- the frame --------------------------------------------------------
@@ -8098,8 +8170,8 @@ pub fn render(
             t0 = std::time::Instant::now();
         }
     };
-    let lw = (w / RES_DIV).max(1);
-    let lh = (h / RES_DIV).max(1);
+    let view = View::new(world, player, w, h, marks.slide);
+    let (lw, lh) = (view.lw, view.lh);
 
     let sky = [0.035, 0.042, 0.068];
     let mut t = Target::new(lw, lh, sky);
@@ -8589,7 +8661,7 @@ pub fn render(
     // would make the view jolt vertically, which is the exact stutter
     // the slide exists to remove.
     let (slx, slz) = marks.slide;
-    let (cam, (snap_x, snap_y)) = view_cam(world, player, lw, lh, marks.slide);
+    let (cam, (snap_x, snap_y)) = (view.cam, view.snap);
     // Screen position of a lattice point, ignoring its height. Height
     // only shifts a point upward, so one generous margin covers it.
     let flat_screen = |fx: f32, fz: f32| -> (f32, f32) {
@@ -17697,32 +17769,24 @@ pub fn render(
         px: vec![0u8; (w * h * 4) as usize],
     };
     let stride = (w * 4) as usize;
-    // One task per *source* row, so each owns the whole block of output
-    // rows that row expands into and the memcpy stays inside the chunk.
-    out.px
-        .par_chunks_mut(stride * RES_DIV as usize)
-        .enumerate()
-        .for_each(|(sy, dst)| {
-            // A height that is not a whole number of blocks leaves a
-            // strip of up to RES_DIV-1 rows at the bottom. It used to be
-            // left at the buffer's fill colour, which drew an opaque
-            // white line across the foot of the view; repeating the last
-            // source row costs nothing and looks like the terrain.
-            let srow = sy.min(lh as usize - 1) * (lw * 3) as usize;
-            let (first, rest) = dst.split_at_mut(stride.min(dst.len()));
-            for x in 0..w as usize {
-                let si = srow + (x / RES_DIV as usize).min(lw as usize - 1) * 3;
-                let di = x * 4;
-                first[di] = small[si];
-                first[di + 1] = small[si + 1];
-                first[di + 2] = small[si + 2];
-                first[di + 3] = 255;
-            }
-            for d in rest.chunks_mut(stride) {
-                let n = d.len();
-                d.copy_from_slice(&first[..n]);
-            }
-        });
+    // Source column of every output column, and source row of every
+    // output row, through the glide. Worked once rather than per pixel.
+    let src = |o: i32, g: i32, n: i32| ((o + g).div_euclid(RES_DIV) + MARGIN).clamp(0, n - 1) as usize;
+    let cols: Vec<usize> = (0..w).map(|x| src(x, view.glide.0, lw) * 3).collect();
+    // One task per output row. With the glide a source row no longer
+    // starts on a multiple of RES_DIV, so rows are not grouped; the
+    // column table keeps each one a plain gather.
+    out.px.par_chunks_mut(stride).enumerate().for_each(|(y, dst)| {
+        let srow = src(y as i32, view.glide.1, lh) * (lw * 3) as usize;
+        for (x, &sc) in cols.iter().enumerate() {
+            let si = srow + sc;
+            let di = x * 4;
+            dst[di] = small[si];
+            dst[di + 1] = small[si + 1];
+            dst[di + 2] = small[si + 2];
+            dst[di + 3] = 255;
+        }
+    });
     lap("upscale");
     out
 }
@@ -17760,14 +17824,14 @@ mod tests {
         let world = World::new(0xDEAD_BEEF);
         let sp = crate::player::Player::spawn();
         let (w, h) = (1184, 752);
-        let (lw, lh) = (w / RES_DIV, h / RES_DIV);
         for (player, slide) in [
             ((sp.x, sp.y), (0.0f32, 0.0f32)),
             ((sp.x, sp.y), (0.7, 0.0)),
             ((sp.x, sp.y), (0.0, -0.45)),
             ((0, 2), (-0.3, 0.3)),
         ] {
-            let (cam, _) = view_cam(&world, player, lw, lh, slide);
+            let view = View::new(&world, player, w, h, slide);
+            let cam = view.cam;
             let (mut ok, mut n) = (0, 0);
             for dz in -12..=12 {
                 for dx in -12..=12 {
@@ -17775,7 +17839,7 @@ mod tests {
                     let t = world.get_cached(x, z);
                     let y = tile_h(t, x, z) + if matches!(t, Tile::Dock) { DECK_RISE } else { 0.0 };
                     let p = cam.project(V3::new(dx as f32 + 0.5, y, dz as f32 + 0.5));
-                    let (px, py) = (p.0 * RES_DIV as f32, p.1 * RES_DIV as f32);
+                    let (px, py) = view.to_out(p.0, p.1);
                     if px < 0.0 || py < 0.0 || px >= w as f32 || py >= h as f32 {
                         continue;
                     }
@@ -17788,6 +17852,53 @@ mod tests {
             // Not quite all: a tile centre behind a cliff edge shares its
             // pixel with the cliff top in front of it.
             assert!(ok * 100 >= n * 97, "slide {slide:?}: {ok} of {n} picked right");
+        }
+    }
+
+    /// Walking glides the picture a monitor pixel at a time. A fixed
+    /// world point, followed across a slide in small steps, lands within
+    /// a pixel of where an unsnapped camera would put it, and never
+    /// jumps by more than the step itself moves it.
+    #[test]
+    fn the_picture_glides_in_output_pixels() {
+        let world = World::new(0xDEAD_BEEF);
+        let player = (0, 2);
+        let (w, h) = (1184, 752);
+        // Off the pixel grid: a point that projects onto a pixel edge
+        // flips between the two pixels on rounding noise alone.
+        let p = V3::new(2.3, 0.0, 1.6);
+        let r = RES_DIV as f32;
+        let at = |slide: (f32, f32)| {
+            let v = View::new(&world, player, w, h, slide);
+            let q = v.cam.project(p);
+            // Where the drawn pixel's block lands on the output.
+            let (lx, ly) = (q.0.floor(), q.1.floor());
+            v.to_out(lx, ly)
+        };
+        let truth = |slide: (f32, f32)| {
+            let (fw, fh) = (w as f32 / r + 2.0 * MARGIN as f32, h as f32 / r + 2.0 * MARGIN as f32);
+            let scale = TILE_PX / r / std::f32::consts::SQRT_2;
+            let mut c = Cam::new(fw, fh, scale, V3::new(0.5 + slide.0, 0.0, 0.5 + slide.1));
+            c.origin.y = View::new(&world, player, w, h, slide).cam.origin.y;
+            let q = c.project(p);
+            ((q.0 - MARGIN as f32) * r, (q.1 - MARGIN as f32) * r)
+        };
+        for axis in 0..2 {
+            let mut last: Option<(f32, f32)> = None;
+            for k in 0..=60 {
+                let s = k as f32 / 60.0;
+                let slide = if axis == 0 { (s, 0.0) } else { (0.0, s) };
+                let (x, y) = at(slide);
+                let (tx, ty) = truth(slide);
+                // The drawn block's corner sits within a block of the
+                // true point, and the glide keeps it there at every step.
+                assert!((x - tx).abs() <= r + 1.0 && (y - ty).abs() <= r + 1.0, "slide {slide:?}: drawn ({x},{y}) true ({tx},{ty})");
+                if let Some((lx, ly)) = last {
+                    let step = (x - lx).abs().max((y - ly).abs());
+                    assert!(step <= 2.0, "slide {slide:?} jumped {step} px");
+                }
+                last = Some((x, y));
+            }
         }
     }
 
