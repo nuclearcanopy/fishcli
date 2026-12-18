@@ -243,7 +243,71 @@ impl Drop for Target {
 struct Binned<'a> {
     rows: usize,
     nb: usize,
-    parts: Vec<Vec<Vec<&'a Prim>>>,
+    parts: Vec<Part<'a>>,
+}
+
+/// One mesh's primitives in band order.
+struct Part<'a> {
+    v: &'a [Prim],
+    s: std::borrow::Cow<'a, Sealed>,
+}
+
+impl<'a> Part<'a> {
+    fn band(&self, b: usize) -> impl Iterator<Item = &'a Prim> + '_ {
+        let v = self.v;
+        self.s.idx[self.s.off[b] as usize..self.s.off[b + 1] as usize]
+            .iter()
+            .map(move |&i| &v[i as usize])
+    }
+    fn band_empty(&self, b: usize) -> bool {
+        self.s.off[b] == self.s.off[b + 1]
+    }
+}
+
+/// A mesh's primitives sorted by the framebuffer bands they touch: band
+/// `b` is `idx[off[b]..off[b + 1]]`, in mesh order. A counting sort, into
+/// one allocation.
+#[derive(Clone, Default)]
+struct Sealed {
+    rows: usize,
+    nb: usize,
+    off: Vec<u32>,
+    idx: Vec<u32>,
+}
+
+impl Sealed {
+    fn of(v: &[Prim], (rows, nb): (usize, usize)) -> Self {
+        let span = |p: &Prim| -> Option<(usize, usize)> {
+            let top = p.a.1.min(p.b.1).min(p.c.1).floor().max(0.0) as usize / rows;
+            if top >= nb {
+                return None;
+            }
+            let bot = (p.a.1.max(p.b.1).max(p.c.1).ceil().max(0.0) as usize / rows).min(nb - 1);
+            Some((top, bot))
+        };
+        let mut off = vec![0u32; nb + 1];
+        for p in v {
+            if let Some((top, bot)) = span(p) {
+                for c in &mut off[top + 1..=bot + 1] {
+                    *c += 1;
+                }
+            }
+        }
+        for b in 0..nb {
+            off[b + 1] += off[b];
+        }
+        let mut at: Vec<u32> = off[..nb].to_vec();
+        let mut idx = vec![0u32; off[nb] as usize];
+        for (i, p) in v.iter().enumerate() {
+            if let Some((top, bot)) = span(p) {
+                for c in &mut at[top..=bot] {
+                    idx[*c as usize] = i as u32;
+                    *c += 1;
+                }
+            }
+        }
+        Self { rows, nb, off, idx }
+    }
 }
 
 /// A horizontal slice of the framebuffer, and the thing the rasteriser
@@ -377,59 +441,39 @@ impl Target {
         self.whole().quad_behind(p, rgb);
     }
 
-    /// Split the framebuffer into row bands and bin the primitives of
-    /// an ordered list of meshes by the bands they touch.
+    /// The row bands a pass with `per_worker` bands per worker splits
+    /// the framebuffer into, as (rows per band, bands).
     ///
-    /// Letting every band scan the whole list instead costs bands times
-    /// primitives comparisons. `per_worker` bands per worker, so the pool
-    /// can steal: the geometry is not spread evenly down the screen - a
-    /// stand of trees or a wall puts most of a frame's triangles in a few
-    /// rows. It is a parameter because a pass made of large primitives
-    /// wants few bands: a primitive is binned once per band it crosses.
-    ///
-    /// Binned in parallel, straight out of the workers' meshes. The list
-    /// is cut into runs of whole meshes of about equal size and each run
-    /// is binned on its own; a band then reads the runs in order, which
-    /// is the original order. Concatenating the meshes and binning the
-    /// result on one thread was a few milliseconds of serial work in
-    /// every pass, with the rest of the pool spinning on it.
-    fn bin<'a>(&self, meshes: &'a [Mesh], per_worker: usize) -> Binned<'a> {
+    /// `per_worker` bands per worker, so the pool can steal: the geometry
+    /// is not spread evenly down the screen - a stand of trees or a wall
+    /// puts most of a frame's triangles in a few rows. It is a parameter
+    /// because a pass made of large primitives wants few bands: a
+    /// primitive is binned once per band it crosses.
+    fn bands(&self, per_worker: usize) -> (usize, usize) {
         let threads = rayon::current_num_threads().max(1);
         let rows = (self.h.max(1) as usize).div_ceil(threads * per_worker).max(1);
-        let nb = (self.h.max(1) as usize).div_ceil(rows);
-        let total: usize = meshes.iter().map(|m| m.v.len()).sum();
-        let per = total.div_ceil(threads * 2).max(1);
-        let mut runs = Vec::new();
-        let (mut start, mut acc) = (0, 0);
-        for (i, m) in meshes.iter().enumerate() {
-            acc += m.v.len();
-            if acc >= per {
-                runs.push(start..i + 1);
-                (start, acc) = (i + 1, 0);
-            }
-        }
-        if start < meshes.len() {
-            runs.push(start..meshes.len());
-        }
-        let parts = runs
-            .into_par_iter()
-            .map(|r| {
-                let mut bins: Vec<Vec<&Prim>> = (0..nb).map(|_| Vec::new()).collect();
-                for m in &meshes[r] {
-                    for p in &m.v {
-                        let top = p.a.1.min(p.b.1).min(p.c.1).floor().max(0.0) as usize / rows;
-                        if top >= nb {
-                            continue;
-                        }
-                        let bot = (p.a.1.max(p.b.1).max(p.c.1).ceil().max(0.0) as usize / rows).min(nb - 1);
-                        for bin in bins[top..=bot].iter_mut() {
-                            bin.push(p);
-                        }
-                    }
-                }
-                bins
-            })
-            .collect();
+        (rows, (self.h.max(1) as usize).div_ceil(rows))
+    }
+
+    /// Bin the primitives of an ordered list of meshes by the bands they
+    /// touch, so a band reads only its own.
+    ///
+    /// A mesh built for this pass arrives sealed: its builder sorted it
+    /// while its primitives were still hot in that worker's cache, and
+    /// binning is then free. Anything else is sealed here, in parallel.
+    fn bin<'a>(&self, meshes: &'a [Mesh], per_worker: usize) -> Binned<'a> {
+        let (rows, nb) = self.bands(per_worker);
+        let part = |m: &'a Mesh| match &m.sealed {
+            Some(s) if s.rows == rows && s.nb == nb => Part { v: &m.v, s: std::borrow::Cow::Borrowed(s) },
+            _ => Part { v: &m.v, s: std::borrow::Cow::Owned(Sealed::of(&m.v, (rows, nb))) },
+        };
+        let ready = |m: &Mesh| m.sealed.as_ref().is_some_and(|s| s.rows == rows && s.nb == nb);
+        let live = |m: &&Mesh| !m.v.is_empty();
+        let parts = if meshes.iter().filter(live).all(ready) {
+            meshes.iter().filter(live).map(part).collect()
+        } else {
+            meshes.par_iter().filter(live).map(part).collect()
+        };
         Binned { rows, nb, parts }
     }
 
@@ -438,7 +482,7 @@ impl Target {
         if self.h <= 0 {
             return;
         }
-        let Binned { rows, nb, parts } = self.bin(meshes, 8);
+        let Binned { rows, nb, parts } = self.bin(meshes, FILL_PW);
         let w = self.w;
         let chunk = rows * w as usize;
         let unclear = self.unclear.take();
@@ -462,7 +506,7 @@ impl Target {
                     col,
                     depth,
                 };
-                for p in parts.iter().flat_map(|part| part[bi].iter().copied()) {
+                for p in parts.iter().flat_map(|part| part.band(bi)) {
                     if p.alpha < 0.0 {
                         band.tri_bias(p.a, p.b, p.c, p.rgb, p.bias);
                     } else {
@@ -513,7 +557,7 @@ impl Target {
         // fill's band height a single tree shadow landed in a dozen of
         // them, and binning them - which is serial - cost more than the
         // whole rasterisation it was arranging.
-        let Binned { rows, nb, parts } = self.bin(meshes, 2);
+        let Binned { rows, nb, parts } = self.bin(meshes, SHADOW_PW);
         let w = self.w;
         let chunk = rows * w as usize;
         // Coverage and cap interleaved, because every write touches
@@ -528,7 +572,7 @@ impl Target {
             .take(nb)
             .enumerate()
             .for_each(|(bi, ((mask, depth), col))| {
-                if parts.iter().all(|part| part[bi].is_empty()) {
+                if parts.iter().all(|part| part.band_empty(bi)) {
                     return;
                 }
                 mask.fill((0.0, 0.0));
@@ -538,7 +582,7 @@ impl Target {
                 // below is a pass over the band and most bands have
                 // shadows in a part of their width, not all of it.
                 let (mut lo, mut hi) = (w, 0i32);
-                for p in parts.iter().flat_map(|part| part[bi].iter().copied()) {
+                for p in parts.iter().flat_map(|part| part.band(bi)) {
                     tri_mask(mask, depth, w, y0, h, p.a, p.b, p.c, p.alpha);
                     lo = lo.min(p.a.0.min(p.b.0).min(p.c.0).floor().max(0.0) as i32);
                     hi = hi.max((p.a.0.max(p.b.0).max(p.c.0).ceil() as i32).min(w - 1));
@@ -652,6 +696,12 @@ impl Target {
 /// up into holes over rough ground; too loose and it climbs the front of
 /// anything short standing in it.
 const SHADOW_SLACK: f32 = 0.16;
+
+/// Bands per worker for the opaque fill, and for the shadow pass. A
+/// shadow is one of the largest primitives in the frame and every band it
+/// crosses is another bin entry, so it wants few.
+const FILL_PW: usize = 8;
+const SHADOW_PW: usize = 2;
 
 /// Triangles at most this many pixels wide skip the per-row span clip.
 const NARROW: i32 = 16;
@@ -1167,9 +1217,16 @@ struct Vert {
 #[derive(Default)]
 struct Mesh {
     v: Vec<Prim>,
+    /// Band order for one pass, once built: see `Target::bin`.
+    sealed: Option<Sealed>,
 }
 
 impl Mesh {
+    /// Sort for a pass with these bands; see `Target::bands`.
+    fn seal(&mut self, bands: (usize, usize)) {
+        self.sealed = Some(Sealed::of(&self.v, bands));
+    }
+
     fn tri(&mut self, a: (f32, f32, f32), b: (f32, f32, f32), c: (f32, f32, f32), rgb: [f32; 3]) {
         self.v.push(Prim {
             a,
@@ -8296,6 +8353,8 @@ pub fn render_into(
 
     let sky = [0.035, 0.042, 0.068];
     let mut t = Target::new(lw, lh, sky);
+    // The builders seal their meshes for these, so binning is free.
+    let (fill_bands, shadow_bands) = (t.bands(FILL_PW), t.bands(SHADOW_PW));
 
     // Pixels across one tile diamond, in low-res pixels.
     let tile_px = TILE_PX / RES_DIV as f32;
@@ -9897,6 +9956,7 @@ pub fn render_into(
             for &(i, j) in blk {
                 facet(&mut m, i, j);
             }
+            m.seal(fill_bands);
             m
         })
         .collect();
@@ -10136,6 +10196,7 @@ pub fn render_into(
                 for &(i, j) in blk {
                     spot(&mut m, i, j);
                 }
+                m.seal(fill_bands);
                 m
             })
             .collect()
@@ -16798,6 +16859,8 @@ pub fn render_into(
                 for &(dx, dy) in blk {
                     object(&mut m, &mut sh, dx, dy);
                 }
+                m.seal(fill_bands);
+                sh.seal(shadow_bands);
                 (m, sh)
             })
             .collect()
