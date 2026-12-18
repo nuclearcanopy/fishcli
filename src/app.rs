@@ -582,19 +582,17 @@ pub struct App {
     pub lifetime_valu: u64,
     /// time when this session started (for play-time stat)
     pub session_start: std::time::Instant,
-    /// instant of the last accepted step in Overworld/HouseInterior. Used
-    /// to cap movement rate so a clicked route, or interior keys held
-    /// under keyboard autorepeat, don't let the player zip across the map
-    /// faster than intended.
-    pub last_step_at: std::time::Instant,
-    /// Tile the player stepped off on the last accepted step, and how
-    /// long that step's animation runs for. Movement is tile-based, but
-    /// teleporting a whole cell at a time makes the camera stutter, so
-    /// the view slides from `step_from` to the current tile over
-    /// `step_dur` - which is the movement cooldown, so the slide always
-    /// finishes exactly as the next step becomes legal.
+    /// Tick of the last accepted step in Overworld/HouseInterior, and
+    /// that step's cooldown in ticks. Caps the movement rate, and times
+    /// the slide: both on the simulation clock, so the slide ends on the
+    /// exact tick the next step fires.
+    step_tick: Option<u64>,
+    step_ticks: u64,
+    /// When the current tick began, for the fraction of a tick elapsed.
+    tick_at: std::time::Instant,
+    /// Tile the player stepped off on the last accepted step; the view
+    /// slides from it to the current tile.
     pub step_from: Option<(i32, i32)>,
-    pub step_dur: std::time::Duration,
     /// Overworld tile under the mouse cursor, for the hover outline.
     pub hover_tile: Option<(i32, i32)>,
     /// Tile the player clicked and is walking toward, and the remaining
@@ -933,9 +931,10 @@ impl App {
             biome_popup_ticks: 0,
             lifetime_valu: 0,
             session_start: std::time::Instant::now(),
-            last_step_at: std::time::Instant::now() - std::time::Duration::from_secs(1),
+            step_tick: None,
+            step_ticks: 1,
+            tick_at: std::time::Instant::now(),
             step_from: None,
-            step_dur: std::time::Duration::from_millis(80),
             hover_tile: None,
             walk_to: None,
             walk_path: std::collections::VecDeque::new(),
@@ -2777,6 +2776,7 @@ impl App {
     }
 
     pub fn tick(&mut self) {
+        self.tick_at = std::time::Instant::now();
         self.step_air();
         self.resolve_click();
         let _tick_scope = crate::perf::Scope::new("tick.total");
@@ -3109,25 +3109,18 @@ impl App {
         } else {
             1.0
         };
-        // Rounded up to a whole simulation tick, because that is when
-        // the step can actually happen.
-        //
-        // Steps are taken from the 20Hz tick but the cooldown is not a
-        // multiple of it, so a 126 ms cooldown is really a 150 ms step:
-        // the slide finished at 126 and the player then stood still for
-        // 24 ms. Over a walk that is a stop at every tile, which is
-        // exactly what it looked like. Quantising makes the slide fill
-        // the gap exactly.
-        //
-        // The cost is that the diagonal's sqrt(2) becomes 4 ticks
-        // against 3, a ratio of 1.33 rather than 1.41. Six percent, in
-        // exchange for continuous motion.
+        // Counted in whole simulation ticks, because steps only happen
+        // on a tick. A wall-clock cooldown let the slide end before the
+        // tick that took the next step (ticks always run a little late),
+        // so the player stopped on every tile. Diagonals round to 4
+        // ticks against 3 (1.33 rather than 1.41).
         const TICK_MS: f32 = 50.0;
         let raw = BASE_COOLDOWN_MS * mult * diag;
-        let cd = std::time::Duration::from_millis(
-            ((raw / TICK_MS).ceil() * TICK_MS) as u64,
-        );
-        if self.last_step_at.elapsed() < cd {
+        let cd = ((raw / TICK_MS).ceil() as u64).max(1);
+        if self
+            .step_tick
+            .is_some_and(|t| self.anim_tick.wrapping_sub(t) < cd)
+        {
             return;
         }
         let before = (self.player.x, self.player.y);
@@ -3140,8 +3133,8 @@ impl App {
         // must not drag the camera anywhere.
         let after = (self.player.x, self.player.y);
         self.step_from = (after != before).then_some(before);
-        self.step_dur = cd;
-        self.last_step_at = std::time::Instant::now();
+        self.step_ticks = cd;
+        self.step_tick = Some(self.anim_tick);
     }
 
     // ---- click to move ------------------------------------------------
@@ -3150,7 +3143,13 @@ impl App {
     /// occupy. Drives both the camera and the character model, so the
     /// two can never disagree.
     pub fn view_slide(&self) -> (f32, f32) {
-        let Some(from) = self.step_from else {
+        let frac = self.tick_at.elapsed().as_secs_f32() / 0.050;
+        self.slide_at(frac)
+    }
+
+    /// `view_slide` at `frac` of the way through the current tick.
+    fn slide_at(&self, frac: f32) -> (f32, f32) {
+        let (Some(from), Some(at)) = (self.step_from, self.step_tick) else {
             return (0.0, 0.0);
         };
         let (dx, dy) = (from.0 - self.player.x, from.1 - self.player.y);
@@ -3160,8 +3159,8 @@ impl App {
         if dx.abs() > 1 || dy.abs() > 1 {
             return (0.0, 0.0);
         }
-        let total = self.step_dur.as_secs_f32().max(0.001);
-        let t = (self.last_step_at.elapsed().as_secs_f32() / total).clamp(0.0, 1.0);
+        let ticks = self.anim_tick.wrapping_sub(at) as f32 + frac.clamp(0.0, 1.0);
+        let t = (ticks / self.step_ticks as f32).clamp(0.0, 1.0);
         if t >= 1.0 {
             return (0.0, 0.0);
         }
@@ -12952,6 +12951,51 @@ mod tests {
         let last = (px + 1 + 49 % 3, py + 1);
         app.resolve_click();
         assert_eq!(app.walk_path.back().copied(), Some(last), "route: {:?}", app.walk_path);
+    }
+
+    /// A clicked walk moves the view at one speed from tile to tile: no
+    /// hold at any tile, however late the ticks run.
+    #[test]
+    fn a_walk_slides_without_stopping_at_tiles() {
+        let mut app = App::fresh();
+        app.stamina = 0.0;
+        let (px, py) = (app.player.x, app.player.y);
+        let goal = (1..12)
+            .flat_map(|r| [(px + r, py), (px - r, py), (px, py + r), (px, py - r)])
+            .filter(|&t| {
+                let mut a = App::fresh();
+                a.click_tile(t);
+                a.resolve_click();
+                a.walk_path.len() >= 4
+                    && a.walk_path.iter().all(|&(x, y)| x == px || y == py)
+            })
+            .next()
+            .expect("a straight walk near spawn");
+        app.click_tile(goal);
+        let mut last: Option<(f32, f32)> = None;
+        let mut moves = Vec::new();
+        for _ in 0..200 {
+            app.tick();
+            if app.walk_path.is_empty() {
+                break;
+            }
+            for f in [0.0, 0.25, 0.5, 0.75] {
+                let s = app.slide_at(f);
+                let pos = (app.player.x as f32 + s.0, app.player.y as f32 + s.1);
+                if let Some(l) = last {
+                    moves.push(((pos.0 - l.0).abs() + (pos.1 - l.1).abs(), app.walk_path.len()));
+                }
+                last = Some(pos);
+            }
+        }
+        assert!(moves.len() > 20, "walked {} samples", moves.len());
+        // A quarter tick at three ticks a tile is 1/12 of a tile.
+        for (i, &(d, left)) in moves.iter().enumerate().skip(1) {
+            assert!(
+                (0.04..0.13).contains(&d),
+                "sample {i} (path {left} left) moved {d:.3}: {moves:?}"
+            );
+        }
     }
 
     /// Clicking somewhere no route reaches is cheap: the search window
