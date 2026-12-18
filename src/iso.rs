@@ -6128,8 +6128,16 @@ enum Tree {
     Bush,
 }
 
-fn tree_kind(wx: i32, wy: i32, sandy: bool, cold: bool) -> Tree {
+fn tree_kind(wx: i32, wy: i32, sandy: bool, cold: bool, tundra: bool) -> Tree {
     let roll = h2(wx, wy, 0x6000) % 100;
+    // Tundra: mostly bare snags and low scrub, the odd stunted fir.
+    if tundra {
+        return match roll {
+            0..=64 => Tree::Dead,
+            65..=89 => Tree::Bush,
+            _ => Tree::Conifer,
+        };
+    }
     if sandy && roll < 62 {
         return Tree::Palm;
     }
@@ -14861,7 +14869,9 @@ pub fn render(
                     _ => {}
                 }
             }
-            let kind = tree_kind(wx, wy, sandy, cold);
+            let tundra = matches!(world.dim, Dimension::Surface)
+                && crate::world::cached_biome_at(wx, wy, world.seed) == Biome::Tundra;
+            let kind = tree_kind(wx, wy, sandy, cold, tundra);
             // Per-instance variation. Everything below scales off these
             // four, so no two trees of one species share a silhouette.
             let hs = 0.78 + 0.56 * r01(wx, wy, 0x6003);
@@ -14870,7 +14880,9 @@ pub fn render(
             let lean = 0.10 + 0.16 * r01(wx, wy, 0x6008);
             let (lx, lz) = (la.cos() * lean, la.sin() * lean);
             let hue = (r01(wx, wy, 0x6104) - 0.5) * 0.11;
+            // Stunted by the cold: half height in the tundra.
             let tall = hs
+                * if tundra { 0.5 } else { 1.0 }
                 * match kind {
                     Tree::Conifer => 1.95,
                     Tree::Broadleaf => 1.45,
@@ -16266,7 +16278,7 @@ pub fn render(
             let share = |a: f32| -> f32 {
                 let a = a.clamp(0.0, 1.0);
                 if flake {
-                    0.85 * a.powf(0.5)
+                    0.40 * a.powf(0.6)
                 } else {
                     0.42 * a.powf(0.6)
                 }
@@ -16276,26 +16288,26 @@ pub fn render(
             // Fixed per kind, not off the amount: a drop's place is the
             // clock times this, so a speed that eased with the weather
             // would jump every drop on every frame of a change.
-            let speed = if flake { 0.12 } else { 1.20 };
+            let speed = if flake { 0.08 } else { 1.20 };
             // Length of the streak, up its own path. Longer than a
             // frame's travel on purpose: a drop drawn as the distance it
             // actually covers in a sixtieth of a second is a dot, and
             // the eye reads falling water as a line.
             let len = if flake {
-                0.10 + 0.06 * amount
+                0.06 + 0.03 * amount
             } else {
                 0.45 + 0.30 * amount
             };
             // Sideways travel per unit of fall. Snow is light enough to
             // be carried much further by the same air.
             let lean = if flake {
-                0.30 + 1.40 * air.wind
+                0.20 + 0.80 * air.wind
             } else {
                 0.15 + 1.00 * air.wind
             };
-            let half = if flake { 0.70 } else { 0.62 };
+            let half = if flake { 0.55 } else { 0.62 };
             let alpha = if flake {
-                (0.42 + 0.30 * amount).min(0.85)
+                (0.22 + 0.16 * amount).min(0.45)
             } else {
                 0.12 + 0.10 * amount
             };
@@ -18442,6 +18454,28 @@ mod tests {
                 found.iter().any(|(n, _)| n == d),
                 "no {d} entrance in the searched region"
             );
+        }
+    }
+
+    /// Tundra with and without snow falling.
+    #[test]
+    #[ignore]
+    fn dump_tundra() {
+        let world = World::new(0xDEAD_BEEF);
+        let at = find_biome(&world, Biome::Tundra).expect("a tundra");
+        for (name, snow) in [("clear", 0.0f32), ("snow", 0.7)] {
+            let c = render(
+                &world,
+                at,
+                1332,
+                940,
+                (1.0, 1.0, 1.0),
+                10.0,
+                40.0,
+                Air { snow, ..Air::wind(0.3) },
+                Marks::default(),
+            );
+            ppm(&format!("tundra-{name}"), &c, 1332, 940);
         }
     }
 
