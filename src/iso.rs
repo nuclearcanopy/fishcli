@@ -575,24 +575,29 @@ impl Target {
                 if parts.iter().all(|part| part.band_empty(bi)) {
                     return;
                 }
-                mask.fill((0.0, 0.0));
                 let y0 = (bi * rows) as i32;
                 let h = (mask.len() / w as usize) as i32;
-                // Columns this band's footprints can reach. The fold
-                // below is a pass over the band and most bands have
-                // shadows in a part of their width, not all of it.
+                // Columns this band's footprints can reach. The clear and
+                // the fold below are passes over the band, and most bands
+                // have shadows in a part of their width, not all of it.
                 let (mut lo, mut hi) = (w, 0i32);
                 for p in parts.iter().flat_map(|part| part.band(bi)) {
-                    tri_mask(mask, depth, w, y0, h, p.a, p.b, p.c, p.alpha);
                     lo = lo.min(p.a.0.min(p.b.0).min(p.c.0).floor().max(0.0) as i32);
                     hi = hi.max((p.a.0.max(p.b.0).max(p.c.0).ceil() as i32).min(w - 1));
                 }
                 if lo > hi {
                     return;
                 }
+                let (lo, span) = (lo as usize, (hi - lo + 1) as usize);
+                for r in 0..h as usize {
+                    let row = r * w as usize + lo;
+                    mask[row..row + span].fill((0.0, 0.0));
+                }
+                for p in parts.iter().flat_map(|part| part.band(bi)) {
+                    tri_mask(mask, depth, w, y0, h, p.a, p.b, p.c, p.alpha);
+                }
                 // Folded in band by band while the mask is still hot in
                 // cache, rather than as a second pass over the frame.
-                let (lo, span) = (lo as usize, (hi - lo + 1) as usize);
                 for r in 0..h as usize {
                     let row = r * w as usize + lo;
                     for (c, m) in col[row..row + span]
