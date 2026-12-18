@@ -1966,16 +1966,6 @@ impl RiverParams {
             + self.a2 * (fx * self.f2 + self.p2).sin()
     }
 
-    /// Exact analytical derivative dy/dx · that's the whole point of
-    /// using closed-form sines. No finite difference, no second center_y
-    /// evaluation, no extra trig per cell beyond the two cos calls.
-    #[inline]
-    fn slope(&self, x: i32) -> f32 {
-        let fx = x as f32;
-        self.a1 * self.f1 * (fx * self.f1 + self.p1).cos()
-            + self.a2 * self.f2 * (fx * self.f2 + self.p2).cos()
-    }
-
     /// Channel half-width at column x. One sine, capped at 1 so a 0
     /// width can't get us into divide-by-zero territory downstream.
     #[inline]
