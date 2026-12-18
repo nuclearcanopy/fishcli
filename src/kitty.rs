@@ -204,6 +204,17 @@ pub fn world_rect() -> (u16, u16, u16, u16) {
     )
 }
 
+/// Whether mouse reports come in pixels (SGR 1016). Kitty itself only:
+/// another terminal let in by `FISHCLI_KITTY` may not know the mode and
+/// would go on reporting cells, which would then be read as pixels.
+pub fn pixel_mouse() -> bool {
+    static P: OnceLock<bool> = OnceLock::new();
+    *P.get_or_init(|| {
+        std::env::var_os("KITTY_WINDOW_ID").is_some()
+            || std::env::var("TERM").is_ok_and(|t| t.contains("kitty"))
+    })
+}
+
 /// Pixel size of one terminal cell, queried once from the tty.
 pub fn cell_px() -> (i32, i32) {
     static C: OnceLock<(i32, i32)> = OnceLock::new();

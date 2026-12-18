@@ -6358,33 +6358,69 @@ pub struct Marks {
 /// level. Three passes of "solve, read the height there, solve again"
 /// settle it, which converges immediately on flat ground and within a tile
 /// on everything else.
-pub fn pick(world: &World, player: (i32, i32), w: i32, h: i32, px: f32, py: f32) -> (i32, i32) {
-    let lw = (w / RES_DIV).max(1) as f32;
-    let lh = (h / RES_DIV).max(1) as f32;
-    let s = TILE_PX / RES_DIV as f32 / std::f32::consts::SQRT_2;
-    let (sy, cyw) = YAW.sin_cos();
-    let (sp, cp) = PITCH.sin_cos();
-    // The surface a click lands on, which on a jetty is the planks and
-    // not the water they stand in.
+pub fn pick(
+    world: &World,
+    player: (i32, i32),
+    w: i32,
+    h: i32,
+    slide: (f32, f32),
+    px: f32,
+    py: f32,
+) -> (i32, i32) {
+    let lw = (w / RES_DIV).max(1);
+    let lh = (h / RES_DIV).max(1);
+    // The very camera the frame was drawn with: walk slide, eye height
+    // and pixel snap included. Rebuilt from scratch here, it ignored the
+    // slide (up to a tile while walking) and took the eye height off the
+    // deck where the renderer takes it off the water, and clicks landed
+    // a tile or two from the cursor.
+    let (cam, _) = view_cam(world, player, lw, lh, slide);
     let surf_h = |x: i32, y: i32| -> f32 {
         let t = world.get_cached(x, y);
         tile_h(t, x, y) + if matches!(t, Tile::Dock) { DECK_RISE } else { 0.0 }
     };
-    let h0 = surf_h(player.0, player.1);
-    // With yaw at 45 degrees sin == cos, so the horizontal equation
-    // collapses to a plain difference of the two ground axes.
-    let diff = (px / RES_DIV as f32 - lw * 0.5) / (s * cyw);
-    let vert = (lh * 0.5 - py / RES_DIV as f32) / s;
-    let mut dy = 0.0f32;
+    let (sx, sy) = (px / RES_DIV as f32, py / RES_DIV as f32);
+    let (a, b, c, d) = (cam.rx.x, cam.rx.z, cam.ry.x, cam.ry.z);
+    let det = a * d - b * c;
+    let mut y = cam.origin.y;
     let mut out = player;
-    for _ in 0..3 {
-        let sum = (cp * dy - vert) / (sy * sp);
-        let fx = (diff + sum) * 0.5 + 0.5;
-        let fz = (sum - diff) * 0.5 + 0.5;
+    // Solve for the ground point at height `y`, read the height there,
+    // solve again: settles in a pass on flat ground and in a few on a
+    // slope.
+    for _ in 0..4 {
+        let u = sx - cam.cx;
+        let v = cam.cy - sy - cam.ry.y * (y - cam.origin.y);
+        let dx = (u * d - b * v) / det;
+        let dz = (a * v - u * c) / det;
+        let (fx, fz) = (cam.origin.x + dx, cam.origin.z + dz);
         out = (player.0 + fx.floor() as i32, player.1 + fz.floor() as i32);
-        dy = surf_h(out.0, out.1) - h0;
+        y = surf_h(out.0, out.1);
     }
     out
+}
+
+/// The frame's camera: centred on the player's tile plus the walk
+/// slide, at an eye height eased between the tile being left and the
+/// one being entered, snapped to the world pixel grid. Shared by
+/// `render` and `pick` so a click resolves through exactly the
+/// projection that drew the pixel under it. Returns the snap offset too.
+fn view_cam(world: &World, player: (i32, i32), lw: i32, lh: i32, slide: (f32, f32)) -> (Cam, (i64, i64)) {
+    let scale = TILE_PX / RES_DIV as f32 / std::f32::consts::SQRT_2;
+    let ground = |dx: i32, dz: i32| {
+        let (x, z) = (player.0 + dx, player.1 + dz);
+        tile_h(world.get_cached(x, z), x, z)
+    };
+    // Its height is interpolated between the tile being left and the
+    // one being entered: snapping to the destination's height the
+    // instant the logical tile changes would make the view jolt
+    // vertically, which is the exact stutter the slide exists to remove.
+    let (slx, slz) = slide;
+    let srcf = slx.abs().max(slz.abs()).min(1.0);
+    let src = (slx.round() as i32, slz.round() as i32);
+    let eye_y = ground(0, 0) * (1.0 - srcf) + ground(src.0, src.1) * srcf;
+    let mut cam = Cam::new(lw as f32, lh as f32, scale, V3::new(0.5 + slx, eye_y, 0.5 + slz));
+    let snap = cam.snap(player);
+    (cam, snap)
 }
 
 // ---- the frame --------------------------------------------------------
@@ -7457,17 +7493,7 @@ pub fn render(
     // would make the view jolt vertically, which is the exact stutter
     // the slide exists to remove.
     let (slx, slz) = marks.slide;
-    let srcf = slx.abs().max(slz.abs()).min(1.0);
-    let src = (slx.round() as i32, slz.round() as i32);
-    let eye_y = hgt[at(0, 0)] * (1.0 - srcf) + hgt[at(src.0, src.1)] * srcf;
-    let mut cam = Cam::new(
-        lw as f32,
-        lh as f32,
-        scale,
-        V3::new(0.5 + slx, eye_y, 0.5 + slz),
-    );
-    let (snap_x, snap_y) = cam.snap(player);
-    let cam = cam;
+    let (cam, (snap_x, snap_y)) = view_cam(world, player, lw, lh, marks.slide);
     // Screen position of a lattice point, ignoring its height. Height
     // only shifts a point upward, so one generous margin covers it.
     let flat_screen = |fx: f32, fz: f32| -> (f32, f32) {
@@ -8503,7 +8529,10 @@ pub fn render(
     const SCAT: i32 = 3; // samples per tile edge
     let sstep = 1.0 / SCAT as f32;
     let wr2 = V3::new(YAW.cos(), 0.0, -YAW.sin());
-    let srad = (gr - 2).min(13);
+    // The whole window. It was capped at 13 tiles, which drew a ring of
+    // detail round the player in a view whose zoom never changes; what
+    // is off screen is rejected per spot below, before it is sampled.
+    let srad = gr - 2;
     let spots = baked(&SCATTER_SPOTS, srad, || {
         let mut s: Vec<(i32, i32)> = Vec::new();
         for j in -srad * SCAT..srad * SCAT {
@@ -8523,6 +8552,11 @@ pub fn render(
         let jz = (r01(wxk, wyk, 0x1A2) - 0.5) * sstep * 0.9;
         let fx = i as f32 * sstep + jx;
         let fz = j as f32 * sstep + jz;
+        // Cheap reject first: height only lifts a point up the screen.
+        let (fsx, fsy) = flat_screen(fx, fz);
+        if fsx < -mside || fsx > lw as f32 + mside || fsy < -mtop || fsy > lh as f32 + mbot {
+            return;
+        }
         let (h, c, gra, st, wet) = sample(fx, fz);
         let hh = h + relief(fx, fz, wet);
         let bio = bfx(player.0 as f32 + fx, player.1 as f32 + fz);
@@ -16325,6 +16359,45 @@ mod tests {
         assert!(frac < 0.22, "storm covers {:.1}% of the view", frac * 100.0);
     }
 
+    /// A click resolves to the tile drawn under the pointer, whatever
+    /// the walk slide is doing. Every tile centre on screen is projected
+    /// through the frame's camera and picked back.
+    #[test]
+    fn a_click_lands_on_the_tile_under_the_pointer() {
+        let world = World::new(0xDEAD_BEEF);
+        let sp = crate::player::Player::spawn();
+        let (w, h) = (1184, 752);
+        let (lw, lh) = (w / RES_DIV, h / RES_DIV);
+        for (player, slide) in [
+            ((sp.x, sp.y), (0.0f32, 0.0f32)),
+            ((sp.x, sp.y), (0.7, 0.0)),
+            ((sp.x, sp.y), (0.0, -0.45)),
+            ((0, 2), (-0.3, 0.3)),
+        ] {
+            let (cam, _) = view_cam(&world, player, lw, lh, slide);
+            let (mut ok, mut n) = (0, 0);
+            for dz in -12..=12 {
+                for dx in -12..=12 {
+                    let (x, z) = (player.0 + dx, player.1 + dz);
+                    let t = world.get_cached(x, z);
+                    let y = tile_h(t, x, z) + if matches!(t, Tile::Dock) { DECK_RISE } else { 0.0 };
+                    let p = cam.project(V3::new(dx as f32 + 0.5, y, dz as f32 + 0.5));
+                    let (px, py) = (p.0 * RES_DIV as f32, p.1 * RES_DIV as f32);
+                    if px < 0.0 || py < 0.0 || px >= w as f32 || py >= h as f32 {
+                        continue;
+                    }
+                    n += 1;
+                    if pick(&world, player, w, h, slide, px, py) == (x, z) {
+                        ok += 1;
+                    }
+                }
+            }
+            // Not quite all: a tile centre behind a cliff edge shares its
+            // pixel with the cliff top in front of it.
+            assert!(ok * 100 >= n * 97, "slide {slide:?}: {ok} of {n} picked right");
+        }
+    }
+
     /// The wet-cell cache answers for the world cell asked about, however
     /// far the player has walked since it was filled. It was keyed on the
     /// cell's offset from the player, so after a walk it handed back the
@@ -17170,7 +17243,7 @@ mod tests {
                 let vert = cp * (surf(c.0, c.1) - h0) - sum * sy * sp;
                 let px = (diff * s * cyw + lw * 0.5) * RES_DIV as f32;
                 let py = (lh * 0.5 - vert * s) * RES_DIV as f32;
-                let got = pick(&world, player, w, h, px, py);
+                let got = pick(&world, player, w, h, (0.0, 0.0), px, py);
                 if !matches!(world.get_cached(got.0, got.1), Tile::Dock) {
                     wrong.push((c, got));
                 }

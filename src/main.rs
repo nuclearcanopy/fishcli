@@ -73,7 +73,19 @@ fn main() -> Result<()> {
     )
     .is_ok();
     let mouse = execute!(stdout(), EnableMouseCapture).is_ok();
+    // Pixel mouse reports (SGR 1016) where the terminal is kitty: a cell
+    // is half a tile tall, so cell reports put the cursor's tile a guess
+    // away and moved the hover in jumps. Same SGR encoding, so crossterm
+    // still parses it; the coordinates are just pixels.
+    let pixel_mouse = mouse && kitty::pixel_mouse();
+    if pixel_mouse {
+        print!("\x1b[?1016h");
+        let _ = std::io::Write::flush(&mut stdout());
+    }
     let result = run(&mut terminal);
+    if pixel_mouse {
+        print!("\x1b[?1016l");
+    }
     if mouse {
         let _ = execute!(stdout(), DisableMouseCapture);
     }
@@ -93,20 +105,31 @@ fn main() -> Result<()> {
 /// simply falls outside it and clears the hover.
 fn handle_mouse(app: &mut App, m: MouseEvent) -> bool {
     let (ox, oy, cw, ch) = kitty::world_rect();
-    if cw == 0 || ch == 0 || m.column < ox || m.row < oy || m.column >= ox + cw || m.row >= oy + ch
-    {
+    let (cpw, cph) = kitty::cell_px();
+    // Pointer position in pixels inside the world canvas.
+    let (px, py) = if kitty::pixel_mouse() {
+        (
+            m.column as f32 - (ox as i32 * cpw) as f32 + 0.5,
+            m.row as f32 - (oy as i32 * cph) as f32 + 0.5,
+        )
+    } else {
+        // Aim at the centre of the cell: a cell is several pixels wide
+        // and its top-left corner can sit in the neighbouring tile.
+        (
+            (m.column as f32 - ox as f32) * cpw as f32 + cpw as f32 * 0.5,
+            (m.row as f32 - oy as f32) * cph as f32 + cph as f32 * 0.5,
+        )
+    };
+    let (ww, wh) = (cw as i32 * cpw, ch as i32 * cph);
+    if cw == 0 || ch == 0 || px < 0.0 || py < 0.0 || px >= ww as f32 || py >= wh as f32 {
         return app.set_hover(None);
     }
-    let (cpw, cph) = kitty::cell_px();
-    // Aim at the centre of the cell: a cell is several pixels wide and
-    // its top-left corner can sit in the neighbouring tile.
-    let px = (m.column - ox) as f32 * cpw as f32 + cpw as f32 * 0.5;
-    let py = (m.row - oy) as f32 * cph as f32 + cph as f32 * 0.5;
     let tile = iso::pick(
         &app.world,
         (app.player.x, app.player.y),
-        cw as i32 * cpw,
-        ch as i32 * cph,
+        ww,
+        wh,
+        app.view_slide(),
         px,
         py,
     );
