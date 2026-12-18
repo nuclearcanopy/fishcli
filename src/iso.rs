@@ -7474,7 +7474,11 @@ fn view_cam(world: &World, player: (i32, i32), lw: i32, lh: i32, slide: (f32, f3
     // vertically, which is the exact stutter the slide exists to remove.
     let (slx, slz) = slide;
     let srcf = slx.abs().max(slz.abs()).min(1.0);
-    let src = (slx.round() as i32, slz.round() as i32);
+    // The tile being left lies the slide's way, however far through
+    // the step: rounding the slide pointed back at the current tile for
+    // the second half of it, and the eye jumped by half the height step.
+    let dir = |s: f32| if s.abs() < 1e-6 { 0 } else { s.signum() as i32 };
+    let src = (dir(slx), dir(slz));
     let eye_y = ground(0, 0) * (1.0 - srcf) + ground(src.0, src.1) * srcf;
     let mut cam = Cam::new(lw as f32, lh as f32, scale, V3::new(0.5 + slx, eye_y, 0.5 + slz));
     let snap = cam.snap(player);
