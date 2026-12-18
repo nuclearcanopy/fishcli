@@ -649,6 +649,11 @@ pub struct World {
     /// the chest tile inside its ocean island. Persisted in SaveData so a
     /// reload doesn't re-arm the loot drop.
     pub opened_chests: std::collections::HashSet<(i32, i32)>,
+    /// Zero on the live world. On a `snapshot`, the cache generation it
+    /// was taken at: once the live world moves on, this copy's view of
+    /// chopped trees and chests may be stale, and it stops reading and
+    /// writing the shared tile cache rather than poison it.
+    frozen: u64,
 }
 
 /// The overworld's slot in the layout. Draws nothing itself: it stamps
@@ -843,6 +848,19 @@ impl World {
             dim: Dimension::Surface,
             chopped: std::collections::HashMap::new(),
             opened_chests: std::collections::HashSet::new(),
+            frozen: 0,
+        }
+    }
+
+    /// A copy for another thread to read while this one plays on. See
+    /// `frozen`.
+    pub fn snapshot(&self) -> World {
+        World {
+            seed: self.seed,
+            dim: self.dim,
+            chopped: self.chopped.clone(),
+            opened_chests: self.opened_chests.clone(),
+            frozen: GET_GEN.load(std::sync::atomic::Ordering::Relaxed) & 0xFF_FFFF,
         }
     }
 
@@ -881,6 +899,9 @@ impl World {
         let cache = get_cache();
         let slot = cache[idx].load(Ordering::Relaxed);
         let gen_now = GET_GEN.load(Ordering::Relaxed) & 0xFF_FFFF;
+        if self.frozen != 0 && self.frozen != gen_now {
+            return self.get(x, y);
+        }
         let stored_key = (slot >> 32) as u32;
         let stored_gen = (slot >> 8) & 0xFF_FFFF;
         let stored_id_plus_one = slot & 0xFF;
