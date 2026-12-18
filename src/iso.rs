@@ -180,6 +180,10 @@ struct Target {
     depth: Vec<f32>,
     /// The shadow pass's coverage mask, kept for reuse.
     mask: Vec<(f32, f32)>,
+    /// The sky the buffers still owe a clear to. The first `fill` clears
+    /// each band just before it draws there, while it is in cache;
+    /// anything else that touches the buffers first settles it.
+    unclear: Option<[f32; 3]>,
 }
 
 type FrameBufs = (Vec<[f32; 3]>, Vec<f32>, Vec<(f32, f32)>);
@@ -253,6 +257,7 @@ impl Target {
     /// drawn, by rebuilding just that object and testing it against the
     /// finished depth buffer.
     fn cover(&self, prims: &[Prim]) -> Vec<bool> {
+        debug_assert!(self.unclear.is_none());
         let mut mask = vec![false; (self.w * self.h) as usize];
         for p in prims.iter().filter(|p| p.alpha < 0.0) {
             let (a, b, c) = (p.a, p.b, p.c);
@@ -288,6 +293,7 @@ impl Target {
 
     /// Paint a one-pixel line round the outside of `mask`.
     fn outline(&mut self, mask: &[bool], rgb: [f32; 3]) {
+        self.settle();
         let (w, h) = (self.w as usize, self.h as usize);
         for y in 0..h {
             for x in 0..w {
@@ -310,19 +316,27 @@ impl Target {
     /// Allocated fresh, a frame's few megabytes were handed back to the
     /// kernel at the end and faulted in again at the start of the next,
     /// on every core at once, and the page-fault and scheduler locks that
-    /// contended over were a fifth of the frame. Cleared in parallel.
+    /// contended over were a fifth of the frame. The clear is deferred:
+    /// see `unclear`.
     fn new(w: i32, h: i32, sky: [f32; 3]) -> Self {
         let n = (w.max(0) * h.max(0)) as usize;
         let (mut col, mut depth, mask) = FRAME_BUFS.with(|b| b.take()).unwrap_or_default();
         col.resize(n, sky);
         depth.resize(n, f32::INFINITY);
-        col.par_chunks_mut(4096).for_each(|c| c.fill(sky));
-        depth.par_chunks_mut(4096).for_each(|d| d.fill(f32::INFINITY));
-        Self { w, h, col, depth, mask }
+        Self { w, h, col, depth, mask, unclear: Some(sky) }
+    }
+
+    /// Pay a deferred clear, for a caller that is not `fill`.
+    fn settle(&mut self) {
+        if let Some(sky) = self.unclear.take() {
+            self.col.par_chunks_mut(4096).for_each(|c| c.fill(sky));
+            self.depth.par_chunks_mut(4096).for_each(|d| d.fill(f32::INFINITY));
+        }
     }
 
     /// The whole framebuffer as one band, for the serial callers.
     fn whole(&mut self) -> Band<'_> {
+        self.settle();
         Band {
             w: self.w,
             y0: 0,
@@ -412,12 +426,20 @@ impl Target {
         let Binned { rows, nb, parts } = self.bin(meshes, 8);
         let w = self.w;
         let chunk = rows * w as usize;
+        let unclear = self.unclear.take();
+        if unclear.is_some() {
+            debug_assert!(nb * chunk >= self.col.len());
+        }
         self.col
             .par_chunks_mut(chunk)
             .zip(self.depth.par_chunks_mut(chunk))
             .take(nb)
             .enumerate()
             .for_each(|(bi, (col, depth))| {
+                if let Some(sky) = unclear {
+                    col.fill(sky);
+                    depth.fill(f32::INFINITY);
+                }
                 let mut band = Band {
                     w,
                     y0: (bi * rows) as i32,
@@ -466,6 +488,7 @@ impl Target {
     /// are opaque and drawn afterwards, so they paint over any shadow
     /// that reaches them and a wall is never seen wearing its own.
     fn shadow(&mut self, meshes: &[Mesh], mul: [f32; 3]) {
+        self.settle();
         if self.h <= 0 || meshes.iter().all(|m| m.v.is_empty()) {
             return;
         }
@@ -565,6 +588,7 @@ impl Target {
     /// fewer operations than building the bins would be, and it
     /// allocates nothing.
     fn weather(&mut self, rings: &[Ring], flecks: &[Fleck]) {
+        self.settle();
         if self.h <= 0 || (rings.is_empty() && flecks.is_empty()) {
             return;
         }
@@ -834,13 +858,12 @@ impl Band<'_> {
                 ];
                 let mut d = d_row + dgx * skip;
                 let row = ((y - self.y0) * self.w) as usize;
-                for x in lo..=hi {
-                    if w[0] >= 0.0 && w[1] >= 0.0 && w[2] >= 0.0 {
-                        let i = row + x as usize;
-                        if d < self.depth[i] {
-                            self.depth[i] = d;
-                            self.col[i] = rgb;
-                        }
+                let span = row + lo as usize..=row + hi as usize;
+                let (dep, col) = (&mut self.depth[span.clone()], &mut self.col[span]);
+                for (dp, cp) in dep.iter_mut().zip(col.iter_mut()) {
+                    if w[0] >= 0.0 && w[1] >= 0.0 && w[2] >= 0.0 && d < *dp {
+                        *dp = d;
+                        *cp = rgb;
                     }
                     for k in 0..3 {
                         w[k] += gx[k];
