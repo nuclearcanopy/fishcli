@@ -182,6 +182,35 @@ struct Target {
     h: i32,
     col: Vec<[f32; 3]>,
     depth: Vec<f32>,
+    /// The shadow pass's coverage mask, kept for reuse.
+    mask: Vec<(f32, f32)>,
+}
+
+type FrameBufs = (Vec<[f32; 3]>, Vec<f32>, Vec<(f32, f32)>);
+
+thread_local! {
+    /// A rendering thread's framebuffers, between frames. See
+    /// `Target::new`.
+    static FRAME_BUFS: std::cell::Cell<Option<FrameBufs>> = const { std::cell::Cell::new(None) };
+}
+
+impl Drop for Target {
+    fn drop(&mut self) {
+        let bufs = (
+            std::mem::take(&mut self.col),
+            std::mem::take(&mut self.depth),
+            std::mem::take(&mut self.mask),
+        );
+        FRAME_BUFS.with(|b| b.set(Some(bufs)));
+    }
+}
+
+/// Primitives binned by band: `rows` per band, `nb` bands, and per run
+/// of meshes the primitives touching each band, in order.
+struct Binned<'a> {
+    rows: usize,
+    nb: usize,
+    parts: Vec<Vec<Vec<&'a Prim>>>,
 }
 
 /// A horizontal slice of the framebuffer, and the thing the rasteriser
@@ -263,13 +292,19 @@ impl Target {
         }
     }
 
+    /// The buffers come out of a per-thread pool and go back on drop.
+    /// Allocated fresh, a frame's few megabytes were handed back to the
+    /// kernel at the end and faulted in again at the start of the next,
+    /// on every core at once, and the page-fault and scheduler locks that
+    /// contended over were a fifth of the frame. Cleared in parallel.
     fn new(w: i32, h: i32, sky: [f32; 3]) -> Self {
-        Self {
-            w,
-            h,
-            col: vec![sky; (w * h) as usize],
-            depth: vec![f32::INFINITY; (w * h) as usize],
-        }
+        let n = (w.max(0) * h.max(0)) as usize;
+        let (mut col, mut depth, mask) = FRAME_BUFS.with(|b| b.take()).unwrap_or_default();
+        col.resize(n, sky);
+        depth.resize(n, f32::INFINITY);
+        col.par_chunks_mut(4096).for_each(|c| c.fill(sky));
+        depth.par_chunks_mut(4096).for_each(|d| d.fill(f32::INFINITY));
+        Self { w, h, col, depth, mask }
     }
 
     /// The whole framebuffer as one band, for the serial callers.
@@ -299,51 +334,76 @@ impl Target {
         self.whole().quad_behind(p, rgb);
     }
 
-    /// Split the framebuffer into row bands and bin the primitives by
-    /// the bands they touch.
+    /// Split the framebuffer into row bands and bin the primitives of
+    /// an ordered list of meshes by the bands they touch.
     ///
     /// Letting every band scan the whole list instead costs bands times
-    /// primitives comparisons, which at forty thousand primitives and
-    /// forty bands is more than the fill the split is meant to pay for.
-    /// `per_worker` bands per worker, so the pool can steal: the
-    /// geometry is not spread evenly down the screen - a stand of trees
-    /// or a wall puts most of a frame's triangles in a few rows - and
-    /// one band per worker leaves most of them waiting on it. It is a
-    /// parameter because the right answer depends on how big the
-    /// primitives are: binning is serial and a primitive pays for every
-    /// band it crosses, so a pass made of large ones wants few.
-    fn bands(&self, prims: &[Prim], per_worker: usize) -> (usize, Vec<Vec<u32>>) {
-        let want = rayon::current_num_threads().max(1) * per_worker;
-        let rows = (self.h as usize).div_ceil(want).max(1);
-        let nb = (self.h as usize).div_ceil(rows);
-        let mut bins: Vec<Vec<u32>> = vec![Vec::new(); nb];
-        for (k, p) in prims.iter().enumerate() {
-            let top = p.a.1.min(p.b.1).min(p.c.1).floor().max(0.0) as usize / rows;
-            if top >= nb {
-                continue;
-            }
-            let bot = (p.a.1.max(p.b.1).max(p.c.1).ceil().max(0.0) as usize / rows).min(nb - 1);
-            for bin in bins[top..=bot].iter_mut() {
-                bin.push(k as u32);
+    /// primitives comparisons. `per_worker` bands per worker, so the pool
+    /// can steal: the geometry is not spread evenly down the screen - a
+    /// stand of trees or a wall puts most of a frame's triangles in a few
+    /// rows. It is a parameter because a pass made of large primitives
+    /// wants few bands: a primitive is binned once per band it crosses.
+    ///
+    /// Binned in parallel, straight out of the workers' meshes. The list
+    /// is cut into runs of whole meshes of about equal size and each run
+    /// is binned on its own; a band then reads the runs in order, which
+    /// is the original order. Concatenating the meshes and binning the
+    /// result on one thread was a few milliseconds of serial work in
+    /// every pass, with the rest of the pool spinning on it.
+    fn bin<'a>(&self, meshes: &'a [Mesh], per_worker: usize) -> Binned<'a> {
+        let threads = rayon::current_num_threads().max(1);
+        let rows = (self.h.max(1) as usize).div_ceil(threads * per_worker).max(1);
+        let nb = (self.h.max(1) as usize).div_ceil(rows);
+        let total: usize = meshes.iter().map(|m| m.v.len()).sum();
+        let per = total.div_ceil(threads * 2).max(1);
+        let mut runs = Vec::new();
+        let (mut start, mut acc) = (0, 0);
+        for (i, m) in meshes.iter().enumerate() {
+            acc += m.v.len();
+            if acc >= per {
+                runs.push(start..i + 1);
+                (start, acc) = (i + 1, 0);
             }
         }
-        (rows, bins)
+        if start < meshes.len() {
+            runs.push(start..meshes.len());
+        }
+        let parts = runs
+            .into_par_iter()
+            .map(|r| {
+                let mut bins: Vec<Vec<&Prim>> = (0..nb).map(|_| Vec::new()).collect();
+                for m in &meshes[r] {
+                    for p in &m.v {
+                        let top = p.a.1.min(p.b.1).min(p.c.1).floor().max(0.0) as usize / rows;
+                        if top >= nb {
+                            continue;
+                        }
+                        let bot = (p.a.1.max(p.b.1).max(p.c.1).ceil().max(0.0) as usize / rows).min(nb - 1);
+                        for bin in bins[top..=bot].iter_mut() {
+                            bin.push(p);
+                        }
+                    }
+                }
+                bins
+            })
+            .collect();
+        Binned { rows, nb, parts }
     }
 
-    /// Fill an ordered primitive list across the pool, by band.
-    fn fill(&mut self, prims: &[Prim]) {
+    /// Fill an ordered list of meshes across the pool, by band.
+    fn fill(&mut self, meshes: &[Mesh]) {
         if self.h <= 0 {
             return;
         }
-        let (rows, bins) = self.bands(prims, 8);
+        let Binned { rows, nb, parts } = self.bin(meshes, 8);
         let w = self.w;
         let chunk = rows * w as usize;
         self.col
             .par_chunks_mut(chunk)
             .zip(self.depth.par_chunks_mut(chunk))
-            .zip(bins.par_iter())
+            .take(nb)
             .enumerate()
-            .for_each(|(bi, ((col, depth), bin))| {
+            .for_each(|(bi, (col, depth))| {
                 let mut band = Band {
                     w,
                     y0: (bi * rows) as i32,
@@ -351,8 +411,7 @@ impl Target {
                     col,
                     depth,
                 };
-                for &k in bin {
-                    let p = &prims[k as usize];
+                for p in parts.iter().flat_map(|part| part[bi].iter().copied()) {
                     if p.alpha < 0.0 {
                         band.tri_bias(p.a, p.b, p.c, p.rgb, p.bias);
                     } else {
@@ -392,8 +451,8 @@ impl Target {
     /// Called between the ground and the props on purpose. The props
     /// are opaque and drawn afterwards, so they paint over any shadow
     /// that reaches them and a wall is never seen wearing its own.
-    fn shadow(&mut self, prims: &[Prim], mul: [f32; 3]) {
-        if self.h <= 0 || prims.is_empty() {
+    fn shadow(&mut self, meshes: &[Mesh], mul: [f32; 3]) {
+        if self.h <= 0 || meshes.iter().all(|m| m.v.is_empty()) {
             return;
         }
         // Two bands a worker, not the eight the opaque fill uses. A
@@ -402,29 +461,32 @@ impl Target {
         // fill's band height a single tree shadow landed in a dozen of
         // them, and binning them - which is serial - cost more than the
         // whole rasterisation it was arranging.
-        let (rows, bins) = self.bands(prims, 2);
+        let Binned { rows, nb, parts } = self.bin(meshes, 2);
         let w = self.w;
         let chunk = rows * w as usize;
         // Coverage and cap interleaved, because every write touches
-        // both: two buffers would be two cache lines per pixel.
-        let mut mask = vec![(0.0f32, 0.0f32); (self.w * self.h) as usize];
+        // both: two buffers would be two cache lines per pixel. Kept
+        // between frames, and cleared band by band below where it is
+        // used, rather than allocated and faulted in afresh.
+        let mut mask = std::mem::take(&mut self.mask);
+        mask.resize((self.w * self.h) as usize, (0.0, 0.0));
         mask.par_chunks_mut(chunk)
             .zip(self.depth.par_chunks(chunk))
             .zip(self.col.par_chunks_mut(chunk))
-            .zip(bins.par_iter())
+            .take(nb)
             .enumerate()
-            .for_each(|(bi, (((mask, depth), col), bin))| {
-                if bin.is_empty() {
+            .for_each(|(bi, ((mask, depth), col))| {
+                if parts.iter().all(|part| part[bi].is_empty()) {
                     return;
                 }
+                mask.fill((0.0, 0.0));
                 let y0 = (bi * rows) as i32;
                 let h = (mask.len() / w as usize) as i32;
                 // Columns this band's footprints can reach. The fold
                 // below is a pass over the band and most bands have
                 // shadows in a part of their width, not all of it.
                 let (mut lo, mut hi) = (w, 0i32);
-                for &k in bin {
-                    let p = &prims[k as usize];
+                for p in parts.iter().flat_map(|part| part[bi].iter().copied()) {
                     tri_mask(mask, depth, w, y0, h, p.a, p.b, p.c, p.alpha);
                     lo = lo.min(p.a.0.min(p.b.0).min(p.c.0).floor().max(0.0) as i32);
                     hi = hi.max((p.a.0.max(p.b.0).max(p.c.0).ceil() as i32).min(w - 1));
@@ -449,6 +511,7 @@ impl Target {
                     }
                 }
             });
+        self.mask = mask;
     }
 }
 
@@ -1121,15 +1184,6 @@ impl Mesh {
         self.tri_blend(p[0], p[1], p[2], rgb, alpha, false);
         self.tri_blend(p[0], p[2], p[3], rgb, alpha, true);
     }
-}
-
-/// Flatten per-worker meshes back into one ordered primitive list.
-fn concat(meshes: &[Mesh]) -> Vec<Prim> {
-    let mut out = Vec::with_capacity(meshes.iter().map(|m| m.v.len()).sum());
-    for m in meshes {
-        out.extend_from_slice(&m.v);
-    }
-    out
 }
 
 /// How many lattice cells one worker task covers. Small enough that the
@@ -9755,7 +9809,7 @@ pub fn render(
         })
         .collect();
     lap("gbuild");
-    t.fill(&concat(&gmeshes));
+    t.fill(&gmeshes);
 
     lap("ground");
     // ---- scatter, placed in world space ------------------------------
@@ -9986,7 +10040,7 @@ pub fn render(
             m
         })
         .collect();
-    t.fill(&concat(&smeshes));
+    t.fill(&smeshes);
 
     lap("scatter");
     // ---- objects on the ground ---------------------------------------
@@ -16655,10 +16709,10 @@ pub fn render(
     // props, which is what keeps a shadow off the thing that threw it:
     // the props are opaque and drawn afterwards, so the rule costs
     // nothing but the ordering.
-    t.shadow(&concat(&shmeshes), shadow_mul);
+    t.shadow(&shmeshes, shadow_mul);
 
     lap("castshadow");
-    t.fill(&concat(&omeshes));
+    t.fill(&omeshes);
 
     // The player's shadow goes down *after* the props rather than with
     // them, and it is the one exception worth the second pass. The only
@@ -16680,7 +16734,7 @@ pub fn render(
             0.12,
             sun_up * 0.9,
         );
-        t.shadow(&sh.v, shadow_mul);
+        t.shadow(std::slice::from_ref(&sh), shadow_mul);
     }
 
     lap("objects");
@@ -20423,6 +20477,58 @@ mod tests {
     /// The viewport is capped at 150x50 cells, so the canvas size is set
     /// by the terminal's cell size: 8x16 gives 1184x752, a large font or
     /// a HiDPI display several times that.
+
+    /// Hashes of a handful of fixed frames, for checking that a
+    /// performance change leaves the picture bit for bit the same.
+    #[test]
+    #[ignore]
+    fn print_frame_hashes() {
+        let world = World::new(0xDEAD_BEEF);
+        let marks = Marks {
+            hover: Some((3, 2)),
+            focus: None,
+            hover_obj: None,
+            target: Some((-4, 5)),
+            cast: None,
+            slide: (0.3, 0.0),
+        };
+        let scenes: [((i32, i32), Air, f32); 4] = [
+            ((0, 2), Air::wind(0.35), 13.0),
+            ((0, -19), Air { rain: 0.8, wet: 0.8, ..Air::wind(0.5) }, 9.5),
+            ((-27, -4), Air { snow: 0.7, ..Air::wind(0.2) }, 17.2),
+            ((40, 60), Air { haze: 0.6, ..Air::wind(0.1) }, 6.0),
+        ];
+        for (k, (p, air, hour)) in scenes.into_iter().enumerate() {
+            let c = render(&world, p, 1500, 1000, (1.0, 0.97, 0.92), hour, 7.25, air, marks);
+            let mut hsh: u64 = 0xcbf29ce484222325;
+            for b in &c.px {
+                hsh = (hsh ^ *b as u64).wrapping_mul(0x100000001b3);
+            }
+            println!("FRAMEHASH {k} {hsh:016x}");
+        }
+    }
+
+    /// Stage breakdown of a full-screen frame, for perf work. Run with
+    /// `FISHCLI_ISO_PROF=1 cargo test --release -- --ignored
+    /// --nocapture bench_full_screen 2>&1 | awk ...`; prints the mean of
+    /// each stage over the frames.
+    #[test]
+    #[ignore]
+    fn bench_full_screen() {
+        let world = World::new(0xDEAD_BEEF);
+        let (w, h) = (2560, 1600);
+        let air = |k: usize| if k == 1 { Air { rain: 0.8, wet: 0.8, ..Air::wind(0.5) } } else { Air::wind(0.35) };
+        for k in 0..2 {
+            for i in 0..40 {
+                let start = std::time::Instant::now();
+                let _ = render(&world, (0, 2), w, h, (1.0, 1.0, 1.0), 13.0, i as f64 * 0.37, air(k), Marks::default());
+                if i >= 10 {
+                    eprintln!("  TOTAL{k}: {:.2} ms", start.elapsed().as_secs_f64() * 1000.0);
+                }
+            }
+        }
+    }
+
     #[test]
     #[ignore]
     fn frame_cost_by_resolution() {
