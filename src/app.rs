@@ -836,7 +836,7 @@ impl Default for Settings {
 }
 
 /// Offered refresh rates, slowest first. Zero is uncapped.
-pub const REFRESH_RATES: [u16; 5] = [30, 45, 60, 120, 0];
+pub const REFRESH_RATES: [u16; 8] = [30, 45, 60, 120, 144, 165, 240, 0];
 
 impl Settings {
     /// Minimum wall time between redraws.
