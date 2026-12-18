@@ -9908,9 +9908,6 @@ pub fn render_into(
         })
         .collect();
     lap("gbuild");
-    t.fill(&gmeshes);
-
-    lap("ground");
     // ---- scatter, placed in world space ------------------------------
     //
     // Stones, gravel and tufts sit on a jittered world lattice whose
@@ -10138,20 +10135,18 @@ pub fn render_into(
             }
         }
     };
-    let smeshes: Vec<Mesh> = spots
-        .par_chunks(BLOCK)
-        .map(|blk| {
-            let mut m = Mesh::default();
-            for &(i, j) in blk {
-                spot(&mut m, i, j);
-            }
-            m
-        })
-        .collect();
-    lap("sbuild");
-    t.fill(&smeshes);
-
-    lap("scatter");
+    let build_s = || -> Vec<Mesh> {
+        spots
+            .par_chunks(BLOCK)
+            .map(|blk| {
+                let mut m = Mesh::default();
+                for &(i, j) in blk {
+                    spot(&mut m, i, j);
+                }
+                m
+            })
+            .collect()
+    };
     // ---- objects on the ground ---------------------------------------
     //
     // Per tile and independent, so the same build-then-fill split
@@ -16801,18 +16796,26 @@ pub fn render_into(
             );
         }
     };
-    let built: Vec<(Mesh, Mesh)> = oorder
-        .par_chunks(BLOCK)
-        .map(|blk| {
-            let mut m = Mesh::default();
-            let mut sh = Mesh::default();
-            for &(dx, dy) in blk {
-                object(&mut m, &mut sh, dx, dy);
-            }
-            (m, sh)
-        })
-        .collect();
-    lap("obuild");
+    let build_o = || -> Vec<(Mesh, Mesh)> {
+        oorder
+            .par_chunks(BLOCK)
+            .map(|blk| {
+                let mut m = Mesh::default();
+                let mut sh = Mesh::default();
+                for &(dx, dy) in blk {
+                    object(&mut m, &mut sh, dx, dy);
+                }
+                (m, sh)
+            })
+            .collect()
+    };
+    // Scatter and props are built while the ground is rasterised: the
+    // builds read nothing the framebuffer holds, and overlapping them
+    // fills the pool's idle tails between passes.
+    let ((), (smeshes, built)) = rayon::join(|| t.fill(&gmeshes), || rayon::join(build_s, build_o));
+    lap("ground+builds");
+    t.fill(&smeshes);
+    lap("scatter");
     let (omeshes, shmeshes): (Vec<Mesh>, Vec<Mesh>) = built.into_iter().unzip();
     // Shadows go down after the ground and the scatter and before the
     // props, which is what keeps a shadow off the thing that threw it:
