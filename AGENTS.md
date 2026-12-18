@@ -5,7 +5,7 @@ Standing instructions for this project. Read before working.
 ## Workflow
 
 - Progressive commits only. No monolithic dumps. One small, functional change per commit.
-- Both remotes (Codeberg `origin`, GitHub `github`) must stay in sync. Ask before pushing if a remote is missing.
+- The only remote is `origin` (GitHub); push there only.
 - Never run `git config` in this repo. Git identity is managed declaratively in `~/nix-config`.
 
 ## Game design
