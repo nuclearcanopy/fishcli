@@ -231,31 +231,84 @@ pub fn cell_px() -> (i32, i32) {
     })
 }
 
-/// Send one RGBA canvas covering the cell rect starting at
+/// Shared-memory frames the terminal reads the world bitmap from.
+///
+/// Inlining the pixels (t=d) means base64ing the whole framebuffer down
+/// the pty every frame, which is far too slow and past the length kitty
+/// will accept in one escape. `t=f` hands over a *path* instead and the
+/// terminal reads the pixels out of RAM; /dev/shm is tmpfs, so this
+/// never touches a disk.
+///
+/// Each frame stays mapped and the renderer draws straight into it, so a
+/// finished picture is written exactly once and never copied. Three of
+/// them, because kitty reads the file asynchronously and the renderer
+/// runs a frame ahead of the one on screen: overwriting one the terminal
+/// is still reading tears.
+const SLOTS: usize = 3;
+
+type Mapped = (String, std::fs::File, memmap2::MmapMut);
+
+fn slots() -> &'static [std::sync::Mutex<Option<Mapped>>] {
+    static S: OnceLock<Vec<std::sync::Mutex<Option<Mapped>>>> = OnceLock::new();
+    S.get_or_init(|| (0..SLOTS).map(|_| std::sync::Mutex::new(None)).collect())
+}
+
+/// Draw a frame of `len` bytes into the next free slot with `draw`, and
+/// return the slot for `show_frame`. `None` if shared memory is
+/// unavailable.
+pub fn draw_frame(len: usize, draw: impl FnOnce(&mut [u8])) -> Option<usize> {
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let i = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % SLOTS;
+    let mut slot = slots()[i].lock().ok()?;
+    // A resize changes the frame size, so the file has to follow it or
+    // kitty reads the tail of the previous, larger frame. Remapping is
+    // the cost of a resize, not of a frame.
+    if slot.as_ref().map(|s| s.2.len()) != Some(len) {
+        let path = format!("/dev/shm/fishcli-frame-{i}.rgba");
+        let f = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&path)
+            .ok()?;
+        f.set_len(len as u64).ok()?;
+        // SAFETY: the only other reader is the terminal, and the slots
+        // rotate so it is never reading the one being written.
+        let m = unsafe { memmap2::MmapMut::map_mut(&f) }.ok()?;
+        *slot = Some((path, f, m));
+    }
+    let (_, _, map) = slot.as_mut()?;
+    draw(&mut map[..]);
+    Some(i)
+}
+
+/// Put the frame in slot `i` up over the cell rect starting at
 /// `(ox, oy)`, with every pixel outside `spans` punched transparent.
 ///
 /// Transparency is what lets a single image coexist with the panels: at
-/// `z=-1` the bitmap sits above the cell background but below text, so a
+/// `z=-2` the bitmap sits above the cell background but below text, so a
 /// hole over the log panel lets that panel's own background through while
 /// the surrounding surface still covers the terrain cells.
-pub fn paint_canvas(px: &mut [u8], w: i32, h: i32, ox: u16, oy: u16, spans: &[Span]) {
+pub fn show_frame(i: usize, w: i32, h: i32, ox: u16, oy: u16, spans: &[Span]) {
     let (cw, ch) = cell_px();
     if cw <= 0 || ch <= 0 {
         return;
     }
     let cols = (w + cw - 1) / cw;
     let rows = (h + ch - 1) / ch;
-
+    let Some(Ok(mut slot)) = slots().get(i).map(|s| s.lock()) else {
+        return;
+    };
+    let Some((path, _, px)) = slot.as_mut() else {
+        return;
+    };
+    if px.len() != (w * h * 4) as usize {
+        return;
+    }
     // Punch holes: a pixel survives only if its cell is part of the
-    // scanned surface.
-    //
-    // Resolved once per *cell*, then indexed per pixel. The obvious
-    // version tested `spans.iter().any()` inside the pixel loop, which
-    // on a full-screen canvas is a few million pixels times a span list
-    // - tens of millions of comparisons every frame, spent re-deciding
-    // something that can only change at cell granularity. It never
-    // looked like a slow renderer because it is not in the renderer; it
-    // surfaced as input lag.
+    // scanned surface. Resolved once per cell, then only the cells that
+    // are *not* covered are touched: the surface is nearly all surface.
     let mut mask = vec![false; (cols * rows) as usize];
     for s in spans {
         for cy in s.y..s.y.saturating_add(s.h) {
@@ -272,14 +325,6 @@ pub fn paint_canvas(px: &mut [u8], w: i32, h: i32, ox: u16, oy: u16, spans: &[Sp
             }
         }
     }
-    // Only the holes are touched, not every pixel.
-    //
-    // The surface is nearly all surface: the holes are the few panels
-    // sitting over it. Sweeping the whole canvas to ask "is this pixel
-    // still covered" is work proportional to the window, repeated at the
-    // refresh rate, to clear a few thousand pixels. Walking the cells
-    // that are *not* covered and clearing those blocks instead is work
-    // proportional to the panels.
     for cy in 0..rows {
         for cx in 0..cols {
             if mask[(cy * cols + cx) as usize] {
@@ -293,85 +338,15 @@ pub fn paint_canvas(px: &mut [u8], w: i32, h: i32, ox: u16, oy: u16, spans: &[Sp
             }
         }
     }
-
-    // Transmission medium. Inlining the pixels (t=d) means base64ing the
-    // whole framebuffer down the pty every frame - about 6.7 MB here,
-    // which is both far too slow and past the length kitty will accept in
-    // one escape. `t=f` instead hands over a *path*: the escape carries a
-    // few dozen bytes and the terminal reads the pixels out of RAM.
-    // /dev/shm is tmpfs, so this never touches a disk.
-    //
-    // The buffers alternate because kitty reads the file asynchronously -
-    // overwriting the one it is still reading produces tearing.
-    //
-    // The two files are opened once and written in place. `fs::write`
-    // truncates, which hands every page of a multi-megabyte tmpfs file
-    // back to the kernel and then faults it in again on the next frame;
-    // at 60fps that was a measurable part of the frame spent allocating
-    // and freeing the same few megabytes.
-    // Each buffer stays mapped, and a frame is a plain memcpy into it.
-    //
-    // `pwrite` already avoided the truncation, but it still pays a
-    // syscall and a kernel-side copy per frame. Mapping the tmpfs file
-    // once makes the frame a user-space copy straight into the pages
-    // kitty will read. Benchmarked against a real kitty window at a
-    // 9.22 MB canvas: truncating `fs::write` 4.77 ms, `pwrite` 1.59 ms,
-    // mapped memcpy 0.57 ms.
-    static FLIP: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-    type Mapped = (String, std::fs::File, memmap2::MmapMut);
-    static FILES: OnceLock<std::sync::Mutex<Vec<Mapped>>> = OnceLock::new();
-    let files = FILES.get_or_init(|| {
-        std::sync::Mutex::new(
-            (0..2)
-                .filter_map(|n| {
-                    let path = format!("/dev/shm/fishcli-frame-{n}.rgba");
-                    let f = std::fs::OpenOptions::new()
-                        .read(true)
-                        .write(true)
-                        .create(true)
-                        .truncate(false)
-                        .open(&path)
-                        .ok()?;
-                    f.set_len(px.len() as u64).ok()?;
-                    // SAFETY: the only other reader is the terminal, and
-                    // the buffers alternate so it is never reading the
-                    // one being written.
-                    let m = unsafe { memmap2::MmapMut::map_mut(&f) }.ok()?;
-                    Some((path, f, m))
-                })
-                .collect(),
-        )
-    });
     let mut out = String::with_capacity(256);
-    if let Ok(mut files) = files.lock() {
-        if !files.is_empty() {
-            let i = FLIP.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % files.len();
-            let (path, file, map) = &mut files[i];
-            // A resize changes the frame size, so the file has to follow
-            // it or kitty reads the tail of the previous, larger frame.
-            // Remapping is the cost of a resize, not of a frame.
-            if map.len() != px.len() {
-                if file.set_len(px.len() as u64).is_ok() {
-                    match unsafe { memmap2::MmapMut::map_mut(&*file) } {
-                        Ok(m) => *map = m,
-                        Err(_) => return,
-                    }
-                } else {
-                    return;
-                }
-            }
-            if map.len() == px.len() {
-                map.copy_from_slice(px);
-                out.push_str("\x1b7");
-                out.push_str(&format!("\x1b[{};{}H", oy + 1, ox + 1));
-                out.push_str(&format!(
-                    "\x1b_Ga=T,f=32,s={w},v={h},i={IMAGE_ID},t=f,c={cols},r={rows},z=-2,C=1,q=2;{}\x1b\\",
-                    b64(path.as_bytes())
-                ));
-                out.push_str("\x1b8");
-            }
-        }
-    }
+    out.push_str("\x1b7");
+    out.push_str(&format!("\x1b[{};{}H", oy + 1, ox + 1));
+    out.push_str(&format!(
+        "\x1b_Ga=T,f=32,s={w},v={h},i={IMAGE_ID},t=f,c={cols},r={rows},z=-2,C=1,q=2;{}\x1b\\",
+        b64(path.as_bytes())
+    ));
+    out.push_str("\x1b8");
+    drop(slot);
     let mut stdout = std::io::stdout();
     let _ = stdout.write_all(out.as_bytes());
     let _ = stdout.flush();

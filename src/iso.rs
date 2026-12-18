@@ -8204,6 +8204,7 @@ impl Air {
 /// of the three and two adjacent ones are two that can be handed over
 /// the wrong way round and still compile.
 #[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)]
 pub fn render(
     world: &World,
     player: (i32, i32),
@@ -8215,6 +8216,27 @@ pub fn render(
     air: Air,
     marks: Marks,
 ) -> Canvas {
+    let mut px = vec![0u8; (w.max(0) * h.max(0) * 4) as usize];
+    render_into(&mut px, world, player, w, h, sun, hour, phase, air, marks);
+    Canvas { w, h, px }
+}
+
+/// `render`, into a caller's RGBA buffer of `w * h * 4` bytes: the frame
+/// the terminal reads, so the finished picture is written exactly once.
+#[allow(clippy::too_many_arguments)]
+pub fn render_into(
+    out: &mut [u8],
+    world: &World,
+    player: (i32, i32),
+    w: i32,
+    h: i32,
+    sun: (f32, f32, f32),
+    hour: f32,
+    phase: f64,
+    air: Air,
+    marks: Marks,
+) {
+    assert_eq!(out.len(), (w.max(0) * h.max(0) * 4) as usize);
     let wind = air.wind;
     let prof = std::env::var_os("FISHCLI_ISO_PROF").is_some();
     let mut t0 = std::time::Instant::now();
@@ -17752,97 +17774,81 @@ pub fn render(
         g
     });
 
-    let mut small = vec![0u8; (lw * lh * 3) as usize];
     let lcx = lw as f32 * 0.5;
     let lcy = lh as f32 * 0.5;
-    // The vignette wants r squared, so there is no reason to take a
-    // square root and undo it on the next line.
     let inv_r2 = 1.0 / (lcx * lcx + lcy * lcy);
-    // Prebaked per column: the vignette's horizontal term depends only on
-    // x, and recomputing it on every row is a multiply per pixel for an
-    // answer that is the same all the way down the column.
     let vigx: Vec<f32> = (0..lw)
         .map(|x| {
             let ddx = x as f32 - lcx;
             ddx * ddx
         })
         .collect();
-    // One task per row: pure per-pixel arithmetic over a read-only
-    // framebuffer, which is the ideal shape for the pool.
-    small
-        .par_chunks_mut((lw * 3) as usize)
-        .enumerate()
-        .for_each(|(y, out)| {
-            let ddy2 = (y as f32 - lcy).powi(2);
-            // Dither keyed on the world pixel, not the screen one: a
-            // screen-fixed pattern swims over the scene as it scrolls.
-            let bay = &BAYER[(y as i64 - snap_y).rem_euclid(4) as usize];
-            let dx0 = snap_x.rem_euclid(4) as usize;
-            let crow = &t.col[y * lw as usize..][..lw as usize];
-            let drow = &t.depth[y * lw as usize..][..lw as usize];
-            for x in 0..lw as usize {
-                let vig = 1.0 - 0.52 * ((vigx[x] + ddy2) * inv_r2);
-                let b = bay[(x + dx0) & 3] * (1.0 / 16.0) - 0.5;
-                let mut c = crow[x];
-                // Murk, folded in here because this is the one pass
-                // that has both the finished colour and the depth it
-                // was written at. Doing it as geometry would mean a
-                // screen-sized blended quad per layer; doing it per
-                // pixel is three multiplies over a buffer that is
-                // being walked anyway.
-                if haze > 0.004 {
-                    let m = haze * smoothab(haze_near, haze_far, drow[x]);
-                    for k in 0..3 {
-                        c[k] += (haze_col[k] - c[k]) * m;
-                    }
-                }
-                for k in 0..3 {
-                    let v = (c[k] * vig + b * 0.022).clamp(0.0, 1.0);
-                    out[x * 3 + k] = gamma[(v * 1023.0) as usize];
-                }
-            }
-        });
-
-    lap("post");
     // Pixels nothing was drawn on: the void past the tile window.
     #[cfg(test)]
     tests::VOID.with(|v| v.set(t.depth.iter().filter(|d| d.is_infinite()).count()));
 
-    // Point upscale. Each source row is expanded once and then block
-    // copied to the rows it covers, rather than recomputing the
-    // horizontal mapping for every output pixel. Duplicate rows are the
-    // whole point of a point upscale, so they may as well be a memcpy.
-    // Allocated zeroed, not filled with 255. `vec![0; n]` is a zero page
-    // request the kernel satisfies lazily, so the canvas costs no memory
-    // traffic until the workers touch it; prefilling it meant a serial
-    // memset of the whole frame before the parallel pass could start, and
-    // that memset was most of this stage. Alpha is written below instead.
-    let mut out = Canvas {
-        w,
-        h,
-        px: vec![0u8; (w * h * 4) as usize],
-    };
+    // Post and point upscale in one pass. Each rendered row is finished
+    // once (murk, vignette, dither, gamma) into a row of packed pixels,
+    // expanded through a column table into the first output row it
+    // covers, and copied to the rest. No intermediate image, and the
+    // output is written once, straight into the buffer the terminal
+    // reads.
+    //
+    // The glide moves which output rows a rendered row covers, so the
+    // output is cut into runs by source row first. `src` is monotone,
+    // so every run is contiguous.
+    let src = |o: i32, g: i32, n: i32| ((o + g).div_euclid(RES_DIV) + MARGIN).clamp(0, n - 1);
+    let cols: Vec<u32> = (0..w).map(|x| src(x, view.glide.0, lw) as u32).collect();
     let stride = (w * 4) as usize;
-    // Source column of every output column, and source row of every
-    // output row, through the glide. Worked once rather than per pixel.
-    let src = |o: i32, g: i32, n: i32| ((o + g).div_euclid(RES_DIV) + MARGIN).clamp(0, n - 1) as usize;
-    let cols: Vec<usize> = (0..w).map(|x| src(x, view.glide.0, lw) * 3).collect();
-    // One task per output row. With the glide a source row no longer
-    // starts on a multiple of RES_DIV, so rows are not grouped; the
-    // column table keeps each one a plain gather.
-    out.px.par_chunks_mut(stride).enumerate().for_each(|(y, dst)| {
-        let srow = src(y as i32, view.glide.1, lh) * (lw * 3) as usize;
-        for (x, &sc) in cols.iter().enumerate() {
-            let si = srow + sc;
-            let di = x * 4;
-            dst[di] = small[si];
-            dst[di + 1] = small[si + 1];
-            dst[di + 2] = small[si + 2];
-            dst[di + 3] = 255;
+    let mut runs: Vec<(usize, &mut [u8])> = Vec::with_capacity(lh as usize);
+    {
+        let mut rest = out;
+        let mut y = 0;
+        while y < h {
+            let r = src(y, view.glide.1, lh);
+            let mut y1 = y + 1;
+            while y1 < h && src(y1, view.glide.1, lh) == r {
+                y1 += 1;
+            }
+            let (head, tail) = std::mem::take(&mut rest).split_at_mut((y1 - y) as usize * stride);
+            runs.push((r as usize, head));
+            rest = tail;
+            y = y1;
+        }
+    }
+    let dx0 = snap_x.rem_euclid(4) as usize;
+    runs.into_par_iter().for_each(|(y, dst)| {
+        let ddy2 = (y as f32 - lcy).powi(2);
+        // Dither keyed on the world pixel, not the screen one: a
+        // screen-fixed pattern swims over the scene as it scrolls.
+        let bay = &BAYER[(y as i64 - snap_y).rem_euclid(4) as usize];
+        let crow = &t.col[y * lw as usize..][..lw as usize];
+        let drow = &t.depth[y * lw as usize..][..lw as usize];
+        let mut row = vec![0u32; lw as usize];
+        for x in 0..lw as usize {
+            let vig = 1.0 - 0.52 * ((vigx[x] + ddy2) * inv_r2);
+            let b = bay[(x + dx0) & 3] * (1.0 / 16.0) - 0.5;
+            let mut c = crow[x];
+            // Murk, folded in here because this is the one pass that has
+            // both the finished colour and the depth it was written at.
+            if haze > 0.004 {
+                let m = haze * smoothab(haze_near, haze_far, drow[x]);
+                for k in 0..3 {
+                    c[k] += (haze_col[k] - c[k]) * m;
+                }
+            }
+            let ch = |k: usize| gamma[(((c[k] * vig + b * 0.022).clamp(0.0, 1.0)) * 1023.0) as usize] as u32;
+            row[x] = ch(0) | ch(1) << 8 | ch(2) << 16 | 0xFF00_0000;
+        }
+        let (first, rest) = dst.split_at_mut(stride);
+        for (d, &sc) in first.chunks_exact_mut(4).zip(cols.iter()) {
+            d.copy_from_slice(&row[sc as usize].to_le_bytes());
+        }
+        for d in rest.chunks_exact_mut(stride) {
+            d.copy_from_slice(first);
         }
     });
-    lap("upscale");
-    out
+    lap("post+upscale");
 }
 
 #[cfg(test)]

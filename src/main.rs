@@ -196,9 +196,10 @@ struct Job {
     marks: iso::Marks,
 }
 
-/// A drawn frame, and what it was drawn from.
+/// A drawn frame: the shared-memory slot it is in, and what it was
+/// drawn from.
 struct Done {
-    canvas: iso::Canvas,
+    slot: Option<usize>,
     shown: Shown,
 }
 
@@ -223,18 +224,30 @@ fn spawn_renderer() -> (std::sync::mpsc::Sender<Job>, std::sync::mpsc::Receiver<
                     job = newer;
                 }
                 let s = job.shown;
-                let canvas = iso::render(
-                    &job.world,
-                    s.player,
-                    s.pw,
-                    s.ph,
-                    job.tint,
-                    job.hour,
-                    job.phase,
-                    job.air,
-                    job.marks,
-                );
-                if done_tx.send(Done { canvas, shown: s }).is_err() {
+                let len = (s.pw * s.ph * 4) as usize;
+                let slot = kitty::draw_frame(len, |px| {
+                    iso::render_into(
+                        px,
+                        &job.world,
+                        s.player,
+                        s.pw,
+                        s.ph,
+                        job.tint,
+                        job.hour,
+                        job.phase,
+                        job.air,
+                        job.marks,
+                    );
+                    if std::env::var_os("FISHCLI_KITTY_DEBUG").is_some() {
+                        use std::io::Write as _;
+                        if let Ok(mut f) = std::fs::File::create("/tmp/fishcli-canvas.ppm") {
+                            let _ = write!(f, "P6\n{} {}\n255\n", s.pw, s.ph);
+                            let rgb: Vec<u8> = px.chunks_exact(4).flat_map(|c| [c[0], c[1], c[2]]).collect();
+                            let _ = f.write_all(&rgb);
+                        }
+                    }
+                });
+                if done_tx.send(Done { slot, shown: s }).is_err() {
                     break;
                 }
             }
@@ -276,7 +289,7 @@ fn run(terminal: &mut ratatui::DefaultTerminal) -> Result<()> {
         // A finished frame goes up the moment it lands, and the hover is
         // re-resolved through its camera: the world under a still
         // pointer has moved.
-        while let Ok(mut done) = done_rx.try_recv() {
+        while let Ok(done) = done_rx.try_recv() {
             in_flight = false;
             let (ox, oy, cw, chh) = kitty::world_rect();
             let (cpw, cph) = kitty::cell_px();
@@ -290,23 +303,13 @@ fn run(terminal: &mut ratatui::DefaultTerminal) -> Result<()> {
                 continue;
             }
             let s = done.shown;
-            if std::env::var_os("FISHCLI_KITTY_DEBUG").is_some() {
-                use std::io::Write as _;
-                if let Ok(mut f) = std::fs::File::create("/tmp/fishcli-canvas.ppm") {
-                    let _ = write!(f, "P6\n{} {}\n255\n", s.pw, s.ph);
-                    let rgb: Vec<u8> = done
-                        .canvas
-                        .px
-                        .chunks_exact(4)
-                        .flat_map(|c| [c[0], c[1], c[2]])
-                        .collect();
-                    let _ = f.write_all(&rgb);
-                }
-            }
+            let Some(slot) = done.slot else {
+                continue;
+            };
             let pt = Instant::now();
-            kitty::paint_canvas(&mut done.canvas.px, s.pw, s.ph, s.ox, s.oy, &spans);
+            kitty::show_frame(slot, s.pw, s.ph, s.ox, s.oy, &spans);
             if std::env::var_os("FISHCLI_ISO_PROF").is_some() {
-                eprintln!("  paint: {:.2} ms", pt.elapsed().as_secs_f64() * 1000.0);
+                eprintln!("  show: {:.2} ms", pt.elapsed().as_secs_f64() * 1000.0);
             }
             shown = Some(s);
             if let Some((c, r)) = mouse_at {
