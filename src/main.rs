@@ -199,16 +199,7 @@ fn run(terminal: &mut ratatui::DefaultTerminal) -> Result<()> {
                 // the hour is: the weather can change under a player
                 // who is standing still, and the picture has to
                 // follow it.
-                let wx = app.current_weather();
-                let air = crate::iso::Air {
-                    wind: wx.wind(),
-                    rain: wx.rain(),
-                    snow: wx.snow(),
-                    haze: wx.haze(),
-                    wet: wx.rain(),
-                    rain_trend: 0.0,
-                    snow_trend: 0.0,
-                };
+                let air = app.air_now();
                 let scene_key = (app.player.x as u64 & 0xFFFF)
                     | ((app.player.y as u64 & 0xFFFF) << 16)
                     | ((cw as u64 & 0xFF) << 32)
@@ -241,7 +232,8 @@ fn run(terminal: &mut ratatui::DefaultTerminal) -> Result<()> {
                     ^ ((air.wind * 100.0) as u64).wrapping_mul(0x2545_F491)
                     ^ ((air.rain * 100.0) as u64).wrapping_mul(0x1656_67B1)
                     ^ ((air.snow * 100.0) as u64).wrapping_mul(0x9E37_79B9)
-                    ^ ((air.haze * 100.0) as u64).wrapping_mul(0x27D4_EB2D);
+                    ^ ((air.haze * 100.0) as u64).wrapping_mul(0x27D4_EB2D)
+                    ^ ((air.wet * 100.0) as u64).wrapping_mul(0x85EB_CA77);
                 if scene_key != last_scene && pw > 0 && ph > 0 {
                     last_scene = scene_key;
                     let tint = crate::world::light_mul_f32();

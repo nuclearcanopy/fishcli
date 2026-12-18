@@ -575,6 +575,13 @@ pub struct App {
     /// Something right-clicked to be used: the walk goes to a tile beside
     /// it and, on arrival, the player turns to it and interacts.
     pub interact_at: Option<(i32, i32)>,
+    /// The weather as drawn, eased toward `current_weather` a tick at a
+    /// time (`step_air`). `None` until the first tick, which takes the
+    /// weather as it stands so a game loaded in a storm opens in one.
+    pub air: Option<crate::iso::Air>,
+    /// Ticks since nothing was falling, for the lull between one kind
+    /// of weather and the next.
+    air_rest: u32,
     /// Ticks spent failing to make progress along `walk_path`. Something
     /// can move into the route after it is planned (an NPC, the tide), so
     /// a walk that stops getting anywhere is abandoned rather than
@@ -888,6 +895,8 @@ impl App {
             walk_to: None,
             walk_path: std::collections::VecDeque::new(),
             interact_at: None,
+            air: None,
+            air_rest: 0,
             walk_stall: 0,
             saved_play_secs: 0,
             pinned_quest: None,
@@ -2720,6 +2729,7 @@ impl App {
     }
 
     pub fn tick(&mut self) {
+        self.step_air();
         let _tick_scope = crate::perf::Scope::new("tick.total");
         self.anim_tick = self.anim_tick.wrapping_add(1);
         if self.player.valu != self.last_seen_valu {
@@ -5076,6 +5086,43 @@ impl App {
     /// Compute the current weather honouring season-filter rules. Used
     /// from all the formerly-direct `weather::weather_for(..)` callers so
     /// they all see the same season-aware value.
+    /// Move the drawn weather one tick toward the weather there is.
+    ///
+    /// The enum changes in one step and drawing it directly made rain
+    /// and puddles flash on and off. Here falling weather eases off over
+    /// a few seconds (drops already in the air still land, see
+    /// `Air::rain_trend`), nothing falls for a short lull, and only then
+    /// does the next kind start, easing in. Rain getting heavier or
+    /// lighter, or wind and haze, just ease. The ground wets through
+    /// over a shower and dries over a couple of minutes after it.
+    fn step_air(&mut self) {
+        let wx = self.current_weather();
+        let want = crate::iso::Air {
+            wind: wx.wind(),
+            rain: wx.rain(),
+            snow: wx.snow(),
+            haze: wx.haze(),
+            ..crate::iso::Air::default()
+        };
+        self.air = Some(ease_air(self.air, &mut self.air_rest, want));
+    }
+
+    /// The weather to draw this frame: see `step_air`.
+    pub fn air_now(&self) -> crate::iso::Air {
+        self.air.unwrap_or_else(|| {
+            let wx = self.current_weather();
+            crate::iso::Air {
+                wind: wx.wind(),
+                rain: wx.rain(),
+                snow: wx.snow(),
+                haze: wx.haze(),
+                wet: if wx.rain() > 0.0 { 1.0 } else { 0.0 },
+                rain_trend: 0.0,
+                snow_trend: 0.0,
+            }
+        })
+    }
+
     pub fn current_weather(&self) -> crate::weather::Weather {
         let secs = self.total_play_secs();
         let day = crate::gametime::game_days(secs);
@@ -12305,6 +12352,67 @@ pub fn format_valu(v: u64) -> String {
     short(v as f64 / 1_000_000_000_000.0, "T")
 }
 
+/// One tick of `App::step_air`, as a pure function of the drawn
+/// weather, the lull counter and the weather wanted.
+fn ease_air(air: Option<crate::iso::Air>, rest: &mut u32, want: crate::iso::Air) -> crate::iso::Air {
+    // Per tick, at 20 ticks a second.
+    const OFF: f32 = 1.0 / 120.0; // ~6 s from full to nothing
+    const ON: f32 = 1.0 / 160.0; // ~8 s to full
+    const LULL: u32 = 80; // 4 s with nothing falling
+    const EASE: f32 = 1.0 / 100.0; // wind and haze, ~5 s
+    const WET_UP: f32 = 1.0 / 600.0; // ~30 s to soaked
+    const WET_DOWN: f32 = 1.0 / 2400.0; // ~2 min to dry
+    // Easing off carries on below zero for this much more, so the
+    // drops that set off just before it stopped still land (the
+    // renderer draws a drop off the amount when it started; snow
+    // takes about four seconds to come down).
+    const TAIL: f32 = 0.8;
+    let Some(mut a) = air else {
+        *rest = LULL;
+        return crate::iso::Air {
+            rain: if want.rain > 0.0 { want.rain } else { -TAIL },
+            snow: if want.snow > 0.0 { want.snow } else { -TAIL },
+            wet: if want.rain > 0.0 { 1.0 } else { 0.0 },
+            ..want
+        };
+    };
+    let toward = |v: f32, to: f32, step: f32| {
+        if v < to { (v + step).min(to) } else { (v - step).max(to) }
+    };
+    let (r0, s0) = (a.rain, a.snow);
+    // Easing off is always allowed.
+    let floor = |w: f32| if w > 0.0 { w } else { -TAIL };
+    if a.rain > floor(want.rain) {
+        a.rain = toward(a.rain, floor(want.rain), OFF);
+    }
+    if a.snow > floor(want.snow) {
+        a.snow = toward(a.snow, floor(want.snow), OFF);
+    }
+    // Easing in: a kind already falling may get heavier at once; a
+    // kind starting from nothing waits for the other to have landed
+    // and for the lull, then starts at the top of the sky.
+    let calm = a.rain <= -TAIL && a.snow <= -TAIL;
+    *rest = if calm { rest.saturating_add(1) } else { 0 };
+    let may_start = calm && *rest >= LULL;
+    if want.rain > a.rain.max(0.0) && a.snow <= -TAIL && (a.rain > 0.0 || may_start) {
+        a.rain = toward(a.rain.max(0.0), want.rain, ON);
+    }
+    if want.snow > a.snow.max(0.0) && a.rain <= -TAIL && (a.snow > 0.0 || may_start) {
+        a.snow = toward(a.snow.max(0.0), want.snow, ON);
+    }
+    a.rain_trend = a.rain - r0;
+    a.snow_trend = a.snow - s0;
+    a.wind = toward(a.wind, want.wind, EASE);
+    a.haze = toward(a.haze, want.haze, EASE);
+    a.wet = if a.rain > 0.05 {
+        toward(a.wet, 1.0, WET_UP * (0.5 + a.rain))
+    } else {
+        toward(a.wet, 0.0, WET_DOWN)
+    };
+    a
+}
+
+
 #[cfg(test)]
 mod tests {
     use super::{format_valu, path_bfs, App, Scene};
@@ -12398,6 +12506,72 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
         assert_eq!((app.player.x, app.player.y), goal);
+    }
+
+    fn sky(rain: f32, snow: f32) -> crate::iso::Air {
+        crate::iso::Air {
+            rain,
+            snow,
+            ..crate::iso::Air::wind(0.3)
+        }
+    }
+
+    /// Run the drawn weather toward `want` for `ticks`, returning every
+    /// step.
+    fn run_air(from: crate::iso::Air, rest: &mut u32, want: crate::iso::Air, ticks: usize) -> Vec<crate::iso::Air> {
+        let mut a = from;
+        (0..ticks)
+            .map(|_| {
+                a = super::ease_air(Some(a), rest, want);
+                a
+            })
+            .collect()
+    }
+
+    /// Weather changes ease rather than cut: no tick moves the rain or
+    /// the snow by more than a sliver, rain stops before snow starts,
+    /// with a lull of nothing falling between them, and the ground stays
+    /// wet for a while after the rain.
+    #[test]
+    fn weather_changes_ease_with_a_lull_between() {
+        let mut rest = 0;
+        let start = super::ease_air(None, &mut rest, sky(0.6, 0.0));
+        assert_eq!((start.rain, start.wet), (0.6, 1.0), "a game loaded in rain opens in it");
+        let steps = run_air(start, &mut rest, sky(0.0, 0.55), 600);
+        let mut prev = start;
+        for a in &steps {
+            assert!((a.rain - prev.rain).abs() < 0.81, "rain jumped");
+            if a.rain > 0.0 && prev.rain > 0.0 {
+                assert!((a.rain - prev.rain).abs() < 0.01, "rain cut");
+            }
+            assert!((a.snow.max(0.0) - prev.snow.max(0.0)).abs() < 0.01, "snow cut");
+            assert!(!(a.rain > 0.0 && a.snow > 0.0), "rain and snow at once");
+            prev = *a;
+        }
+        let rain_gone = steps.iter().position(|a| a.rain <= 0.0).expect("rain never stopped");
+        let snow_on = steps.iter().position(|a| a.snow > 0.0).expect("snow never started");
+        // At 20 ticks a second.
+        // 0.6 of rain at 6 s for a full shower.
+        assert!((60..=90).contains(&rain_gone), "rain eased off in {rain_gone} ticks");
+        assert!(snow_on - rain_gone >= 80, "lull of only {} ticks", snow_on - rain_gone);
+        assert!(steps[snow_on + 200].snow >= 0.55 - 1e-4, "snow never reached full");
+        // Drying is slow: still damp a while after the last drop.
+        assert!(steps[rain_gone + 200].wet > 0.8, "ground dried at once");
+    }
+
+    /// A shower that eases off keeps reporting the drops already in the
+    /// air: the drawn amount goes below zero for a while with a falling
+    /// trend, which is what lets the renderer land them.
+    #[test]
+    fn easing_off_lets_falling_drops_land() {
+        let mut rest = 0;
+        let start = super::ease_air(None, &mut rest, sky(0.0, 0.55));
+        let steps = run_air(start, &mut rest, sky(0.0, 0.0), 400);
+        let zero = steps.iter().position(|a| a.snow <= 0.0).unwrap();
+        // Snow takes about 50 ticks to fall; the trend must still be
+        // falling then.
+        assert!(steps[zero + 50].snow_trend < 0.0, "tail too short");
+        assert!(steps.last().unwrap().snow_trend == 0.0, "tail never ended");
     }
 
     /// Right-clicking something usable walks to the tile beside it and

@@ -6926,7 +6926,7 @@ pub struct Air {
     /// How soaked the ground is. Its own figure, not `rain`: ground
     /// takes a while to wet through and longer to dry, so puddles come
     /// up over a shower and linger after it instead of flashing on and
-    /// off with the weather.
+    /// off with the weather. See `App::step_air`.
     pub wet: f32,
     /// How fast `rain` and `snow` are changing, per tick. A drop is
     /// drawn only if it would have been falling at the amount there was
