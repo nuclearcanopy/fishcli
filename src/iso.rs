@@ -18486,6 +18486,26 @@ mod tests {
         }
     }
 
+    /// A mine entrance in a forest, to see the clearing round it.
+    #[test]
+    #[ignore]
+    fn dump_clearing() {
+        let world = World::new(0xDEAD_BEEF);
+        let mut n = 0;
+        for cy in -16..0 {
+            for cx in -60..60 {
+                for &(x, y) in crate::world::entrance_anchors_pub(cx, cy, world.seed).iter() {
+                    if n < 3 && matches!(crate::world::biome_at_pub(x, y, world.seed), crate::world::Biome::Forest | crate::world::Biome::Meadow) {
+                        let c = render(&world, (x, y + 3), 1332, 940, (1.0, 1.0, 1.0), 10.0, 40.0, Air::wind(0.35), Marks::default());
+                        ppm(&format!("clearing-{n}"), &c, 1332, 940);
+                        n += 1;
+                    }
+                }
+            }
+        }
+        println!("clearings rendered: {n}");
+    }
+
     /// Write a canvas out as a PPM. Shared by the dumps below.
     fn ppm(name: &str, c: &Canvas, w: i32, h: i32) {
         use std::io::Write;
