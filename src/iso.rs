@@ -6785,12 +6785,12 @@ fn crest_norm() -> (f32, f32, f32) {
 /// answer for one cell in a few thousand can go stale, and all that does
 /// is leave the fetch at that cell four tiles out of date on a quantity
 /// that is a soft switch between a pond and an ocean.
-fn cell_is_wet(world: &World, ci: i32, cj: i32, wx: i32, wz: i32) -> bool {
+fn cell_is_wet(world: &World, wx: i32, wz: i32) -> bool {
     use std::sync::atomic::{AtomicU64, Ordering};
     const BITS: usize = 15;
     static CELLS: std::sync::OnceLock<Vec<AtomicU64>> = std::sync::OnceLock::new();
     let t = CELLS.get_or_init(|| (0..1usize << BITS).map(|_| AtomicU64::new(0)).collect());
-    let key = ((ci as u32 as u64) | ((cj as u32 as u64) << 32)) ^ ((world.dim as u64) << 60);
+    let key = ((wx as u32 as u64) | ((wz as u32 as u64) << 32)) ^ ((world.dim as u64) << 60);
     let mut h = key;
     h ^= h >> 33;
     h = h.wrapping_mul(0xff51_afd7_ed55_8ccd);
@@ -7272,7 +7272,7 @@ pub fn render(
                 let wet = if dx.abs() <= radius && dz.abs() <= radius {
                     hgt[at(dx, dz)] < 0.2
                 } else {
-                    cell_is_wet(world, ci, cj, wx, wz)
+                    cell_is_wet(world, wx, wz)
                 };
                 *d = if wet { FCAP } else { 0.0 };
             }
@@ -16262,6 +16262,29 @@ pub fn render(
 
 #[cfg(test)]
 mod tests {
+    /// The wet-cell cache answers for the world cell asked about, however
+    /// far the player has walked since it was filled. It was keyed on the
+    /// cell's offset from the player, so after a walk it handed back the
+    /// answer for wherever the player used to be, and the sea changed how
+    /// rough it was as the player came toward it.
+    #[test]
+    fn the_wet_cell_cache_is_keyed_on_the_world() {
+        let world = World::new(0xDEAD_BEEF);
+        let truth = |wx: i32, wz: i32| tile_h(world.get_cached(wx, wz), wx, wz) < 0.2;
+        let mut checked = 0;
+        for k in 0..400 {
+            let (ci, cj) = (k % 20 - 10, k / 20 - 10);
+            // The same offset from two players far apart: one on the
+            // spawn coast, one well inland of it.
+            for base in [(0, 2), (900, -700)] {
+                let (wx, wz) = (base.0 + ci * 4 + 2, base.1 + cj * 4 + 2);
+                assert_eq!(cell_is_wet(&world, wx, wz), truth(wx, wz), "cell at {wx},{wz}");
+                checked += 1;
+            }
+        }
+        assert_eq!(checked, 800);
+    }
+
     thread_local! {
         /// Pixels the last `render` on this thread drew nothing on.
         pub(super) static VOID: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
