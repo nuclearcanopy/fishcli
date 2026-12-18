@@ -1614,6 +1614,98 @@ fn tree_density_at(x: i32, y: i32, seed: u32, base: f32) -> f32 {
     base
 }
 
+thread_local! {
+    static CLEARINGS: RefCell<std::collections::HashMap<(u32, i32, i32), std::rc::Rc<Vec<(i32, i32)>>>> =
+        RefCell::new(std::collections::HashMap::new());
+}
+
+/// Entrances (mines, portals) in a 64x64 chunk, found by the cheap hash
+/// gates the generators already use, then confirmed. Cached per chunk.
+fn entrance_anchors(cx: i32, cy: i32, seed: u32) -> std::rc::Rc<Vec<(i32, i32)>> {
+    CLEARINGS.with(|c| {
+        if let Some(v) = c.borrow().get(&(seed, cx, cy)) {
+            return v.clone();
+        }
+        let mut found = Vec::new();
+        for y in (cy * 64).max(-1000)..(cy * 64 + 64).min(4) {
+            for x in cx * 64..cx * 64 + 64 {
+                let hm = hash2(x, y, seed.wrapping_add(0xE17E_ED01)) % 12000 == 7;
+                let h = hash2(x, y, seed.wrapping_add(0xD17F_02A1));
+                let hp = matches!(
+                    (h % 45000, h % 55000, h % 50000, h % 60000, h % 80000, h % 105000),
+                    (13 | 17, _, _, _, _, _)
+                        | (_, 23 | 31, _, _, _, _)
+                        | (_, _, 19, _, _, _)
+                        | (_, _, _, 7, _, _)
+                        | (_, _, _, _, 41, _)
+                        | (_, _, _, _, _, 51)
+                );
+                if (hm && is_mine_entrance_anchor(x, y, seed))
+                    || (hp && dim_portal_for(x, y, seed).is_some())
+                {
+                    found.push((x, y));
+                }
+            }
+        }
+        let v = std::rc::Rc::new(found);
+        c.borrow_mut().insert((seed, cx, cy), v.clone());
+        v
+    })
+}
+
+/// True if a clearing round an entrance has taken the tree at (x, y).
+///
+/// The clearing is not a disc: its radius wanders with the bearing from
+/// the entrance (two phases of low-order waves seeded by the anchor), is
+/// bare inside 70% of it, and thins to nothing over the next 55%, with
+/// the odd straggler left standing in the bare part.
+pub fn entrance_anchors_pub(cx: i32, cy: i32, seed: u32) -> std::rc::Rc<Vec<(i32, i32)>> {
+    entrance_anchors(cx, cy, seed)
+}
+
+pub fn biome_at_pub(x: i32, y: i32, seed: u32) -> Biome {
+    cached_biome_at(x, y, seed)
+}
+
+fn tree_cleared(x: i32, y: i32, seed: u32) -> bool {
+    const REACH: i32 = 14;
+    for cy in (y - REACH).div_euclid(64)..=(y + REACH).div_euclid(64) {
+        for cx in (x - REACH).div_euclid(64)..=(x + REACH).div_euclid(64) {
+            for &(ax, ay) in entrance_anchors(cx, cy, seed).iter() {
+                let (dx, dy) = ((x - ax) as f32, (y - ay) as f32);
+                let d = (dx * dx + dy * dy).sqrt();
+                if d > REACH as f32 {
+                    continue;
+                }
+                let h = hash2(ax, ay, seed.wrapping_add(0xC1EA_0001));
+                let (p1, p2, p3) = (
+                    (h & 0xFF) as f32 * 0.0246,
+                    ((h >> 8) & 0xFF) as f32 * 0.0246,
+                    ((h >> 16) & 0xFF) as f32 * 0.0246,
+                );
+                let th = dy.atan2(dx);
+                let r = 6.0
+                    + 1.9 * (2.0 * th + p1).sin()
+                    + 1.4 * (3.0 * th + p2).sin()
+                    + 0.8 * (5.0 * th + p3).sin()
+                    + 2.0 * (hash2(x / 3, y / 3, h) % 100) as f32 / 100.0 * 0.5;
+                let roll = (hash2(x, y, h ^ 0x57A6) % 1000) as f32 / 1000.0;
+                if d < r * 0.7 {
+                    if roll > 0.04 {
+                        return true;
+                    }
+                } else if d < r * 1.25 {
+                    let keep = (d - r * 0.7) / (r * 0.55);
+                    if roll > keep {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
 fn tree_roll(x: i32, y: i32, seed: u32) -> f32 {
     hash2(x, y, seed.wrapping_add(0xC0DE_C0DE)) as f32 / u32::MAX as f32
 }
@@ -1632,7 +1724,7 @@ fn is_tree_anchor(x: i32, y: i32, seed: u32, density: f32) -> bool {
         return false;
     }
     let my_density = tree_density_at(x, y, seed, density);
-    if my_density <= 0.0 {
+    if my_density <= 0.0 || tree_cleared(x, y, seed) {
         return false;
     }
     let my_roll = tree_roll(x, y, seed);
@@ -1654,7 +1746,7 @@ fn is_tree_anchor(x: i32, y: i32, seed: u32, density: f32) -> bool {
                 continue;
             }
             let other_density = tree_density_at(cx, cy, seed, density);
-            if other_density <= 0.0 {
+            if other_density <= 0.0 || tree_cleared(cx, cy, seed) {
                 continue;
             }
             let other_roll = tree_roll(cx, cy, seed);
@@ -4617,37 +4709,22 @@ fn floating_tile(dx: i32, dy: i32, vhash: u32) -> Option<Tile> {
     None
 }
 
-/// True if (dx, dy) lies within ~1.5 cells of a winding pier from the
-/// plaza (0,0) to (hx, hy). The pier follows the straight line, then
-/// each point is perpendicular-shifted by a perlin sample so consecutive
-/// piers wave gently around the bay.
-fn on_winding_pier(dx: i32, dy: i32, hx: i32, hy: i32, vhash: u32) -> bool {
-    let lx = hx as f32;
-    let ly = hy as f32;
-    let len2 = lx * lx + ly * ly;
-    if len2 < 1.0 {
-        return false;
-    }
-    // project (dx, dy) onto the pier's line
-    let t = (dx as f32 * lx + dy as f32 * ly) / len2;
-    if !(0.0..=1.0).contains(&t) {
-        return false;
-    }
-    let px = lx * t;
-    let py = ly * t;
-    // perpendicular unit vector to the line direction
-    let inv_len = 1.0 / len2.sqrt();
-    let perp_x = -ly * inv_len;
-    let perp_y = lx * inv_len;
-    // perlin offset along the path · sample at the projected point so it
-    // shifts smoothly as you walk the pier
-    let n = value_noise_fractal(px as i32, py as i32, vhash ^ 0x71E_5A001, 0.08, 2);
-    let off = n * 5.0; // ±5 cell wander
-    let wp_x = px + perp_x * off;
-    let wp_y = py + perp_y * off;
-    let ddx = dx as f32 - wp_x;
-    let ddy = dy as f32 - wp_y;
-    ddx * ddx + ddy * ddy <= 2.25
+/// True if (dx, dy) is on the boardwalk from the plaza to a hut: a
+/// two-wide trunk straight along the plaza's axis, then a run along the
+/// row in front of the hut's door. Right angles only; nobody builds a
+/// diagonal pier on posts. The hash is kept in the signature for the
+/// callers but the layout no longer wanders.
+fn on_winding_pier(dx: i32, dy: i32, hx: i32, hy: i32, _vhash: u32) -> bool {
+    let row = hy + 2;
+    let (y0, y1) = (0.min(row), 0.max(row));
+    let (x0, x1) = (0.min(hx), 0.max(hx));
+    // Trunk down the plaza's centre line, two planks wide.
+    let trunk = (-1..=0).contains(&dx) && (y0..=y1).contains(&dy);
+    // Run to the hut along the row in front of its door.
+    let run = (row - 1..=row).contains(&dy) && (x0..=x1).contains(&dx);
+    // Stub up to the door, which sits on `hy + 1`.
+    let stub = dx == hx && dy == hy + 1;
+    trunk || run || stub
 }
 
 /// Tiny ocean island generator. Carves sparse 5-tile sand plus signs in
@@ -6163,6 +6240,79 @@ fn all_blue_get(_x: i32, _y: i32, _seed: u32) -> Tile {
 
 #[cfg(test)]
 mod tests {
+    /// Every hut's door is reachable from the plaza over boardwalk by
+    /// 4-connected steps only, and no plank hangs on a diagonal alone.
+    #[test]
+    fn floating_boardwalks_are_axis_aligned() {
+        let walk = |dx: i32, dy: i32| {
+            matches!(
+                floating_tile(dx, dy, 7),
+                Some(Tile::Dock | Tile::DoorHouse | Tile::DoorRod | Tile::DoorSchool)
+            )
+        };
+        for &(hx, hy, _) in FLOATING_HUTS {
+            let mut seen = std::collections::HashSet::new();
+            let mut q = vec![(0, 0)];
+            while let Some((x, y)) = q.pop() {
+                if !seen.insert((x, y)) {
+                    continue;
+                }
+                for (a, b) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+                    if walk(x + a, y + b) {
+                        q.push((x + a, y + b));
+                    }
+                }
+            }
+            assert!(seen.contains(&(hx, hy + 1)), "hut {hx},{hy} unreachable");
+        }
+        for y in -40..40 {
+            for x in -50..50 {
+                if floating_tile(x, y, 7) != Some(Tile::Dock) {
+                    continue;
+                }
+                let orth = [(1, 0), (-1, 0), (0, 1), (0, -1)]
+                    .iter()
+                    .any(|&(a, b)| walk(x + a, y + b));
+                assert!(orth, "plank at {x},{y} joined only diagonally");
+            }
+        }
+    }
+
+    /// A clearing round an entrance is irregular: the nearest standing
+    /// tree is a different distance in different directions.
+    #[test]
+    fn a_clearing_is_not_a_circle() {
+        let seed = 0xDEAD_BEEFu32;
+        let mut found = None;
+        'o: for cy in -16..0 {
+            for cx in -40..40 {
+                if let Some(&a) = entrance_anchors(cx, cy, seed).first() {
+                    found = Some(a);
+                    break 'o;
+                }
+            }
+        }
+        let (ax, ay) = found.expect("an entrance");
+        let mut edge = Vec::new();
+        for k in 0..16 {
+            let th = k as f32 / 16.0 * std::f32::consts::TAU;
+            let mut r = 0.0f32;
+            while r < 14.0 {
+                let (x, y) = (ax + (th.cos() * r) as i32, ay + (th.sin() * r) as i32);
+                if !tree_cleared(x, y, seed) {
+                    break;
+                }
+                r += 0.5;
+            }
+            edge.push(r);
+        }
+        let (lo, hi) = edge
+            .iter()
+            .fold((f32::MAX, 0.0f32), |(l, h), &r| (l.min(r), h.max(r)));
+        assert!(hi - lo >= 2.0, "radii {edge:?}");
+        assert!(lo >= 1.5, "radii {edge:?}");
+    }
+
     use super::*;
 
     /// Every town within reach of the origin, for a handful of seeds.
