@@ -12240,7 +12240,28 @@ pub fn render(
                             [plank[0] * 0.8, plank[1] * 0.78, plank[2] * 0.72],
                         );
                     }
-                    cone(t, cx, cz, py, py + 0.72, pr2 * 1.5, 4, clay);
+                    // A square hipped canopy whose corners stand over the
+                    // posts. `cone` with four sides puts its corners on
+                    // the axes, between the posts: a diamond that
+                    // touched none of them. Beams tie the posts first.
+                    let beam = [plank[0] * 0.7, plank[1] * 0.66, plank[2] * 0.6];
+                    for (sx, sz) in [(-1.0f32, -1.0f32), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
+                        post(t, cx + sx * pr2, cz + sz * pr2, 0.12, py - 0.2, py, beam);
+                    }
+                    let ov = pr2 + 0.34;
+                    let apex = p(cx, py + 0.78, cz);
+                    let c = [
+                        p(cx - ov, py - 0.02, cz - ov),
+                        p(cx + ov, py - 0.02, cz - ov),
+                        p(cx + ov, py - 0.02, cz + ov),
+                        p(cx - ov, py - 0.02, cz + ov),
+                    ];
+                    for (i, j, nx, nz) in [(1, 2, 1.0f32, 0.0f32), (2, 3, 0.0, 1.0), (3, 0, -1.0, 0.0), (0, 1, 0.0, -1.0)] {
+                        t.quad(
+                            [c[i], c[j], apex, apex],
+                            shade(V3::new(nx * 0.6, 0.8, nz * 0.6).norm(), clay, occ),
+                        );
+                    }
                     if shadow > 0.02 {
                         let g = ground(cx, cz).0;
                         footprint_box(
@@ -12248,7 +12269,7 @@ pub fn render(
                             &cam,
                             &floor_at,
                             throw,
-                            (cx - pr2 * 1.5, cz - pr2 * 1.5, cx + pr2 * 1.5, cz + pr2 * 1.5),
+                            (cx - pr2 - 0.34, cz - pr2 - 0.34, cx + pr2 + 0.34, cz + pr2 + 0.34),
                             py - g,
                             shadow,
                         );
