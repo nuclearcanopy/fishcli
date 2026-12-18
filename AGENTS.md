@@ -11,8 +11,7 @@ Standing instructions for this project. Read before working.
 ## Game design
 
 - Stardew-style fishing minigame: vertical bar, player-controlled rectangle, fish moves inside, keep fish in rectangle to fill catch meter. Rectangle shrinks and fish gets faster with difficulty.
-- Pseudo-graphics in the Dwarf-Fortress vein.
-- Overworld is a tile map with proper houses built from `#` characters (walls). Characters (player, NPCs) are single `@` glyphs.
+- The overworld is a tile map drawn as a lit isometric 3D diorama (`src/iso.rs`) over the kitty graphics protocol (`src/kitty.rs`). There is no glyph fallback: the game requires kitty (or `FISHCLI_KITTY=1` for another terminal that speaks the protocol). Menus, panels and the fishing minigame stay ratatui text.
 - Progression: rod shop (hundreds of rod upgrades) plus fishing school (technique upgrades, e.g. permanently +1 to rectangle height, faster bites, etc.).
 
 ## Stack

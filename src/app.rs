@@ -10,7 +10,7 @@ use crate::player::Player;
 use crate::quest;
 use crate::save::{self, SaveData};
 use crate::stats::{fish_catch_xp, Skills, Stats};
-use crate::world::{biome_at, Biome, Tile, World, WorldView};
+use crate::world::{biome_at, Biome, Tile, World};
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind};
 use ratatui::{
     layout::{Alignment, Rect},
@@ -564,9 +564,7 @@ pub struct App {
     /// finishes exactly as the next step becomes legal.
     pub step_from: Option<(i32, i32)>,
     pub step_dur: std::time::Duration,
-    /// Overworld tile under the mouse cursor, for the hover outline. Only
-    /// ever set in the isometric renderer, which is the only mode that
-    /// knows how to map a pixel back onto a tile.
+    /// Overworld tile under the mouse cursor, for the hover outline.
     pub hover_tile: Option<(i32, i32)>,
     /// Tile the player clicked and is walking toward, and the remaining
     /// route to it. The route is consumed one tile per tick by `tick`;
@@ -7359,44 +7357,8 @@ impl App {
                 let inner = block.inner(area);
                 frame.render_widget(block, area);
                 let _world_scope = crate::perf::Scope::new("render.world");
-                let dim_now = self.world.dim;
-                let picked_dim: Vec<(i32, i32)> = self
-                    .bugs_picked_today
-                    .iter()
-                    .filter(|(d, _, _)| *d == dim_now)
-                    .map(|(_, x, y)| (*x, *y))
-                    .collect();
-                let soil_dim: Vec<(i32, i32)> = self
-                    .soil_dug_today
-                    .iter()
-                    .filter(|(d, _, _)| *d == dim_now)
-                    .map(|(_, x, y)| (*x, *y))
-                    .collect();
-                frame.render_widget(
-                    WorldView {
-                        world: &self.world,
-                        player: (self.player.x, self.player.y),
-                        player_facing: self.player.facing,
-                        tick: anim_tick,
-                        player_on_boat: self.player.on_boat,
-                        player_swimming: false,
-                        faceless: &self.faceless,
-                        day_id: crate::gametime::game_days(self.total_play_secs()),
-                        is_night: matches!(
-                            crate::gametime::time_of_day(self.total_play_secs()),
-                            crate::gametime::TimeOfDay::Night
-                                | crate::gametime::TimeOfDay::Midnight
-                                | crate::gametime::TimeOfDay::Dusk
-                        ),
-                        bugs_picked: &picked_dim,
-                        soil_dug: &soil_dim,
-                    },
-                    inner,
-                );
+                frame.render_widget(crate::world::WorldSurface, inner);
                 crate::perf::flush_world_atomics();
-                if let Some(c) = &self.cast {
-                    render_cast_overlay(frame, inner, (self.player.x, self.player.y), c, anim_tick);
-                }
                 // Weather visual effects were removed for perf reasons.
                 // The HUD still displays the current weather as text.
                 render_world_hud(
@@ -8500,148 +8462,6 @@ fn render_quests(
         Paragraph::new(detail).wrap(ratatui::widgets::Wrap { trim: false }),
         detail_inner,
     );
-}
-
-fn render_cast_overlay(
-    frame: &mut Frame,
-    area: Rect,
-    player: (i32, i32),
-    c: &CastState,
-    anim_tick: u64,
-) {
-    // The glyph renderer's overlay only.
-    //
-    // The isometric renderer builds the same readouts in the world: a
-    // block gauge standing over the player while winding up, and a
-    // solid exclamation over the float on a bite. This draws into the
-    // text layer, which the terminal composites *above* the bitmap, so
-    // leaving it on did not add a second opinion, it painted an ASCII
-    // box straight over the model.
-    if crate::kitty::enabled() {
-        return;
-    }
-    let half_w = (area.width as i32) / 2;
-    let half_h = (area.height as i32) / 2;
-    let player_sx = area.x as i32 + half_w;
-    let player_sy = area.y as i32 + half_h;
-
-    match c.phase {
-        CastPhase::Casting => {
-            // bordered cast meter above the player. Inside the box a 2-tall
-            // single-column cell slides up/down, bg color is the strength.
-            let bar_h = 8i32;
-            let box_top = player_sy - bar_h - 3;
-            let box_bot = player_sy - 2;
-            let box_x_left = player_sx - 1;
-            let box_x_right = player_sx + 1;
-            let buf = frame.buffer_mut();
-            let in_area = |sx: i32, sy: i32| {
-                sx >= area.x as i32
-                    && sy >= area.y as i32
-                    && sx < (area.x + area.width) as i32
-                    && sy < (area.y + area.height) as i32
-            };
-            // black interior so the cast meter doesn't blend into terrain
-            for sy in (box_top + 1)..=(box_bot - 1) {
-                for sx in (box_x_left + 1)..=(box_x_right - 1) {
-                    if !in_area(sx, sy) {
-                        continue;
-                    }
-                    buf[(sx as u16, sy as u16)]
-                        .set_char(' ')
-                        .set_style(Style::default().bg(Color::Black));
-                }
-            }
-            // vertical sides (skip corners)
-            for sy in (box_top + 1)..=(box_bot - 1) {
-                if in_area(box_x_left, sy) {
-                    buf[(box_x_left as u16, sy as u16)]
-                        .set_char('|')
-                        .set_style(Style::default().fg(Color::Yellow).bg(Color::Black));
-                }
-                if in_area(box_x_right, sy) {
-                    buf[(box_x_right as u16, sy as u16)]
-                        .set_char('|')
-                        .set_style(Style::default().fg(Color::Yellow).bg(Color::Black));
-                }
-            }
-            // horizontal top/bottom (skip corners)
-            for sx in (box_x_left + 1)..=(box_x_right - 1) {
-                if in_area(sx, box_top) {
-                    buf[(sx as u16, box_top as u16)]
-                        .set_char('-')
-                        .set_style(Style::default().fg(Color::Yellow).bg(Color::Black));
-                }
-                if in_area(sx, box_bot) {
-                    buf[(sx as u16, box_bot as u16)]
-                        .set_char('-')
-                        .set_style(Style::default().fg(Color::Yellow).bg(Color::Black));
-                }
-            }
-            // corners
-            for (sx, sy) in [
-                (box_x_left, box_top),
-                (box_x_right, box_top),
-                (box_x_left, box_bot),
-                (box_x_right, box_bot),
-            ] {
-                if in_area(sx, sy) {
-                    buf[(sx as u16, sy as u16)]
-                        .set_char('+')
-                        .set_style(Style::default().fg(Color::Yellow).bg(Color::Black));
-                }
-            }
-            // 2-tall moving cell inside the box (range: box_top+1..=box_bot-1, with size 2)
-            let inner_h = bar_h;
-            let marker_top =
-                box_top + 1 + ((1.0 - c.cast_pos) * (inner_h - 2) as f32).round() as i32;
-            let marker_bot = marker_top + 1;
-            let r = ((1.0 - c.cast_pos) * 230.0) as u8;
-            let g = (c.cast_pos * 220.0) as u8;
-            let color = Color::Rgb(r, g, 30);
-            for sy in [marker_top, marker_bot] {
-                if sy < area.y as i32 || sy >= (area.y + area.height) as i32 {
-                    continue;
-                }
-                let sx = player_sx;
-                if sx < area.x as i32 || sx >= (area.x + area.width) as i32 {
-                    continue;
-                }
-                buf[(sx as u16, sy as u16)]
-                    .set_char(' ')
-                    .set_style(Style::default().bg(color));
-            }
-        }
-        CastPhase::Waiting | CastPhase::Biting => {
-            // bobber lives on the world cell. project to screen.
-            let bsx = player_sx + (c.bobber.0 - player.0);
-            let bsy = player_sy + (c.bobber.1 - player.1);
-            if bsx < area.x as i32
-                || bsy < area.y as i32
-                || bsx >= (area.x + area.width) as i32
-                || bsy >= (area.y + area.height) as i32
-            {
-                return;
-            }
-            let (ch, style) = match c.phase {
-                CastPhase::Biting => (
-                    '!',
-                    Style::default()
-                        .fg(Color::Red)
-                        .bg(Color::White)
-                        .add_modifier(Modifier::BOLD),
-                ),
-                _ => {
-                    let on = (anim_tick / 10) % 2 == 0;
-                    let col = if on { Color::Red } else { Color::White };
-                    ('*', Style::default().fg(col).add_modifier(Modifier::BOLD))
-                }
-            };
-            frame.buffer_mut()[(bsx as u16, bsy as u16)]
-                .set_char(ch)
-                .set_style(style);
-        }
-    }
 }
 
 fn render_rod_shop(frame: &mut Frame, cursor: u32, owned: u32, equipped: u32, valu: u64) {

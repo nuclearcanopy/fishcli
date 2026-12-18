@@ -13,8 +13,6 @@ pub struct Npc {
     pub name: String,
     pub x: i32,
     pub y: i32,
-    #[serde(default = "default_glyph")]
-    pub glyph: String,
     #[serde(default = "default_color")]
     pub color: String,
     #[serde(default)]
@@ -31,17 +29,11 @@ pub struct Npc {
     pub responses: HashMap<String, String>,
 }
 
-fn default_glyph() -> String {
-    "@".to_string()
-}
 fn default_color() -> String {
     "white".to_string()
 }
 
 impl Npc {
-    pub fn render_char(&self) -> char {
-        self.glyph.chars().next().unwrap_or('@')
-    }
 
     /// Look up a transactional response by key, applying `{name}`-style
     /// placeholder substitution. Returns a fallback if the key is missing

@@ -4,7 +4,7 @@
 //! model is generated in code: the terrain is an extruded height field of
 //! per-tile boxes, props are assembled from boxes and prisms, and nothing
 //! is loaded from disk. The output is an RGBA framebuffer that `kitty`
-//! displays in the rectangle `WorldView` would otherwise have filled.
+//! displays in the rectangle `WorldSurface` reserves.
 //!
 //! Why a rasteriser rather than pre-rendered sprites: sprites cannot cast
 //! shadows onto their neighbours, cannot be lit by a moving sun, and only

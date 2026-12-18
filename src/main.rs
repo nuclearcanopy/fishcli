@@ -59,16 +59,20 @@ use app::App;
 const TICK_RATE: Duration = Duration::from_millis(50);
 
 fn main() -> Result<()> {
+    if !kitty::supported() {
+        eprintln!(
+            "fishcli draws its world with the kitty graphics protocol and needs kitty to run.\n\
+             Set FISHCLI_KITTY=1 to start anyway in another terminal that speaks it."
+        );
+        std::process::exit(1);
+    }
     let mut terminal = ratatui::init();
     let enhanced = execute!(
         stdout(),
         PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::REPORT_EVENT_TYPES)
     )
     .is_ok();
-    // Mouse reporting only in the isometric renderer: it is the one mode
-    // that can map a cell back onto a world tile, and capturing the mouse
-    // costs the user their terminal's own text selection.
-    let mouse = kitty::enabled() && execute!(stdout(), EnableMouseCapture).is_ok();
+    let mouse = execute!(stdout(), EnableMouseCapture).is_ok();
     let result = run(&mut terminal);
     if mouse {
         let _ = execute!(stdout(), DisableMouseCapture);
@@ -76,9 +80,7 @@ fn main() -> Result<()> {
     if enhanced {
         let _ = execute!(stdout(), PopKeyboardEnhancementFlags);
     }
-    if kitty::enabled() {
-        kitty::clear();
-    }
+    kitty::clear();
     ratatui::restore();
     result
 }
@@ -90,9 +92,6 @@ fn main() -> Result<()> {
 /// `scan_surface` already told us where it is, so a cursor over the HUD
 /// simply falls outside it and clears the hover.
 fn handle_mouse(app: &mut App, m: MouseEvent) -> bool {
-    if !kitty::enabled() {
-        return false;
-    }
     let (ox, oy, cw, ch) = kitty::world_rect();
     if cw == 0 || ch == 0 || m.column < ox || m.row < oy || m.column >= ox + cw || m.row >= oy + ch
     {
@@ -157,146 +156,140 @@ fn run(terminal: &mut ratatui::DefaultTerminal) -> Result<()> {
             // panels covered this frame is already excluded.
             let spans = {
                 let done = terminal.draw(|frame| app.render(frame))?;
-                if crate::kitty::enabled() {
-                    crate::kitty::scan_surface(done.buffer)
-                } else {
-                    Vec::new()
-                }
+                crate::kitty::scan_surface(done.buffer)
             };
-            if crate::kitty::enabled() {
-                surface_live = !spans.is_empty();
-                if spans.is_empty() {
-                    crate::kitty::clear();
-                    last_scene = u64::MAX;
-                } else {
-                    let (ox, oy, cw, chh) = crate::kitty::world_rect();
-                    let (cpw, cph) = crate::kitty::cell_px();
-                    let pw = cw as i32 * cpw;
-                    let ph = chh as i32 * cph;
-                    // A frame is five megabytes of texture for the GPU to
-                    // swallow, so the surface is only rebuilt when
-                    // something it depends on actually moved. One of
-                    // those things is now the animation clock itself:
-                    // `anim_frame` ticks once per redraw the presentation
-                    // clock asks for, which is what lets the swell move
-                    // at the refresh rate instead of at the simulation's.
-                    let marks = app.marks();
-                    // The outlines are part of the picture, so moving the
-                    // cursor has to count as the scene changing or the
-                    // hover would only appear when something else did.
-                    let mark_key = |m: Option<(i32, i32)>| match m {
-                        Some((x, y)) => {
-                            (x as u64 & 0xFFFF) << 16 | (y as u64 & 0xFFFF) | 1 << 32
+            surface_live = !spans.is_empty();
+            if spans.is_empty() {
+                crate::kitty::clear();
+                last_scene = u64::MAX;
+            } else {
+                let (ox, oy, cw, chh) = crate::kitty::world_rect();
+                let (cpw, cph) = crate::kitty::cell_px();
+                let pw = cw as i32 * cpw;
+                let ph = chh as i32 * cph;
+                // A frame is five megabytes of texture for the GPU to
+                // swallow, so the surface is only rebuilt when
+                // something it depends on actually moved. One of
+                // those things is now the animation clock itself:
+                // `anim_frame` ticks once per redraw the presentation
+                // clock asks for, which is what lets the swell move
+                // at the refresh rate instead of at the simulation's.
+                let marks = app.marks();
+                // The outlines are part of the picture, so moving the
+                // cursor has to count as the scene changing or the
+                // hover would only appear when something else did.
+                let mark_key = |m: Option<(i32, i32)>| match m {
+                    Some((x, y)) => {
+                        (x as u64 & 0xFFFF) << 16 | (y as u64 & 0xFFFF) | 1 << 32
+                    }
+                    None => 0,
+                };
+                // Hour of the game clock, fractional. The renderer
+                // puts the sun where this says, so it is part of
+                // the scene: two hours with the same light colour
+                // (dawn and dusk nearly match) still have the sun
+                // on opposite sides of the sky and throw their
+                // shadows opposite ways.
+                let hour = crate::gametime::hour_f(app.total_play_secs());
+                // What the weather is doing, as the four numbers the
+                // renderer draws from: see `iso::Air`. Assembled
+                // here rather than handed over as the enum, so the
+                // renderer never learns what a biome's chance of
+                // sleet is. Part of the scene for the same reason
+                // the hour is: the weather can change under a player
+                // who is standing still, and the picture has to
+                // follow it.
+                let wx = app.current_weather();
+                let air = crate::iso::Air {
+                    wind: wx.wind(),
+                    rain: wx.rain(),
+                    snow: wx.snow(),
+                    haze: wx.haze(),
+                };
+                let scene_key = (app.player.x as u64 & 0xFFFF)
+                    | ((app.player.y as u64 & 0xFFFF) << 16)
+                    | ((cw as u64 & 0xFF) << 32)
+                    | ((chh as u64 & 0xFF) << 40)
+                    | ((crate::world::light_tag() & 0xFF) << 48)
+                    | ((anim_frame & 0xFF) << 56)
+                    ^ mark_key(marks.hover).wrapping_mul(0x9E37_79B9)
+                    ^ mark_key(marks.target).wrapping_mul(0x85EB_CA6B)
+                    // Quantised: the canvas only needs rebuilding
+                    // when the camera has moved enough to change a
+                    // pixel, and a full-precision float would
+                    // rebuild it on every loop iteration.
+                    ^ (((marks.slide.0 * 24.0) as i64 as u64 & 0xFFFF) << 8)
+                        .wrapping_mul(0x27D4_EB2D)
+                    ^ (((marks.slide.1 * 24.0) as i64 as u64 & 0xFFFF) << 24)
+                        .wrapping_mul(0x1656_67B1)
+                    ^ marks
+                        .cast
+                        .map_or(0, |c| mark_key(Some(c.bobber)) ^ (c.biting as u64) << 40)
+                        .wrapping_mul(0xC2B2_AE35)
+                    // Quantised to the game minute, which is as
+                    // fine as the clock itself moves.
+                    ^ ((hour * 60.0) as u64).wrapping_mul(0x9E37_79B1)
+                    // Every number the weather hands the renderer,
+                    // not just the wind. Rain wets the ground and
+                    // puts streaks across the whole frame, so a
+                    // shower starting while the player stands still
+                    // has to count as the scene changing.
+                    ^ ((air.wind * 100.0) as u64).wrapping_mul(0x2545_F491)
+                    ^ ((air.rain * 100.0) as u64).wrapping_mul(0x1656_67B1)
+                    ^ ((air.snow * 100.0) as u64).wrapping_mul(0x9E37_79B9)
+                    ^ ((air.haze * 100.0) as u64).wrapping_mul(0x27D4_EB2D);
+                if scene_key != last_scene && pw > 0 && ph > 0 {
+                    last_scene = scene_key;
+                    let tint = crate::world::light_mul_f32();
+                    // Animation time, in ticks but continuous: the
+                    // tick we are on plus how far through it we are.
+                    // Taken from the simulation clock rather than from
+                    // the wall, so the motion stays locked to game
+                    // time and the swell neither drifts nor jumps when
+                    // the refresh rate changes.
+                    let phase = app.anim_tick as f64
+                        + (last_tick.elapsed().as_secs_f64() / TICK_RATE.as_secs_f64())
+                            .clamp(0.0, 1.0);
+                    let mut canvas = crate::iso::render(
+                        &app.world,
+                        (app.player.x, app.player.y),
+                        pw,
+                        ph,
+                        tint,
+                        hour,
+                        phase,
+                        air,
+                        marks,
+                    );
+                    if std::env::var_os("FISHCLI_KITTY_DEBUG").is_some() {
+                        use std::io::Write as _;
+                        if let Ok(mut f) = std::fs::File::create("/tmp/fishcli-canvas.ppm") {
+                            let _ = write!(f, "P6\n{pw} {ph}\n255\n");
+                            let rgb: Vec<u8> = canvas
+                                .px
+                                .chunks_exact(4)
+                                .flat_map(|c| [c[0], c[1], c[2]])
+                                .collect();
+                            let _ = f.write_all(&rgb);
                         }
-                        None => 0,
-                    };
-                    // Hour of the game clock, fractional. The renderer
-                    // puts the sun where this says, so it is part of
-                    // the scene: two hours with the same light colour
-                    // (dawn and dusk nearly match) still have the sun
-                    // on opposite sides of the sky and throw their
-                    // shadows opposite ways.
-                    let hour = crate::gametime::hour_f(app.total_play_secs());
-                    // What the weather is doing, as the four numbers the
-                    // renderer draws from: see `iso::Air`. Assembled
-                    // here rather than handed over as the enum, so the
-                    // renderer never learns what a biome's chance of
-                    // sleet is. Part of the scene for the same reason
-                    // the hour is: the weather can change under a player
-                    // who is standing still, and the picture has to
-                    // follow it.
-                    let wx = app.current_weather();
-                    let air = crate::iso::Air {
-                        wind: wx.wind(),
-                        rain: wx.rain(),
-                        snow: wx.snow(),
-                        haze: wx.haze(),
-                    };
-                    let scene_key = (app.player.x as u64 & 0xFFFF)
-                        | ((app.player.y as u64 & 0xFFFF) << 16)
-                        | ((cw as u64 & 0xFF) << 32)
-                        | ((chh as u64 & 0xFF) << 40)
-                        | ((crate::world::light_tag() & 0xFF) << 48)
-                        | ((anim_frame & 0xFF) << 56)
-                        ^ mark_key(marks.hover).wrapping_mul(0x9E37_79B9)
-                        ^ mark_key(marks.target).wrapping_mul(0x85EB_CA6B)
-                        // Quantised: the canvas only needs rebuilding
-                        // when the camera has moved enough to change a
-                        // pixel, and a full-precision float would
-                        // rebuild it on every loop iteration.
-                        ^ (((marks.slide.0 * 24.0) as i64 as u64 & 0xFFFF) << 8)
-                            .wrapping_mul(0x27D4_EB2D)
-                        ^ (((marks.slide.1 * 24.0) as i64 as u64 & 0xFFFF) << 24)
-                            .wrapping_mul(0x1656_67B1)
-                        ^ marks
-                            .cast
-                            .map_or(0, |c| mark_key(Some(c.bobber)) ^ (c.biting as u64) << 40)
-                            .wrapping_mul(0xC2B2_AE35)
-                        // Quantised to the game minute, which is as
-                        // fine as the clock itself moves.
-                        ^ ((hour * 60.0) as u64).wrapping_mul(0x9E37_79B1)
-                        // Every number the weather hands the renderer,
-                        // not just the wind. Rain wets the ground and
-                        // puts streaks across the whole frame, so a
-                        // shower starting while the player stands still
-                        // has to count as the scene changing.
-                        ^ ((air.wind * 100.0) as u64).wrapping_mul(0x2545_F491)
-                        ^ ((air.rain * 100.0) as u64).wrapping_mul(0x1656_67B1)
-                        ^ ((air.snow * 100.0) as u64).wrapping_mul(0x9E37_79B9)
-                        ^ ((air.haze * 100.0) as u64).wrapping_mul(0x27D4_EB2D);
-                    if scene_key != last_scene && pw > 0 && ph > 0 {
-                        last_scene = scene_key;
-                        let tint = crate::world::light_mul_f32();
-                        // Animation time, in ticks but continuous: the
-                        // tick we are on plus how far through it we are.
-                        // Taken from the simulation clock rather than from
-                        // the wall, so the motion stays locked to game
-                        // time and the swell neither drifts nor jumps when
-                        // the refresh rate changes.
-                        let phase = app.anim_tick as f64
-                            + (last_tick.elapsed().as_secs_f64() / TICK_RATE.as_secs_f64())
-                                .clamp(0.0, 1.0);
-                        let mut canvas = crate::iso::render(
-                            &app.world,
-                            (app.player.x, app.player.y),
-                            pw,
-                            ph,
-                            tint,
-                            hour,
-                            phase,
-                            air,
-                            marks,
+                        let _ = std::fs::write(
+                            "/tmp/fishcli-canvas.txt",
+                            format!(
+                                "pw={pw} ph={ph} ox={ox} oy={oy} cells={cw}x{chh} cellpx={cpw}x{cph} spans={}",
+                                spans.len()
+                            ),
                         );
-                        if std::env::var_os("FISHCLI_KITTY_DEBUG").is_some() {
-                            use std::io::Write as _;
-                            if let Ok(mut f) = std::fs::File::create("/tmp/fishcli-canvas.ppm") {
-                                let _ = write!(f, "P6\n{pw} {ph}\n255\n");
-                                let rgb: Vec<u8> = canvas
-                                    .px
-                                    .chunks_exact(4)
-                                    .flat_map(|c| [c[0], c[1], c[2]])
-                                    .collect();
-                                let _ = f.write_all(&rgb);
-                            }
-                            let _ = std::fs::write(
-                                "/tmp/fishcli-canvas.txt",
-                                format!(
-                                    "pw={pw} ph={ph} ox={ox} oy={oy} cells={cw}x{chh} cellpx={cpw}x{cph} spans={}",
-                                    spans.len()
-                                ),
-                            );
-                        }
-                        // Paint is outside `iso::render`, so it is
-                        // invisible to FISHCLI_ISO_PROF unless it is
-                        // timed here. It was the expensive half.
-                        let pt = std::time::Instant::now();
-                        crate::kitty::paint_canvas(&mut canvas.px, pw, ph, ox, oy, &spans);
-                        if std::env::var_os("FISHCLI_ISO_PROF").is_some() {
-                            eprintln!(
-                                "  paint: {:.2} ms",
-                                pt.elapsed().as_secs_f64() * 1000.0
-                            );
-                        }
+                    }
+                    // Paint is outside `iso::render`, so it is
+                    // invisible to FISHCLI_ISO_PROF unless it is
+                    // timed here. It was the expensive half.
+                    let pt = std::time::Instant::now();
+                    crate::kitty::paint_canvas(&mut canvas.px, pw, ph, ox, oy, &spans);
+                    if std::env::var_os("FISHCLI_ISO_PROF").is_some() {
+                        eprintln!(
+                            "  paint: {:.2} ms",
+                            pt.elapsed().as_secs_f64() * 1000.0
+                        );
                     }
                 }
             }
@@ -363,12 +356,7 @@ fn run(terminal: &mut ratatui::DefaultTerminal) -> Result<()> {
             // gated on the bitmap actually being on screen, because a
             // full-screen menu hides it and there is nothing else in the
             // game that animates between ticks.
-            //
-            // In glyph mode the ambient animation is quantised to the
-            // tick by the glyph cache, so there the clock still only
-            // follows a walk in progress.
-            let animating = crate::kitty::enabled() && surface_live;
-            if animating || slide != (0.0, 0.0) || was_sliding {
+            if surface_live || slide != (0.0, 0.0) || was_sliding {
                 dirty = true;
                 anim_frame = anim_frame.wrapping_add(1);
             }

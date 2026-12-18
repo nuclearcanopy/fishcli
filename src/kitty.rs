@@ -1,14 +1,13 @@
 //! Kitty graphics protocol surface for the overworld viewport.
 //!
-//! The idea: keep the whole game exactly as it is - every menu, panel,
-//! chip and the fishing minigame stay ratatui text - and replace only the
-//! rectangle that `WorldView` paints with a bitmap transmitted to the
+//! Every menu, panel, chip and the fishing minigame are ratatui text; the
+//! rectangle `WorldSurface` reserves is a bitmap transmitted to the
 //! terminal.
 //!
 //! How the two layers are kept apart without duplicating any layout code:
 //!
-//! 1. In kitty mode `WorldView` does not draw glyphs. It fills its area
-//!    with blanks carrying a sentinel background colour and returns.
+//! 1. `WorldSurface` fills its area with blanks carrying a sentinel
+//!    background colour.
 //! 2. Everything else renders normally *on top* of those cells - the
 //!    almanac chip, the streak chip, the log, the purse, banners, popups.
 //!    Whatever they cover stops being sentinel.
@@ -41,21 +40,16 @@ pub const SENTINEL: Color = Color::Rgb(1, 2, 3);
 /// the terminal is showing.
 const IMAGE_ID: u32 = 7731;
 
-/// True when the overworld should be drawn as a bitmap instead of glyphs.
-///
-/// Opt-in for now: this is a proof of concept, so it must not change what
-/// anyone sees by accident. Requires a kitty-ish terminal *and* the
-/// explicit switch.
-pub fn enabled() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| {
-        let asked = std::env::var("FISHCLI_KITTY")
-            .map(|v| v != "0" && !v.is_empty())
-            .unwrap_or(false);
-        let in_kitty = std::env::var_os("KITTY_WINDOW_ID").is_some()
-            || std::env::var("TERM").map(|t| t.contains("kitty")).unwrap_or(false);
-        asked && in_kitty
-    })
+/// Whether the terminal can show the world. Checked once at startup: the
+/// overworld exists only as a bitmap, so without the protocol there is no
+/// game to show. `FISHCLI_KITTY=1` vouches for a terminal the sniff misses.
+pub fn supported() -> bool {
+    let forced = std::env::var("FISHCLI_KITTY")
+        .map(|v| v != "0" && !v.is_empty())
+        .unwrap_or(false);
+    forced
+        || std::env::var_os("KITTY_WINDOW_ID").is_some()
+        || std::env::var("TERM").map(|t| t.contains("kitty")).unwrap_or(false)
 }
 
 fn b64(src: &[u8]) -> String {
@@ -191,7 +185,7 @@ pub fn paint(spans: &[Span]) {
     let _ = stdout.flush();
 }
 
-/// The cell rect `WorldView` last drew into. Recorded by the renderer so
+/// The cell rect `WorldSurface` last drew into. Recorded by the renderer so
 /// the bitmap can be positioned without duplicating the layout maths.
 static WORLD_RECT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 

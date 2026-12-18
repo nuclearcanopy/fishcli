@@ -1,12 +1,11 @@
 [
-  { "_comment": "schema: id (string), name (string), x/y (i32 world coords), glyph (single char), color (named: white|red|green|yellow|blue|magenta|cyan|gray|darkgray|lightgreen|lightblue|lightyellow), dialogue (array of strings; advance with enter/space)." },
+  { "_comment": "schema: id (string), name (string), x/y (i32 world coords), color (named: white|red|green|yellow|blue|magenta|cyan|gray|darkgray|lightgreen|lightblue|lightyellow), dialogue (array of strings; advance with enter/space)." },
 
   {
     "id": "old-angler",
     "name": "Old Angler",
     "x": -4,
     "y": -1,
-    "glyph": "@",
     "color": "lightyellow",
     "dialogue": [
       "Old Angler grins.",
@@ -25,7 +24,6 @@
     "name": "Village Kid",
     "x": 4,
     "y": -1,
-    "glyph": "@",
     "color": "cyan",
     "dialogue": [
       "\"I swear I've seen Fish. He was in the well!\""
@@ -36,7 +34,6 @@
     "name": "The Blacksmith",
     "x": -17,
     "y": 1,
-    "glyph": "B",
     "color": "lightred",
     "dialogue": [
       ""
@@ -51,7 +48,6 @@
     "name": "The Blacksmith",
     "x": 2147483646,
     "y": 2147483646,
-    "glyph": "B",
     "color": "lightred",
     "dialogue": [
       ""
@@ -66,7 +62,6 @@
     "name": "Fishmonger",
     "x": 2147483645,
     "y": 2147483645,
-    "glyph": "$",
     "color": "yellow",
     "dialogue": [
       ""
@@ -80,7 +75,6 @@
     "name": "Archeologist",
     "x": 2147483644,
     "y": 2147483644,
-    "glyph": "&",
     "color": "lightyellow",
     "dialogue": [
       ""
@@ -96,7 +90,6 @@
     "name": "Fishmonger",
     "x": -7,
     "y": -24,
-    "glyph": "$",
     "color": "yellow",
     "dialogue": [
       "The fishmonger glances at your bag, curiously.",
@@ -108,7 +101,6 @@
     "name": "Old Fisher",
     "x": -10,
     "y": 12,
-    "glyph": "F",
     "color": "lightyellow",
     "dialogue": [
       "The old fisher doesn't glance at you, but feels your presence and reacts with a nod.",
@@ -120,7 +112,6 @@
     "name": "Young Fisher",
     "x": 11,
     "y": 12,
-    "glyph": "F",
     "color": "cyan",
     "dialogue": [
       "The young fisher gives you a quick glance.",
@@ -132,7 +123,6 @@
     "name": "The Sailor",
     "x": 0,
     "y": 12,
-    "glyph": "S",
     "color": "lightblue",
     "dialogue": [
       "The sailor is unbothered by you. His thick, white beard unmoved by the tame zephyr.",
@@ -151,7 +141,6 @@
     "name": "Borin the Prospector",
     "x": -7,
     "y": -3,
-    "glyph": "B",
     "color": "yellow",
     "dialogue": [
       "You look at Borin. He looks at you, but, really, you notice nothing behind his pale blue eyes. His expression is that of wise sage whose mind is blank of all material needs or that of a miner who knows nothing but hitting rocks for cash.",
@@ -164,7 +153,6 @@
     "name": "Dante",
     "x": -5,
     "y": 1,
-    "glyph": "D",
     "color": "red",
     "dialogue": [
       "Dante leans on the well's rim and grins, badly.",
@@ -178,7 +166,6 @@
     "name": "The Bait Vendor",
     "x": 7,
     "y": -24,
-    "glyph": "B",
     "color": "lightgreen",
     "dialogue": [
       "The Bait Vendor wipes mud off her hands.",
@@ -194,7 +181,6 @@
     "name": "The Lumberjack",
     "x": -11,
     "y": -22,
-    "glyph": "L",
     "color": "lightgreen",
     "dialogue": [
       "The Lumberjack leans on a long-handled axe.",
@@ -208,7 +194,6 @@
     "name": "The Chef",
     "x": -10,
     "y": -27,
-    "glyph": "C",
     "color": "lightmagenta",
     "dialogue": [
       "The Chef wipes their hands on a stained apron.",
@@ -222,7 +207,6 @@
     "name": "The Miner",
     "x": 10,
     "y": -24,
-    "glyph": "M",
     "color": "yellow",
     "dialogue": [
       "The Miner sets down a battered pickaxe.",
@@ -241,7 +225,6 @@
     "name": "The Shipwright",
     "x": 4,
     "y": 12,
-    "glyph": "W",
     "color": "yellow",
     "dialogue": [
       "The Shipwright sizes you up.",
@@ -261,7 +244,6 @@
     "name": "Nereus the Old",
     "x": -1,
     "y": 12,
-    "glyph": "N",
     "color": "lightcyan",
     "dialogue": [
       "Nereus looks like he's been on this pier since before the pier.",
@@ -277,7 +259,6 @@
     "name": "Reel - Fishing Instructor",
     "x": -6,
     "y": 2,
-    "glyph": "I",
     "color": "lightyellow",
     "dialogue": [
       "Reel folds her arms.",
@@ -291,7 +272,6 @@
     "name": "Stratus - Weather-Watcher",
     "x": 6,
     "y": 2,
-    "glyph": "W",
     "color": "lightblue",
     "dialogue": [
       "Stratus squints at the top-right of your view.",
@@ -305,7 +285,6 @@
     "name": "Skywatcher Vesper",
     "x": -8,
     "y": 0,
-    "glyph": "V",
     "color": "lightmagenta",
     "dialogue": [
       "Vesper points at the sky for no clear reason.",
@@ -318,7 +297,6 @@
     "name": "Smith Apprentice Coal",
     "x": -10,
     "y": -2,
-    "glyph": "C",
     "color": "yellow",
     "dialogue": [
       "Coal wipes soot from his face.",
@@ -331,7 +309,6 @@
     "name": "Headmistress Lila",
     "x": 7,
     "y": -7,
-    "glyph": "L",
     "color": "magenta",
     "dialogue": [
       "Lila pats a thick leather-bound book.",
@@ -344,7 +321,6 @@
     "name": "Archivist Quill",
     "x": -3,
     "y": -4,
-    "glyph": "Q",
     "color": "lightcyan",
     "dialogue": [
       "Quill turns a page without looking up.",
@@ -357,7 +333,6 @@
     "name": "Notary Ink",
     "x": 3,
     "y": -4,
-    "glyph": "T",
     "color": "green",
     "dialogue": [
       "Ink scratches at a tablet.",
@@ -370,7 +345,6 @@
     "name": "Quartermaster Hodge",
     "x": -3,
     "y": 4,
-    "glyph": "H",
     "color": "yellow",
     "dialogue": [
       "Hodge thumbs through your imaginary pockets.",
@@ -383,7 +357,6 @@
     "name": "Cartographer Mara",
     "x": 3,
     "y": 4,
-    "glyph": "M",
     "color": "lightgreen",
     "dialogue": [
       "Mara unrolls a half-blank scroll.",
@@ -396,7 +369,6 @@
     "name": "Accountant Penn",
     "x": 8,
     "y": 0,
-    "glyph": "P",
     "color": "cyan",
     "dialogue": [
       "Penn taps a long column of numbers.",
@@ -409,7 +381,6 @@
     "name": "Coin the Fishmonger",
     "x": -2,
     "y": 6,
-    "glyph": "$",
     "color": "yellow",
     "dialogue": [
       "Coin eyes your basket appraisingly.",
@@ -421,7 +392,6 @@
     "name": "Blacksmith",
     "x": -14,
     "y": 1,
-    "glyph": "B",
     "color": "lightred",
     "dialogue": [
       "",
@@ -433,7 +403,6 @@
     "name": "Vim the Scribe",
     "x": 0,
     "y": -6,
-    "glyph": "V",
     "color": "lightgreen",
     "dialogue": [
       "Vim grins.",
@@ -447,7 +416,7 @@
   {
     "id": "elder-1",
     "name": "Elder of the First Depth",
-    "x": -2, "y": -2, "glyph": "E", "color": "lightyellow", "dim": "Atlantis",
+    "x": -2, "y": -2, "color": "lightyellow", "dim": "Atlantis",
     "dialogue": [
       "The Elder regards you with a coelacanth's slow attention.",
       "\"Walker on legs. You stand in the throne room of the Five. Khei made the water; Fish made us; we made the cities.\"",
@@ -457,7 +426,7 @@
   {
     "id": "elder-2",
     "name": "Elder of the Second Depth",
-    "x": -1, "y": -2, "glyph": "E", "color": "lightyellow", "dim": "Atlantis",
+    "x": -1, "y": -2, "color": "lightyellow", "dim": "Atlantis",
     "dialogue": [
       "The Elder's eye does not blink.",
       "\"The Pantheon split itself into four. We hold its order. You are the test of whether it holds.\""
@@ -466,7 +435,7 @@
   {
     "id": "elder-3",
     "name": "Elder of the Third Depth",
-    "x": 0, "y": -2, "glyph": "E", "color": "lightyellow", "dim": "Atlantis",
+    "x": 0, "y": -2, "color": "lightyellow", "dim": "Atlantis",
     "dialogue": [
       "The Eldest of the Five.",
       "\"You came down to see if we were real. We came up to see if you were.\""
@@ -475,7 +444,7 @@
   {
     "id": "elder-4",
     "name": "Elder of the Fourth Depth",
-    "x": 1, "y": -2, "glyph": "E", "color": "lightyellow", "dim": "Atlantis",
+    "x": 1, "y": -2, "color": "lightyellow", "dim": "Atlantis",
     "dialogue": [
       "The Elder, watchful.",
       "\"You eat us. We forgive only the careful eaters. Are you a careful eater?\""
@@ -484,7 +453,7 @@
   {
     "id": "elder-5",
     "name": "Elder of the Fifth Depth",
-    "x": 2, "y": -2, "glyph": "E", "color": "lightyellow", "dim": "Atlantis",
+    "x": 2, "y": -2, "color": "lightyellow", "dim": "Atlantis",
     "dialogue": [
       "The youngest Elder.",
       "\"The Fallen Fish writes to us still. We do not answer.\""
@@ -493,7 +462,7 @@
   {
     "id": "dragon-1",
     "name": "Bluefin Celestial Dragon",
-    "x": -4, "y": 0, "glyph": "D", "color": "lightblue", "dim": "Atlantis",
+    "x": -4, "y": 0, "color": "lightblue", "dim": "Atlantis",
     "dialogue": [
       "The Celestial Dragon coils, slow and immense.",
       "\"Royal blood of Coelacanth. The Five made us their hands and their teeth.\""
@@ -502,7 +471,7 @@
   {
     "id": "dragon-2",
     "name": "Bluefin Celestial Dragon",
-    "x": 4, "y": 0, "glyph": "D", "color": "lightblue", "dim": "Atlantis",
+    "x": 4, "y": 0, "color": "lightblue", "dim": "Atlantis",
     "dialogue": [
       "Another dragon. Iridescent and patient.",
       "\"We do not patrol. We are.\""
@@ -511,7 +480,7 @@
   {
     "id": "guard-1",
     "name": "Atlantean Guard",
-    "x": -5, "y": -2, "glyph": "Y", "color": "yellow", "dim": "Atlantis",
+    "x": -5, "y": -2, "color": "yellow", "dim": "Atlantis",
     "dialogue": [
       "The guard's trident gleams gold.",
       "\"Walker. Stay within the city. The deep beyond is not yours.\""
@@ -520,7 +489,7 @@
   {
     "id": "guard-2",
     "name": "Atlantean Guard",
-    "x": 5, "y": -2, "glyph": "Y", "color": "yellow", "dim": "Atlantis",
+    "x": 5, "y": -2, "color": "yellow", "dim": "Atlantis",
     "dialogue": [
       "Another guard, trident raised in salute.",
       "\"Pass.\""
@@ -529,19 +498,19 @@
   {
     "id": "guard-3",
     "name": "Atlantean Guard",
-    "x": -5, "y": 2, "glyph": "Y", "color": "yellow", "dim": "Atlantis",
+    "x": -5, "y": 2, "color": "yellow", "dim": "Atlantis",
     "dialogue": [ "The guard does not turn.", "\"Move along.\"" ]
   },
   {
     "id": "guard-4",
     "name": "Atlantean Guard",
-    "x": 5, "y": 2, "glyph": "Y", "color": "yellow", "dim": "Atlantis",
+    "x": 5, "y": 2, "color": "yellow", "dim": "Atlantis",
     "dialogue": [ "The guard's trident points at the sky.", "\"Move along.\"" ]
   },
   {
     "id": "citizen-1",
     "name": "Atlantean Citizen",
-    "x": -8, "y": 4, "glyph": "a", "color": "lightcyan", "dim": "Atlantis",
+    "x": -8, "y": 4, "color": "lightcyan", "dim": "Atlantis",
     "dialogue": [
       "An ordinary fish citizen, wrapped in current.",
       "\"You came from the dry place. What is it like up there? I cannot imagine.\""
@@ -550,7 +519,7 @@
   {
     "id": "citizen-2",
     "name": "Atlantean Citizen",
-    "x": 7, "y": 5, "glyph": "a", "color": "lightcyan", "dim": "Atlantis",
+    "x": 7, "y": 5, "color": "lightcyan", "dim": "Atlantis",
     "dialogue": [
       "Another citizen, going about its day.",
       "\"My grandfather was eaten by your grandfather. We're past it.\""
@@ -562,7 +531,7 @@
   {
     "id": "ghoul-1",
     "name": "Crypt Ghoul",
-    "x": 0, "y": 0, "glyph": "g", "color": "darkgray", "dim": "Mines",
+    "x": 0, "y": 0, "color": "darkgray", "dim": "Mines",
     "dialogue": [
       "The ghoul's jaw works without sound.",
       "\"the stone... the stone remembers... the stone remembers...\""
@@ -571,7 +540,7 @@
   {
     "id": "ghost-1",
     "name": "Crypt Ghost",
-    "x": -2, "y": -1, "glyph": "%", "color": "lightcyan", "dim": "Mines",
+    "x": -2, "y": -1, "color": "lightcyan", "dim": "Mines",
     "dialogue": [
       "The ghost flickers like a missed footstep.",
       "\"I dug down looking for ore. The ore looked back. Do not look back.\""
@@ -580,7 +549,7 @@
   {
     "id": "ghost-2",
     "name": "Crypt Ghost",
-    "x": 2, "y": 1, "glyph": "%", "color": "lightcyan", "dim": "Mines",
+    "x": 2, "y": 1, "color": "lightcyan", "dim": "Mines",
     "dialogue": [
       "Another ghost.",
       "\"They buried us with our picks. The picks rusted. We did not.\""
@@ -589,7 +558,7 @@
   {
     "id": "crypt-keeper",
     "name": "Crypt Keeper",
-    "x": 0, "y": -3, "glyph": "k", "color": "gray", "dim": "Mines",
+    "x": 0, "y": -3, "color": "gray", "dim": "Mines",
     "dialogue": [
       "The Keeper stands in the doorway, hands folded.",
       "\"All who descend rest here eventually. Welcome.\""
@@ -601,7 +570,7 @@
   {
     "id": "fallen-fish",
     "name": "The Fallen Fish",
-    "x": 0, "y": 0, "glyph": "F", "color": "red", "dim": "Inferno",
+    "x": 0, "y": 0, "color": "red", "dim": "Inferno",
     "dialogue": [
       "The Fallen Fish does not move.",
       "\"Grandfather to all standing things. You are mine, in a sense. Sit, walker.\"",
@@ -612,7 +581,7 @@
   {
     "id": "imp-1",
     "name": "Infernal Imp",
-    "x": -3, "y": -1, "glyph": "i", "color": "red", "dim": "Inferno",
+    "x": -3, "y": -1, "color": "red", "dim": "Inferno",
     "dialogue": [
       "The imp grins.",
       "\"He fell upward, walker. Upward. You fell down. Funny, isn't it.\""
@@ -621,7 +590,7 @@
   {
     "id": "imp-2",
     "name": "Infernal Imp",
-    "x": 3, "y": 1, "glyph": "i", "color": "red", "dim": "Inferno",
+    "x": 3, "y": 1, "color": "red", "dim": "Inferno",
     "dialogue": [
       "Another imp, cackling.",
       "\"You will go back up. We will be here when you come back down. We are patient.\""
@@ -630,7 +599,7 @@
   {
     "id": "infernal-guard",
     "name": "Infernal Guard",
-    "x": -2, "y": 2, "glyph": "Y", "color": "red", "dim": "Inferno",
+    "x": -2, "y": 2, "color": "red", "dim": "Inferno",
     "dialogue": [
       "The guard's pitchfork glows.",
       "\"The court sits. Do not interrupt.\""
@@ -639,7 +608,7 @@
   {
     "id": "infernal-guard-2",
     "name": "Infernal Guard",
-    "x": 2, "y": 2, "glyph": "Y", "color": "red", "dim": "Inferno",
+    "x": 2, "y": 2, "color": "red", "dim": "Inferno",
     "dialogue": [ "The guard's pitchfork drips.", "\"Move along.\"" ]
   },
 
@@ -648,7 +617,7 @@
   {
     "id": "atl-scout-1",
     "name": "Atlantean Scout",
-    "x": 22, "y": 16, "glyph": "s", "color": "lightcyan", "dim": "Atlantis",
+    "x": 22, "y": 16, "color": "lightcyan", "dim": "Atlantis",
     "dialogue": [
       "The scout drifts in place.",
       "\"This is the outer reef. The Elders keep us posted here for any walker that swims too far.\""
@@ -657,7 +626,7 @@
   {
     "id": "atl-merchant",
     "name": "Atlantean Pearl Merchant",
-    "x": 24, "y": 16, "glyph": "m", "color": "yellow", "dim": "Atlantis",
+    "x": 24, "y": 16, "color": "yellow", "dim": "Atlantis",
     "dialogue": [
       "The merchant's tentacles roll a string of pearls.",
       "\"Walker. I deal in things only the deep gives. We'll trade; when I'm wired up.\""
@@ -666,7 +635,7 @@
   {
     "id": "atl-dragon-3",
     "name": "Bluefin Celestial Dragon",
-    "x": 26, "y": 14, "glyph": "D", "color": "lightblue", "dim": "Atlantis",
+    "x": 26, "y": 14, "color": "lightblue", "dim": "Atlantis",
     "dialogue": [
       "Another dragon, watching the outer reef.",
       "\"You came back. The Elders said you would.\""
@@ -675,7 +644,7 @@
   {
     "id": "atl-citizen-3",
     "name": "Atlantean Fry",
-    "x": 20, "y": 18, "glyph": "f", "color": "lightcyan", "dim": "Atlantis",
+    "x": 20, "y": 18, "color": "lightcyan", "dim": "Atlantis",
     "dialogue": [
       "A small fish darts up to you.",
       "\"You're TALL. My grandfish never said you were so tall.\""
@@ -687,7 +656,7 @@
   {
     "id": "ghoul-2",
     "name": "Crypt Ghoul",
-    "x": 20, "y": 0, "glyph": "g", "color": "darkgray", "dim": "Mines",
+    "x": 20, "y": 0, "color": "darkgray", "dim": "Mines",
     "dialogue": [
       "The ghoul rocks back and forth.",
       "\"more... below... more...\""
@@ -696,7 +665,7 @@
   {
     "id": "ghoul-3",
     "name": "Crypt Ghoul",
-    "x": 22, "y": 1, "glyph": "g", "color": "darkgray", "dim": "Mines",
+    "x": 22, "y": 1, "color": "darkgray", "dim": "Mines",
     "dialogue": [
       "Another ghoul, jaw working silently.",
       "\"the stone... bring it...\""
@@ -705,7 +674,7 @@
   {
     "id": "ghost-3",
     "name": "Old Miner's Ghost",
-    "x": 24, "y": -1, "glyph": "%", "color": "lightcyan", "dim": "Mines",
+    "x": 24, "y": -1, "color": "lightcyan", "dim": "Mines",
     "dialogue": [
       "The ghost holds a translucent pickaxe.",
       "\"I broke ore for forty years. The ore broke me right back.\""
@@ -714,7 +683,7 @@
   {
     "id": "ghost-4",
     "name": "Crypt Sage",
-    "x": -20, "y": 0, "glyph": "S", "color": "white", "dim": "Mines",
+    "x": -20, "y": 0, "color": "white", "dim": "Mines",
     "dialogue": [
       "The Sage doesn't blink.",
       "\"There are ways down deeper. We do not name them.\""
@@ -726,7 +695,7 @@
   {
     "id": "imp-3",
     "name": "Infernal Imp",
-    "x": -5, "y": 3, "glyph": "i", "color": "red", "dim": "Inferno",
+    "x": -5, "y": 3, "color": "red", "dim": "Inferno",
     "dialogue": [
       "The imp tugs your sleeve.",
       "\"Pet me! No, don't. Yes, do. No. Choose, walker.\""
@@ -735,7 +704,7 @@
   {
     "id": "imp-4",
     "name": "Infernal Imp",
-    "x": 5, "y": 3, "glyph": "i", "color": "red", "dim": "Inferno",
+    "x": 5, "y": 3, "color": "red", "dim": "Inferno",
     "dialogue": [
       "Imp giggling.",
       "\"He doesn't ALWAYS rebel against grandfather Fish. Sometimes he naps.\""
@@ -744,7 +713,7 @@
   {
     "id": "damned-soul",
     "name": "A Damned Soul",
-    "x": 0, "y": 6, "glyph": "?", "color": "darkgray", "dim": "Inferno",
+    "x": 0, "y": 6, "color": "darkgray", "dim": "Inferno",
     "dialogue": [
       "The soul flickers, half-here.",
       "\"I cast a hundred times. I should have stopped. I should have stopped.\""
@@ -756,7 +725,7 @@
   {
     "id": "sewer-vagabond",
     "name": "Sewer Vagabond",
-    "x": 5, "y": 3, "glyph": "@", "color": "darkgray", "dim": "Sewer",
+    "x": 5, "y": 3, "color": "darkgray", "dim": "Sewer",
     "dialogue": [
       "the vagabond watches the drain. his eyes haven't moved since you arrived.",
       "\"i've seen what gets dropped here. i wasn't initiated. just watched. that's worse, maybe.\""
@@ -765,7 +734,7 @@
   {
     "id": "hotspring-bather",
     "name": "Bather",
-    "x": 5, "y": 3, "glyph": "@", "color": "lightred", "dim": "HotSpring",
+    "x": 5, "y": 3, "color": "lightred", "dim": "HotSpring",
     "dialogue": [
       "the bather doesn't open her eyes.",
       "\"khei made the water first. the steam is her letting us leave it. don't waste your turn.\""
@@ -774,7 +743,7 @@
   {
     "id": "pyramid-priest",
     "name": "Sand Priest",
-    "x": 5, "y": 3, "glyph": "@", "color": "yellow", "dim": "Pyramid",
+    "x": 5, "y": 3, "color": "yellow", "dim": "Pyramid",
     "dialogue": [
       "the priest sifts the sand with bare fingers, slow.",
       "\"ishtar is buried in a million tombs. i've found four pieces. i have time.\""
@@ -783,7 +752,7 @@
   {
     "id": "swampcave-witch",
     "name": "Bog Witch",
-    "x": 5, "y": 3, "glyph": "@", "color": "green", "dim": "SwampCave",
+    "x": 5, "y": 3, "color": "green", "dim": "SwampCave",
     "dialogue": [
       "she keeps stirring the pot that isn't there.",
       "\"heard the catfish were saying things about the gar. you didn't hear it from me.\""
@@ -792,7 +761,7 @@
   {
     "id": "cathedral-monk",
     "name": "Silent Monk",
-    "x": 5, "y": 3, "glyph": "@", "color": "lightmagenta", "dim": "BogCathedral",
+    "x": 5, "y": 3, "color": "lightmagenta", "dim": "BogCathedral",
     "dialogue": [
       "the monk's mouth never opens. you hear him anyway.",
       "\"i drowned when the cathedral flooded. my voice did not. it has been talking ever since.\""
@@ -801,7 +770,7 @@
   {
     "id": "mirror-twin",
     "name": "Your Reflection",
-    "x": 5, "y": 3, "glyph": "@", "color": "lightcyan", "dim": "MirrorLake",
+    "x": 5, "y": 3, "color": "lightcyan", "dim": "MirrorLake",
     "dialogue": [
       "it moves a half-second after you do. it is older.",
       "\"i tried to warn you. i can't get the words in the right order. don't.\""
@@ -810,7 +779,7 @@
   {
     "id": "iceshelf-trapper",
     "name": "Trapper",
-    "x": 5, "y": 3, "glyph": "@", "color": "lightblue", "dim": "Iceshelf",
+    "x": 5, "y": 3, "color": "lightblue", "dim": "Iceshelf",
     "dialogue": [
       "the trapper checks an ice-line. doesn't look up.",
       "\"walrus tusk's up. char's down. you bringing in, or just walking through.\""
@@ -819,7 +788,7 @@
   {
     "id": "wreckage-captain",
     "name": "Drowned Captain",
-    "x": 5, "y": 3, "glyph": "@", "color": "blue", "dim": "Wreckage",
+    "x": 5, "y": 3, "color": "blue", "dim": "Wreckage",
     "dialogue": [
       "salt water runs from the seam of his coat.",
       "\"atlantis sank me. you'll help me sack it back. don't decide now. but decide soon.\""
@@ -828,7 +797,7 @@
   {
     "id": "crater-pilgrim",
     "name": "Pilgrim",
-    "x": 5, "y": 3, "glyph": "@", "color": "lightmagenta", "dim": "Crater",
+    "x": 5, "y": 3, "color": "lightmagenta", "dim": "Crater",
     "dialogue": [
       "the pilgrim watches the sky between glances. a drop of memory-crystal water on his tongue.",
       "\"someone laughed in a kitchen, a long time ago. that's what this one was. the next one says my name.\""
@@ -837,7 +806,7 @@
   {
     "id": "colosseum-champion",
     "name": "Old Champion",
-    "x": 5, "y": 3, "glyph": "@", "color": "lightyellow", "dim": "Colosseum",
+    "x": 5, "y": 3, "color": "lightyellow", "dim": "Colosseum",
     "dialogue": [
       "the old champion hasn't fought in years. he looks like he could.",
       "\"i brought the column down. the crowd it crushed didn't pick the seat. i can't pick a weapon up since.\""
@@ -846,7 +815,7 @@
   {
     "id": "allblue-fisherman",
     "name": "The Fisherman",
-    "x": 5, "y": 3, "glyph": "@", "color": "white", "dim": "AllBlue",
+    "x": 5, "y": 3, "color": "white", "dim": "AllBlue",
     "dialogue": [
       "the first fisherman. he casts where every fish swims.",
       "\"i came before the village. before the rod. fish learned the rules from watching me. so did you, eventually.\""
