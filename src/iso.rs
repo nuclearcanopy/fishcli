@@ -6254,6 +6254,13 @@ fn wall_h(t: Tile) -> f32 {
 /// the drop in one piece hangs out over the beach, loses the depth test
 /// in patches, and lands as a scatter of triangles down the rock face.
 /// Both reads are clamped for the same reason.
+/// Strength of a shadow `t` of the way from its base to its tip. Only a
+/// slight fade: the old third off the tip read as a soft smudge where the
+/// user wanted a sharp prerendered-looking shadow.
+fn shadow_alpha(strength: f32, t: f32) -> f32 {
+    strength * (1.0 - 0.10 * t)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn footprint_box<G: Fn(f32, f32) -> f32>(
     m: &mut Mesh,
@@ -6296,7 +6303,7 @@ fn footprint_box<G: Fn(f32, f32) -> f32>(
         });
         // Softer toward the tip, because the further the floor is from
         // the thing blocking the light the more of the sky reaches it.
-        m.quad_blend(q, [0.0; 3], strength * (1.0 - 0.34 * t));
+        m.quad_blend(q, [0.0; 3], shadow_alpha(strength, t));
     }
 }
 
@@ -6369,7 +6376,7 @@ fn footprint_tent<G: Fn(f32, f32) -> f32>(
             // Softer toward the tip, because the further the floor is
             // from the thing blocking the light the more of the sky
             // reaches it.
-            m.quad_blend(q, [0.0; 3], strength * (1.0 - 0.34 * t));
+            m.quad_blend(q, [0.0; 3], shadow_alpha(strength, t));
         }
     }
 }
@@ -19009,9 +19016,14 @@ mod tests {
             );
         }
     }
+
+    /// A shadow stays nearly as dark at its tip as at its foot.
+    #[test]
+    fn shadows_are_sharp_to_the_tip() {
+        for st in [0.3f32, 0.6, 1.0] {
+            let tip = shadow_alpha(st, 1.0);
+            assert!(shadow_alpha(st, 0.0) == st);
+            assert!(tip >= st * 0.89 && tip < st, "tip {tip} of {st}");
+        }
+    }
 }
-
-
-
-
-
