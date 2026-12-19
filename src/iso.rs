@@ -189,6 +189,25 @@ struct Target {
 type FrameBufs = (Vec<[f32; 3]>, Vec<f32>, Vec<(f32, f32)>);
 
 /// The tile window of the last frame. See its use in `render_into`.
+/// A rendering thread's meshes, between frames: ground, scatter, props
+/// and prop shadows. Rebuilt in place every frame rather than allocated
+/// on the workers and freed on this thread, which was thousands of
+/// frees at the end of every frame, serial.
+#[derive(Default)]
+struct MeshPool {
+    g: Vec<Mesh>,
+    s: Vec<Mesh>,
+    o: Vec<Mesh>,
+    sh: Vec<Mesh>,
+}
+
+/// `n` meshes, emptied, out of `pool`.
+fn meshes(mut pool: Vec<Mesh>, n: usize) -> Vec<Mesh> {
+    pool.truncate(n);
+    pool.resize_with(n, Mesh::default);
+    pool
+}
+
 #[derive(Default)]
 struct TileWin {
     key: Option<((i32, i32), i32, u32, Dimension, u64)>,
@@ -248,6 +267,7 @@ thread_local! {
     /// `Target::new`.
     static FRAME_BUFS: std::cell::Cell<Option<FrameBufs>> = const { std::cell::Cell::new(None) };
     static TILE_WIN: std::cell::Cell<Option<TileWin>> = const { std::cell::Cell::new(None) };
+    static MESH_POOL: std::cell::Cell<Option<MeshPool>> = const { std::cell::Cell::new(None) };
 }
 
 impl Drop for Target {
@@ -296,10 +316,20 @@ struct Sealed {
     nb: usize,
     off: Vec<u32>,
     idx: Vec<u32>,
+    /// Scratch for the sort, kept with the rest.
+    at: Vec<u32>,
 }
 
 impl Sealed {
-    fn of(v: &[Prim], (rows, nb): (usize, usize)) -> Self {
+    fn of(v: &[Prim], bands: (usize, usize)) -> Self {
+        let mut s = Self::default();
+        s.refill(v, bands);
+        s
+    }
+
+    /// `of`, into this one's buffers, so a mesh kept between frames
+    /// sorts without allocating.
+    fn refill(&mut self, v: &[Prim], (rows, nb): (usize, usize)) {
         let span = |p: &Prim| -> Option<(usize, usize)> {
             let top = p.a.1.min(p.b.1).min(p.c.1).floor().max(0.0) as usize / rows;
             if top >= nb {
@@ -308,7 +338,9 @@ impl Sealed {
             let bot = (p.a.1.max(p.b.1).max(p.c.1).ceil().max(0.0) as usize / rows).min(nb - 1);
             Some((top, bot))
         };
-        let mut off = vec![0u32; nb + 1];
+        let Self { off, idx, at, .. } = self;
+        off.clear();
+        off.resize(nb + 1, 0);
         for p in v {
             if let Some((top, bot)) = span(p) {
                 for c in &mut off[top + 1..=bot + 1] {
@@ -319,8 +351,10 @@ impl Sealed {
         for b in 0..nb {
             off[b + 1] += off[b];
         }
-        let mut at: Vec<u32> = off[..nb].to_vec();
-        let mut idx = vec![0u32; off[nb] as usize];
+        at.clear();
+        at.extend_from_slice(&off[..nb]);
+        idx.clear();
+        idx.resize(off[nb] as usize, 0);
         for (i, p) in v.iter().enumerate() {
             if let Some((top, bot)) = span(p) {
                 for c in &mut at[top..=bot] {
@@ -329,7 +363,7 @@ impl Sealed {
                 }
             }
         }
-        Self { rows, nb, off, idx }
+        (self.rows, self.nb) = (rows, nb);
     }
 }
 
@@ -1424,7 +1458,14 @@ struct Mesh {
 impl Mesh {
     /// Sort for a pass with these bands; see `Target::bands`.
     fn seal(&mut self, bands: (usize, usize)) {
-        self.sealed = Some(Sealed::of(&self.v, bands));
+        let mut s = self.sealed.take().unwrap_or_default();
+        s.refill(&self.v, bands);
+        self.sealed = Some(s);
+    }
+
+    /// Empty, keeping every buffer's capacity for the next build.
+    fn reset(&mut self) {
+        self.v.clear();
     }
 
     fn tri(&mut self, a: (f32, f32, f32), b: (f32, f32, f32), c: (f32, f32, f32), rgb: [f32; 3]) {
@@ -10150,17 +10191,15 @@ pub fn render_into(
             lit,
         );
     };
-    let gmeshes: Vec<Mesh> = gorder
-        .par_chunks(BLOCK)
-        .map(|blk| {
-            let mut m = Mesh::default();
-            for &(i, j) in blk {
-                facet(&mut m, i, j);
-            }
-            m.seal(fill_bands);
-            m
-        })
-        .collect();
+    let mut pool = MESH_POOL.with(|c| c.take()).unwrap_or_default();
+    let mut gmeshes = meshes(std::mem::take(&mut pool.g), gorder.len().div_ceil(BLOCK));
+    gmeshes.par_iter_mut().zip(gorder.par_chunks(BLOCK)).for_each(|(m, blk)| {
+        m.reset();
+        for &(i, j) in blk {
+            facet(m, i, j);
+        }
+        m.seal(fill_bands);
+    });
     lap("gbuild");
     // ---- scatter, placed in world space ------------------------------
     //
@@ -10411,19 +10450,19 @@ pub fn render_into(
         wsbase.clear();
         wsbase.resize(spots.len(), SBase::default());
     }
-    let build_s = || -> Vec<Mesh> {
-        spots
-            .par_chunks(BLOCK)
+    let mut smeshes = meshes(std::mem::take(&mut pool.s), spots.len().div_ceil(BLOCK));
+    let build_s = || {
+        smeshes
+            .par_iter_mut()
+            .zip(spots.par_chunks(BLOCK))
             .zip(wsbase.par_chunks_mut(BLOCK))
-            .map(|(blk, sbs)| {
-                let mut m = Mesh::default();
+            .for_each(|((m, blk), sbs)| {
+                m.reset();
                 for (&(i, j), sb) in blk.iter().zip(sbs.iter_mut()) {
-                    spot(&mut m, i, j, sb);
+                    spot(m, i, j, sb);
                 }
                 m.seal(fill_bands);
-                m
-            })
-            .collect()
+            });
     };
     // ---- objects on the ground ---------------------------------------
     //
@@ -17074,29 +17113,31 @@ pub fn render_into(
             );
         }
     };
-    let build_o = || -> Vec<(Mesh, Mesh)> {
-        oorder
-            .par_chunks(BLOCK)
-            .map(|blk| {
-                let mut m = Mesh::default();
-                let mut sh = Mesh::default();
+    let no = oorder.len().div_ceil(BLOCK);
+    let mut omeshes = meshes(std::mem::take(&mut pool.o), no);
+    let mut shmeshes = meshes(std::mem::take(&mut pool.sh), no);
+    let build_o = || {
+        omeshes
+            .par_iter_mut()
+            .zip(shmeshes.par_iter_mut())
+            .zip(oorder.par_chunks(BLOCK))
+            .for_each(|((m, sh), blk)| {
+                m.reset();
+                sh.reset();
                 for &(dx, dy) in blk {
-                    object(&mut m, &mut sh, dx, dy);
+                    object(m, sh, dx, dy);
                 }
                 m.seal(fill_bands);
                 sh.seal(shadow_bands);
-                (m, sh)
-            })
-            .collect()
+            });
     };
     // Scatter and props are built while the ground is rasterised: the
     // builds read nothing the framebuffer holds, and overlapping them
     // fills the pool's idle tails between passes.
-    let ((), (smeshes, built)) = rayon::join(|| t.fill(&gmeshes), || rayon::join(build_s, build_o));
+    rayon::join(|| t.fill(&gmeshes), || rayon::join(build_s, build_o));
     lap("ground+builds");
     t.fill(&smeshes);
     lap("scatter");
-    let (omeshes, shmeshes): (Vec<Mesh>, Vec<Mesh>) = built.into_iter().unzip();
     // Shadows go down after the ground and the scatter and before the
     // props, which is what keeps a shadow off the thing that threw it:
     // the props are opaque and drawn afterwards, so the rule costs
@@ -18219,6 +18260,7 @@ pub fn render_into(
     });
     lap("post+upscale");
     TILE_WIN.with(|c| c.set(Some(win)));
+    MESH_POOL.with(|c| c.set(Some(MeshPool { g: gmeshes, s: smeshes, o: omeshes, sh: shmeshes })));
 }
 
 #[cfg(test)]
