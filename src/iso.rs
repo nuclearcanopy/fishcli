@@ -702,6 +702,33 @@ impl Target {
 /// anything short standing in it.
 const SHADOW_SLACK: f32 = 0.16;
 
+/// `dst.copy_from_slice(src)`, but with non-temporal stores where it can.
+/// The frame goes to shared memory for the terminal to read later, from
+/// another process; carried through this core's cache it only evicts the
+/// next frame's working set.
+fn stream_copy(dst: &mut [u8], src: &[u8]) {
+    assert_eq!(dst.len(), src.len());
+    #[cfg(target_arch = "x86_64")]
+    {
+        use std::arch::x86_64::{__m128i, _mm_loadu_si128, _mm_sfence, _mm_stream_si128};
+        let head = dst.as_ptr().align_offset(16).min(dst.len());
+        dst[..head].copy_from_slice(&src[..head]);
+        let body = (dst.len() - head) / 16 * 16;
+        // SAFETY: `head` aligns the destination to 16 bytes, both ranges
+        // are in bounds, and SSE2 is baseline on x86_64.
+        unsafe {
+            let (d, s) = (dst.as_mut_ptr().add(head), src.as_ptr().add(head));
+            for i in (0..body).step_by(16) {
+                _mm_stream_si128(d.add(i).cast::<__m128i>(), _mm_loadu_si128(s.add(i).cast::<__m128i>()));
+            }
+            _mm_sfence();
+        }
+        dst[head + body..].copy_from_slice(&src[head + body..]);
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    dst.copy_from_slice(src);
+}
+
 /// Bands per worker for the opaque fill, and for the shadow pass. A
 /// shadow is one of the largest primitives in the frame and every band it
 /// crosses is another bin entry, so it wants few.
@@ -17991,12 +18018,11 @@ pub fn render_into(
             let ch = |k: usize| gamma[(((c[k] * vig + b * 0.022).clamp(0.0, 1.0)) * 1023.0) as usize] as u32;
             row[x] = ch(0) | ch(1) << 8 | ch(2) << 16 | 0xFF00_0000;
         }
-        let (first, rest) = dst.split_at_mut(stride);
-        for (d, &sc) in first.chunks_exact_mut(4).zip(cols.iter()) {
-            d.copy_from_slice(&row[sc as usize].to_le_bytes());
-        }
-        for d in rest.chunks_exact_mut(stride) {
-            d.copy_from_slice(first);
+        let wide: Vec<u32> = cols.iter().map(|&sc| row[sc as usize]).collect();
+        // SAFETY: a u32 slice viewed as its bytes.
+        let wide = unsafe { std::slice::from_raw_parts(wide.as_ptr().cast::<u8>(), stride) };
+        for d in dst.chunks_exact_mut(stride) {
+            stream_copy(d, wide);
         }
     });
     lap("post+upscale");
