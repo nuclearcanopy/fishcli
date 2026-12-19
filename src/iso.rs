@@ -729,6 +729,70 @@ fn stream_copy(dst: &mut [u8], src: &[u8]) {
     dst.copy_from_slice(src);
 }
 
+/// The body of `Band::tri_bias`'s row loop, eight pixels at a time, the
+/// last group masked to the span; returns how many pixels it covered (all
+/// of them, or none without AVX2), and the scalar loop does the rest. Same arithmetic
+/// in the same order (a multiply then an add, never fused), so a pixel
+/// comes out bit for bit as the scalar loop would make it.
+#[allow(clippy::too_many_arguments)]
+#[inline]
+fn span8(
+    dep: &mut [f32],
+    col: &mut [[f32; 3]],
+    x0: i32,
+    w_row: [f32; 3],
+    gx: [f32; 3],
+    d_row: f32,
+    dgx: f32,
+    rgb: [f32; 3],
+) -> usize {
+    #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
+    {
+        use std::arch::x86_64::*;
+        let n = dep.len();
+        // SAFETY: AVX2 is enabled at compile time, and every load and
+        // store is masked to lanes k + i < n = dep.len().
+        unsafe {
+            let lane = _mm256_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7);
+            let (r0, r1, r2) = (_mm256_set1_ps(w_row[0]), _mm256_set1_ps(w_row[1]), _mm256_set1_ps(w_row[2]));
+            let (g0, g1, g2) = (_mm256_set1_ps(gx[0]), _mm256_set1_ps(gx[1]), _mm256_set1_ps(gx[2]));
+            let (dr, dg) = (_mm256_set1_ps(d_row), _mm256_set1_ps(dgx));
+            let zero = _mm256_setzero_ps();
+            let mut k = 0;
+            while k < n {
+                let inside = _mm256_cmpgt_epi32(_mm256_set1_epi32((n - k) as i32), lane);
+                let fx = _mm256_cvtepi32_ps(_mm256_add_epi32(_mm256_set1_epi32(x0 + k as i32), lane));
+                let w0 = _mm256_add_ps(r0, _mm256_mul_ps(g0, fx));
+                let w1 = _mm256_add_ps(r1, _mm256_mul_ps(g1, fx));
+                let w2 = _mm256_add_ps(r2, _mm256_mul_ps(g2, fx));
+                let d = _mm256_add_ps(dr, _mm256_mul_ps(dg, fx));
+                let p = dep.as_mut_ptr().add(k);
+                let old = _mm256_maskload_ps(p, inside);
+                let m = _mm256_and_ps(
+                    _mm256_and_ps(_mm256_cmp_ps::<_CMP_GE_OQ>(w0, zero), _mm256_cmp_ps::<_CMP_GE_OQ>(w1, zero)),
+                    _mm256_and_ps(_mm256_cmp_ps::<_CMP_GE_OQ>(w2, zero), _mm256_cmp_ps::<_CMP_LT_OQ>(d, old)),
+                );
+                let m = _mm256_and_ps(m, _mm256_castsi256_ps(inside));
+                let mut bits = _mm256_movemask_ps(m) as u32;
+                if bits != 0 {
+                    _mm256_maskstore_ps(p, _mm256_castps_si256(m), d);
+                    while bits != 0 {
+                        col[k + bits.trailing_zeros() as usize] = rgb;
+                        bits &= bits - 1;
+                    }
+                }
+                k += 8;
+            }
+            return n;
+        }
+    }
+    #[allow(unreachable_code)]
+    {
+        let _ = (dep, col, x0, w_row, gx, d_row, dgx, rgb);
+        0
+    }
+}
+
 /// Bands per worker for the opaque fill, and for the shadow pass. A
 /// shadow is one of the largest primitives in the frame and every band it
 /// crosses is another bin entry, so it wants few.
@@ -951,7 +1015,9 @@ impl Band<'_> {
                 let row = ((y - self.y0) * self.w) as usize;
                 let span = row + lo as usize..=row + hi as usize;
                 let (dep, col) = (&mut self.depth[span.clone()], &mut self.col[span]);
-                for (x, (dp, cp)) in (lo - min_x..).zip(dep.iter_mut().zip(col.iter_mut())) {
+                let done = span8(dep, col, lo - min_x, w_row, gx, d_row, dgx, rgb);
+                let (dep, col) = (&mut dep[done..], &mut col[done..]);
+                for (x, (dp, cp)) in (lo - min_x + done as i32..).zip(dep.iter_mut().zip(col.iter_mut())) {
                     let fx = x as f32;
                     let w = [
                         w_row[0] + gx[0] * fx,
