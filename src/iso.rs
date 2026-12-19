@@ -204,6 +204,29 @@ struct TileWin {
     expo: Vec<f32>,
     fet: Vec<f32>,
     vbase: Vec<VBase>,
+    sbase: Vec<SBase>,
+}
+
+/// The static half of a scatter spot, kept with the tile window and
+/// filled in lazily like `VBase`.
+#[derive(Clone, Copy, Default)]
+struct SBase {
+    /// 0: nothing yet, 1: position, 2: what it grows, and for a spot
+    /// that grows something, its colour and land relief.
+    state: u8,
+    stone: bool,
+    bush: bool,
+    tuft: bool,
+    /// `land` and `col` are filled in.
+    kept: bool,
+    fx: f32,
+    fz: f32,
+    h: f32,
+    wet: f32,
+    sd: f32,
+    arid: f32,
+    land: f32,
+    col: [f32; 3],
 }
 
 /// The static half of a ground vertex, kept with the tile window and
@@ -8601,6 +8624,7 @@ pub fn render_into(
         expo: ref mut wexpo,
         fet: ref mut wfet,
         vbase: ref mut wvbase,
+        sbase: ref mut wsbase,
         ..
     } = win;
     if fresh {
@@ -10164,25 +10188,46 @@ pub fn render_into(
     });
     // Same split as the ground: build on the pool, fill in order. Each
     // spot costs a field sample plus, on water, a wave evaluation.
-    let spot = |t: &mut Mesh, i: i32, j: i32| {
+    let spot = |t: &mut Mesh, i: i32, j: i32, sb: &mut SBase| {
         let wxk = player.0 * SCAT + i;
         let wyk = player.1 * SCAT + j;
-        let jx = (r01(wxk, wyk, 0x1A1) - 0.5) * sstep * 0.9;
-        let jz = (r01(wxk, wyk, 0x1A2) - 0.5) * sstep * 0.9;
-        let fx = i as f32 * sstep + jx;
-        let fz = j as f32 * sstep + jz;
+        if sb.state == 0 {
+            let jx = (r01(wxk, wyk, 0x1A1) - 0.5) * sstep * 0.9;
+            let jz = (r01(wxk, wyk, 0x1A2) - 0.5) * sstep * 0.9;
+            sb.fx = i as f32 * sstep + jx;
+            sb.fz = j as f32 * sstep + jz;
+            sb.state = 1;
+        }
+        let (fx, fz) = (sb.fx, sb.fz);
         // Cheap reject first: height only lifts a point up the screen.
         let (fsx, fsy) = flat_screen(fx, fz);
         if fsx < -mside || fsx > lw as f32 + mside || fsy < -mtop || fsy > lh as f32 + mbot {
             return;
         }
-        let (h, c, gra, st, wet) = sample(fx, fz);
-        // Scatter takes the road's wear with it, or the gravel in a
-        // rut comes out the pale colour of the crown and fills the
-        // one part of the street that is meant to be worn smooth.
-        let bio = bfx(player.0 as f32 + fx, player.1 as f32 + fz);
-        let roll = r01(wxk, wyk, 0x1A3);
-        let sd = shore(fx, fz);
+        // What this spot grows, decided once per tile window: most
+        // spots grow nothing and need neither relief nor occlusion.
+        if sb.state == 1 {
+            let (h, c, gra, st, wet) = sample(fx, fz);
+            let bio = bfx(player.0 as f32 + fx, player.1 as f32 + fz);
+            let roll = r01(wxk, wyk, 0x1A3);
+            sb.sd = shore(fx, fz);
+            sb.stone = st > 0.12 && roll < st * 0.85;
+            sb.bush = gra > 0.25 && bio.arid > 0.25 && roll < bio.arid * 0.0048;
+            sb.tuft = gra > 0.25 && roll < (0.14 + gra * 0.42) * bio.veg;
+            (sb.h, sb.wet, sb.arid) = (h, wet, bio.arid);
+            if sb.stone || sb.bush || sb.tuft || sb.sd < 5.0 {
+                // Scatter takes the road's wear with it, or the gravel in
+                // a rut comes out the pale colour of the crown and fills
+                // the one part of the street that is meant to be worn
+                // smooth.
+                sb.col = worn(c, fx, fz);
+                sb.land = land_at(fx, fz);
+                sb.kept = true;
+            }
+            sb.state = 2;
+        }
+        let (h, c, wet, sd) = (sb.h, sb.col, sb.wet, sb.sd);
+        let (stone, bush, tuft) = (sb.stone, sb.bush, sb.tuft);
         let in_vortex = || {
             let (wxf, wzf) = (player.0 as f32 + fx, player.1 as f32 + fz);
             vort.iter().any(|v| {
@@ -10190,17 +10235,14 @@ pub fn render_into(
                 dx * dx + dz * dz < v.r * v.r
             })
         };
-        // What this spot grows, decided before the costly part: most
-        // spots grow nothing and need neither relief nor occlusion.
-        let stone = st > 0.12 && roll < st * 0.85;
-        let bush = gra > 0.25 && bio.arid > 0.25 && roll < bio.arid * 0.0048;
-        let tuft = gra > 0.25 && roll < (0.14 + gra * 0.42) * bio.veg;
         let foam = sd < 5.0 || in_vortex();
         if !(stone || bush || tuft || foam) {
             return;
         }
-        let c = worn(c, fx, fz);
-        let hh = h + relief(fx, fz, wet);
+        // Only vortex spray reaches here without a kept relief, and it
+        // needs no colour.
+        let land = if sb.kept { sb.land } else { land_at(fx, fz) };
+        let hh = h + relief_on(fx, fz, wet, land);
         let (sxp, syp, _) = cam.project(V3::new(fx, hh, fz));
         if sxp < -4.0 || sxp > lw as f32 + 4.0 || syp < -12.0 || syp > lh as f32 + 4.0 {
             return;
@@ -10348,7 +10390,7 @@ pub fn render_into(
             // Flowers, but not on dry ground: a wildflower head in the
             // middle of a desert is the single loudest wrong pixel the
             // old renderer put on screen.
-            if rh > 0.90 && bio.arid < 0.3 {
+            if rh > 0.90 && sb.arid < 0.3 {
                 let pal = [
                     [0.90, 0.82, 0.32],
                     [0.82, 0.36, 0.44],
@@ -10365,13 +10407,18 @@ pub fn render_into(
             }
         }
     };
+    if fresh {
+        wsbase.clear();
+        wsbase.resize(spots.len(), SBase::default());
+    }
     let build_s = || -> Vec<Mesh> {
         spots
             .par_chunks(BLOCK)
-            .map(|blk| {
+            .zip(wsbase.par_chunks_mut(BLOCK))
+            .map(|(blk, sbs)| {
                 let mut m = Mesh::default();
-                for &(i, j) in blk {
-                    spot(&mut m, i, j);
+                for (&(i, j), sb) in blk.iter().zip(sbs.iter_mut()) {
+                    spot(&mut m, i, j, sb);
                 }
                 m.seal(fill_bands);
                 m
