@@ -793,6 +793,83 @@ fn span8(
     }
 }
 
+/// `tri_mask`'s pixel loop, eight pixels at a time: edges, depth and
+/// coverage in vectors, then the accumulation, scalar, for the lanes that
+/// take any. Same operations in the same order as the scalar loop, so the
+/// mask comes out bit for bit the same. Returns how many pixels it
+/// covered: all of them, or none without AVX2.
+#[allow(clippy::too_many_arguments)]
+#[inline]
+fn mask8(
+    mask: &mut [(f32, f32)],
+    depth: &[f32],
+    x0: i32,
+    w_row: [f32; 3],
+    gx: [f32; 3],
+    d_row: f32,
+    dgx: f32,
+    sc: [f32; 3],
+    half: [f32; 3],
+    amount: f32,
+) -> usize {
+    #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
+    {
+        use std::arch::x86_64::*;
+        let n = depth.len();
+        // SAFETY: AVX2 is enabled at compile time; the depth load is
+        // masked to lanes k + i < n, and the scalar writes are indexed
+        // only by lanes that passed that mask.
+        unsafe {
+            let lane = _mm256_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7);
+            let r = [_mm256_set1_ps(w_row[0]), _mm256_set1_ps(w_row[1]), _mm256_set1_ps(w_row[2])];
+            let g = [_mm256_set1_ps(gx[0]), _mm256_set1_ps(gx[1]), _mm256_set1_ps(gx[2])];
+            let s = [_mm256_set1_ps(sc[0]), _mm256_set1_ps(sc[1]), _mm256_set1_ps(sc[2])];
+            let hf = [_mm256_set1_ps(half[0]), _mm256_set1_ps(half[1]), _mm256_set1_ps(half[2])];
+            let (dr, dg) = (_mm256_set1_ps(d_row), _mm256_set1_ps(dgx));
+            let (zero, one, mid) = (_mm256_setzero_ps(), _mm256_set1_ps(1.0), _mm256_set1_ps(0.5));
+            let mut covs = [0.0f32; 8];
+            let mut k = 0;
+            while k < n {
+                let inside = _mm256_cmpgt_epi32(_mm256_set1_epi32((n - k) as i32), lane);
+                let fx = _mm256_cvtepi32_ps(_mm256_add_epi32(_mm256_set1_epi32(x0 + k as i32), lane));
+                let mut full = _mm256_castsi256_ps(_mm256_set1_epi32(-1));
+                let mut f = one;
+                for j in 0..3 {
+                    let e = _mm256_add_ps(r[j], _mm256_mul_ps(g[j], fx));
+                    full = _mm256_and_ps(full, _mm256_cmp_ps::<_CMP_GE_OQ>(e, hf[j]));
+                    let c = _mm256_add_ps(_mm256_mul_ps(e, s[j]), mid);
+                    f = _mm256_min_ps(f, _mm256_min_ps(_mm256_max_ps(c, zero), one));
+                }
+                let cov = _mm256_blendv_ps(f, one, full);
+                let d = _mm256_add_ps(dr, _mm256_mul_ps(dg, fx));
+                let old = _mm256_maskload_ps(depth.as_ptr().add(k), inside);
+                let m = _mm256_and_ps(
+                    _mm256_and_ps(_mm256_cmp_ps::<_CMP_GT_OQ>(cov, zero), _mm256_cmp_ps::<_CMP_LE_OQ>(d, old)),
+                    _mm256_castsi256_ps(inside),
+                );
+                let mut bits = _mm256_movemask_ps(m) as u32;
+                if bits != 0 {
+                    _mm256_storeu_ps(covs.as_mut_ptr(), cov);
+                    while bits != 0 {
+                        let i = bits.trailing_zeros() as usize;
+                        let mm = &mut mask[k + i];
+                        mm.1 = mm.1.max(amount);
+                        mm.0 = (mm.0 + amount * covs[i]).min(mm.1);
+                        bits &= bits - 1;
+                    }
+                }
+                k += 8;
+            }
+            return n;
+        }
+    }
+    #[allow(unreachable_code)]
+    {
+        let _ = (mask, depth, x0, w_row, gx, d_row, dgx, sc, half, amount);
+        0
+    }
+}
+
 /// Bands per worker for the opaque fill, and for the shadow pass. A
 /// shadow is one of the largest primitives in the frame and every band it
 /// crosses is another bin entry, so it wants few.
@@ -890,7 +967,9 @@ fn tri_mask(
         }
         if lo <= hi {
             let row = ((y - y0) * w) as usize;
-            for x in lo..=hi {
+            let span = row + lo as usize..=row + hi as usize;
+            let done = mask8(&mut mask[span.clone()], &depth[span], lo - min_x, w_row, gx, d_row, dgx, sc, half, amount);
+            for x in lo + done as i32..=hi {
                 let fx = (x - min_x) as f32;
                 let e = [
                     w_row[0] + gx[0] * fx,
