@@ -1636,14 +1636,14 @@ fn tree_offsets(sp: TreeSpecies) -> &'static [(i32, i32, TreePart)] {
 
 // At most one tree per (TREE_GRID_W x TREE_GRID_H) cell. The winner is the
 // candidate inside the grid block with the smallest hash that also passes
-// its density roll. Spacing is generous so trees never overlap.
-const TREE_GRID_W: i32 = 6;
-const TREE_GRID_H: i32 = 3;
+// its density roll. Square on square ground; it was 6 by 3 for 2:1 glyphs.
+const TREE_GRID_W: i32 = 4;
+const TREE_GRID_H: i32 = 4;
 
 // Ring trees are gated by an extra coarse quantization so a lake gets a
-// sparse handful of perimeter trees, not a continuous wall.
-const RING_PATCH_W: i32 = 8;
-const RING_PATCH_H: i32 = 3;
+// sparse handful of perimeter trees, not a continuous wall. Was 8 by 3.
+const RING_PATCH_W: i32 = 5;
+const RING_PATCH_H: i32 = 5;
 
 fn tree_density_at(x: i32, y: i32, seed: u32, base: f32) -> f32 {
     let info = cached_water_info(x, y, seed);
@@ -5040,18 +5040,19 @@ pub fn ocean_island_tile_at(x: i32, y: i32, seed: u32) -> Option<Tile> {
     if y < 25 {
         return None;
     }
-    const CELL_W: i32 = 70;
-    const CELL_H: i32 = 35;
+    // Square cells, at the old area: they were 70 by 35 for 2:1 glyphs.
+    const CELL_W: i32 = 50;
+    const CELL_H: i32 = 50;
     let cx = x.div_euclid(CELL_W);
     let cy = y.div_euclid(CELL_H);
     let h = hash2(cx, cy, seed.wrapping_add(0x151A_DDDD));
-    // ~1 island per 4 cells. With 70×35 cells that's ~one per ~10k tiles.
+    // ~1 island per 4 cells. With 50x50 cells that's ~one per ~10k tiles.
     if h % 4 != 0 {
         return None;
     }
     // Jitter the anchor inside the cell so islands don't tile in a grid.
-    let ax = cx * CELL_W + (((h >> 8) & 0x3F) as i32) + 2;
-    let ay = cy * CELL_H + (((h >> 14) & 0x1F) as i32) + 2;
+    let ax = cx * CELL_W + ((h >> 8) % (CELL_W as u32 - 4)) as i32 + 2;
+    let ay = cy * CELL_H + ((h >> 16) % (CELL_H as u32 - 4)) as i32 + 2;
     if ay < 25 {
         return None;
     }
@@ -5211,18 +5212,20 @@ fn ocean_depth_compute(world: &World, x: i32, y: i32) -> u32 {
 
 // ---- water hotspots ---------------------------------------------------
 //
-// Sparse 3-wide x 4-tall patches on the water surface that pulse with a
+// Sparse 4x4 patches on the water surface that pulse with a
 // spinner animation. Catching a fish whose bobber sits on a hotspot fires
 // the +25% catch-speed bonus and skips the trash roll. Hotspot anchors
 // are deterministic from the world seed so a player can spot one and
 // throw at it deliberately.
 
 pub const HOTSPOT_W: i32 = 4;
-pub const HOTSPOT_H: i32 = 3;
+pub const HOTSPOT_H: i32 = 4;
 
-/// 16-cell windowing grid; one hotspot may anchor inside each cell.
-const HOTSPOT_CELL_W: i32 = 28;
-const HOTSPOT_CELL_H: i32 = 20;
+/// Windowing grid; one hotspot may anchor inside each cell. Square, and
+/// sized so a hotspot covers the same share of water as the old 4x3
+/// patch in a 28x20 cell.
+const HOTSPOT_CELL_W: i32 = 27;
+const HOTSPOT_CELL_H: i32 = 27;
 
 /// If (x, y) sits inside an active hotspot, return its top-left anchor
 /// and the (dx, dy) offset within the patch. Only checks the (cx-1, cy)
