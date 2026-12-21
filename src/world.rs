@@ -5207,6 +5207,13 @@ fn is_mine_entrance_anchor(x: i32, y: i32, seed: u32) -> bool {
     if cached_water_body_at(x, y, seed) {
         return false;
     }
+    let rank = |xx: i32, yy: i32| {
+        let h = hash2(xx, yy, seed.wrapping_add(0xE17E_ED01));
+        (h % 48000 == 7).then_some(h)
+    };
+    if outranked(x, y, MINE_APART, h, rank) {
+        return false;
+    }
     // Also reject if any of the 5 frame cells (3 wide x 2 tall above the
     // anchor) would sit on water · that's how entrances were spawning
     // half-in-a-lake and the player couldn't reach them.
@@ -5414,6 +5421,13 @@ pub fn is_lakebed_entrance_anchor(x: i32, y: i32, seed: u32) -> bool {
         i.island_grass || i.island_sand
     };
     if !on_island(x, y) {
+        return false;
+    }
+    let rank = |xx: i32, yy: i32| {
+        let h = hash2(xx, yy, seed.wrapping_add(0x1A4E_BED0));
+        (h % 3600 == 3).then_some(h)
+    };
+    if outranked(x, y, LAKEBED_APART, h, rank) {
         return false;
     }
     for dx in -1..=1i32 {
@@ -6076,6 +6090,46 @@ pub fn road_kerbs(x: i32, y: i32, r: &RoadCell) -> (bool, bool) {
 }
 const WELL_CELL: i32 = 60;
 
+/// Least distance between two of the same thing standing in the wild.
+/// Each is placed by its own sparse hash, and a hash does not know its
+/// neighbours: left alone, two wells or two mine heads turn up side by
+/// side often enough to look like a mistake.
+const WELL_APART: i32 = 150;
+const MINE_APART: i32 = 170;
+const LAKEBED_APART: i32 = 120;
+const PORTAL_APART: i32 = 220;
+
+/// Whether another tile within `r` has a stronger claim to be the one
+/// of its kind here. `claim` is the bare hash test of the kind, so the
+/// answer is the same whichever of the two is asked first.
+fn outranked(x: i32, y: i32, r: i32, mine: u32, claim: impl Fn(i32, i32) -> Option<u32>) -> bool {
+    for yy in y - r..=y + r {
+        for xx in x - r..=x + r {
+            if (xx, yy) == (x, y) {
+                continue;
+            }
+            if let Some(c) = claim(xx, yy) {
+                if (c, xx, yy) < (mine, x, y) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+/// The well a `WELL_CELL` cell would hold, and its rank.
+fn well_site(cx: i32, cy: i32, seed: u32) -> Option<(i32, i32, u32)> {
+    let h = hash2(cx, cy, seed.wrapping_add(0xDEAD_BABE));
+    // ~25% of WELL_CELL cells host a well
+    if h % 4 != 0 {
+        return None;
+    }
+    let ox = ((h >> 4) as i32).rem_euclid(WELL_CELL);
+    let oy = ((h >> 12) as i32).rem_euclid(WELL_CELL);
+    Some((cx * WELL_CELL + ox, cy * WELL_CELL + oy, h))
+}
+
 fn well_at(x: i32, y: i32, seed: u32) -> bool {
     if in_village_zone(x, y) {
         return false;
@@ -6083,19 +6137,33 @@ fn well_at(x: i32, y: i32, seed: u32) -> bool {
     if y >= 4 {
         return false;
     }
-    if cached_water_body_at(x, y, seed) {
-        return false;
-    }
     let cx = x.div_euclid(WELL_CELL);
     let cy = y.div_euclid(WELL_CELL);
-    let h = hash2(cx, cy, seed.wrapping_add(0xDEAD_BABE));
-    // ~25% of WELL_CELL cells host a well
-    if h % 4 != 0 {
+    let Some((wx, wy, h)) = well_site(cx, cy, seed) else {
+        return false;
+    };
+    if (wx, wy) != (x, y) || cached_water_body_at(x, y, seed) {
         return false;
     }
-    let ox = ((h >> 4) as i32).rem_euclid(WELL_CELL);
-    let oy = ((h >> 12) as i32).rem_euclid(WELL_CELL);
-    cx * WELL_CELL + ox == x && cy * WELL_CELL + oy == y
+    // A stronger well nearby takes the ground.
+    let reach = WELL_APART / WELL_CELL + 1;
+    for dy in -reach..=reach {
+        for dx in -reach..=reach {
+            if (dx, dy) == (0, 0) {
+                continue;
+            }
+            if let Some((ox, oy, oh)) = well_site(cx + dx, cy + dy, seed) {
+                if (ox - x).abs().max((oy - y).abs()) <= WELL_APART && (oh, ox, oy) < (h, x, y) {
+                    return false;
+                }
+            }
+        }
+    }
+    // Every settlement has a well in its square already.
+    let r = 60;
+    !villages_in_rect(x - r, y - r, x + r, y + r, seed)
+        .iter()
+        .any(|v| (v.ax - x).abs().max((v.ay - y).abs()) <= r)
 }
 
 /// Colour of whatever covers open ground in a biome: grass in a meadow,
@@ -6141,6 +6209,44 @@ const PORTAL_FRAME_OFFSETS: &[(i32, i32)] = &[
 /// validate the surrounding 5x4 footprint · that's `dim_portal_for`'s job
 /// once we've decided the cell is a plausible anchor.
 fn dim_portal_candidate(x: i32, y: i32, seed: u32) -> Option<Dimension> {
+    let dest = dim_portal_roll(x, y, seed)?;
+    let (m, rem) = portal_gate(dest)?;
+    let salt = seed.wrapping_add(0xD17F_02A1);
+    let rank = |xx: i32, yy: i32| {
+        let h = hash2(xx, yy, salt);
+        (h % m == rem).then_some(h)
+    };
+    if outranked(x, y, PORTAL_APART, hash2(x, y, salt), rank) {
+        return None;
+    }
+    Some(dest)
+}
+
+/// The hash gate of each arched portal: (modulus, remainder), as rolled
+/// in `dim_portal_roll`.
+fn portal_gate(d: Dimension) -> Option<(u32, u32)> {
+    Some(match d {
+        Dimension::Pyramid => (90000, 13),
+        Dimension::HotSpring => (220000, 23),
+        Dimension::Iceshelf => (180000, 17),
+        Dimension::SwampCave => (200000, 19),
+        Dimension::BogCathedral => (240000, 7),
+        Dimension::MirrorLake => (220000, 31),
+        Dimension::Crater => (320000, 41),
+        Dimension::Colosseum => (420000, 51),
+        _ => return None,
+    })
+}
+
+fn dim_portal_roll(x: i32, y: i32, seed: u32) -> Option<Dimension> {
+    // The hash first: all but a few tiles in a hundred thousand stop
+    // here, before the water and biome lookups.
+    let h = hash2(x, y, seed.wrapping_add(0xD17F_02A1));
+    const GATES: [(u32, u32); 8] =
+        [(90000, 13), (220000, 23), (180000, 17), (200000, 19), (240000, 7), (220000, 31), (320000, 41), (420000, 51)];
+    if !GATES.iter().any(|&(m, r)| h % m == r) {
+        return None;
+    }
     if in_village_zone(x, y) {
         return None;
     }
@@ -6151,7 +6257,6 @@ fn dim_portal_candidate(x: i32, y: i32, seed: u32) -> Option<Dimension> {
         return None;
     }
     let b = cached_biome_at(x, y, seed);
-    let h = hash2(x, y, seed.wrapping_add(0xD17F_02A1));
     if h % 90000 == 13 && matches!(b, Biome::Desert) {
         return Some(Dimension::Pyramid);
     }
@@ -8276,4 +8381,43 @@ mod tests {
         out.extend_from_slice(&px);
         std::fs::write(format!("{dir}/hydro.ppm"), out).unwrap();
     }
+    /// Two of the same wild structure never stand close together.
+    #[test]
+    fn identical_structures_keep_their_distance() {
+        for seed in [0xDEAD_BEEFu32, 7] {
+            let (mut wells, mut mines, mut gates) = (Vec::new(), Vec::new(), Vec::new());
+            for y in -1400..4 {
+                for x in -1400..1400 {
+                    if well_at(x, y, seed) {
+                        wells.push((x, y));
+                    }
+                    if is_mine_entrance_anchor(x, y, seed) {
+                        mines.push((x, y));
+                    }
+                    if let Some(d) = dim_portal_candidate(x, y, seed) {
+                        gates.push((x, y, d));
+                    }
+                }
+            }
+            assert!(wells.len() > 5 && !mines.is_empty(), "seed {seed}: {} wells, {} mines", wells.len(), mines.len());
+            let near = |a: (i32, i32), b: (i32, i32)| (a.0 - b.0).abs().max((a.1 - b.1).abs());
+            for (i, a) in wells.iter().enumerate() {
+                for b in &wells[i + 1..] {
+                    assert!(near(*a, *b) > WELL_APART, "wells at {a:?} and {b:?}");
+                }
+            }
+            for (i, a) in mines.iter().enumerate() {
+                for b in &mines[i + 1..] {
+                    assert!(near(*a, *b) > MINE_APART, "mines at {a:?} and {b:?}");
+                }
+            }
+            for (i, a) in gates.iter().enumerate() {
+                for b in &gates[i + 1..] {
+                    assert!(a.2 != b.2 || near((a.0, a.1), (b.0, b.1)) > PORTAL_APART, "gates at {a:?} and {b:?}");
+                }
+            }
+            println!("seed {seed}: {} wells, {} mines, {} gates in 2800x1400", wells.len(), mines.len(), gates.len());
+        }
+    }
+
 }
