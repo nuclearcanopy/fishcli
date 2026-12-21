@@ -8,7 +8,7 @@
 //! across it (0 to 1, lane 0's outer rail at 0), and `y` is world
 //! height. Both orientations then share one model.
 
-use super::{jit, r01, Cam, Mesh, V3, DECK_RISE, PX, WRIGHT};
+use super::{jit, r01, Cam, Light, Mesh, V3, DECK_RISE, PX, WRIGHT};
 use crate::hydro::{HTile, BRIDGE_END, BRIDGE_EW, BRIDGE_GAP, BRIDGE_KIND, BRIDGE_LOG, BRIDGE_STONE, BRIDGE_TIMBER};
 
 /// The water a bridge stands in: `tile_h` of a deck tile.
@@ -304,11 +304,11 @@ impl Span<'_> {
         }
     }
 
-    /// A torch burning at `(a, c, y)`, with a pool of its light on the
-    /// ground round it after dark. The flame's core is solid so it is
-    /// never lost; the light round it goes to `gl`.
+    /// A torch burning at `(a, c, y)`, registered as a `Light` for the
+    /// pool round it after dark. The flame's core is solid so it is
+    /// never lost; the halo goes to `gl`.
     #[allow(clippy::too_many_arguments)]
-    fn torch(&self, t: &mut Mesh, gl: &mut Mesh, a: f32, c: f32, y: f32, floor: &dyn Fn(f32, f32) -> f32) {
+    fn torch(&self, t: &mut Mesh, gl: &mut Mesh, a: f32, c: f32, y: f32) {
         let iron = [0.16, 0.15, 0.15];
         self.beam(t, a - 0.09, a + 0.09, c - 0.09, c + 0.09, (y - 0.06, y - 0.06), (y + 0.05, y + 0.05), iron);
         let (kx, ky) = self.key();
@@ -323,30 +323,10 @@ impl Span<'_> {
             let p = |x: f32, y: f32, z: f32| self.cam.project(V3::new(x, y, z));
             t.quad([p(x - bx, fy + r, z - bz), p(x + bx, fy + r, z + bz), p(x + bx, fy - r, z + bz), p(x - bx, fy - r, z - bz)], core);
         }
-        if self.lamp > 0.02 {
-            // Light on the deck and the paving round the foot.
-            const N: i32 = 6;
-            const R: f32 = 1.5;
-            let st = 2.0 * R / N as f32;
-            for i in 0..N {
-                for j in 0..N {
-                    let (ua, uc) = (-R + st * i as f32, -R + st * j as f32);
-                    let (ma, mc) = (ua + st * 0.5, uc + st * 0.5);
-                    let d = (ma * ma + mc * mc).sqrt() / R;
-                    if d >= 1.0 {
-                        continue;
-                    }
-                    let al = 0.40 * self.lamp * (1.0 - d) * flick;
-                    let q = [(ua, uc), (ua + st, uc), (ua + st, uc + st), (ua, uc + st)].map(|(da, dc)| {
-                        let (pa, pc) = (a + da, c + dc);
-                        self.p(pa, pc, floor(pa, pc) + 0.02)
-                    });
-                    gl.quad_blend(q, [1.0, 0.66, 0.30], al);
-                }
-            }
-            self.glow(gl, a, c, fy, 0.80, [1.0, 0.55, 0.22], 0.12 * self.lamp * flick);
-            self.glow(gl, a, c, fy, 0.36, [1.0, 0.58, 0.22], 0.30 * self.lamp * flick);
-        }
+        // The light on the deck and the paving round the foot is
+        // `relight`'s, off this.
+        let (x, z) = self.xz(a, c);
+        gl.light(Light::flame(V3::new(x, fy, z), [0.90, 0.50, 0.21], 3.4));
         self.glow(gl, a, c, fy + 0.03, 0.16, [1.0, 0.55, 0.16], (0.60 + 0.3 * self.lamp) * flick);
         self.glow(gl, a, c, fy, 0.08, core, 1.0);
     }
@@ -363,20 +343,6 @@ impl Span<'_> {
             (BRIDGE_TIMBER, true) => self.timber_fallen(t),
             (_, false) => self.stone(t, gl),
             (_, true) => self.stone_fallen(t),
-        }
-    }
-
-    /// Height to stand a thing on at `(a, c)` near this tile: the deck
-    /// where there is one, the ground past its ends.
-    fn floor(&self, a: f32, c: f32) -> f32 {
-        let u = self.u(a);
-        let l = self.hl() as f32 + 0.5;
-        if u.abs() <= l && (0.0..=self.wide() as f32).contains(&(c + self.h.bj as f32)) {
-            self.yu(u)
-        } else {
-            // On the approach paving.
-            let (x, z) = self.xz(a, c);
-            (self.ground)(x, z) + 0.13
         }
     }
 
@@ -872,7 +838,6 @@ impl Span<'_> {
         // Newel posts with torches at both ends, and on the parapet
         // half way over a long bridge.
         let newel = self.tint([0.48, 0.45, 0.40], 7, 0xB30B, 0.04);
-        let floor = |a: f32, c: f32| self.floor(a, c);
         if end {
             // Paving first: light is blended without depth, so anything
             // drawn after a torch over its glow would put it out.
@@ -885,14 +850,14 @@ impl Span<'_> {
                 let y = self.y(an);
                 self.post(t, an, cn, 0.17, bed, y + 0.78, newel);
                 self.beam(t, an - 0.21, an + 0.21, cn - 0.21, cn + 0.21, (y + 0.78, y + 0.78), (y + 0.87, y + 0.87), [newel[0] * 1.15, newel[1] * 1.15, newel[2] * 1.15]);
-                self.torch(t, gl, an, cn, y + 0.92, &floor);
+                self.torch(t, gl, an, cn, y + 0.92);
             }
         } else if k == 0 && hl >= 6 && stub.is_none() {
             for (on, cn) in [(lo, 0.08), (hi, 0.92)] {
                 if on {
                     let y = self.y(0.5) + PAR + 0.05;
                     self.post(t, 0.5, cn, 0.035, y, y + 0.42, [0.16, 0.15, 0.15]);
-                    self.torch(t, gl, 0.5, cn, y + 0.46, &floor);
+                    self.torch(t, gl, 0.5, cn, y + 0.46);
                 }
             }
         }

@@ -1498,6 +1498,36 @@ struct Mesh {
     v: Vec<Prim>,
     /// Band order for one pass, once built: see `Target::bin`.
     sealed: Option<Sealed>,
+    /// Light sources the builder met, for `relight`.
+    lights: Vec<Light>,
+}
+
+/// A source of light after dark: a lantern, a torch, a fire, a lit
+/// window. Builders register one with `Mesh::light` wherever they draw
+/// the flame or the pane; `relight` lays them over the finished frame,
+/// scaled by how dark it is, so nothing here costs anything by day.
+#[derive(Clone, Copy)]
+struct Light {
+    /// Local world position, the same space `Cam::project` takes.
+    p: V3,
+    /// Colour at full strength.
+    rgb: [f32; 3],
+    /// Where it dies out, in world units. Capped at `LIGHT_REACH`.
+    reach: f32,
+    /// World plan direction a window throws its light along; zero for
+    /// a flame, which lights all round.
+    out: (f32, f32),
+    /// Flicker depth: zero for a lamp behind glass.
+    flick: f32,
+}
+
+impl Light {
+    fn flame(p: V3, rgb: [f32; 3], reach: f32) -> Self {
+        Self { p, rgb, reach, out: (0.0, 0.0), flick: 0.10 }
+    }
+    fn window(p: V3, rgb: [f32; 3], reach: f32, out: (f32, f32)) -> Self {
+        Self { p, rgb, reach, out, flick: 0.0 }
+    }
 }
 
 impl Mesh {
@@ -1511,6 +1541,11 @@ impl Mesh {
     /// Empty, keeping every buffer's capacity for the next build.
     fn reset(&mut self) {
         self.v.clear();
+        self.lights.clear();
+    }
+
+    fn light(&mut self, l: Light) {
+        self.lights.push(l);
     }
 
     fn tri(&mut self, a: (f32, f32, f32), b: (f32, f32, f32), c: (f32, f32, f32), rgb: [f32; 3]) {
@@ -5394,6 +5429,16 @@ where
         );
     }
 
+    /// Register a flame at a model point for `relight`.
+    fn flame(&self, t: &mut Mesh, x: f32, y: f32, z: f32, rgb: [f32; 3], reach: f32) {
+        t.light(Light::flame(self.v(x, y, z), rgb, reach));
+    }
+
+    /// 0 by day, 1 after dark, read off `shade` so no field is needed.
+    fn dusk(&self) -> f32 {
+        smoothab(0.95, 0.55, luma((self.shade)(V3::new(0.0, 1.0, 0.0), [1.0; 3], 0.0)))
+    }
+
     /// A billboarded blob of light: a flame, an ember, a lantern.
     ///
     /// Not a disc. `disc` lies flat, and a flat disc seen at the
@@ -5665,6 +5710,7 @@ where
         // after dark: the bed itself lies flat and all but disappears
         // at this pitch once the sun is off it.
         self.glow(t, 0.0, hy + 0.16, -0.24, 0.17, [1.0, 0.63, 0.20], 0.55 * beat);
+        self.flame(t, 0.0, hy + 0.30, -0.10, FIRE_LIGHT, 3.2);
         // Hood and chimney. Tall and narrow: this is the part that has
         // to be legible from the far side of the square, where the
         // whole forge is a dozen pixels and only the silhouette reads.
@@ -5804,6 +5850,7 @@ where
         self.bx(t, [-0.14, 0.0, 0.22], [0.14, 0.26, 0.36], [0.07, 0.06, 0.06]);
         let beat = 0.5 + 0.5 * (self.wave * 0.7 + self.r(0x22) * TAU).sin();
         self.glow(t, 0.0, 0.10, 0.35, 0.13, [0.95, 0.35, 0.09], 0.60 + 0.35 * beat);
+        self.flame(t, 0.0, 0.25, 0.50, [0.80, 0.34, 0.12], 2.4);
         self.plume(t, 0.0, h + 0.08, 0.0, 5, 1.4, [0.50, 0.47, 0.46], 0.42, 0x23);
         // Charcoal heaped against the east side and a slag run west, so
         // the furnace looks worked rather than placed.
@@ -5844,6 +5891,7 @@ where
         self.disc(t, 0.0, 0.07, 0.0, 0.17, 8, [0.95, 0.40, 0.10], 0.85);
         self.glow(t, 0.0, 0.12, 0.0, 0.14, [1.0, 0.60, 0.18], 0.55 + 0.3 * lick);
         self.glow(t, 0.0, 0.10, 0.0, 0.07, [1.0, 0.86, 0.40], 0.6 + 0.35 * lick);
+        self.flame(t, 0.0, 0.30, 0.0, FIRE_LIGHT, 2.6);
         // Tripod, splayed so it brackets the pot rather than vanishing
         // behind it.
         for k in 0..3 {
@@ -5944,8 +5992,13 @@ where
         // box's own front panel and the depth test throws it away.
         let gz = lz + 0.10;
         self.glow(t, 0.0, ly - 0.085, gz, 0.085, [1.0, 0.88, 0.56], 1.0);
-        self.glow(t, 0.0, ly - 0.085, gz, 0.19, [1.0, 0.74, 0.32], 0.30 * flick);
-        self.glow(t, 0.0, ly - 0.085, gz, 0.38, [1.0, 0.66, 0.26], 0.11 * flick);
+        // The halo only by day; after dark `relight` lights the street.
+        let day = 1.0 - self.dusk();
+        if day > 0.0 {
+            self.glow(t, 0.0, ly - 0.085, gz, 0.19, [1.0, 0.74, 0.32], 0.30 * flick * day);
+            self.glow(t, 0.0, ly - 0.085, gz, 0.38, [1.0, 0.66, 0.26], 0.11 * flick * day);
+        }
+        self.flame(t, 0.0, ly - 0.085, gz, LAMP_LIGHT, 4.4);
         self.bx(
             t,
             [-0.10, ly, lz - 0.10],
@@ -6486,6 +6539,7 @@ where
             let fl = 0.85 + 0.15 * (self.wave * 2.3 + self.r(0xF174) * 6.0).sin();
             self.k_glow(t, 0.0, 0.05, 0.0, 0.08, [1.0, 0.40, 0.12], 0.80 * (1.0 - self.occ * 0.3));
             self.k_glow(t, 0.0, 0.10, 0.0, 0.04 * fl, [1.0, 0.78, 0.30], 0.90);
+            self.flame(t, 0.0, 0.30 * FIND_K, 0.0, FIRE_LIGHT, 3.4);
             self.k_plume(t, 0.0, 0.18, 0.0, 3, 0.6, [0.62, 0.62, 0.64], 0.22, 0xF172);
         }
         self.k_lozenge(sh, 0.0, 0.0, 0.23, 0.12, 0.12, 0.4);
@@ -8117,6 +8171,12 @@ fn walk_h(world: &World, x: i32, y: i32) -> f32 {
 /// line nobody can see for a soft one that holds still.
 const PX: f32 = RES_DIV as f32 / TILE_PX;
 
+/// Light colours for `Light`, at full strength.
+const LAMP_LIGHT: [f32; 3] = [1.25, 0.80, 0.36];
+const FIRE_LIGHT: [f32; 3] = [1.20, 0.62, 0.24];
+const WINDOW_LIGHT: [f32; 3] = [0.80, 0.54, 0.26];
+const WINDOW_REACH: f32 = 2.5;
+
 /// One rendered pixel across a member lying on a wall face, in world
 /// units.
 ///
@@ -8700,6 +8760,327 @@ impl Air {
 /// the wrong way round and still compile.
 #[allow(clippy::too_many_arguments)]
 #[allow(clippy::too_many_arguments)]
+// ---- lights after dark -------------------------------------------------
+//
+// Lanterns, torches, fires and lit windows register a `Light` with the
+// mesh they are built into. Once the frame is drawn, `Relight` lays them
+// over it out of the depth buffer: every pixel's position and normal
+// come back out of the orthographic depth, so a pool is round on the
+// ground (an ellipse on screen), climbs the walls and figures that face
+// it, and stops at a house in the way. The colour is relit through the
+// light that made it, so a lit wall shows its own hue, not a wash.
+
+/// Furthest any light reaches, in world units.
+const LIGHT_REACH: f32 = 4.5;
+/// Half-width in tiles of a light's occlusion grid.
+const LIGHT_K: i32 = 6;
+const LIGHT_G: usize = (2 * LIGHT_K + 1) as usize;
+/// Rows per screen bin.
+const LIGHT_BAND: usize = 8;
+/// Brightness steps a pool is cut into, dithered between.
+const LIGHT_STEPS: f32 = 6.0;
+/// Radius of the glow a window lays on its own wall.
+const AURA: f32 = 0.85;
+
+struct Lit {
+    p: V3,
+    reach: f32,
+    /// Screen position and depth.
+    sx: f32,
+    sy: f32,
+    sd: f32,
+    rgb: [f32; 3],
+    ir2: f32,
+    /// Spill direction in the camera basis; zero for a flame.
+    out: [f32; 3],
+    spill: bool,
+    x0: i32,
+    x1: i32,
+    y0: i32,
+    y1: i32,
+    /// Screen radius, squared.
+    rpx2: f32,
+    /// Tile of `vis[0]`.
+    gi: i32,
+    gj: i32,
+    /// 1 where a tile centre sees the light over the height field. Flames
+    /// only: a window's spill is short and starts in the open street in
+    /// front of its own wall, so it goes unoccluded.
+    vis: Option<Box<[f32; LIGHT_G * LIGHT_G]>>,
+}
+
+impl Lit {
+    fn vis_at(&self, x: f32, z: f32) -> f32 {
+        let Some(vis) = &self.vis else {
+            return 1.0;
+        };
+        let gx = (x - 0.5 - self.gi as f32).clamp(0.0, (LIGHT_G - 1) as f32 - 0.001);
+        let gz = (z - 0.5 - self.gj as f32).clamp(0.0, (LIGHT_G - 1) as f32 - 0.001);
+        let (i, j) = (gx as usize, gz as usize);
+        let (u, v) = (gx - i as f32, gz - j as f32);
+        let g = |a: usize, b: usize| vis[(j + b) * LIGHT_G + i + a];
+        let top = g(0, 0) + (g(1, 0) - g(0, 0)) * u;
+        let bot = g(0, 1) + (g(1, 1) - g(0, 1)) * u;
+        top + (bot - top) * v
+    }
+}
+
+/// The frame's lights, culled to the screen and binned by row band.
+struct Relight {
+    lights: Vec<Lit>,
+    bins: Vec<Vec<u32>>,
+    cam: Cam,
+    /// One over the camera's pixels per world unit.
+    is: f32,
+    rxh: V3,
+    ryh: V3,
+    amb: [f32; 3],
+    amb_dn: [f32; 3],
+    sun_col: [f32; 3],
+    sun_dir: V3,
+    lw: usize,
+    lh: usize,
+}
+
+impl Relight {
+    /// None when nothing would show, which is every frame by day.
+    #[allow(clippy::too_many_arguments)]
+    fn new<'a, F: Fn(i32, i32) -> usize>(
+        src: impl Iterator<Item = &'a Light>,
+        cam: &Cam,
+        (lw, lh): (i32, i32),
+        dark: f32,
+        wave: f32,
+        player: (i32, i32),
+        (hgt, occh, at): (&[f32], &[f32], &F),
+        (amb, amb_dn, sun_col, sun_dir): ([f32; 3], [f32; 3], [f32; 3], V3),
+    ) -> Option<Self> {
+        if dark <= 0.0 {
+            return None;
+        }
+        let s = (cam.rx.x * cam.rx.x + cam.rx.z * cam.rx.z).sqrt();
+        let is = 1.0 / s;
+        let rxh = V3::new(cam.rx.x * is, cam.rx.y * is, cam.rx.z * is);
+        let ryh = V3::new(cam.ry.x * is, cam.ry.y * is, cam.ry.z * is);
+        let mut lights: Vec<Lit> = src
+            .filter_map(|l| {
+                let reach = l.reach.min(LIGHT_REACH);
+                let (sx, sy, sd) = cam.project(l.p);
+                let r = reach * s;
+                let (x0, x1) = ((sx - r).floor() as i32, (sx + r).ceil() as i32);
+                let (y0, y1) = ((sy - r).floor() as i32, (sy + r).ceil() as i32);
+                if x1 < 0 || y1 < 0 || x0 >= lw || y0 >= lh {
+                    return None;
+                }
+                // Phase keyed on the world, so it holds as the view walks.
+                let ph = r01(
+                    ((l.p.x + player.0 as f32) * 8.0) as i32,
+                    ((l.p.z + player.1 as f32) * 8.0) as i32,
+                    0x11C7,
+                ) * TAU;
+                let fl = 1.0 + l.flick * (0.6 * (wave * 1.3 + ph).sin() + 0.4 * (wave * 3.1 + ph * 2.0).sin());
+                let k = dark * fl;
+                let o = V3::new(l.out.0, 0.0, l.out.1);
+                Some(Lit {
+                    p: l.p,
+                    reach,
+                    sx,
+                    sy,
+                    sd,
+                    rgb: [l.rgb[0] * k, l.rgb[1] * k, l.rgb[2] * k],
+                    ir2: 1.0 / (reach * reach),
+                    out: [o.dot(rxh), o.dot(ryh), o.dot(cam.rz)],
+                    spill: l.out != (0.0, 0.0),
+                    x0: x0.max(0),
+                    x1: x1.min(lw - 1),
+                    y0: y0.max(0),
+                    y1: y1.min(lh - 1),
+                    rpx2: r * r,
+                    gi: l.p.x.floor() as i32 - LIGHT_K,
+                    gj: l.p.z.floor() as i32 - LIGHT_K,
+                    vis: (l.out == (0.0, 0.0)).then(|| Box::new([0.0; LIGHT_G * LIGHT_G])),
+                })
+            })
+            .collect();
+        if lights.is_empty() {
+            return None;
+        }
+        // Occlusion: march from each tile centre to the light over the
+        // same tile-resolution solid heights the sun's march reads.
+        lights.iter_mut().filter(|l| l.vis.is_some()).for_each(|l| {
+            let (li, lj) = (l.p.x.floor() as i32, l.p.z.floor() as i32);
+            let (p, reach, gi, gj) = (l.p, l.reach, l.gi, l.gj);
+            let Some(vis) = l.vis.as_deref_mut() else {
+                return;
+            };
+            for cj in 0..LIGHT_G {
+                for ci in 0..LIGHT_G {
+                    let (ti, tj) = (gi + ci as i32, gj + cj as i32);
+                    let (cx, cz) = (ti as f32 + 0.5, tj as f32 + 0.5);
+                    let (ddx, ddz) = (p.x - cx, p.z - cz);
+                    let dist = (ddx * ddx + ddz * ddz).sqrt();
+                    if dist > reach + 0.75 {
+                        continue;
+                    }
+                    let h0 = hgt[at(ti, tj)] + 0.25;
+                    let n = (dist / 0.6).ceil() as i32;
+                    let seen = (1..n).all(|st| {
+                        let f = st as f32 / n as f32;
+                        let (si, sj) = ((cx + ddx * f).floor() as i32, (cz + ddz * f).floor() as i32);
+                        (si, sj) == (ti, tj) || (si, sj) == (li, lj) || occh[at(si, sj)] <= h0 + (p.y - h0) * f
+                    });
+                    vis[cj * LIGHT_G + ci] = if seen { 1.0 } else { 0.0 };
+                }
+            }
+        });
+        let mut bins = vec![Vec::new(); (lh as usize).div_ceil(LIGHT_BAND)];
+        for (k, l) in lights.iter().enumerate() {
+            for b in &mut bins[l.y0 as usize / LIGHT_BAND..=l.y1 as usize / LIGHT_BAND] {
+                b.push(k as u32);
+            }
+        }
+        Some(Self { lights, bins, cam: *cam, is, rxh, ryh, amb, amb_dn, sun_col, sun_dir, lw: lw as usize, lh: lh as usize })
+    }
+
+    /// Row `y` relit: the first column any light reaches and the new
+    /// colours from there on. None where no light reaches the row.
+    fn row(&self, y: usize, col: &[[f32; 3]], depth: &[f32], bay: &[f32; 4], dx0: usize) -> Option<(usize, Vec<[f32; 3]>)> {
+        let band = &self.bins[y / LIGHT_BAND];
+        let yi = y as i32;
+        let (mut xa, mut xb) = (i32::MAX, i32::MIN);
+        for &k in band {
+            let l = &self.lights[k as usize];
+            if (l.y0..=l.y1).contains(&yi) {
+                xa = xa.min(l.x0);
+                xb = xb.max(l.x1);
+            }
+        }
+        if xa > xb {
+            return None;
+        }
+        let (xa, xb, w) = (xa as usize, xb as usize, self.lw);
+        let n = xb - xa + 1;
+        let drow = &depth[y * w..][..w];
+        let up = &depth[y.saturating_sub(1) * w..][..w];
+        let dn = &depth[(y + 1).min(self.lh - 1) * w..][..w];
+        // Normal out of the depth slopes, each taken on the gentler
+        // side, so a pixel on an edge keeps its own surface's normal.
+        let slope = |back: f32, here: f32, fwd: f32| {
+            let (a, b) = (here - back, fwd - here);
+            let a = if a.is_finite() { a } else { f32::INFINITY };
+            let b = if b.is_finite() { b } else { f32::INFINITY };
+            let m = if a.abs() < b.abs() { a } else { b };
+            if m.abs() < 0.6 {
+                m
+            } else {
+                0.0
+            }
+        };
+        let s = 1.0 / self.is;
+        // Filled on first use: most of the span is out of every chord.
+        let mut nrm = vec![[f32::NAN; 3]; n];
+        let normal = |x: usize, d: f32| {
+            let ddx = slope(if x > 0 { drow[x - 1] } else { d }, d, if x + 1 < w { drow[x + 1] } else { d });
+            let ddy = slope(up[x], d, dn[x]);
+            let v = [ddx * s, -ddy * s];
+            let il = 1.0 / (v[0] * v[0] + v[1] * v[1] + 1.0).sqrt();
+            [v[0] * il, v[1] * il, -il]
+        };
+        let mut acc = vec![[0.0f32; 3]; n];
+        let (cam, rz) = (&self.cam, self.cam.rz);
+        let fy = y as f32 + 0.5;
+        let pb = (cam.cy - fy) * self.is;
+        for &k in band {
+            let l = &self.lights[k as usize];
+            if !(l.y0..=l.y1).contains(&yi) {
+                continue;
+            }
+            // Only the chord of the light's disc on this row.
+            let dy = fy - l.sy;
+            let half = (l.rpx2 - dy * dy).max(0.0).sqrt();
+            let xl = l.x0.max((l.sx - half).floor() as i32);
+            let xr = l.x1.min((l.sx + half).ceil() as i32);
+            // Pixel to light in the camera basis: across, up, depth.
+            if xr < xl {
+                continue;
+            }
+            let vb = dy * self.is;
+            for x in xl as usize..=xr as usize {
+                let d = drow[x];
+                if !d.is_finite() {
+                    continue;
+                }
+                let fx = x as f32 + 0.5;
+                let va = (l.sx - fx) * self.is;
+                let vd = l.sd - d;
+                let d2 = va * va + vb * vb + vd * vd;
+                let fall = 1.0 - d2 * l.ir2;
+                if fall <= 0.0 {
+                    continue;
+                }
+                if nrm[x - xa][0].is_nan() {
+                    nrm[x - xa] = normal(x, d);
+                }
+                let nn = nrm[x - xa];
+                let inv = 1.0 / d2.sqrt().max(0.05);
+                let ndl = (nn[0] * va + nn[1] * vb + nn[2] * vd) * inv;
+                let mut e = fall * fall * (0.25 + 0.75 * ndl).max(0.0);
+                if l.spill {
+                    // Out of the pane rather than along the wall, and
+                    // a glow on the wall round it.
+                    let o = l.out;
+                    let away = -(o[0] * va + o[1] * vb + o[2] * vd) * inv;
+                    e *= (0.30 + 0.85 * away).clamp(0.0, 1.0);
+                    if d2 < AURA * AURA && nn[0] * o[0] + nn[1] * o[1] + nn[2] * o[2] > 0.5 {
+                        let g = 1.0 - d2 * (1.0 / (AURA * AURA));
+                        e = e.max(0.6 * g * g);
+                    }
+                }
+                if e <= 1e-4 {
+                    continue;
+                }
+                let pa = (fx - cam.cx) * self.is;
+                let wx = cam.origin.x + self.rxh.x * pa + self.ryh.x * pb + rz.x * d;
+                let wz = cam.origin.z + self.rxh.z * pa + self.ryh.z * pb + rz.z * d;
+                let e = e * l.vis_at(wx, wz);
+                let a = &mut acc[x - xa];
+                a[0] += l.rgb[0] * e;
+                a[1] += l.rgb[1] * e;
+                a[2] += l.rgb[2] * e;
+            }
+        }
+        let crow = &col[y * w..][..w];
+        let out = (xa..=xb)
+            .map(|x| {
+                let mut c = crow[x];
+                let a = acc[x - xa];
+                let m = a[0].max(a[1]).max(a[2]);
+                if m > 1e-4 {
+                    let b = bay[(x + dx0) & 3] * (1.0 / 16.0) - 0.5;
+                    let q = ((m * LIGHT_STEPS + 0.5 + b * 0.5).floor() / LIGHT_STEPS).max(0.0);
+                    let k = q / m;
+                    // The light this pixel was shaded with, from its
+                    // normal, so its albedo can be read back out.
+                    let nn = nrm[x - xa];
+                    let nw = V3::new(
+                        self.rxh.x * nn[0] + self.ryh.x * nn[1] + rz.x * nn[2],
+                        self.rxh.y * nn[0] + self.ryh.y * nn[1] + rz.y * nn[2],
+                        self.rxh.z * nn[0] + self.ryh.z * nn[1] + rz.z * nn[2],
+                    );
+                    let sky = 0.5 + 0.5 * nw.y;
+                    let sun = wrapped(nw.dot(self.sun_dir));
+                    for i in 0..3 {
+                        let base = self.amb_dn[i] + (self.amb[i] - self.amb_dn[i]) * sky + self.sun_col[i] * sun;
+                        c[i] += (c[i] / base.max(0.03)).min(1.0) * a[i] * k;
+                    }
+                }
+                c
+            })
+            .collect();
+        Some((xa, out))
+    }
+}
+
 pub fn render(
     world: &World,
     player: (i32, i32),
@@ -11464,6 +11845,35 @@ pub fn render_into(
                 // piers the kind puts under it, and running the wall
                 // builder with every opening suppressed gave a market
                 // hall a solid skirt of masonry where the stalls go.
+                // The two facades facing away are not built, but their
+                // windows still light the ground on that side.
+                if night > 0.02 && matches!(m.open, Open::Tiles | Open::Lancet) {
+                    let (tx0, tz0, tx1, tz1) = m.tr;
+                    for fe in [true, false] {
+                        let n = (if fe { tz1 - tz0 + 1 } else { tx1 - tx0 + 1 }).clamp(1, 8);
+                        for k in 0..n {
+                            let (ttx, ttz) = if fe { (tx0, tz0 + k) } else { (tx0 + k, tz0) };
+                            let door = matches!(
+                                tiles[at(ttx, ttz)],
+                                Tile::DoorHouse | Tile::DoorRod | Tile::DoorSchool
+                            );
+                            if door
+                                || (m.open == Open::Tiles
+                                    && r01(kx * 5 + k, kz * 5 + 2 + fe as i32, 0x9122) >= 0.70)
+                            {
+                                continue;
+                            }
+                            let u = (k as f32 + 0.5) / n as f32;
+                            let (lx, lz, out) = if fe {
+                                (ax0 - 0.14, az0 + u * bd, (-1.0, 0.0))
+                            } else {
+                                (ax0 + u * bw, az0 - 0.14, (0.0, -1.0))
+                            };
+                            let ly = floor + (eave - floor) * 0.53;
+                            t.light(Light::window(V3::new(lx, ly, lz), WINDOW_LIGHT, WINDOW_REACH, out));
+                        }
+                    }
+                }
                 for (fe, dim) in [(true, 0.88f32), (false, 0.64f32)] {
                     if m.open == Open::Arcade {
                         break;
@@ -12027,6 +12437,16 @@ pub fn render_into(
                             } else {
                                 night
                             };
+                            if lv > 0.02 {
+                                let um = (a + b) * 0.5;
+                                let (lx, lz) = if fe {
+                                    (ax1 + 0.14, az0 + um * bd)
+                                } else {
+                                    (ax0 + um * bw, az1 + 0.14)
+                                };
+                                let out = if fe { (1.0, 0.0) } else { (0.0, 1.0) };
+                                t.light(Light::window(V3::new(lx, (y0 + y1) * 0.5, lz), WINDOW_LIGHT, WINDOW_REACH, out));
+                            }
                             let pane = [
                                 dark[0] + (lamp[0] - dark[0]) * lv,
                                 dark[1] + (lamp[1] - dark[1]) * lv,
@@ -16348,6 +16768,15 @@ pub fn render_into(
                         let y1 = gy + (top - gy) * 0.70;
                         let lamp = [0.98, 0.76, 0.38];
                         let dark = [0.10, 0.13, 0.17];
+                        if night > 0.02 {
+                            let um = (w0 + w1) * 0.5;
+                            let (lx, lz, out) = if fe {
+                                (ix1 + 0.14, iz0 + um * (iz1 - iz0), (1.0, 0.0))
+                            } else {
+                                (ix0 + um * (ix1 - ix0), iz1 + 0.14, (0.0, 1.0))
+                            };
+                            t.light(Light::window(V3::new(lx, (y0 + y1) * 0.5, lz), WINDOW_LIGHT, WINDOW_REACH, out));
+                        }
                         let pane = [
                             dark[0] + (lamp[0] - dark[0]) * night,
                             dark[1] + (lamp[1] - dark[1]) * night,
@@ -18598,6 +19027,19 @@ pub fn render_into(
         g
     });
 
+    // Lights after dark, over the finished frame: see `Relight`.
+    let night = 1.0 - ((sun.0 + sun.1 + sun.2) / 3.0).clamp(0.0, 1.0);
+    let relight = Relight::new(
+        omeshes.iter().chain(glmeshes.iter()).flat_map(|m| m.lights.iter()),
+        &cam,
+        (lw, lh),
+        smoothab(0.12, 0.70, night),
+        wave,
+        player,
+        (hgt, occh, &at),
+        (amb, amb_dn, sun_col, sun_dir),
+    );
+    lap("lights");
     let lcx = lw as f32 * 0.5;
     let lcy = lh as f32 * 0.5;
     let inv_r2 = 1.0 / (lcx * lcx + lcy * lcy);
@@ -18648,11 +19090,15 @@ pub fn render_into(
         let bay = &BAYER[(y as i64 - snap_y).rem_euclid(4) as usize];
         let crow = &t.col[y * lw as usize..][..lw as usize];
         let drow = &t.depth[y * lw as usize..][..lw as usize];
+        let lit = relight.as_ref().and_then(|r| r.row(y, &t.col, &t.depth, bay, dx0));
         let mut row = vec![0u32; lw as usize];
         for x in 0..lw as usize {
             let vig = 1.0 - 0.52 * ((vigx[x] + ddy2) * inv_r2);
             let b = bay[(x + dx0) & 3] * (1.0 / 16.0) - 0.5;
             let mut c = crow[x];
+            if let Some(v) = lit.as_ref().and_then(|(xa, lc)| lc.get(x.wrapping_sub(*xa))) {
+                c = *v;
+            }
             // Murk, folded in here because this is the one pass that has
             // both the finished colour and the depth it was written at.
             if haze > 0.004 {
