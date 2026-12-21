@@ -1033,8 +1033,12 @@ impl World {
         if let Some(t) = mountain_at(x, y, self.seed) {
             return t;
         }
-        if bridge_at(x, y, self.seed) {
+        let ht = hydro_at(x, y, self.seed);
+        if ht.deck() {
             return Tile::Dock;
+        }
+        if ht.approach() && !ht.water() {
+            return Tile::Path;
         }
         if y >= 6 {
             if let Some(t) = ocean_island_tile_at(x, y, self.seed) {
@@ -1954,11 +1958,6 @@ pub fn hydro_at(x: i32, y: i32, seed: u32) -> crate::hydro::HTile {
 /// True when (x, y) is flowing river water.
 pub fn river_at(x: i32, y: i32, seed: u32) -> Option<RiverHit> {
     hydro_at(x, y, seed).river().then_some(RiverHit)
-}
-
-/// True at a cell of a bridge deck.
-pub fn bridge_at(x: i32, y: i32, seed: u32) -> bool {
-    hydro_at(x, y, seed).deck()
 }
 
 /// Things a river has to go round: `(x, y, radius)`.
@@ -7503,6 +7502,33 @@ mod tests {
         }
     }
 
+    /// Every bridge in a window, by kind, for finding one to look at.
+    /// `FISHCLI_MAP=x0,y0,w,h` picks the window.
+    #[test]
+    #[ignore]
+    fn list_bridges() {
+        use crate::hydro::*;
+        let seed = std::env::var("FISHCLI_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or(0xDEAD_BEEF);
+        let spec = std::env::var("FISHCLI_MAP").unwrap_or_else(|_| "-1200,-1600,2400,1600".into());
+        let v: Vec<i32> = spec.split(',').map(|t| t.trim().parse().unwrap()).collect();
+        let (x0, y0, w, h) = (v[0], v[1], v[2], v[3]);
+        let c = CELL;
+        for cy in y0.div_euclid(c)..=(y0 + h).div_euclid(c) {
+            for cx in x0.div_euclid(c)..=(x0 + w).div_euclid(c) {
+                for y in cy * c..(cy + 1) * c {
+                    for x in cx * c..(cx + 1) * c {
+                        let t = hydro_at(x, y, seed);
+                        if t.bridge & BRIDGE_KIND != 0 && t.bk == 0 && t.bj == 0 {
+                            let kind = ["", "log", "timber", "stone"][(t.bridge & BRIDGE_KIND) as usize];
+                            let ew = if t.bridge & BRIDGE_EW != 0 { "ew" } else { "ns" };
+                            let gap = if t.bridge & BRIDGE_GAP != 0 { " broken" } else { "" };
+                            println!("BRIDGE {x},{y} {kind} {ew} hl={} hw={:.2}{gap}", t.bhl, t.hw);
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     /// A map of the surface, one pixel a tile, for looking at the
     /// hydrography. `FISHCLI_MAP=x0,y0,w,h` picks the window and

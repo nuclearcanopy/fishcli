@@ -32,6 +32,8 @@
 use crate::world::{Biome, BuildKind, Tile, WallPart, WallTier, World};
 use rayon::prelude::*;
 
+mod bridge;
+
 // ---- camera -----------------------------------------------------------
 
 /// Yaw of the camera around the vertical axis. 45 degrees puts tile edges
@@ -199,6 +201,7 @@ struct MeshPool {
     s: Vec<Mesh>,
     o: Vec<Mesh>,
     sh: Vec<Mesh>,
+    gl: Vec<Mesh>,
 }
 
 /// `n` meshes, emptied, out of `pool`.
@@ -7758,10 +7761,7 @@ pub fn pick(
     // clicks landed a tile or two from the cursor.
     let view = View::new(world, player, w, h, slide);
     let cam = view.cam;
-    let surf_h = |x: i32, y: i32| -> f32 {
-        let t = world.get_cached(x, y);
-        tile_h(t, x, y) + if matches!(t, Tile::Dock) { DECK_RISE } else { 0.0 }
-    };
+    let surf_h = |x: i32, y: i32| walk_h(world, x, y);
     let (sx, sy) = view.to_low(px, py);
     let (a, b, c, d) = (cam.rx.x, cam.rx.z, cam.ry.x, cam.ry.z);
     let det = a * d - b * c;
@@ -7812,8 +7812,7 @@ pub fn hover_sprite(
     // Rendered pixels whose output block lands inside the canvas.
     let (lo_x, lo_y) = view.to_low(0.0, 0.0);
     let (hi_x, hi_y) = view.to_low(w as f32, h as f32);
-    let t = world.get_cached(tile.0, tile.1);
-    let y = tile_h(t, tile.0, tile.1) + if matches!(t, Tile::Dock) { DECK_RISE } else { 0.0 } + 0.035;
+    let y = walk_h(world, tile.0, tile.1) + 0.035;
     let (dx, dz) = ((tile.0 - player.0) as f32, (tile.1 - player.1) as f32);
     const THICK: f32 = 0.105;
     let quad = |i: f32| {
@@ -7980,6 +7979,25 @@ const RES_DIV: i32 = 3;
 /// plank therefore selected whichever water tile happened to lie under
 /// the cursor at sea level.
 pub const DECK_RISE: f32 = 0.62;
+
+/// Height of what a character stands on at the middle of a tile: the
+/// planks on a jetty, the arched deck of a bridge, the ground elsewhere.
+fn walk_h(world: &World, x: i32, y: i32) -> f32 {
+    let t = world.get_cached(x, y);
+    if !matches!(t, Tile::Dock) {
+        return tile_h(t, x, y);
+    }
+    let h = if world.dim == Dimension::Surface {
+        crate::world::hydro_at(x, y, world.seed)
+    } else {
+        crate::hydro::HTile::default()
+    };
+    if h.deck() {
+        bridge::WATER + bridge::deck_rise(&h, 0.5, 0.5)
+    } else {
+        tile_h(t, x, y) + DECK_RISE
+    }
+}
 
 /// One rendered pixel, measured in tiles.
 ///
@@ -9155,6 +9173,11 @@ pub fn render_into(
     let wr = V3::new(YAW.cos(), 0.0, -YAW.sin());
     // Phase of everything that moves: the swell, the surf and the smoke.
     let wave = (phase * 0.06) as f32;
+    // How lit a torch looks: from the last of the daylight to the first.
+    let lamp = {
+        let h = hour.rem_euclid(24.0);
+        1.0 - smoothab(SUN_RISE - 0.5, SUN_RISE + 1.0, h).min(smoothab(SUN_SET + 1.0, SUN_SET - 0.5, h))
+    };
 
     // Shadow, solved once per tile and then sampled.
     //
@@ -9728,7 +9751,12 @@ pub fn render_into(
     // and their rod are drawn at the waterline, underneath the pier they
     // are standing on.
     let stand = |lx: f32, lz: f32, tx: i32, tz: i32| -> f32 {
-        if matches!(tiles[at(tx, tz)], Tile::Dock) {
+        let span = &flow[at(tx, tz)];
+        if span.deck() && matches!(tiles[at(tx, tz)], Tile::Dock) {
+            // A bridge deck is level with no swell and arched along
+            // its span, so it is read off the span, not the water.
+            bridge::WATER + bridge::deck_rise(span, lx - tx as f32, lz - tz as f32)
+        } else if matches!(tiles[at(tx, tz)], Tile::Dock) {
             // Anchored to the deck, so it has to use the deck's own
             // still reference or the player rides a wave the planks
             // under them are not riding.
@@ -10661,12 +10689,20 @@ pub fn render_into(
     // `sh` collects the shadows the tile throws, kept apart from the
     // geometry because the two are rasterised differently and in that
     // order: see `Target::shadow`.
-    let object = |mut t: &mut Mesh, sh: &mut Mesh, dx: i32, dy: i32| {
+    //
+    // `gl` takes light that has to be laid over the finished props: a
+    // blend writes no depth, so a prop drawn after one and behind it
+    // would paint over the glow.
+    let object = |mut t: &mut Mesh, sh: &mut Mesh, gl: &mut Mesh, dx: i32, dy: i32| {
         let i = at(dx, dy);
         let wx = player.0 + dx;
         let wy = player.1 + dy;
         let tl = tiles[i];
         let is_deck = matches!(tl, Tile::Dock);
+        // A river bridge: a deck tile of one, or open water where a span
+        // of one fell in.
+        let span = flow[i];
+        let is_span = (is_deck && span.deck()) || span.bridge & crate::hydro::BRIDGE_GAP != 0;
         let is_roof = matches!(tl, Tile::Roof);
         let mut is_rock = is_boulder(tl);
         let mut is_struct = matches!(
@@ -10727,6 +10763,7 @@ pub fn render_into(
         if !is_struct
             && !is_rock
             && !is_deck
+            && !is_span
             && !is_tree(tl)
             && !is_cactus
             && gate.is_none()
@@ -10856,6 +10893,8 @@ pub fn render_into(
                 (c - a + 1) as f32 * 0.5,
                 (d - b + 1) as f32 * 0.5,
             ),
+            // A stone bridge's approach runs a couple of tiles past it.
+            None if is_span => (2.5, 2.5),
             None => (0.5, 0.5),
         };
         // Both ground axes contribute to the screen footprint, so the
@@ -16139,7 +16178,30 @@ pub fn render_into(
         // A pier is a flat timber platform on posts, so it is built as
         // one: a deck surface of individual boards with gaps, and legs
         // dropping into the water. Nothing about it is terrain.
-        if is_deck {
+        if is_span {
+            let sp = bridge::Span {
+                h: span,
+                x0,
+                z0,
+                wx,
+                wy,
+                cam: &cam,
+                shade: &shade,
+                ground: &|x: f32, z: f32| ground_still(x, z).0,
+                nb: &|da: i32, dc: i32| {
+                    let (ex, ez) = if span.bridge & crate::hydro::BRIDGE_EW != 0 { (da, dc) } else { (dc, da) };
+                    flow[at(dx + ex, dy + ez)]
+                },
+                occ: shadowed(&occh, &at, radius, dx, dy, bridge::WATER + DECK_RISE, sun_dir) * 0.6,
+                lamp,
+                wave,
+            };
+            sp.build(t, gl);
+            if is_deck && shadow > 0.02 {
+                let top = bridge::WATER + bridge::deck_rise(&span, 0.5, 0.5) - floor_at(x0 + 0.5, z0 + 0.5);
+                footprint_box(sh, &cam, &floor_at, throw, (x0, z0, x0 + 1.0, z0 + 1.0), top, shadow);
+            }
+        } else if is_deck {
             let deck = gy + DECK_RISE;
             // The deck is a square slab, so it takes the box sweep
             // rather than the lozenge - and a jetty is tens of tiles
@@ -17219,16 +17281,19 @@ pub fn render_into(
     let no = oorder.len().div_ceil(BLOCK);
     let mut omeshes = meshes(std::mem::take(&mut pool.o), no);
     let mut shmeshes = meshes(std::mem::take(&mut pool.sh), no);
+    let mut glmeshes = meshes(std::mem::take(&mut pool.gl), no);
     let build_o = || {
         omeshes
             .par_iter_mut()
             .zip(shmeshes.par_iter_mut())
+            .zip(glmeshes.par_iter_mut())
             .zip(oorder.par_chunks(BLOCK))
-            .for_each(|((m, sh), blk)| {
+            .for_each(|(((m, sh), gl), blk)| {
                 m.reset();
                 sh.reset();
+                gl.reset();
                 for &(dx, dy) in blk {
-                    object(m, sh, dx, dy);
+                    object(m, sh, gl, dx, dy);
                 }
                 m.seal(fill_bands);
                 sh.seal(shadow_bands);
@@ -17249,6 +17314,9 @@ pub fn render_into(
 
     lap("castshadow");
     t.fill(&omeshes);
+    if glmeshes.iter().any(|m| !m.v.is_empty()) {
+        t.fill(&glmeshes);
+    }
 
     // The player's shadow goes down *after* the props rather than with
     // them, and it is the one exception worth the second pass. The only
@@ -17805,8 +17873,8 @@ pub fn render_into(
         let Some((fx, fz)) = mark else { continue };
         let (dx, dz) = (fx - player.0, fz - player.1);
         if dx.abs() < radius && dz.abs() < radius {
-            let (mut m, mut sh) = (Mesh::default(), Mesh::default());
-            object(&mut m, &mut sh, dx, dz);
+            let (mut m, mut sh, mut gl) = (Mesh::default(), Mesh::default(), Mesh::default());
+            object(&mut m, &mut sh, &mut gl, dx, dz);
             let mask = t.cover(&m.v);
             if mask.iter().any(|&b| b) {
                 t.outline(&mask, rgb);
@@ -17848,9 +17916,16 @@ pub fn render_into(
         // the boards above it. It has to be *flat* across the tile too,
         // the way the boards are: following the swell under the pier
         // left the ring dipping in and out of the deck it sits on.
-        let deck_y = matches!(tiles[at(dx, dy)], Tile::Dock)
-            .then(|| ground(x0 + 0.5, z0 + 0.5).0 + 0.62);
-        let hq = |lx: f32, lz: f32| deck_y.unwrap_or_else(|| ground(lx, lz).0) + lift;
+        let span = flow[at(dx, dy)];
+        let dock = matches!(tiles[at(dx, dy)], Tile::Dock);
+        let deck_y = (dock && !span.deck()).then(|| ground(x0 + 0.5, z0 + 0.5).0 + 0.62);
+        // A bridge deck slopes with its arch, and so does the ring.
+        let hq = |lx: f32, lz: f32| {
+            if dock && span.deck() {
+                return bridge::WATER + bridge::deck_rise(&span, lx - x0, lz - z0) + lift;
+            }
+            deck_y.unwrap_or_else(|| ground(lx, lz).0) + lift
+        };
         const NM: i32 = 5;
         // Four edges, the two running in z inset by `thick` at both ends
         // so no two segments overlap: a blended quad drawn twice would
@@ -18363,7 +18438,7 @@ pub fn render_into(
     });
     lap("post+upscale");
     TILE_WIN.with(|c| c.set(Some(win)));
-    MESH_POOL.with(|c| c.set(Some(MeshPool { g: gmeshes, s: smeshes, o: omeshes, sh: shmeshes })));
+    MESH_POOL.with(|c| c.set(Some(MeshPool { g: gmeshes, s: smeshes, o: omeshes, sh: shmeshes, gl: glmeshes })));
 }
 
 #[cfg(test)]
@@ -18411,8 +18486,7 @@ mod tests {
             for dz in -12..=12 {
                 for dx in -12..=12 {
                     let (x, z) = (player.0 + dx, player.1 + dz);
-                    let t = world.get_cached(x, z);
-                    let y = tile_h(t, x, z) + if matches!(t, Tile::Dock) { DECK_RISE } else { 0.0 };
+                    let y = walk_h(&world, x, z);
                     let p = cam.project(V3::new(dx as f32 + 0.5, y, dz as f32 + 0.5));
                     let (px, py) = view.to_out(p.0, p.1);
                     if px < 0.0 || py < 0.0 || px >= w as f32 || py >= h as f32 {
@@ -19416,10 +19490,7 @@ mod tests {
         let s = TILE_PX / RES_DIV as f32 / std::f32::consts::SQRT_2;
         let (sy, cyw) = YAW.sin_cos();
         let (sp, cp) = PITCH.sin_cos();
-        let surf = |x: i32, y: i32| {
-            let t = world.get_cached(x, y);
-            tile_h(t, x, y) + if matches!(t, Tile::Dock) { DECK_RISE } else { 0.0 }
-        };
+        let surf = |x: i32, y: i32| walk_h(&world, x, y);
         let h0 = surf(player.0, player.1);
         let mut planks = 0;
         let mut wrong = Vec::new();

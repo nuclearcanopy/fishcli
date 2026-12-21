@@ -44,12 +44,20 @@ pub const BRIDGE_EW: u8 = 4;
 pub const BRIDGE_GAP: u8 = 8;
 /// The end tile of a deck, where it meets the bank.
 pub const BRIDGE_END: u8 = 16;
+/// Paving on the bank leading onto a stone bridge. Not deck.
+pub const BRIDGE_APPROACH: u8 = 32;
 
 /// What the hydrography says about one tile.
 #[derive(Clone, Copy, Default)]
 pub struct HTile {
     pub flags: u8,
     pub bridge: u8,
+    /// On a bridge: tiles along the span from its centre, signed.
+    pub bk: i8,
+    /// On a bridge: tiles either side of the centre tile.
+    pub bhl: u8,
+    /// On a bridge: lane across the deck, from the west or north rail.
+    pub bj: u8,
     /// Floodplain wetness, 0 to 255.
     pub marsh: u8,
     /// Flow, in tiles per second of animation time.
@@ -75,7 +83,11 @@ impl HTile {
     }
     /// A tile the deck of a bridge stands on.
     pub fn deck(&self) -> bool {
-        self.bridge & BRIDGE_KIND != 0 && self.bridge & BRIDGE_GAP == 0
+        self.bridge & BRIDGE_KIND != 0 && self.bridge & (BRIDGE_GAP | BRIDGE_APPROACH) == 0
+    }
+    /// Paving that leads a road onto a bridge.
+    pub fn approach(&self) -> bool {
+        self.bridge & BRIDGE_APPROACH != 0
     }
 }
 
@@ -541,15 +553,16 @@ impl Gen {
                 }
                 let ew = p.ty.abs() >= p.tx.abs();
                 let across = if ew { p.ty.abs() } else { p.tx.abs() }.max(0.6);
-                let kind = if p.hw < 0.95 {
+                let kind = if p.hw < 1.18 {
                     BRIDGE_LOG
-                } else if p.hw < 1.6 {
+                } else if p.hw < 1.9 {
                     BRIDGE_TIMBER
                 } else {
                     BRIDGE_STONE
                 };
                 let wide = if kind == BRIDGE_LOG { 1 } else { 2 };
-                let mut hl = (p.hw / across).ceil() as i32 + 2;
+                // A log only has to reach the banks.
+                let mut hl = (p.hw / across).ceil() as i32 + if kind == BRIDGE_LOG { 1 } else { 2 };
                 // Both ends have to come down on dry land.
                 let dry = |tx: i32, ty: i32| -> bool {
                     let (fx, fy) = (tx as f32 + 0.5, ty as f32 + 0.5);
@@ -600,6 +613,14 @@ impl Gen {
             bbox.1 = bbox.1.min(p.y - pad);
             bbox.2 = bbox.2.max(p.x + pad);
             bbox.3 = bbox.3.max(p.y + pad);
+        }
+        // A long span can reach past the channel's own pad.
+        for b in &bridges {
+            let e = (b.hl + b.wide + 3) as f32;
+            bbox.0 = bbox.0.min(b.x as f32 - e);
+            bbox.1 = bbox.1.min(b.y as f32 - e);
+            bbox.2 = bbox.2.max(b.x as f32 + e);
+            bbox.3 = bbox.3.max(b.y as f32 + e);
         }
         for o in &oxbows {
             let e = o.r + o.hw + 5.0;
@@ -739,7 +760,30 @@ fn stamp(e: &Edge, tiles: &mut [HTile], margin: &mut [f32], x0: i32, y0: i32) {
                 if k.abs() == b.hl {
                     v |= BRIDGE_END;
                 }
-                tiles[i].bridge = v;
+                let t = &mut tiles[i];
+                t.bridge = v;
+                t.bk = k as i8;
+                t.bhl = b.hl as u8;
+                t.bj = j as u8;
+            }
+        }
+        // A stone bridge carries a road: pave a stretch of it off each
+        // end, wherever another bridge has not already claimed the tile.
+        if b.kind == BRIDGE_STONE {
+            for k in (-b.hl - 2..-b.hl).chain(b.hl + 1..=b.hl + 2) {
+                for j in 0..b.wide {
+                    let (tx, ty) = if b.ew { (b.x + k, b.y + j) } else { (b.x + j, b.y + k) };
+                    let Some(i) = idx(tx, ty) else {
+                        continue;
+                    };
+                    let t = &mut tiles[i];
+                    if t.bridge == 0 {
+                        t.bridge = b.kind | BRIDGE_APPROACH | if b.ew { BRIDGE_EW } else { 0 };
+                        t.bk = k as i8;
+                        t.bhl = b.hl as u8;
+                        t.bj = j as u8;
+                    }
+                }
             }
         }
     }
