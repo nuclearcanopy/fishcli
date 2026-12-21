@@ -29,6 +29,7 @@ mod gear;
 mod house;
 mod hydro;
 mod inspect_text;
+mod inventory;
 mod iso;
 mod landmarks;
 mod lure_recipes;
