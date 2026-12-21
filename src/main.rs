@@ -619,8 +619,16 @@ fn run(terminal: &mut ratatui::DefaultTerminal) -> Result<()> {
         // without bound. Coalescing costs nothing, because the
         // intermediate hover states were never going to be seen. The cap
         // stops a pointer being waved around from starving the loop.
-        const MAX_DRAIN: u32 = 256;
+        //
+        // Motion is not even handled per event: resolving the hover picks
+        // the object under the pointer, about a millisecond, and a mouse
+        // reporting a thousand times a second then fills the loop on its
+        // own while finished frames wait behind it in the queue. Only the
+        // last motion of a drain is resolved, and before any click or
+        // key so those still see the pointer where it was.
+        const MAX_DRAIN: u32 = 4096;
         let mut drained = 0;
+        let mut moved: Option<MouseEvent> = None;
         while drained < MAX_DRAIN {
             let wake = if drained == 0 {
                 match wake_rx.recv_timeout(timeout) {
@@ -639,6 +647,9 @@ fn run(terminal: &mut ratatui::DefaultTerminal) -> Result<()> {
             drained += 1;
             match wake {
                 Wake::Input(Event::Key(key)) => {
+                    if let Some(m) = moved.take() {
+                        dirty |= spike::timed("mouse", || handle_mouse(&mut app, shown, m));
+                    }
                     spike::timed("key", || app.handle_key(key));
                     dirty = true;
                 }
@@ -649,13 +660,27 @@ fn run(terminal: &mut ratatui::DefaultTerminal) -> Result<()> {
                     ) {
                         mouse_at = Some((m.column, m.row));
                     }
-                    dirty |= spike::timed("mouse", || handle_mouse(&mut app, shown, m));
+                    // A drag that changes button is a different gesture.
+                    let motion = matches!(m.kind, MouseEventKind::Moved | MouseEventKind::Drag(_));
+                    if let Some(prev) = moved.take() {
+                        if !(motion && prev.kind == m.kind) {
+                            dirty |= spike::timed("mouse", || handle_mouse(&mut app, shown, prev));
+                        }
+                    }
+                    if motion {
+                        moved = Some(m);
+                    } else {
+                        dirty |= spike::timed("mouse", || handle_mouse(&mut app, shown, m));
+                    }
                 }
                 Wake::Input(Event::Resize(..)) => dirty = true,
                 Wake::Input(_) => {}
                 Wake::Frame(done) => landed.push(done),
                 Wake::Lost(e) => return Err(e.into()),
             }
+        }
+        if let Some(m) = moved.take() {
+            dirty |= spike::timed("mouse", || handle_mouse(&mut app, shown, m));
         }
         if last_tick.elapsed() >= TICK_RATE {
             spike::timed("tick", || app.tick());
