@@ -21407,6 +21407,15 @@ mod tests {
     /// by the terminal's cell size: 8x16 gives 1184x752, a large font or
     /// a HiDPI display several times that.
 
+    /// The sun the game hands the renderer at `hour`: `sun_light` run
+    /// through `set_light`'s arithmetic, without the global.
+    fn sun_at(hour: f32) -> (f32, f32, f32) {
+        let secs = (hour.rem_euclid(24.0) * 360.0) as u64;
+        let (c, a, g) = crate::gametime::sun_light(secs);
+        let ch = |c: u8| (255.0 + (c as f32 - 255.0) * a.clamp(0.0, 1.0)) / 255.0 * g.clamp(0.05, 2.0);
+        (ch(c.0), ch(c.1), ch(c.2))
+    }
+
     /// One frame of anywhere, for looking at. `FISHCLI_VIEW=x,y,hour,phase`
     /// picks it and `FISHCLI_DUMP` the directory `view.ppm` goes to.
     #[test]
@@ -21421,7 +21430,7 @@ mod tests {
         // FISHCLI_WET=0..1 soaks the ground and rains to match.
         let wet: f32 = std::env::var("FISHCLI_WET").ok().and_then(|s| s.parse().ok()).unwrap_or(0.0);
         let air = Air { wet, rain: wet * 0.6, ..Air::wind(0.3) };
-        let c = render(&world, (v[0] as i32, v[1] as i32), w, h, (1.0, 0.97, 0.92), v[2] as f32, v[3], air, marks);
+        let c = render(&world, (v[0] as i32, v[1] as i32), w, h, sun_at(v[2] as f32), v[2] as f32, v[3], air, marks);
         let dir = std::env::var("FISHCLI_DUMP").unwrap_or_else(|_| "/tmp".into());
         let name = std::env::var("FISHCLI_NAME").unwrap_or_else(|_| "view".into());
         let mut out = format!("P6\n{w} {h}\n255\n").into_bytes();
@@ -21678,7 +21687,7 @@ mod tests {
                 };
                 let marks = Marks { slide, ..Marks::default() };
                 let start = std::time::Instant::now();
-                render_into(&mut px, &world, p, w, h, (1.0, 1.0, 1.0), hour, i as f64 * 0.37, air(k), marks);
+                render_into(&mut px, &world, p, w, h, sun_at(hour), hour, i as f64 * 0.37, air(k), marks);
                 if i >= 10 {
                     eprintln!("  TOTAL{k}: {:.2} ms", start.elapsed().as_secs_f64() * 1000.0);
                 }
