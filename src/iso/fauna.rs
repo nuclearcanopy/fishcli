@@ -372,7 +372,7 @@ fn build(env: &Env, s: &mut Sites) {
     };
     cells(7, &mut |cx, cy| {
         let (wx, wy) = pick(cx, cy, 7, 0x5A01);
-        if !inside(wx, wy) || r01(cx, cy, seed ^ 0x5A02) > 0.6 {
+        if !inside(wx, wy) || r01(cx, cy, seed ^ 0x5A02) > 0.45 {
             return;
         }
         if let Some(d) = open(wx, wy, 2.0) {
@@ -387,11 +387,15 @@ fn build(env: &Env, s: &mut Sites) {
         }
     });
     cells(13, &mut |cx, cy| {
-        let (wx, wy) = pick(cx, cy, 13, 0xD0C1);
-        if !inside(wx, wy) || r01(cx, cy, seed ^ 0xD0C2) > 0.45 {
+        if r01(cx, cy, seed ^ 0xD0C2) > 0.5 {
             return;
         }
-        if let Some(d) = open(wx, wy, 2.0) {
+        // A few tries, or only a broad lake would ever have ducks.
+        let found = (0..5u32).find_map(|k| {
+            let (wx, wy) = pick(cx, cy, 13, 0xD0C1 + k * 0x77);
+            inside(wx, wy).then(|| open(wx, wy, 2.0).map(|d| (wx, wy, d))).flatten()
+        });
+        if let Some((wx, wy, d)) = found {
             let h = h2(cx, cy, seed ^ 0xD0C3);
             s.ducks.push(Ring {
                 x: wx as f32 + 0.5,
