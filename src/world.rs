@@ -6237,34 +6237,33 @@ fn macro_anchor(mcx: i32, mcy: i32, macro_size: i32, seed: u32) -> (i32, i32, u3
 /// Decode a recipe hash into a room shape. Returns
 /// (half_width_in_world_cells, half_height_in_world_cells, is_round).
 ///
-/// Terminal cells are ~2:1 tall, so for any shape that should *look*
-/// square or round on screen the horizontal half-extent is twice the
-/// vertical half-extent.
+/// Tiles are square, so a square or round room has equal half-extents.
+/// These were twice as wide as tall for 2:1 glyphs; the areas are kept.
 fn room_shape(h: u32, macro_size: i32) -> (i32, i32, bool) {
-    let max_hw = macro_size - 2; // wide cap (we have lots of horizontal room)
-    let max_hh = macro_size / 2 - 1; // half the cap vertically because cells are 2:1
+    let max_hw = macro_size - 2; // the long gallery's cap
+    let max_hh = macro_size - 2;
     let kind = h % 6;
     let r1 = ((h >> 4) as i32).rem_euclid(5);
     let r2 = ((h >> 12) as i32).rem_euclid(4);
     match kind {
-        // small square (8×4 .. 14×7 on screen)
-        0 => ((8 + r1 * 2).min(max_hw), (3 + r2).min(max_hh), false),
-        // long horizontal corridor (very wide, short)
+        // square chamber
+        0 => ((5 + r1).min(max_hw), (5 + r1).min(max_hh), false),
+        // long east-west gallery, long by design
         1 => ((max_hw).min(14 + r1 * 2), (1 + r2 / 2).min(max_hh), false),
-        // tall vertical hall (narrow on screen but tall · needs ~6 world hw to look narrow-ish)
-        2 => ((4 + r1).min(max_hw), (max_hh).min(7 + r2), false),
-        // round room on screen · ellipse hw=2*hh in world coords
+        // long north-south hall
+        2 => ((3 + r1 / 2).min(max_hw), (max_hh).min(9 + r2), false),
+        // round room
         3 => {
-            let hh = (3 + r2).min(max_hh);
-            ((hh * 2).min(max_hw), hh, true)
+            let r = ((3 + r2) * 7 + 2) / 5;
+            (r.min(max_hw), r.min(max_hh), true)
         }
-        // big oval room (wider than tall on screen)
+        // big oval, half again as wide as deep
         4 => {
-            let hh = (4 + r2).min(max_hh);
-            ((hh * 3).min(max_hw), hh, true)
+            let hh = ((4 + r2) * 7 + 2) / 5;
+            ((hh * 3 / 2).min(max_hw), hh.min(max_hh), true)
         }
         // tiny nook
-        _ => ((4 + r1).min(max_hw), (2 + r2 / 2).min(max_hh), false),
+        _ => ((3 + r1 / 2).min(max_hw), (3 + r1 / 2).min(max_hh), false),
     }
 }
 
@@ -6703,7 +6702,7 @@ fn wreckage_get(x: i32, y: i32) -> Tile {
                 if dx.rem_euclid(5) == 0 {
                     return Tile::Wall;
                 }
-            } else if dy.rem_euclid(3) == 0 {
+            } else if dy.rem_euclid(5) == 0 {
                 return Tile::Wall;
             }
             Tile::Water
@@ -6727,7 +6726,7 @@ fn crater_get(x: i32, y: i32) -> Tile {
             let dy = y - ay;
             let pool_hw = (hw / 2).max(1);
             let pool_hh = (hh / 2).max(1);
-            // 2:1-aware ellipse for the pool itself
+            // the pool is the basin's shape at half the size
             let inside_pool = (dx as i64) * (dx as i64) * (pool_hh as i64) * (pool_hh as i64)
                 + (dy as i64) * (dy as i64) * (pool_hw as i64) * (pool_hw as i64)
                 <= (pool_hw as i64) * (pool_hw as i64) * (pool_hh as i64) * (pool_hh as i64);
