@@ -150,7 +150,7 @@ fn tile_under(app: &App, shown: Option<Shown>, column: u16, row: u16) -> Option<
         Some(s) => (s.player, s.slide),
         None => ((app.player.x, app.player.y), app.view_slide()),
     };
-    Some(iso::pick(&app.world, player, ww, wh, slide, px, py))
+    Some(app.pick(player, ww, wh, slide, px, py))
 }
 
 /// Hand a mouse report to the app. Returns whether the frame needs

@@ -3414,6 +3414,15 @@ impl App {
         }
     }
 
+    /// The tile output pixel (px, py) points at, through a frame's
+    /// camera: the object drawn there if any, front-most, else the
+    /// ground. Hover, click and right-click all resolve through this.
+    #[allow(clippy::too_many_arguments)]
+    pub fn pick(&self, player: (i32, i32), w: i32, h: i32, slide: (f32, f32), px: f32, py: f32) -> (i32, i32) {
+        crate::iso::pick_object(&self.world, player, w, h, slide, px, py, |x, y| self.has_object(x, y))
+            .unwrap_or_else(|| crate::iso::pick(&self.world, player, w, h, slide, px, py))
+    }
+
     /// Whether a tile holds an object the cursor outlines: a model of
     /// its own, or anything usable.
     pub fn has_object(&self, x: i32, y: i32) -> bool {
@@ -12827,6 +12836,117 @@ mod tests {
     /// Right-clicking something usable walks to the tile beside it and
     /// uses it on arrival, with the yellow focus on the object (not on
     /// the tile walked to) the whole way.
+    /// Point at `p` (world x, height, z) with the player at `at`: what the
+    /// cursor picks, and what the ground under it is.
+    fn point(app: &App, at: (i32, i32), p: (f32, f32, f32)) -> ((i32, i32), (i32, i32)) {
+        let (w, h) = (1184, 752);
+        let (px, py) = crate::iso::screen_of(&app.world, at, w, h, (0.0, 0.0), p);
+        (app.pick(at, w, h, (0.0, 0.0), px, py), crate::iso::pick(&app.world, at, w, h, (0.0, 0.0), px, py))
+    }
+
+    /// Pointing at the top of a tall thing picks the thing, not the tile
+    /// behind it; ground beside it is still ground; and a right-click
+    /// there opens the thing's menu.
+    fn picks_by_its_top(app: &mut App, obj: (i32, i32), top: (f32, f32, f32), beside: &[(i32, i32)], what: &str) {
+        let at = (obj.0, obj.1 + 6);
+        (app.player.x, app.player.y) = at;
+        let (got, ground) = point(app, at, top);
+        assert_ne!(ground, obj, "{what}: the ground pick already lands on it, so this tests nothing");
+        assert_eq!(got, obj, "{what} at {obj:?}: pointing at its top picked {got:?}");
+        app.set_hover(Some(got));
+        assert_eq!(app.marks().hover_obj, Some(obj), "{what}: outlined");
+        app.right_click(got, (0, 0));
+        assert_eq!(app.menu.as_ref().map(|m| m.tile), Some(obj), "{what}: right-click menu");
+        app.menu = None;
+        let mut checked = 0;
+        for &b in beside {
+            if app.has_object(b.0, b.1) {
+                continue;
+            }
+            let (got, ground) = point(app, at, (b.0 as f32 + 0.5, ground_h(app, b), b.1 as f32 + 0.5));
+            if ground != b {
+                continue;
+            }
+            // Something else standing in front of it may hide it: fine,
+            // as long as this one does not claim it.
+            assert_ne!(got, obj, "{what}: ground beside it at {b:?} picked it");
+            checked += (got == b) as usize;
+        }
+        assert!(beside.is_empty() || checked > 0, "{what}: no bare ground beside it to point at");
+    }
+
+    /// Height of the ground at a tile's middle, as the pick reads it.
+    fn ground_h(app: &App, t: (i32, i32)) -> f32 {
+        // The pick solves its way onto the ground; aim at the tile's own
+        // height so the ground pick lands on it.
+        let (w, h) = (1184, 752);
+        let at = (app.player.x, app.player.y);
+        (0..40)
+            .map(|i| i as f32 * 0.05)
+            .find(|&y| {
+                let (px, py) = crate::iso::screen_of(&app.world, at, w, h, (0.0, 0.0), (t.0 as f32 + 0.5, y, t.1 as f32 + 0.5));
+                crate::iso::pick(&app.world, at, w, h, (0.0, 0.0), px, py) == t
+            })
+            .unwrap_or(0.6)
+    }
+
+    #[test]
+    fn pointing_at_a_portal_a_tree_or_a_wall_picks_it() {
+        let mut app = App::fresh();
+        let seed = app.world.seed;
+        // An arched portal with its frame.
+        let portal = (-600..0)
+            .flat_map(|y| (-600..600).map(move |x| (x, y)))
+            .find(|&(x, y)| {
+                crate::world::dim_portal_for(x, y, seed).is_some_and(|d| d != crate::world::Dimension::Pyramid)
+                    && app.world.get_cached(x, y) == crate::world::Tile::DimPortal
+                    && app.world.get_cached(x - 2, y) == crate::world::Tile::PortalFrame
+            })
+            .expect("an arched portal");
+        picks_by_its_top(
+            &mut app,
+            portal,
+            (portal.0 as f32 + 0.5, 0.6 + 2.9, portal.1 as f32 - 1.0),
+            &[(portal.0 + 4, portal.1 + 1), (portal.0 - 4, portal.1 + 1), (portal.0, portal.1 + 1), (portal.0 + 1, portal.1 + 1), (portal.0, portal.1 + 2)],
+            "portal",
+        );
+        // A tree on its own, by its crown.
+        let lone = |x: i32, y: i32| {
+            matches!(app.world.get_cached(x, y), crate::world::Tile::TreeTrunk)
+                && (-3..=3).all(|dy| {
+                    (-3..=3).all(|dx| (dx, dy) == (0, 0) || !app.has_object(x + dx, y + dy) && !matches!(app.world.get_cached(x + dx, y + dy), crate::world::Tile::TreeCanopy | crate::world::Tile::TreeTrunk))
+                })
+        };
+        let tree = (-200..-10).flat_map(|y| (-200..200).map(move |x| (x, y))).find(|&(x, y)| lone(x, y)).expect("a lone tree");
+        picks_by_its_top(
+            &mut app,
+            tree,
+            (tree.0 as f32 + 0.5, 0.6 + 1.6, tree.1 as f32 + 0.5),
+            &[(tree.0 + 2, tree.1), (tree.0 - 2, tree.1), (tree.0, tree.1 + 2), (tree.0 + 1, tree.1 + 1)],
+            "tree",
+        );
+        // A house, by its wall and by its roof: both pick its door.
+        let b = (-120..120)
+            .flat_map(|y| (-120..120).map(move |x| (x, y)))
+            .filter(|&(x, y)| app.world.get_cached(x, y) == crate::world::Tile::DoorHouse)
+            .filter_map(|(x, y)| crate::world::build_at(x, y, seed).filter(|b| b.door == (x, y) && b.door.1 == b.y1))
+            .find(|b| {
+                // Open ground off its east end, nothing standing in front.
+                (b.y1 - 1..=b.y1 + 6).all(|y| (b.x1 + 1..=b.x1 + 7).all(|x| !app.has_object(x, y)))
+            })
+            .expect("a house with its door on the front and open ground beside it");
+        let mid = (b.x0 + b.x1 + 1) as f32 * 0.5;
+        let wall_x = if (b.door.0 as f32 + 0.5 - mid).abs() < 0.6 { b.x0 as f32 + 0.5 } else { mid };
+        picks_by_its_top(
+            &mut app,
+            b.door,
+            (wall_x, 0.6 + 1.2, b.y1 as f32 + 0.98),
+            &[(b.x1 + 2, b.y1), (b.x0 - 2, b.y1), (b.door.0, b.y1 + 1), (b.door.0, b.y1 + 2)],
+            "house wall",
+        );
+        picks_by_its_top(&mut app, b.door, (mid, 0.6 + 1.9, (b.y0 + b.y1 + 1) as f32 * 0.5), &[], "house roof");
+    }
+
     /// A click across a river routes over the bridge, on at one end and
     /// off at the other, and a step at the deck from beside an end, which
     /// used to lift the player onto the arch, goes nowhere.

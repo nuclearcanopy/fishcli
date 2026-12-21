@@ -34,6 +34,10 @@ use rayon::prelude::*;
 
 mod bridge;
 mod fauna;
+mod pick;
+pub use pick::pick_object;
+#[cfg(test)]
+pub(crate) use pick::screen_of;
 
 // ---- camera -----------------------------------------------------------
 
@@ -18100,7 +18104,8 @@ pub fn render_into(
         (grey, [0.70, 0.72, 0.76], false),
         (marks.focus, [1.00, 0.84, 0.26], true),
     ] {
-        let Some((fx, fz)) = mark else { continue };
+        // A door outlines the whole building, which its anchor raises.
+        let Some((fx, fz)) = mark.map(|m| pick::model_tile(world, m)) else { continue };
         let (dx, dz) = (fx - player.0, fz - player.1);
         if dx.abs() < radius && dz.abs() < radius {
             let (mut m, mut sh, mut gl) = (Mesh::default(), Mesh::default(), Mesh::default());
