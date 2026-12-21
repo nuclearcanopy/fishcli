@@ -21755,7 +21755,15 @@ mod tests {
     fn lily_pads_stay_put_as_the_window_moves() {
         let world = World::new(0xDEAD_BEEF);
         let near = |p: (f32, f32), c: (i32, i32)| (p.0 - c.0 as f32).abs() < 30.0 && (p.1 - c.1 as f32).abs() < 30.0;
-        let (a, b) = ((-72, -373), (-69, -371));
+        // The nearest lake shore inland, wherever this seed put it.
+        let seed = 0xDEAD_BEEF;
+        let a = (1..80i32)
+            .flat_map(|r| (-r..=r).flat_map(move |i: i32| [(i * 8, -40 - r * 8), (-r * 8, -40 - i.abs() * 8), (r * 8, -40 - i.abs() * 8)]))
+            .find(|&(x, y)| {
+                crate::world::lake_at(x, y, seed) && !crate::world::lake_at(x + 3, y, seed) && world.get(x, y) == Tile::Water
+            })
+            .expect("no lake shore within reach");
+        let b = (a.0 + 3, a.1 + 2);
         fauna_frame(&world, a, 7.0);
         let mut pa: Vec<_> = fauna::pads_now().into_iter().filter(|&p| near(p, a) && near(p, b)).collect();
         fauna_frame(&world, b, 7.0);

@@ -722,8 +722,10 @@ fn get_cache() -> &'static [std::sync::atomic::AtomicU64] {
     })
 }
 
-fn get_full_key(x: i32, y: i32, dim: Dimension) -> u64 {
-    pack_xy(x, y) ^ ((dim as u64) << 60)
+/// The seed is folded in so two worlds in one process (a second save,
+/// the tests) never read each other's tiles.
+fn get_full_key(x: i32, y: i32, dim: Dimension, seed: u32) -> u64 {
+    pack_xy(x, y) ^ ((dim as u64) << 60) ^ (seed as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)
 }
 
 fn get_cache_index(packed: u64) -> usize {
@@ -920,7 +922,7 @@ impl World {
     /// because the result is always recomputed on a miss.
     pub fn get_cached(&self, x: i32, y: i32) -> Tile {
         use std::sync::atomic::Ordering;
-        let key_full = get_full_key(x, y, self.dim);
+        let key_full = get_full_key(x, y, self.dim, self.seed);
         let idx = get_cache_index(key_full);
         let cache = get_cache();
         let slot = cache[idx].load(Ordering::Relaxed);
