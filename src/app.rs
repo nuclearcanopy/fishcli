@@ -12984,7 +12984,7 @@ mod tests {
                     (-3..=3).all(|dx| (dx, dy) == (0, 0) || !app.has_object(x + dx, y + dy) && !matches!(app.world.get_cached(x + dx, y + dy), crate::world::Tile::TreeCanopy | crate::world::Tile::TreeTrunk))
                 })
         };
-        let tree = (-200..-10).flat_map(|y| (-200..200).map(move |x| (x, y))).find(|&(x, y)| lone(x, y)).expect("a lone tree");
+        let tree = (-600..-10).flat_map(|y| (-400..400).map(move |x| (x, y))).find(|&(x, y)| lone(x, y)).expect("a lone tree");
         picks_by_its_top(
             &mut app,
             tree,
