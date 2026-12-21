@@ -336,6 +336,10 @@ enum RoadKey {
 }
 
 pub struct Road {
+    /// `key_hash` of the road's key: a name every cell agrees on.
+    id: u32,
+    /// Off the end of a bridge: `ways_near` joins these across the deck.
+    bridge: bool,
     pts: Vec<RP>,
     bbox: (f32, f32, f32, f32),
     /// End tiles, for finding junctions between roads that share one.
@@ -738,7 +742,8 @@ fn build_road(
     }
     let fences = fences_for(&rp, kh);
     let end = rp.last().map(|p| (p.x.round() as i32, p.y.round() as i32)).unwrap_or((0, 0));
-    Road { pts: rp, bbox, ends: [(ax.round() as i32, ay.round() as i32), end], signs, fences }
+    let bridge = matches!(key, RoadKey::Bridge(..));
+    Road { id: kh, bridge, pts: rp, bbox, ends: [(ax.round() as i32, ay.round() as i32), end], signs, fences }
 }
 
 fn key_hash(k: &RoadKey, seed: u32) -> u32 {
@@ -1074,6 +1079,81 @@ fn roads_for(x0: i32, y0: i32, x1: i32, y1: i32, seed: u32) -> Vec<Arc<Road>> {
         }
     }
     out.retain(|r| hits(r.bbox.0, r.bbox.1, r.bbox.2, r.bbox.3, 6.0));
+    out
+}
+
+/// A road as somebody walking it sees it: the made, standable part of
+/// its centreline, in tile coordinates (a tile's centre is its integer
+/// point). A bridge is one way: up the road off one end, across the
+/// deck on a single lane and down the road off the other.
+pub struct Way {
+    /// Stable for a seed: the road's key hash, and which run of it.
+    pub id: u32,
+    pub pts: Vec<(f32, f32)>,
+}
+
+/// Every way that passes through the rectangle. Link roads and gate stubs
+/// are cut where they fade or cross something a road cannot stand on;
+/// the two roads off a bridge are joined across its deck.
+pub fn ways_near(x0: i32, y0: i32, x1: i32, y1: i32, seed: u32) -> Vec<Way> {
+    let inside = |p: &(f32, f32)| p.0 >= x0 as f32 && p.0 <= x1 as f32 && p.1 >= y0 as f32 && p.1 <= y1 as f32;
+    let made = |p: &RP| p.live && p.s >= 0.4;
+    let mut out: Vec<Way> = Vec::new();
+    for r in roads_for(x0, y0, x1, y1, seed).iter().filter(|r| !r.bridge) {
+        let mut k = 0u32;
+        let mut run: Vec<(f32, f32)> = Vec::new();
+        for p in r.pts.iter().map(Some).chain([None]) {
+            match p {
+                Some(p) if made(p) => run.push((p.x, p.y)),
+                _ => {
+                    if run.len() >= 12 && run.iter().any(inside) {
+                        out.push(Way { id: r.id ^ k.wrapping_mul(0x2C1B_3C6D), pts: std::mem::take(&mut run) });
+                    }
+                    run.clear();
+                    k += 1;
+                }
+            }
+        }
+    }
+    let rb = R_BRIDGE as i32 + MARGIN + 16;
+    for b in live_bridges(x0 - rb, y0 - rb, x1 + rb, y1 + rb, seed) {
+        if b.broken {
+            continue;
+        }
+        // One whole lane, so the walk across never sits on the seam
+        // between two. The aprons off each end are straight, so they
+        // are put on the same lane and the road takes over after them.
+        let lane = (b.wide / 2) as f32;
+        let side = |r: &Road| -> Vec<(f32, f32)> {
+            // The apron is kept whatever the cost field thought of the
+            // bank; the walk is checked tile by tile when it is sampled.
+            r.pts
+                .iter()
+                .enumerate()
+                .take_while(|(i, p)| *i < APRON || made(p))
+                .map(|(_, p)| p)
+                .enumerate()
+                .map(|(i, p)| match i < APRON {
+                    false => (p.x, p.y),
+                    true if b.ew => (p.x, b.y as f32 + lane),
+                    true => (b.x as f32 + lane, p.y),
+                })
+                .collect()
+        };
+        let mut pts = side(&bridge_road(&b, -1, seed));
+        pts.reverse();
+        for k in -b.hl..=b.hl {
+            pts.push(if b.ew {
+                ((b.x + k) as f32, b.y as f32 + lane)
+            } else {
+                (b.x as f32 + lane, (b.y + k) as f32)
+            });
+        }
+        pts.extend(side(&bridge_road(&b, 1, seed)));
+        if pts.len() >= 12 && pts.iter().any(inside) {
+            out.push(Way { id: world::hash2(b.x, b.y, seed ^ 0xB21D_0A75), pts });
+        }
+    }
     out
 }
 
@@ -1526,6 +1606,36 @@ fn forget(seed: u32) {
 mod tests {
     use super::*;
     use crate::world::World;
+
+    /// Every standing bridge in a window is one way end to end: up the
+    /// road off one end, along a single lane of the deck, down the road
+    /// off the other, with no gaps in it.
+    #[test]
+    fn a_bridge_is_one_way_across() {
+        let seed = 0xDEAD_BEEF;
+        let (x0, y0, x1, y1) = (-400, -500, 400, -20);
+        let ways = ways_near(x0, y0, x1, y1, seed);
+        let mut n = 0;
+        for b in live_bridges(x0, y0, x1, y1, seed).iter().filter(|b| !b.broken) {
+            let lane = (b.wide / 2) as f32;
+            let on = |p: &(f32, f32), k: i32| {
+                if b.ew {
+                    *p == ((b.x + k) as f32, b.y as f32 + lane)
+                } else {
+                    *p == (b.x as f32 + lane, (b.y + k) as f32)
+                }
+            };
+            let w = ways.iter().find(|w| w.pts.iter().any(|p| on(p, 0))).unwrap_or_else(|| panic!("no way over {b:?}"));
+            let i = w.pts.iter().position(|p| on(p, -b.hl)).expect("deck start");
+            assert!(i > 0 && i + 2 * b.hl as usize + 1 < w.pts.len(), "{b:?}: the way stops at the deck");
+            for s in w.pts.windows(2) {
+                let d = (s[1].0 - s[0].0).hypot(s[1].1 - s[0].1);
+                assert!(d < 3.0, "{b:?}: a step of {d} tiles");
+            }
+            n += 1;
+        }
+        assert!(n >= 8, "{n} bridges");
+    }
 
     const SEEDS: [u32; 2] = [0xDEAD_BEEF, 7];
     /// The survey window: the home village and a few dozen settlements.
