@@ -358,6 +358,15 @@ pub fn biome_at(x: i32, y: i32, seed: u32) -> Biome {
     if let Some(b) = village_biome_override(x, y, seed) {
         return b;
     }
+    // A floodplain is a swamp whatever the climate round it says: the
+    // river makes its own wet ground. Broken up by noise so it has an
+    // edge like a marsh and not like a buffer drawn round a line.
+    if y < 3 {
+        let m = crate::hydro::tile(x, y, seed).marsh;
+        if m > 70 && m as f32 / 255.0 + 0.30 * value_noise_2d(x, y, seed ^ 0x3A45_11D0, 0.11) > 0.46 {
+            return Biome::Swamp;
+        }
+    }
     // Frequencies halved → biomes roughly 2x larger in each dimension
     // (~4x the area). Player crosses fewer boundaries per session.
     let fx = x as f32 * 0.022;
@@ -1037,6 +1046,10 @@ impl World {
             return Tile::Water;
         }
         if y == 5 {
+            // A river mouth cuts the beach.
+            if hydro_at(x, y, self.seed).river() {
+                return Tile::Water;
+            }
             return Tile::Sand;
         }
         let winfo = cached_water_info(x, y, self.seed);
@@ -1783,8 +1796,10 @@ fn is_tree_anchor(x: i32, y: i32, seed: u32, density: f32) -> bool {
     true
 }
 
-const WATER_CELL_W: i32 = 36;
-const WATER_CELL_H: i32 = 22;
+// Square: the world was once twice as wide as tall, to suit a terminal
+// cell, and its lakes were squashed to match. Tiles are square now.
+const WATER_CELL_W: i32 = 30;
+const WATER_CELL_H: i32 = 26;
 const RING_OUTER: f32 = 1.40;
 
 /// Size bucket for a procedural water body. Drives the radius, the
@@ -1804,7 +1819,7 @@ enum LakeKind {
 /// values at integer lattice points scaled by `freq`. Output is in
 /// roughly [-1, 1]. Used to warp shorelines and island contours so they
 /// stop reading as perfect ellipses.
-fn value_noise_2d(x: i32, y: i32, seed: u32, freq: f32) -> f32 {
+pub(crate) fn value_noise_2d(x: i32, y: i32, seed: u32, freq: f32) -> f32 {
     let fx = x as f32 * freq;
     let fy = y as f32 * freq;
     let x0 = fx.floor() as i32;
@@ -1911,229 +1926,160 @@ fn lake_collides_with_village(ax: i32, ay: i32, rx: i32, ry: i32, seed: u32) -> 
 
 // ---- rivers -----------------------------------------------------------
 //
-// Rivers are horizontal noise-warped channels stamped across the world.
-// A few exist per seed (the world might have zero or three) and each one
-// spans most of the playable x range, snaking via perlin. Width varies
-// from thin (1 cell) to hugely thick (~20+) along the channel; cells
-// inside the channel are Water.
+// The rivers themselves are in `crate::hydro`: a drainage network that
+// runs through the lakes and down to the sea. What is here is how the
+// rest of the world asks about it.
 
+/// Kept for the mountains, which were once spaced by the river bands.
 const RIVER_BAND_H: i32 = 60;
 
-/// True when (x, y) sits inside any procedural river. Cheap on misses
-/// (only checks a few hash-gated candidate bands above and below the
-/// cell).
 pub struct RiverHit;
 
-/// Resolved river parameters for one candidate band. Derived once from
-/// the band hash; centerline + tangent + width are then closed-form
-/// functions of `x`, no noise lookups at all.
-struct RiverParams {
-    base_y: f32,
-    /// Two-tone meander: a primary low-frequency sweep and a secondary
-    /// higher-frequency wobble. Both encoded as (amp, ang-freq, phase).
-    a1: f32,
-    f1: f32,
-    p1: f32,
-    a2: f32,
-    f2: f32,
-    p2: f32,
-    /// Slow width sweep · one sine, period ~500 cells.
-    base_w: f32,
-    w_amp: f32,
-    w_freq: f32,
-    w_phase: f32,
-    source_x: i32,
+/// A river does not run through a walled settlement: the course is bent
+/// round them, and this catches what is left.
+fn river_blocked(x: i32, y: i32, seed: u32) -> bool {
+    in_village_zone(x, y)
+        || village_anchor_for(x, y, seed).is_some_and(|v| !matches!(v.kind, VillageKind::Floating))
 }
 
-impl RiverParams {
-    fn from_hash(band: i32, h: u32, spine: bool) -> Self {
-        let base_y = band * RIVER_BAND_H + ((h >> 4) as i32).rem_euclid(RIVER_BAND_H);
-        if spine {
-            RiverParams {
-                base_y: base_y as f32,
-                a1: 28.0 + ((h >> 12) & 0x3F) as f32 * 0.7,
-                f1: 0.0035 + ((h >> 18) & 0x7) as f32 * 0.0004,
-                p1: (h as f32) * 1e-4,
-                a2: 10.0 + ((h >> 6) & 0xF) as f32,
-                f2: 0.012 + ((h >> 22) & 0x7) as f32 * 0.001,
-                p2: ((h >> 14) as f32) * 1e-4,
-                base_w: 7.0 + ((h >> 24) & 0x7) as f32,
-                w_amp: 5.0,
-                w_freq: 0.004,
-                w_phase: ((h >> 16) as f32) * 1e-4,
-                source_x: -550 - ((h >> 8) as i32).rem_euclid(200),
+/// The hydrography at a surface tile, with settlements cut out of it.
+pub fn hydro_at(x: i32, y: i32, seed: u32) -> crate::hydro::HTile {
+    let t = crate::hydro::tile(x, y, seed);
+    if (t.water() || t.bridge != 0) && river_blocked(x, y, seed) {
+        return crate::hydro::HTile { marsh: t.marsh, ..Default::default() };
+    }
+    t
+}
+
+/// True when (x, y) is flowing river water.
+pub fn river_at(x: i32, y: i32, seed: u32) -> Option<RiverHit> {
+    hydro_at(x, y, seed).river().then_some(RiverHit)
+}
+
+/// True at a cell of a bridge deck.
+pub fn bridge_at(x: i32, y: i32, seed: u32) -> bool {
+    hydro_at(x, y, seed).deck()
+}
+
+/// Things a river has to go round: `(x, y, radius)`.
+pub(crate) fn hydro_obstacles(x0: i32, y0: i32, x1: i32, y1: i32, seed: u32) -> Vec<(f32, f32, f32)> {
+    let mut out = Vec::new();
+    // The home village.
+    let home = (0.0f32, (HOME_Y0 + HOME_Y1) as f32 * 0.5, 54.0f32);
+    if (x0 as f32) < home.0 + home.2 * 3.0
+        && (x1 as f32) > home.0 - home.2 * 3.0
+        && (y1 as f32) > home.1 - home.2 * 3.0
+    {
+        out.push(home);
+    }
+    for ccy in (y0 - 60).div_euclid(PV_CELL_H)..=(y1 + 60).div_euclid(PV_CELL_H) {
+        for ccx in (x0 - 60).div_euclid(PV_CELL_W)..=(x1 + 60).div_euclid(PV_CELL_W) {
+            let Some(v) = village_in_cell(ccx, ccy, seed) else {
+                continue;
+            };
+            if matches!(v.kind, VillageKind::Floating) {
+                continue;
             }
-        } else {
-            RiverParams {
-                base_y: base_y as f32,
-                a1: 12.0 + ((h >> 12) & 0x1F) as f32,
-                f1: 0.006 + ((h >> 17) & 0xF) as f32 * 0.0005,
-                p1: (h as f32) * 1e-4,
-                a2: 3.0 + ((h >> 6) & 0xF) as f32 * 0.5,
-                f2: 0.025 + ((h >> 22) & 0x7) as f32 * 0.001,
-                p2: ((h >> 14) as f32) * 1e-4,
-                base_w: 1.5 + ((h >> 22) & 0x7) as f32 * 0.5,
-                w_amp: 1.5,
-                w_freq: 0.012,
-                w_phase: ((h >> 16) as f32) * 1e-4,
-                source_x: -550 - ((h >> 8) as i32).rem_euclid(200),
+            out.push((v.ax as f32, v.ay as f32, village_gate(v.kind, v.hash) as f32 * 1.2 + 4.0));
+        }
+    }
+    for band in (y0 - 40).div_euclid(RIVER_BAND_H) - 1..=(y1 + 40).div_euclid(RIVER_BAND_H) + 1 {
+        for spine in [true, false] {
+            if let Some((ax, ay, _)) = mountain_anchor_for_band(band, 0, seed, spine) {
+                if ax >= x0 - 60 && ax <= x1 + 60 {
+                    out.push((ax as f32, (ay - MOUNTAIN_H / 2) as f32, 24.0));
+                }
             }
         }
     }
-
-    /// y of the centerline at column x. Two sines = two trig calls,
-    /// cheap enough to call per cell without caching.
-    #[inline]
-    fn center_y(&self, x: i32) -> f32 {
-        let fx = x as f32;
-        self.base_y
-            + self.a1 * (fx * self.f1 + self.p1).sin()
-            + self.a2 * (fx * self.f2 + self.p2).sin()
-    }
-
-    /// Channel half-width at column x. One sine, capped at 1 so a 0
-    /// width can't get us into divide-by-zero territory downstream.
-    #[inline]
-    fn width(&self, x: i32) -> f32 {
-        let fx = x as f32;
-        (self.base_w + self.w_amp * (fx * self.w_freq + self.w_phase).sin()).max(1.0)
-    }
+    out
 }
 
-pub fn river_at(x: i32, y: i32, seed: u32) -> Option<RiverHit> {
-    if y >= 5 {
+/// One procedural lake, before anything has asked whether it is allowed.
+#[derive(Clone, Copy)]
+struct Lake {
+    ax: i32,
+    ay: i32,
+    rx: i32,
+    ry: i32,
+    kind: LakeKind,
+    h: u32,
+}
+
+fn lake_roll(ccx: i32, ccy: i32, seed: u32) -> Option<Lake> {
+    let h = hash2(ccx, ccy, seed.wrapping_add(0xF00D_BEEF));
+    if h % 9 != 0 {
         return None;
     }
-    let band = y.div_euclid(RIVER_BAND_H);
-    // Spine pass · sparse but wide. Scan only 2 bands either side; the
-    // base_y can fall up to ±RIVER_BAND_H from its band, so 2 covers
-    // anything that could spill into the current row.
-    for db in -2..=2 {
-        let sh = hash2(band + db, 0, seed.wrapping_add(0x5217_E001));
-        if sh % 32 != 0 {
-            continue;
-        }
-        let p = RiverParams::from_hash(band + db, sh, true);
-        if x < p.source_x {
-            continue;
-        }
-        let center = p.center_y(x);
-        let dist = y as f32 - center;
-        let w = p.width(x);
-        if dist.abs() > w {
-            continue;
-        }
-        if in_village_zone(x, y) || village_anchor_for(x, y, seed).is_some() {
-            return None;
-        }
-        return Some(RiverHit);
+    let ox = ((h >> 4) as i32).rem_euclid(WATER_CELL_W);
+    let oy = ((h >> 12) as i32).rem_euclid(WATER_CELL_H);
+    let (ax, ay) = (ccx * WATER_CELL_W + ox, ccy * WATER_CELL_H + oy);
+    // Six size classes, all near round except the one that is long on
+    // purpose. Nothing may reach past the three-cell sweep that finds
+    // it, shore noise included.
+    let class = (h >> 20) % 24;
+    let (rx, ry, kind): (i32, i32, LakeKind) = match class {
+        0..=5 => (4, 3, LakeKind::Puddle),
+        6..=14 => (10, 8, LakeKind::Pond),
+        15..=19 => (22, 18, LakeKind::Lake),
+        20..=21 => (44, 22, LakeKind::LongLake),
+        22 => (54, 42, LakeKind::HugeLake),
+        _ => (76, 60, LakeKind::Sea),
+    };
+    if ay + ry >= 5 {
+        return None;
     }
-    // Band rivers · thinner, more common.
-    for db in -1..=1 {
-        let h = hash2(band + db, 0, seed.wrapping_add(0x812E_7100));
-        if h % 20 != 0 {
-            continue;
-        }
-        let p = RiverParams::from_hash(band + db, h, false);
-        if x < p.source_x {
-            continue;
-        }
-        let center = p.center_y(x);
-        let dist = y as f32 - center;
-        let w = p.width(x);
-        if dist.abs() > w {
-            continue;
-        }
-        if in_village_zone(x, y) || village_anchor_for(x, y, seed).is_some() {
-            return None;
-        }
-        return Some(RiverHit);
-    }
-    None
+    Some(Lake { ax, ay, rx, ry, kind, h })
 }
 
-/// True at a cell that should render as a bridge crossing this river.
-/// Bridges are deterministic and rare · every BRIDGE_SPACING cells of x,
-/// gated by a per-river-per-x hash. Only fires where the river is wide
-/// enough to need one.
-const BRIDGE_SPACING: i32 = 80;
+/// The biggest real lake anchored in a rectangle: its anchor, radii and
+/// how much it adds to a river's basin.
+pub(crate) fn lake_in_rect(x0: i32, y0: i32, x1: i32, y1: i32, seed: u32) -> Option<(i32, i32, i32, i32, u32)> {
+    let mut best: Option<(i32, i32, i32, i32, u32)> = None;
+    for ccy in y0.div_euclid(WATER_CELL_H)..=(y1 - 1).div_euclid(WATER_CELL_H) {
+        for ccx in x0.div_euclid(WATER_CELL_W)..=(x1 - 1).div_euclid(WATER_CELL_W) {
+            let Some(l) = lake_roll(ccx, ccy, seed) else {
+                continue;
+            };
+            let rank = match l.kind {
+                LakeKind::Puddle => continue,
+                LakeKind::Pond => 1,
+                // Enough on its own to start a channel: a lake has an
+                // outflow.
+                LakeKind::Lake | LakeKind::LongLake => 5,
+                LakeKind::HugeLake => 6,
+                LakeKind::Sea => 8,
+            };
+            if !(x0..x1).contains(&l.ax) || !(y0..y1).contains(&l.ay) {
+                continue;
+            }
+            if best.is_some_and(|b| b.2 >= l.rx) || lake_collides_with_village(l.ax, l.ay, l.rx, l.ry, seed) {
+                continue;
+            }
+            best = Some((l.ax, l.ay, l.rx, l.ry, rank));
+        }
+    }
+    best
+}
 
-/// How far past each riverbank a bridge extends onto land so it reads
-/// as a connected crossing rather than a slab of planks floating in
-/// the middle of the water. 3 cells of abutment on each side.
-const BRIDGE_OVERHANG: f32 = 3.0;
-
-pub fn bridge_at(x: i32, y: i32, seed: u32) -> bool {
-    let nearest = ((x as f32 / BRIDGE_SPACING as f32).round() as i32) * BRIDGE_SPACING;
-    if (x - nearest).abs() > 1 {
-        return false;
-    }
-    if y >= 5 {
-        return false;
-    }
-    let band = y.div_euclid(RIVER_BAND_H);
-    // Spine bands first · wide rivers are the only ones that bother to
-    // host a bridge anyway. Same band-scan as river_at but evaluated at
-    // x = nearest (the bridge centerline), not at the cell's x, so the
-    // bridge actually stays put across the channel as you walk along it.
-    for db in -2..=2 {
-        let sh = hash2(band + db, 0, seed.wrapping_add(0x5217_E001));
-        if sh % 32 != 0 {
-            continue;
-        }
-        let p = RiverParams::from_hash(band + db, sh, true);
-        if nearest < p.source_x {
-            continue;
-        }
-        let w = p.width(nearest);
-        if w < 4.0 {
-            continue;
-        }
-        let center = p.center_y(nearest);
-        if (y as f32 - center).abs() > w + BRIDGE_OVERHANG {
-            continue;
-        }
-        if in_village_zone(x, y) || village_anchor_for(x, y, seed).is_some() {
-            return false;
-        }
-        let h = hash2(nearest, band + db, seed.wrapping_add(0xB21D_6E50));
-        return h % 3 == 0;
-    }
-    for db in -1..=1 {
-        let h = hash2(band + db, 0, seed.wrapping_add(0x812E_7100));
-        if h % 20 != 0 {
-            continue;
-        }
-        let p = RiverParams::from_hash(band + db, h, false);
-        if nearest < p.source_x {
-            continue;
-        }
-        let w = p.width(nearest);
-        if w < 2.5 {
-            continue;
-        }
-        let center = p.center_y(nearest);
-        if (y as f32 - center).abs() > w + BRIDGE_OVERHANG {
-            continue;
-        }
-        if in_village_zone(x, y) || village_anchor_for(x, y, seed).is_some() {
-            return false;
-        }
-        let h2 = hash2(nearest, band + db, seed.wrapping_add(0xB21D_6E50));
-        return h2 % 3 == 0;
-    }
-    false
+/// Standing water of a lake, a pond or a settlement's own, rivers aside.
+pub(crate) fn lake_at(x: i32, y: i32, seed: u32) -> bool {
+    compute_lake_info(x, y, seed).in_water
 }
 
 fn compute_water_info(x: i32, y: i32, seed: u32) -> CellWaterInfo {
+    let mut info = compute_lake_info(x, y, seed);
+    // A river runs through a lake as water, and leaves its islands be.
+    if !info.in_water && hydro_at(x, y, seed).water() {
+        info.in_water = true;
+        info.in_ring = false;
+    }
+    info
+}
+
+fn compute_lake_info(x: i32, y: i32, seed: u32) -> CellWaterInfo {
     let mut info = CellWaterInfo::default();
     if in_village_zone(x, y) {
-        return info;
-    }
-    // River check first · rivers can span the whole world and aren't
-    // bounded by the lake's `y >= 5` cap.
-    if river_at(x, y, seed).is_some() {
-        info.in_water = true;
         return info;
     }
     if y >= 5 {
@@ -2184,33 +2130,13 @@ fn compute_water_info(x: i32, y: i32, seed: u32) -> CellWaterInfo {
         for dcx in -3..=3 {
             let ccx = cx + dcx;
             let ccy = cy + dcy;
-            let h = hash2(ccx, ccy, seed.wrapping_add(0xF00D_BEEF));
-            if h % 8 != 0 {
+            let Some(Lake { ax, ay, rx, ry, kind, h }) = lake_roll(ccx, ccy, seed) else {
                 continue;
-            }
-            let ox = ((h >> 4) as i32).rem_euclid(WATER_CELL_W);
-            let oy = ((h >> 12) as i32).rem_euclid(WATER_CELL_H);
-            let ax = ccx * WATER_CELL_W + ox;
-            let ay = ccy * WATER_CELL_H + oy;
-            // 6 size classes. Existing lakes scaled up 2-3x; the rare
-            // Sea is ~10x the original "lake" footprint and gets its own
-            // perlin-warped boundary with multiple drifting islands.
-            let class = (h >> 20) % 24;
-            let (rx, ry, kind): (i32, i32, LakeKind) = match class {
-                0..=2 => (5, 3, LakeKind::Puddle),
-                3..=8 => (16, 6, LakeKind::Pond),
-                9..=12 => (36, 14, LakeKind::Lake),
-                13..=16 => (56, 22, LakeKind::LongLake),
-                17..=22 => (90, 32, LakeKind::HugeLake),
-                _ => (180, 60, LakeKind::Sea),
             };
             // Far cells can't reach this candidate · skip the heavy math.
             // Doubling the radius gives a safe bound that still rules out
             // most non-overlapping candidates.
             if (x - ax).abs() > rx * 2 || (y - ay).abs() > ry * 2 {
-                continue;
-            }
-            if ay + ry >= 5 {
                 continue;
             }
             // Town/Hamlet anchors push lakes away. Lake villages (the
@@ -2223,12 +2149,13 @@ fn compute_water_info(x: i32, y: i32, seed: u32) -> CellWaterInfo {
             // small offsets so shorelines bulge and indent instead of
             // tracing a clean oval. The Sea variant adds a value-noise
             // warp on top so the shoreline winds rather than orbits.
-            let lobe1_dx = (((h >> 24) & 0xF) as i32) - 8;
-            let lobe1_dy = (((h >> 4) & 0x7) as i32) - 3;
-            let lobe2_dx = (((h >> 16) & 0xF) as i32) - 8;
-            let lobe2_dy = (((h >> 8) & 0x7) as i32) - 3;
+            // Offsets go with the size of the body, so a pond and a sea
+            // are lobed alike.
+            let lobe = |sh: u32, r: i32| ((((h >> sh) & 0xF) as i32) - 8) * r / 16;
+            let (lobe1_dx, lobe1_dy) = (lobe(24, rx), lobe(4, ry));
+            let (lobe2_dx, lobe2_dy) = (lobe(16, rx), lobe(8, ry));
             let lobe_rx = (rx * 3 / 5).max(2);
-            let lobe_ry = (ry * 3 / 5).max(1);
+            let lobe_ry = (ry * 3 / 5).max(2);
             let dxf = (x - ax) as f32 / rx.max(1) as f32;
             let dyf = (y - ay) as f32 / ry.max(1) as f32;
             let d_main = dxf * dxf + dyf * dyf;
@@ -2255,11 +2182,11 @@ fn compute_water_info(x: i32, y: i32, seed: u32) -> CellWaterInfo {
                 if matches!(kind, LakeKind::HugeLake) {
                     // single drifting island offset from the anchor.
                     let iox = ((h >> 4) as i32 % 10) - 5;
-                    let ioy = ((h >> 8) as i32 % 6) - 3;
+                    let ioy = ((h >> 8) as i32 % 10) - 5;
                     let i_ax = ax + iox;
                     let i_ay = ay + ioy;
-                    let i_rx = 8;
-                    let i_ry = 3;
+                    let i_rx = 6;
+                    let i_ry = 5;
                     let idx = (x - i_ax) as f32 / i_rx as f32;
                     let idy = (y - i_ay) as f32 / i_ry as f32;
                     let id = idx * idx + idy * idy;
@@ -2281,8 +2208,8 @@ fn compute_water_info(x: i32, y: i32, seed: u32) -> CellWaterInfo {
                         let ioy = ((ih >> 8) as i32).rem_euclid(ry.max(1)) - ry / 2;
                         let i_ax = ax + iox;
                         let i_ay = ay + ioy;
-                        let i_rx = 6 + ((ih >> 12) as i32 % 8);
-                        let i_ry = 3 + ((ih >> 16) as i32 % 4);
+                        let i_rx = 5 + ((ih >> 12) as i32 % 6);
+                        let i_ry = 4 + ((ih >> 16) as i32 % 5);
                         let idx = (x - i_ax) as f32 / i_rx as f32;
                         let idy = (y - i_ay) as f32 / i_ry as f32;
                         let mut id = idx * idx + idy * idy;
@@ -4927,7 +4854,7 @@ pub fn ocean_island_tile_at(x: i32, y: i32, seed: u32) -> Option<Tile> {
     }
 }
 
-fn hash2(x: i32, y: i32, seed: u32) -> u32 {
+pub(crate) fn hash2(x: i32, y: i32, seed: u32) -> u32 {
     let mut h = seed.wrapping_add((x as u32).wrapping_mul(374_761_393));
     h = h.wrapping_add((y as u32).wrapping_mul(668_265_263));
     h ^= h >> 13;
@@ -7576,4 +7503,57 @@ mod tests {
         }
     }
 
+
+    /// A map of the surface, one pixel a tile, for looking at the
+    /// hydrography. `FISHCLI_MAP=x0,y0,w,h` picks the window and
+    /// `FISHCLI_DUMP` the directory the PPM goes to.
+    #[test]
+    #[ignore]
+    fn dump_hydro_map() {
+        use rayon::prelude::*;
+        let seed = std::env::var("FISHCLI_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or(0xDEAD_BEEF);
+        let spec = std::env::var("FISHCLI_MAP").unwrap_or_else(|_| "-600,-900,1200,920".into());
+        let v: Vec<i32> = spec.split(',').map(|t| t.trim().parse().unwrap()).collect();
+        let (x0, y0, w, h) = (v[0], v[1], v[2], v[3]);
+        let mut px = vec![0u8; (w * h * 3) as usize];
+        px.par_chunks_mut((w * 3) as usize).enumerate().for_each(|(j, row)| {
+            let wd = World::new(seed);
+            let y = y0 + j as i32;
+            for i in 0..w {
+                let x = x0 + i;
+                let t = wd.get(x, y);
+                let ht = hydro_at(x, y, seed);
+                let c: [u8; 3] = match t {
+                    Tile::Water if ht.river() => {
+                        // Hue by heading, so the direction can be read.
+                        let a = ht.vz.atan2(ht.vx);
+                        [40, (150.0 + 60.0 * a.cos()) as u8, (200.0 + 50.0 * a.sin()) as u8]
+                    }
+                    Tile::Water if ht.still() => [230, 60, 200],
+                    Tile::Water if y >= 6 => [20, 50, 110],
+                    Tile::Water => [50, 90, 190],
+                    Tile::Dock => [200, 140, 60],
+                    Tile::Sand => [215, 200, 140],
+                    Tile::TreeTrunk | Tile::TreeCanopy => [30, 95, 40],
+                    Tile::Mountain => [120, 120, 125],
+                    Tile::MountainSnow => [235, 235, 240],
+                    Tile::Wall | Tile::Roof | Tile::Path => [150, 110, 90],
+                    _ => match cached_biome_at(x, y, seed) {
+                        Biome::Swamp => [70, 95, 60],
+                        Biome::Desert => [200, 180, 120],
+                        Biome::Tundra => [200, 210, 215],
+                        Biome::Forest => [70, 130, 60],
+                        Biome::Scrub => [150, 150, 90],
+                        Biome::Rocky => [140, 135, 125],
+                        _ => [105, 160, 80],
+                    },
+                };
+                row[i as usize * 3..i as usize * 3 + 3].copy_from_slice(&c);
+            }
+        });
+        let dir = std::env::var("FISHCLI_DUMP").unwrap_or_else(|_| "/tmp".into());
+        let mut out = format!("P6\n{w} {h}\n255\n").into_bytes();
+        out.extend_from_slice(&px);
+        std::fs::write(format!("{dir}/hydro.ppm"), out).unwrap();
+    }
 }

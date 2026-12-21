@@ -219,6 +219,8 @@ struct TileWin {
     tiles: Vec<Tile>,
     road: Vec<Option<crate::world::RoadCell>>,
     folk: Vec<Option<&'static crate::npc::Npc>>,
+    /// What the hydrography says of each water tile: see `crate::hydro`.
+    flow: Vec<crate::hydro::HTile>,
     dist: Vec<f32>,
     expo: Vec<f32>,
     fet: Vec<f32>,
@@ -8651,6 +8653,7 @@ pub fn render_into(
         win.tiles.resize(n, Tile::Grass);
         win.road.resize(n, None);
         win.folk.resize(n, None);
+        win.flow.resize(n, crate::hydro::HTile::default());
     }
     let TileWin {
         hgt: ref mut hgt,
@@ -8661,6 +8664,7 @@ pub fn render_into(
         tiles: ref mut tiles,
         road: ref mut road,
         folk: ref mut folk,
+        flow: ref mut flow,
         dist: ref mut wdist,
         expo: ref mut wexpo,
         fet: ref mut wfet,
@@ -8678,10 +8682,11 @@ pub fn render_into(
             tiles.par_chunks_mut(span),
             road.par_chunks_mut(span),
             folk.par_chunks_mut(span),
+            flow.par_chunks_mut(span),
         )
             .into_par_iter()
             .enumerate()
-            .for_each(|(j, (hgt, occh, cragh, col, surf, tiles, road, folk))| {
+            .for_each(|(j, (hgt, occh, cragh, col, surf, tiles, road, folk, flow))| {
                 let wy = player.1 - radius + j as i32;
                 for dx in 0..span {
                     let wx = player.0 - radius + dx as i32;
@@ -8729,6 +8734,11 @@ pub fn render_into(
                     };
                     col[dx] = jit(c, wx, wy, 0xA11C, 0.09);
                     surf[dx] = sf;
+                    flow[dx] = if sf == Surf::Water && world.dim == Dimension::Surface {
+                        crate::world::hydro_at(wx, wy, world.seed)
+                    } else {
+                        crate::hydro::HTile::default()
+                    };
                     tiles[dx] = tl;
                     road[dx] = (tl == Tile::Path && world.dim == Dimension::Surface)
                         .then(|| crate::world::road_at(wx, wy))
@@ -8736,8 +8746,8 @@ pub fn render_into(
                 }
             });
     }
-    let (hgt, occh, cragh, col, surf, tiles, road, folk) =
-        (&*hgt, &*occh, &*cragh, &*col, &*surf, &*tiles, &*road, &*folk);
+    let (hgt, occh, cragh, col, surf, tiles, road, folk, flow) =
+        (&*hgt, &*occh, &*cragh, &*col, &*surf, &*tiles, &*road, &*folk, &*flow);
 
     lap("tiles");
     // Whirlpools that can reach the view. `VR_MAX` of slack so one whose
@@ -10056,6 +10066,69 @@ pub fn render_into(
             for k in 0..3 {
                 cc[k] *= 1.0 + 1.15 * tone * wetgate;
                 cc[k] += (SKY_RIM[k] - cc[k]) * rim * wetgate * 0.38;
+            }
+
+            // ---- rivers ---------------------------------------------
+            //
+            // A river is read as moving by what it carries: streaks of
+            // light and flecks of foam going the way the water goes.
+            // They are drawn in the river's own coordinates, distance
+            // down the course and distance off its centreline, so they
+            // follow every bend, and sliding the first of those with
+            // the clock is the whole animation.
+            //
+            // The middle runs faster than the edges. Sliding each
+            // streamline at its own speed would shear the pattern
+            // without limit, so the shear is run for a few seconds,
+            // then reset, with two copies half a cycle apart faded
+            // across each other to hide the reset.
+            let ft = flow[at(lmx.floor() as i32, lmz.floor() as i32)];
+            if ft.river() {
+                let sp = (ft.vx * ft.vx + ft.vz * ft.vz).sqrt().max(1e-3);
+                let (fdx, fdz) = (ft.vx / sp, ft.vz / sp);
+                let (ox, oz) = (lmx - (lmx.floor() + 0.5), lmz - (lmz.floor() + 0.5));
+                let along = ft.s + ox * fdx + oz * fdz;
+                let off = ft.d + (oz * fdx - ox * fdz);
+                let across = (off / ft.hw).clamp(-1.0, 1.0);
+                // Where the channel opens into a lake or the sea the
+                // current is lost in it.
+                let run = smoothab(ft.hw + 3.2, ft.hw + 1.4, sd) * wetgate;
+                let prof = 1.0 - 0.6 * across * across;
+                let mean = along - wave * sp * 0.78;
+                let shear = sp * (prof - 0.78);
+                const CYCLE: f32 = 5.0;
+                let p = (wave / CYCLE).fract();
+                let q = (p + 0.5).fract();
+                let wb = (2.0 * p - 1.0).abs();
+                let na = fbm((mean - shear * CYCLE * p) * 0.42, off * 1.7 + 3.1, 0x51A7, 2);
+                let nb = fbm((mean - shear * CYCLE * q) * 0.42 + 19.7, off * 1.7 + 7.9, 0x51A7, 2);
+                let n = na * (1.0 - wb) + nb * wb;
+                let glint = smoothab(0.60, 0.76, n);
+                // Shallow over the bars along each bank.
+                let shallow = smoothab(0.55, 1.0, across.abs());
+                // Broken water where the channel is narrow and quick.
+                let f = fbm(mean * 1.9, off * 3.3, 0x51A8, 2);
+                let foam = smoothab(0.66, 0.80, f) * smoothab(0.70, 1.05, sp) * 0.55;
+                let tint = [0.10, 0.24, 0.29];
+                let bar = [0.25, 0.35, 0.32];
+                let fc = [0.80, 0.87, 0.90];
+                for k in 0..3 {
+                    let mut c = cc[k] + (tint[k] - cc[k]) * 0.42;
+                    c += (bar[k] - c) * 0.24 * shallow;
+                    c *= 1.0 + (n - 0.5) * 0.60;
+                    c += (SKY_RIM[k] - c) * glint * 0.36;
+                    c += (fc[k] - c) * foam;
+                    cc[k] += (c - cc[k]) * run;
+                }
+            } else if ft.still() {
+                // Standing water: dark, green, and half grown over.
+                let weed = smoothab(0.50, 0.64, fbm(mx * 1.4, mz * 1.4, 0x51A9, 2));
+                let (tint, mat) = ([0.09, 0.17, 0.13], [0.24, 0.36, 0.15]);
+                for k in 0..3 {
+                    let mut c = cc[k] + (tint[k] - cc[k]) * 0.62;
+                    c += (mat[k] - c) * 0.72 * weed;
+                    cc[k] += (c - cc[k]) * wetgate;
+                }
             }
 
             // Whirlpool. The throat is dark because it is a hole with
@@ -20895,6 +20968,25 @@ mod tests {
     /// The viewport is capped at 150x50 cells, so the canvas size is set
     /// by the terminal's cell size: 8x16 gives 1184x752, a large font or
     /// a HiDPI display several times that.
+
+    /// One frame of anywhere, for looking at. `FISHCLI_VIEW=x,y,hour,phase`
+    /// picks it and `FISHCLI_DUMP` the directory `view.ppm` goes to.
+    #[test]
+    #[ignore]
+    fn dump_view() {
+        let seed = std::env::var("FISHCLI_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or(0xDEAD_BEEF);
+        let world = World::new(seed);
+        let spec = std::env::var("FISHCLI_VIEW").unwrap_or_else(|_| "0,2,13,7.25".into());
+        let v: Vec<f64> = spec.split(',').map(|t| t.trim().parse().unwrap()).collect();
+        let (w, h) = (1500, 1000);
+        let marks = Marks { hover: None, focus: None, hover_obj: None, target: None, cast: None, slide: (0.0, 0.0) };
+        let c = render(&world, (v[0] as i32, v[1] as i32), w, h, (1.0, 0.97, 0.92), v[2] as f32, v[3], Air::wind(0.3), marks);
+        let dir = std::env::var("FISHCLI_DUMP").unwrap_or_else(|_| "/tmp".into());
+        let name = std::env::var("FISHCLI_NAME").unwrap_or_else(|_| "view".into());
+        let mut out = format!("P6\n{w} {h}\n255\n").into_bytes();
+        out.extend(c.px.chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]]));
+        std::fs::write(format!("{dir}/{name}.ppm"), out).unwrap();
+    }
 
     /// Hashes of a handful of fixed frames, for checking that a
     /// performance change leaves the picture bit for bit the same.

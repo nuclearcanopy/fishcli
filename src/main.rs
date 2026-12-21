@@ -24,6 +24,7 @@ mod forage;
 mod gametime;
 mod gear;
 mod house;
+mod hydro;
 mod inspect_text;
 mod iso;
 mod landmarks;
