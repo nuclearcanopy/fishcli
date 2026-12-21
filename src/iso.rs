@@ -337,11 +337,12 @@ impl Sealed {
     /// sorts without allocating.
     fn refill(&mut self, v: &[Prim], (rows, nb): (usize, usize)) {
         let span = |p: &Prim| -> Option<(usize, usize)> {
-            let top = p.a.1.min(p.b.1).min(p.c.1).floor().max(0.0) as usize / rows;
+            let g = p.pen() / 3.0;
+            let top = (p.a.1.min(p.b.1).min(p.c.1) - g).floor().max(0.0) as usize / rows;
             if top >= nb {
                 return None;
             }
-            let bot = (p.a.1.max(p.b.1).max(p.c.1).ceil().max(0.0) as usize / rows).min(nb - 1);
+            let bot = ((p.a.1.max(p.b.1).max(p.c.1) + g).ceil().max(0.0) as usize / rows).min(nb - 1);
             Some((top, bot))
         };
         let Self { off, idx, at, .. } = self;
@@ -645,8 +646,9 @@ impl Target {
                 // have shadows in a part of their width, not all of it.
                 let (mut lo, mut hi) = (w, 0i32);
                 for p in parts.iter().flat_map(|part| part.band(bi)) {
-                    lo = lo.min(p.a.0.min(p.b.0).min(p.c.0).floor().max(0.0) as i32);
-                    hi = hi.max((p.a.0.max(p.b.0).max(p.c.0).ceil() as i32).min(w - 1));
+                    let g = p.pen() / 3.0;
+                    lo = lo.min((p.a.0.min(p.b.0).min(p.c.0) - g).floor().max(0.0) as i32);
+                    hi = hi.max(((p.a.0.max(p.b.0).max(p.c.0) + g).ceil() as i32).min(w - 1));
                 }
                 if lo > hi {
                     return;
@@ -657,7 +659,7 @@ impl Target {
                     mask[row..row + span].fill((0.0, 0.0));
                 }
                 for p in parts.iter().flat_map(|part| part.band(bi)) {
-                    tri_mask(mask, depth, w, y0, h, p.a, p.b, p.c, p.alpha);
+                    tri_mask(mask, depth, w, y0, h, p.a, p.b, p.c, p.alpha, p.pen());
                 }
                 // Folded in band by band while the mask is still hot in
                 // cache, rather than as a second pass over the frame.
@@ -879,6 +881,7 @@ fn mask8(
     sc: [f32; 3],
     half: [f32; 3],
     amount: f32,
+    steps: f32,
 ) -> usize {
     #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
     {
@@ -908,6 +911,11 @@ fn mask8(
                     let c = _mm256_add_ps(_mm256_mul_ps(e, s[j]), mid);
                     f = _mm256_min_ps(f, _mm256_min_ps(_mm256_max_ps(c, zero), one));
                 }
+                if steps > 0.0 {
+                    let st = _mm256_set1_ps(steps);
+                    let r = _mm256_round_ps::<{ _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC }>(_mm256_mul_ps(f, st));
+                    f = _mm256_div_ps(r, st);
+                }
                 let cov = _mm256_blendv_ps(f, one, full);
                 let d = _mm256_add_ps(dr, _mm256_mul_ps(dg, fx));
                 let old = _mm256_maskload_ps(depth.as_ptr().add(k), inside);
@@ -933,7 +941,7 @@ fn mask8(
     }
     #[allow(unreachable_code)]
     {
-        let _ = (mask, depth, x0, w_row, gx, d_row, dgx, sc, half, amount);
+        let _ = (mask, depth, x0, w_row, gx, d_row, dgx, sc, half, amount, steps);
         0
     }
 }
@@ -965,6 +973,10 @@ const NARROW: i32 = 16;
 /// the exact area, which is exact wherever one edge crosses the pixel
 /// and a little generous at the corners. Nothing here is a thin sliver
 /// where that would show.
+///
+/// `pen` over a pixel widens that box filter to a penumbra `pen` pixels
+/// across, centred on the edge and rounded to thirds so it lands as
+/// bands. Centred, so the two sides of a seam still add up to whole.
 #[allow(clippy::too_many_arguments)]
 fn tri_mask(
     mask: &mut [(f32, f32)],
@@ -976,11 +988,16 @@ fn tri_mask(
     b: (f32, f32, f32),
     c: (f32, f32, f32),
     amount: f32,
+    pen: f32,
 ) {
-    let min_x = a.0.min(b.0).min(c.0).floor().max(0.0) as i32;
-    let max_x = (a.0.max(b.0).max(c.0).ceil() as i32).min(w - 1);
-    let min_y = (a.1.min(b.1).min(c.1).floor() as i32).max(y0);
-    let max_y = (a.1.max(b.1).max(c.1).ceil() as i32).min(y0 + h - 1);
+    // Rounded to thirds, coverage is zero from a third of `pen` outside
+    // an edge and whole from a third inside, so that is all that is walked.
+    let (pen, steps, reach) = if pen > 1.0 { (pen, 3.0, 1.0 / 3.0) } else { (1.0, 0.0, 0.5) };
+    let g = if steps > 0.0 { pen / 3.0 } else { 0.0 };
+    let min_x = (a.0.min(b.0).min(c.0) - g).floor().max(0.0) as i32;
+    let max_x = ((a.0.max(b.0).max(c.0) + g).ceil() as i32).min(w - 1);
+    let min_y = ((a.1.min(b.1).min(c.1) - g).floor() as i32).max(y0);
+    let max_y = ((a.1.max(b.1).max(c.1) + g).ceil() as i32).min(y0 + h - 1);
     if min_x > max_x || min_y > max_y {
         return;
     }
@@ -1003,8 +1020,8 @@ fn tri_mask(
     let mut sc = [0.0f32; 3];
     let mut half = [0.0f32; 3];
     for k in 0..3 {
-        sc[k] = area.abs() / ed[k].0.hypot(ed[k].1).max(1e-6);
-        half[k] = 0.5 / sc[k].max(1e-6);
+        sc[k] = area.abs() / ed[k].0.hypot(ed[k].1).max(1e-6) / pen;
+        half[k] = reach / sc[k].max(1e-6);
     }
     let px0 = min_x as f32 + 0.5;
     let dgx = a.2 * gx[1] + b.2 * gx[2] + c.2 * gx[0];
@@ -1036,7 +1053,7 @@ fn tri_mask(
         if lo <= hi {
             let row = ((y - y0) * w) as usize;
             let span = row + lo as usize..=row + hi as usize;
-            let done = mask8(&mut mask[span.clone()], &depth[span], lo - min_x, w_row, gx, d_row, dgx, sc, half, amount);
+            let done = mask8(&mut mask[span.clone()], &depth[span], lo - min_x, w_row, gx, d_row, dgx, sc, half, amount, steps);
             for x in lo + done as i32..=hi {
                 let fx = (x - min_x) as f32;
                 let e = [
@@ -1054,6 +1071,9 @@ fn tri_mask(
                     let mut f = 1.0f32;
                     for k in 0..3 {
                         f = f.min((e[k] * sc[k] + 0.5).clamp(0.0, 1.0));
+                    }
+                    if steps > 0.0 {
+                        f = (f * steps).round_ties_even() / steps;
                     }
                     f
                 };
@@ -1442,6 +1462,16 @@ struct Prim {
     /// Depth push, for a backing plane that would otherwise tie with the
     /// surface in front of it. Zero for everything else.
     bias: f32,
+    /// Shadow pass only: width of a stepped penumbra centred on each
+    /// edge, in quarter pixels. Zero is the plain antialiased edge. A
+    /// byte so it packs beside `strict` and `Prim` stays 60 bytes.
+    pen: u8,
+}
+
+impl Prim {
+    fn pen(&self) -> f32 {
+        self.pen as f32 * 0.25
+    }
 }
 
 /// One terrain lattice point. Array-of-structs because the ground pass
@@ -1488,6 +1518,7 @@ impl Mesh {
             alpha: -1.0,
             strict: false,
             bias: 0.0,
+            pen: 0,
         });
     }
 
@@ -1510,6 +1541,7 @@ impl Mesh {
                 alpha: -1.0,
                 strict: false,
                 bias: BACKING_BIAS,
+                pen: 0,
             });
         }
     }
@@ -1531,12 +1563,22 @@ impl Mesh {
             alpha,
             strict,
             bias: 0.0,
+            pen: 0,
         });
     }
 
     fn quad_blend(&mut self, p: [(f32, f32, f32); 4], rgb: [f32; 3], alpha: f32) {
         self.tri_blend(p[0], p[1], p[2], rgb, alpha, false);
         self.tri_blend(p[0], p[2], p[3], rgb, alpha, true);
+    }
+
+    /// A shadow quad whose edges blur over `pen` pixels: see `tri_mask`.
+    fn quad_shadow(&mut self, p: [(f32, f32, f32); 4], alpha: f32, pen: f32) {
+        let n = self.v.len();
+        self.quad_blend(p, [0.0; 3], alpha);
+        for q in &mut self.v[n..] {
+            q.pen = (pen * 4.0).round().min(255.0) as u8;
+        }
     }
 }
 
@@ -8003,6 +8045,19 @@ fn shadow_alpha(strength: f32, t: f32) -> f32 {
     strength * (1.0 - 0.10 * t)
 }
 
+/// Penumbra in pixels for a box or tent shadow `along` tiles from its
+/// caster: the same widening `footprint` gives a prop's, zero by day.
+fn box_pen(cam: &Cam, throw: Throw, along: f32) -> f32 {
+    let ppt = cam.rx.dot(cam.rx).sqrt();
+    (throw.soft * 3.2 * (0.10 + 0.085 * along) * ppt).min(14.0)
+}
+
+/// Sweep step for a box shadow. Longer once the edges blur, which hides
+/// the stair it leaves, but never past the plan, so copies still overlap.
+fn box_stride(throw: Throw, plan: f32) -> f32 {
+    (0.68 + 0.3 * throw.soft).min(plan).max(0.68)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn footprint_box<G: Fn(f32, f32) -> f32>(
     m: &mut Mesh,
@@ -8035,7 +8090,8 @@ fn footprint_box<G: Fn(f32, f32) -> f32>(
     // plan being swept is at least a tile across, so two thirds of a
     // tile is comfortable, and every step past that is the area of the
     // shadow rasterised again for nothing.
-    let steps = ((len / 0.68).ceil() as i32).clamp(1, 6);
+    let stride = box_stride(throw, (x1 - x0).min(z1 - z0) + 2.0 * PAD);
+    let steps = ((len / stride).ceil() as i32).clamp(1, 6);
     for s in 0..=steps {
         let t = s as f32 / steps as f32;
         let rise = (ground(mx + ox * t, mz + oz * t) - g0).clamp(-1.2, 1.2);
@@ -8045,7 +8101,7 @@ fn footprint_box<G: Fn(f32, f32) -> f32>(
         });
         // Softer toward the tip, because the further the floor is from
         // the thing blocking the light the more of the sky reaches it.
-        m.quad_blend(q, [0.0; 3], shadow_alpha(strength, t));
+        m.quad_shadow(q, shadow_alpha(strength, t), box_pen(cam, throw, len * t));
     }
 }
 
@@ -8088,7 +8144,8 @@ fn footprint_tent<G: Fn(f32, f32) -> f32>(
     let g0 = ground(mx, mz);
     let cross = if along_x { [z0, mz, z1] } else { [x0, mx, x1] };
     let hs = [eave, ridge, eave];
-    let steps = ((ridge * throw.reach / 0.68).ceil() as i32).clamp(1, 6);
+    let stride = box_stride(throw, (x1 - x0).min(z1 - z0) * 0.5);
+    let steps = ((ridge * throw.reach / stride).ceil() as i32).clamp(1, 6);
     for s in 0..2 {
         let (ca, cb) = (cross[s], cross[s + 1]);
         let (ha, hb) = (hs[s], hs[s + 1]);
@@ -8118,7 +8175,7 @@ fn footprint_tent<G: Fn(f32, f32) -> f32>(
             // Softer toward the tip, because the further the floor is
             // from the thing blocking the light the more of the sky
             // reaches it.
-            m.quad_blend(q, [0.0; 3], shadow_alpha(strength, t));
+            m.quad_shadow(q, shadow_alpha(strength, t), box_pen(cam, throw, mid * t));
         }
     }
 }
@@ -8662,6 +8719,10 @@ fn wrapped(ndl: f32) -> f32 {
 /// the thing casting it; at the fixed sun the renderer used to have that
 /// was merely odd, but with a sun that moves it would read as the
 /// shadows sliding the wrong way round over the day.
+///
+/// `soft` is `Throw::soft`: toward dusk an edge ramps in over more of
+/// the ray's height, so a march shadow blurs with the footprints.
+#[allow(clippy::too_many_arguments)]
 fn shadowed<F: Fn(i32, i32) -> usize>(
     hgt: &[f32],
     at: &F,
@@ -8670,7 +8731,9 @@ fn shadowed<F: Fn(i32, i32) -> usize>(
     dy0: i32,
     top: f32,
     sun_dir: V3,
+    soft: f32,
 ) -> f32 {
+    let gain = 3.0 / (1.0 + 2.0 * soft);
     let horiz = (sun_dir.x * sun_dir.x + sun_dir.z * sun_dir.z)
         .sqrt()
         .max(1e-3);
@@ -8698,7 +8761,7 @@ fn shadowed<F: Fn(i32, i32) -> usize>(
             // Softer with distance: a far blocker gives a diffuse
             // penumbra, a near one a hard edge.
             let hardness = 1.0 - (d / 14.0).min(0.75);
-            occ = occ.max(hardness * ((blocker - ray) * 3.0).min(1.0));
+            occ = occ.max(hardness * ((blocker - ray) * gain).min(1.0));
         }
     }
     occ
@@ -9650,7 +9713,7 @@ pub fn render_into(
                 // pass builds lays a footprint instead, and marching a
                 // field that carried those as well would darken the
                 // ground beside every wall twice over.
-                *o = shadowed(&cragh, &at, radius, dx, dy, hgt[at(dx, dy)], sun_dir);
+                *o = shadowed(&cragh, &at, radius, dx, dy, hgt[at(dx, dy)], sun_dir, throw.soft);
             }
         });
         v
@@ -11393,6 +11456,7 @@ pub fn render_into(
             dy,
             gy + if stands_on_ground(tl) { th * 0.8 } else { 0.0 },
             sun_dir,
+            throw.soft,
         );
         let base = jit(base, wx, wy, 0xA11C, 0.07);
 
@@ -11452,7 +11516,7 @@ pub fn render_into(
                 // is a few pixels across and standing in full shade
                 // turns them into a silhouette with no colour left in
                 // it, and the colour is how you tell one from another.
-                occ: shadowed(&occh, &at, radius, dx, dy, gy + 0.5, sun_dir) * 0.45,
+                occ: shadowed(&occh, &at, radius, dx, dy, gy + 0.5, sun_dir, throw.soft) * 0.45,
                 wave,
                 detail: true,
                 throw,
@@ -11482,7 +11546,7 @@ pub fn render_into(
                 gy,
                 wx,
                 wy,
-                occ: shadowed(&occh, &at, radius, dx, dy, gy + 1.0, sun_dir),
+                occ: shadowed(&occh, &at, radius, dx, dy, gy + 1.0, sun_dir, throw.soft),
                 wave,
                 detail: true,
                 throw,
@@ -11508,7 +11572,7 @@ pub fn render_into(
                 gy,
                 wx,
                 wy,
-                occ: shadowed(&occh, &at, radius, dx, dy, gy + 0.2, sun_dir),
+                occ: shadowed(&occh, &at, radius, dx, dy, gy + 0.2, sun_dir, throw.soft),
                 wave,
                 detail: true,
                 throw,
@@ -11564,7 +11628,7 @@ pub fn render_into(
                 gy,
                 wx,
                 wy,
-                occ: shadowed(&occh, &at, radius, dx, dy, gy + 0.5, sun_dir),
+                occ: shadowed(&occh, &at, radius, dx, dy, gy + 0.5, sun_dir, throw.soft),
                 wave,
                 detail: true,
                 throw,
@@ -11646,7 +11710,7 @@ pub fn render_into(
                 floor = sea + 0.62;
                 foot = floor;
             }
-            let occ = shadowed(&occh, &at, radius, dx, dy, floor + 1.1, sun_dir);
+            let occ = shadowed(&occh, &at, radius, dx, dy, floor + 1.1, sun_dir, throw.soft);
             let (mx, mz) = ((ax0 + ax1) * 0.5, (az0 + az1) * 0.5);
             let night = 1.0 - ((sun.0 + sun.1 + sun.2) / 3.0).clamp(0.0, 1.0);
             // The plan's way in, as a point on the local grid. Only a
@@ -12918,6 +12982,7 @@ pub fn render_into(
                         alpha: -1.0,
                         strict: false,
                         bias: 0.0,
+                        pen: 0,
                     });
                 }
             };
@@ -16682,7 +16747,7 @@ pub fn render_into(
                     let (ex, ez) = if span.bridge & crate::hydro::BRIDGE_EW != 0 { (da, dc) } else { (dc, da) };
                     flow[at(dx + ex, dy + ez)]
                 },
-                occ: shadowed(&occh, &at, radius, dx, dy, bridge::WATER + DECK_RISE, sun_dir) * 0.6,
+                occ: shadowed(&occh, &at, radius, dx, dy, bridge::WATER + DECK_RISE, sun_dir, throw.soft) * 0.6,
                 lamp,
                 wave,
             };
@@ -16713,7 +16778,7 @@ pub fn render_into(
             // Shadow must be sampled at the deck's own height. Testing
             // it at the water line put the whole pier in the bank's
             // shadow and rendered it almost black.
-            let occ = shadowed(&occh, &at, radius, dx, dy, deck, sun_dir);
+            let occ = shadowed(&occh, &at, radius, dx, dy, deck, sun_dir, throw.soft);
             let board = jit([0.46, 0.32, 0.19], wx, wy, 0x7001, 0.14);
             const NB: i32 = 4;
             let bw = 1.0 / NB as f32;
@@ -16891,7 +16956,7 @@ pub fn render_into(
                     depth(cx - 1, cz - 1) + depth(cx, cz - 1) + depth(cx - 1, cz) + depth(cx, cz);
                 gy + 1.30 + d * 0.5 * 0.34
             };
-            let occ = shadowed(&occh, &at, radius, dx, dy, gy + 1.6, sun_dir);
+            let occ = shadowed(&occh, &at, radius, dx, dy, gy + 1.6, sun_dir, throw.soft);
             let tile_c = jit([0.42, 0.22, 0.18], wx, wy, 0x7101, 0.13);
             let y00 = corner(0, 0);
             let y10 = corner(1, 0);
@@ -17227,7 +17292,7 @@ pub fn render_into(
             // leaves rendered at ambient only and the tree read as a bare
             // stump - except near the edge of the sampled window, where
             // the shadow ray marched out of bounds and gave up.
-            let occ_leaf = shadowed(&occh, &at, radius, dx, dy, gy + tall * 0.85, sun_dir);
+            let occ_leaf = shadowed(&occh, &at, radius, dx, dy, gy + tall * 0.85, sun_dir, throw.soft);
             // What the crown looks like to the sun: one ball standing
             // in for the whole canopy, at the height of its mass rather
             // than of its tip, and leaning the way the tree leans. A
@@ -21469,14 +21534,19 @@ mod tests {
         hgt[at(0, 0)] = 2.0;
         // Sun low in the east, so the shadow runs west.
         let sun = V3::new(0.94, 0.34, 0.0).norm();
-        let west = shadowed(&hgt, &at, radius, -2, 0, 0.0, sun);
-        let east = shadowed(&hgt, &at, radius, 2, 0, 0.0, sun);
+        let west = shadowed(&hgt, &at, radius, -2, 0, 0.0, sun, 0.0);
+        let east = shadowed(&hgt, &at, radius, 2, 0, 0.0, sun, 0.0);
         assert!(west > 0.5, "west of the blocker is shaded, got {west}");
         assert!(east == 0.0, "east of it faces the sun, got {east}");
         // And the other way round when the sun crosses over.
         let sun = V3::new(-0.94, 0.34, 0.0).norm();
-        assert!(shadowed(&hgt, &at, radius, -2, 0, 0.0, sun) == 0.0);
-        assert!(shadowed(&hgt, &at, radius, 2, 0, 0.0, sun) > 0.5);
+        assert!(shadowed(&hgt, &at, radius, -2, 0, 0.0, sun, 0.0) == 0.0);
+        assert!(shadowed(&hgt, &at, radius, 2, 0, 0.0, sun, 0.0) > 0.5);
+    }
+
+    #[test]
+    fn a_soft_shadow_edge_does_not_grow_the_prim() {
+        assert_eq!(std::mem::size_of::<Prim>(), 60);
     }
 
     /// The sun has to cross the sky, stay above the horizon while it is
@@ -21663,6 +21733,8 @@ mod tests {
         // slots are, so the total does not count page faults the game
         // never takes.
         let mut px = vec![0u8; (w * h * 4) as usize];
+        // FISHCLI_HOUR=<h> times another hour, e.g. a dusk one.
+        let hour = std::env::var("FISHCLI_HOUR").ok().and_then(|s| s.parse().ok()).unwrap_or(13.0);
         for k in 0..3 {
             for i in 0..40 {
                 let (p, slide) = if k == 2 {
@@ -21672,7 +21744,7 @@ mod tests {
                 };
                 let marks = Marks { slide, ..Marks::default() };
                 let start = std::time::Instant::now();
-                render_into(&mut px, &world, p, w, h, (1.0, 1.0, 1.0), 13.0, i as f64 * 0.37, air(k), marks);
+                render_into(&mut px, &world, p, w, h, (1.0, 1.0, 1.0), hour, i as f64 * 0.37, air(k), marks);
                 if i >= 10 {
                     eprintln!("  TOTAL{k}: {:.2} ms", start.elapsed().as_secs_f64() * 1000.0);
                 }
