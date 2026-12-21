@@ -143,6 +143,25 @@ struct Rabbit {
     white: bool,
 }
 
+/// Tundra animals, each placed on a world tile like a rabbit.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Kind {
+    Reindeer,
+    Fox,
+    Ptarmigan,
+    Owl,
+}
+
+#[derive(Clone, Copy)]
+struct Beast {
+    wx: i32,
+    wy: i32,
+    kind: Kind,
+    /// How many: a small herd, a covey, or one.
+    n: u8,
+    h: u32,
+}
+
 #[derive(Default)]
 struct Sites {
     key: Option<((i32, i32), i32, u32)>,
@@ -153,6 +172,7 @@ struct Sites {
     flocks: Vec<Flock>,
     fliers: Vec<Flier>,
     rabbits: Vec<Rabbit>,
+    beasts: Vec<Beast>,
     /// Where each bird of a flock sits, in world coordinates, once the
     /// depth buffer has been asked. Kept across window rebuilds: the
     /// answer only changes if the roof does.
@@ -176,6 +196,7 @@ struct Scare {
 const FLOCK: u8 = 0;
 const FROG: u8 = 1;
 const RABBIT: u8 = 2;
+const BEAST: u8 = 3;
 
 /// Ticks a flushed flock is drawn leaving, and gliding back in.
 const FLY: f64 = 300.0;
@@ -238,6 +259,7 @@ fn build(env: &Env, s: &mut Sites) {
     s.flocks.clear();
     s.fliers.clear();
     s.rabbits.clear();
+    s.beasts.clear();
     s.seats.retain(|&(x, y), _| (x - px).abs() <= r + 8 && (y - py).abs() <= r + 8);
 
     // Per tile: what lives on a particular kind of ground.
@@ -273,7 +295,9 @@ fn build(env: &Env, s: &mut Sites) {
                         // coarse noise bunches them into beds.
                         let marsh = f.still() || f.marsh > 90;
                         let reach = if marsh { 3.6 } else { 2.6 };
-                        if d <= reach {
+                        // Tundra water is iced along the bank: see the
+                        // ground pass. Nothing floats or hawks over it.
+                        if d <= reach && crate::world::cached_biome_at(wx, wy, seed) != Biome::Tundra {
                             let near = 1.0 - ((d - 1.0) / (reach - 1.0)).clamp(0.0, 1.0);
                             let bed = r01(wx.div_euclid(5), wy.div_euclid(5), seed ^ 0x11A0);
                             let p = 0.55 * near * (0.15 + 1.5 * bed) * if marsh { 1.4 } else { 1.0 };
@@ -481,6 +505,43 @@ fn build(env: &Env, s: &mut Sites) {
             s.rabbits.push(Rabbit { wx, wy, white: b == Biome::Tundra });
         }
     });
+
+    // The tundra's own: reindeer in small groups, a fox, a covey of
+    // ptarmigan, and a snowy owl sitting on a stone. Sparse, as the
+    // open ground is.
+    for (kind, size, odds, salt) in [
+        (Kind::Reindeer, 19, 0.34, 0x7E01u32),
+        (Kind::Fox, 15, 0.24, 0x7E02),
+        (Kind::Ptarmigan, 11, 0.30, 0x7E03),
+        (Kind::Owl, 15, 0.40, 0x7E04),
+    ] {
+        cells(size, &mut |cx, cy| {
+            if r01(cx, cy, seed ^ salt) > odds {
+                return;
+            }
+            let found = (0..5u32).find_map(|k| {
+                let (wx, wy) = pick(cx, cy, size, salt + 0x100 + k * 0x35);
+                if !inside(wx, wy) {
+                    return None;
+                }
+                let tl = env.tile(wx - px, wy - py);
+                let ok = match kind {
+                    Kind::Owl => matches!(tl, Tile::Rock | Tile::MediumRock),
+                    _ => matches!(tl, Tile::Grass | Tile::Pebble),
+                };
+                (ok && crate::world::cached_biome_at(wx, wy, seed) == Biome::Tundra).then_some((wx, wy))
+            });
+            if let Some((wx, wy)) = found {
+                let h = h2(cx, cy, seed ^ salt ^ 0x55);
+                let n = match kind {
+                    Kind::Reindeer => 2 + h % 4,
+                    Kind::Ptarmigan => 3 + h % 4,
+                    _ => 1,
+                } as u8;
+                s.beasts.push(Beast { wx, wy, kind, n, h });
+            }
+        });
+    }
 }
 
 /// Which birds, if any, would sit on this tile.
@@ -644,6 +705,15 @@ pub(super) fn plan(env: &Env) -> Vec<(i32, i32, (f32, f32))> {
             }
             for rb in &s.rabbits {
                 flee(&mut sc, rb.wx, rb.wy, RABBIT, 3.8, false);
+            }
+            for b in &s.beasts {
+                let reach = match b.kind {
+                    Kind::Reindeer => 5.5,
+                    Kind::Fox => 4.5,
+                    Kind::Ptarmigan => 2.8,
+                    Kind::Owl => 4.0,
+                };
+                flee(&mut sc, b.wx, b.wy, BEAST, reach, false);
             }
             sc.iter()
                 .filter(|e| e.tree && e.what == FLOCK && phase - e.t0 < 50.0)
@@ -979,6 +1049,7 @@ pub(super) fn draw(env: &Env, t: &mut Target, look: &Look) {
             pass.ducks(t, &s);
             pass.flocks(t, &mut s);
             pass.rabbits(t, &s);
+            pass.beasts(t, &s);
             pass.tumbleweeds(t, wind_clock(env.phase, env.wind));
             pass.fliers(t, &s);
             pass.skein(t);
@@ -1666,6 +1737,182 @@ impl Pass<'_> {
         }
     }
 
+    /// Reindeer graze and drift, a fox trots its round, ptarmigan peck
+    /// about, an owl sits. Scared, the ground animals run off and the
+    /// birds go, and all of them come back as rabbits do.
+    fn beasts(&self, t: &mut Target, s: &Sites) {
+        let e = self.env;
+        let ph = e.phase;
+        let l = self.look.light;
+        let day = (4.5..22.0).contains(&e.hour);
+        for b in &s.beasts {
+            if b.kind != Kind::Owl && !day {
+                continue;
+            }
+            let (x0, z0) = ((b.wx - e.player.0) as f32 + 0.5, (b.wy - e.player.1) as f32 + 0.5);
+            let fled = match self.scare(b.wx, b.wy, BEAST) {
+                Some(sc) if sc.back.is_nan() => {
+                    let dt = (ph - sc.t0) as f32;
+                    let gone = match b.kind {
+                        Kind::Reindeer => 90.0,
+                        Kind::Fox => 60.0,
+                        _ => 30.0,
+                    };
+                    if dt > gone {
+                        continue;
+                    }
+                    Some((dt, sc.dir))
+                }
+                Some(_) => continue,
+                None => None,
+            };
+            for i in 0..b.n as i32 {
+                let hb = |k: u32| r01(b.wx * 8 + i, b.wy, b.h ^ k);
+                // Where this one of the group stands.
+                let (ox, oz) = if b.n > 1 {
+                    let a = hb(1) * TAU;
+                    let r = if b.kind == Kind::Reindeer { 0.5 + 1.4 * hb(2) } else { 0.25 + 0.6 * hb(2) };
+                    (a.cos() * r, a.sin() * r)
+                } else {
+                    (0.0, 0.0)
+                };
+                let (mut x, mut z) = (x0 + ox, z0 + oz);
+                let mut left = hb(3) < 0.5;
+                let mut moving = false;
+                let mut lift = 0.0f32;
+                match b.kind {
+                    Kind::Fox => {
+                        // A slow loop round its ground, nose first.
+                        let a = (ph as f32) * 0.0042 + hb(4) * TAU;
+                        let (r, k) = (2.2, if b.h % 2 == 0 { 1.0 } else { -1.0 });
+                        x += a.cos() * r;
+                        z += (a * k).sin() * r * 0.7;
+                        let (p0, _, _) = self.proj(x, 0.0, z);
+                        let (p1, _, _) = self.proj(x - a.sin() * r, 0.0, z + (a * k).cos() * k * r * 0.7);
+                        left = p1 < p0;
+                        moving = true;
+                    }
+                    Kind::Reindeer | Kind::Ptarmigan => {
+                        // Graze in one place, then a few steps on.
+                        let per = 260.0 + 220.0 * hb(5) as f64;
+                        let tt = ph + hb(6) as f64 * per;
+                        let slot = (tt / per).floor() as i32;
+                        let reach = if b.kind == Kind::Reindeer { 1.2 } else { 0.5 };
+                        let spot = |k: i32| {
+                            (
+                                reach * (r01(b.wx * 8 + i + k * 7, b.wy, 0x7E10) - 0.5),
+                                reach * (r01(b.wx * 8 + i, b.wy + k * 7, 0x7E11) - 0.5),
+                            )
+                        };
+                        let (a, c) = (spot(slot - 1), spot(slot));
+                        let u = ((tt - slot as f64 * per) / 40.0).min(1.0) as f32;
+                        x += a.0 + (c.0 - a.0) * u;
+                        z += a.1 + (c.1 - a.1) * u;
+                        if u < 1.0 {
+                            moving = true;
+                            let (p0, _, _) = self.proj(a.0, 0.0, a.1);
+                            let (p1, _, _) = self.proj(c.0, 0.0, c.1);
+                            left = p1 < p0;
+                        }
+                    }
+                    Kind::Owl => {}
+                }
+                if let Some((dt, dir)) = fled {
+                    let speed = match b.kind {
+                        Kind::Reindeer => 0.10,
+                        Kind::Fox => 0.14,
+                        _ => 0.20,
+                    };
+                    let go = dt * speed * (0.85 + 0.3 * hb(7));
+                    x += dir.0 * go;
+                    z += dir.1 * go;
+                    let (p0, _, _) = self.proj(0.0, 0.0, 0.0);
+                    let (p1, _, _) = self.proj(dir.0, 0.0, dir.1);
+                    left = p1 < p0;
+                    moving = true;
+                    if matches!(b.kind, Kind::Ptarmigan | Kind::Owl) {
+                        lift = dt * 0.05;
+                    }
+                }
+                if lift == 0.0 && e.tile(x.floor() as i32, z.floor() as i32) == Tile::Water {
+                    continue;
+                }
+                let gy = (self.look.ground)(x, z);
+                // The owl sits on top of its stone, as high as the
+                // depth buffer says the stone is.
+                let seat = if b.kind == Kind::Owl && lift == 0.0 { probe(t, e.cam, x, z, gy, gy + 1.6).unwrap_or(gy + 0.5) } else { gy };
+                let (sx, sy, d) = self.proj(x, seat + lift, z);
+                if off(t, sx, sy, 12.0) {
+                    continue;
+                }
+                let step = ((ph * 0.35) as i64 + i as i64) % 2 == 0;
+                match b.kind {
+                    Kind::Reindeer => {
+                        let pal = |c: u8| match c {
+                            b'n' => lit([0.76, 0.73, 0.66], l),
+                            b'h' => lit([0.33, 0.27, 0.21], l),
+                            b'a' => lit([0.64, 0.56, 0.42], l),
+                            b'l' => lit([0.24, 0.20, 0.17], l),
+                            b't' => lit([0.86, 0.84, 0.80], l),
+                            _ => lit([0.42, 0.35, 0.27], l),
+                        };
+                        let legs: &[u8] = if moving && step { b".l..l..l.l" } else { b".l.l...l.l" };
+                        let grazing = !moving && hb(8) < 0.5;
+                        let rows: [&[u8]; 7] = if grazing {
+                            [b"..........", b"..........", b"..........", b".bbbbbbb..", b"tbbbbbbbna", legs, b".l.l...lhh"]
+                        } else {
+                            [b".......a.a", b"........a.", b"........hh", b".bbbbbbbn.", b"tbbbbbbb..", legs, legs]
+                        };
+                        sprite(t, sx, sy, d - 0.06, &rows, (5, 7), left, &pal);
+                    }
+                    Kind::Fox => {
+                        let red = b.h % 3 == 0;
+                        let fur = if red { [0.66, 0.36, 0.17] } else { [0.88, 0.88, 0.86] };
+                        let pal = |c: u8| match c {
+                            b'k' => lit([0.08, 0.07, 0.07], l),
+                            b't' => lit(if red { [0.90, 0.88, 0.84] } else { [0.78, 0.78, 0.78] }, l),
+                            b'l' => lit(if red { [0.20, 0.13, 0.10] } else { [0.74, 0.74, 0.72] }, l),
+                            _ => lit(fur, l),
+                        };
+                        let legs: &[u8] = if step { b"t...l.l.." } else { b"t..l...l." };
+                        let rows: [&[u8]; 3] = [b"......b..", b".tbbbbbbk", legs];
+                        sprite(t, sx, sy, d - 0.06, &rows, (4, 3), left, &pal);
+                    }
+                    Kind::Ptarmigan => {
+                        let pal = |c: u8| match c {
+                            b'k' => lit([0.08, 0.08, 0.08], l),
+                            _ => lit([0.92, 0.92, 0.90], l),
+                        };
+                        if lift > 0.0 {
+                            let flap = (ph as f32 * 0.9 + i as f32).sin();
+                            let c = lit([0.92, 0.92, 0.90], l);
+                            wings(t, sx, sy, d - 0.06, 2, flap, c, lit([0.12, 0.12, 0.12], l), c);
+                        } else {
+                            let rows: [&[u8]; 2] = if moving && step { [b"...w", b"kww."] } else { [b"..w.", b"kww."] };
+                            sprite(t, sx, sy, d - 0.06, &rows, (1, 2), left, &pal);
+                        }
+                    }
+                    Kind::Owl => {
+                        let pal = |c: u8| match c {
+                            b'y' => lit([0.86, 0.74, 0.20], l),
+                            b'd' => lit([0.46, 0.46, 0.46], l),
+                            _ => lit([0.94, 0.94, 0.92], l),
+                        };
+                        if lift > 0.0 {
+                            let flap = (ph as f32 * 0.5).sin();
+                            let c = lit([0.94, 0.94, 0.92], l);
+                            wings(t, sx, sy, d - 0.06, 4, flap, c, lit([0.50, 0.50, 0.50], l), c);
+                        } else {
+                            let look = ((ph * 0.004 + hb(9) as f64) as i64) % 3 == 0;
+                            let rows: [&[u8]; 4] = if look { [b".ww.", b"wwyw", b"wdww", b".ww."] } else { [b".ww.", b"wyyw", b"wdww", b".ww."] };
+                            sprite(t, sx, sy, d - 0.06, &rows, (2, 4), false, &pal);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     fn fliers(&self, t: &mut Target, s: &Sites) {
         let e = self.env;
         let ph = e.phase as f32;
@@ -1829,6 +2076,12 @@ fn fly_look(b: Bird, l: [f32; 3]) -> (i32, [f32; 3], [f32; 3], [f32; 3]) {
 #[cfg(test)]
 pub(super) fn pads_now() -> Vec<(f32, f32)> {
     SITES.with(|c| c.borrow().pads.iter().map(|p| (p.x, p.z)).collect())
+}
+
+/// Tundra animals in the window: where each group is placed and what.
+#[cfg(test)]
+pub(super) fn beasts_now() -> Vec<(i32, i32, u8)> {
+    SITES.with(|c| c.borrow().beasts.iter().map(|b| (b.wx, b.wy, b.kind as u8)).collect())
 }
 
 /// Flocks in the window and whether each is currently scared off.

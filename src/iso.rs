@@ -22891,6 +22891,24 @@ mod tests {
         assert_eq!(pa, pb);
     }
 
+    /// The tundra's animals are placed from the world too, and the open
+    /// tundra round them is snow and frozen ground rather than grass.
+    #[test]
+    fn tundra_beasts_stay_put_as_the_window_moves() {
+        let world = World::new(0xDEAD_BEEF);
+        let near = |p: (i32, i32), c: (i32, i32)| (p.0 - c.0).abs() < 25 && (p.1 - c.1).abs() < 25;
+        let a = (366, -48);
+        let b = (a.0 + 4, a.1 + 3);
+        fauna_frame(&world, a, 7.0);
+        let mut pa: Vec<_> = fauna::beasts_now().into_iter().filter(|&(x, y, _)| near((x, y), a) && near((x, y), b)).collect();
+        fauna_frame(&world, b, 7.0);
+        let mut pb: Vec<_> = fauna::beasts_now().into_iter().filter(|&(x, y, _)| near((x, y), a) && near((x, y), b)).collect();
+        pa.sort();
+        pb.sort();
+        assert!(pa.len() >= 2, "too few tundra animals to compare: {pa:?}");
+        assert_eq!(pa, pb);
+    }
+
     /// Walking up to a flock scares it off; it comes back once the
     /// player has gone and some time has passed.
     #[test]
