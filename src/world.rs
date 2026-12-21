@@ -4243,6 +4243,17 @@ fn special_kind(h: u32, wet_near: bool) -> BuildKind {
     }
 }
 
+/// How many of a special one settlement may hold. A town has one
+/// church, one mill, one prison; the working buildings may come in
+/// pairs.
+fn special_cap(kind: BuildKind) -> usize {
+    use BuildKind::*;
+    match kind {
+        Tavern | Warehouse | Watchtower | Boathouse => 2,
+        _ => 1,
+    }
+}
+
 /// Door kind for a building. Most are homes; the shops stay at the old
 /// rates so a town's economy still lays out differently each time.
 fn build_door_tile(kind: BuildKind, h: u32) -> Tile {
@@ -4624,7 +4635,16 @@ fn plan_town(ax: i32, ay: i32, vhash: u32, seed: u32) -> TownPlan {
     for (k, (_, ox, oy, sh2, wet)) in cand.iter().enumerate() {
         let (ox, oy, sh2) = (*ox, *oy, *sh2);
         let kind = if is_special[k] {
-            special_kind(sh2 >> 14, wet_near(wet, oy, ay) || shore_slot(ox / HOUSE_SLOT_W, oy / HOUSE_SLOT_H))
+            // One church to a town. A kind that has reached its cap
+            // passes the slot to the next kind in the roll, and when
+            // every kind is spent the slot is a house.
+            let wet_slot = wet_near(wet, oy, ay) || shore_slot(ox / HOUSE_SLOT_W, oy / HOUSE_SLOT_H);
+            let room = |kind: BuildKind| raised.iter().filter(|r| r.0.kind == kind).count() < special_cap(kind);
+            (0..18u32)
+                .map(|t| special_kind((sh2 >> 14).wrapping_add(t), wet_slot))
+                .chain((0..18u32).map(|t| special_kind((sh2 >> 14).wrapping_add(t), false)))
+                .find(|&kind| room(kind))
+                .unwrap_or_else(|| regular_kind(sh2 >> 14))
         } else if Some(k) == smith_slot {
             BuildKind::Blacksmith
         } else {
@@ -4770,6 +4790,8 @@ fn plan_hamlet(ax: i32, ay: i32, vhash: u32, seed: u32) -> TownPlan {
         let kind = match sh2 % 5 {
             0 | 1 => BuildKind::DirtHut,
             2 | 3 => BuildKind::Cottage,
+            // One shrine to a hamlet.
+            _ if raised.iter().any(|r| r.0.kind == BuildKind::Shrine) => BuildKind::Cottage,
             _ => BuildKind::Shrine,
         };
         // Hut anchors are hand-placed, so the fit only has to dodge
@@ -8946,4 +8968,28 @@ mod lake_village_causeways {
             }
         }
     }
+    /// A settlement never holds two churches, or two of any landmark.
+    #[test]
+    fn a_town_has_one_church() {
+        let mut towns = 0;
+        for seed in [0xDEAD_BEEFu32, 7] {
+            for v in villages_in_rect(-2500, -2500, 2500, 0, seed) {
+                if v.kind == VillageKind::Floating {
+                    continue;
+                }
+                let plan = settlement_plan(&v, seed);
+                let mut n = std::collections::HashMap::new();
+                for b in plan.builds() {
+                    *n.entry(format!("{:?}", b.kind)).or_insert(0usize) += 1;
+                }
+                for (kind, cap) in [("Church", 1), ("Mill", 1), ("Prison", 1), ("Lighthouse", 1), ("MarketHall", 1), ("Shrine", 1), ("Tavern", 2)] {
+                    let got = n.get(kind).copied().unwrap_or(0);
+                    assert!(got <= cap, "{got} x {kind} at ({}, {}) seed {seed}", v.ax, v.ay);
+                }
+                towns += 1;
+            }
+        }
+        assert!(towns > 50, "{towns} settlements");
+    }
+
 }
