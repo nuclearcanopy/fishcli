@@ -1,5 +1,5 @@
 [
-  { "_comment": "schema: id (string), title (string), description (string), objective { kind: 'catch'|'talk'|'walk'|'visit_dim'|'well_cast', target (string - fish name, npc id, 'any', biome name, or dim name 'Mines'|'Atlantis'|'Inferno'), count (int, defaults 1) }, reward { valu (u64) }. quests auto-start. on completion, valu is granted and the quest is marked done." },
+  { "_comment": "schema: id (string), title (string), description (string), objective { kind: 'catch'|'talk'|'walk'|'visit_dim'|'well_cast', target (string - fish name, npc id, 'any', biome name, or dim name 'Mines'|'Atlantis'|'Inferno'), count (int, defaults 1) }, reward { valu (u64), items (optional list of 'tal:<talisman id>' or 'wear:<wear id>') }. quests auto-start. on completion, valu is granted and the quest is marked done." },
 
   {
     "id": "first-cast",
@@ -18,9 +18,23 @@
   {
     "id": "say-hi",
     "title": "Meet the Village",
-    "description": "Speak to the Old Angler.",
+    "description": "Speak to the Old Angler. He keeps a spare wristwatch for newcomers who can't tell the hour.",
     "objective": { "kind": "talk", "target": "old-angler", "count": 1 },
-    "reward": { "valu": 30 }
+    "reward": { "valu": 30, "items": ["wear:tin-wristwatch"] }
+  },
+  {
+    "id": "read-the-sky",
+    "title": "Read the Sky",
+    "description": "The Old Angler swears by his storm glass: camphor crystals that cloud over before the rain does. Catch 10 fish of any kind and he'll part with his spare.",
+    "objective": { "kind": "catch", "target": "any", "count": 10 },
+    "reward": { "valu": 50, "items": ["tal:1"] }
+  },
+  {
+    "id": "golden-rings",
+    "title": "The Golden Rings",
+    "description": "Nobody in the village can name the season or the moon without the old pocket astrolabe. Walk 300 steps and learn the place, and the Old Angler will trust you with it.",
+    "objective": { "kind": "walk", "target": "any", "count": 300 },
+    "reward": { "valu": 50, "items": ["tal:3"] }
   },
   {
     "id": "trout-hunter",

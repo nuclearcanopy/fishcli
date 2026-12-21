@@ -214,14 +214,6 @@ impl Wardrobe {
         }
     }
 
-    pub fn worn_in(&self, slot: BodySlot) -> Option<&'static WearDef> {
-        self.worn.get(slot.label()).and_then(|id| wear(id))
-    }
-
-    pub fn owns(&self, id: &str) -> bool {
-        self.loose.get(id).copied().unwrap_or(0) > 0 || self.worn.values().any(|w| w == id)
-    }
-
     pub fn reveals(&self, i: Instrument) -> bool {
         self.worn.values().any(|id| wear(id).and_then(|w| w.reveals) == Some(i))
     }

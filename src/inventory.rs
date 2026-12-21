@@ -419,12 +419,6 @@ impl View {
         let n = self.shown.len() as i64;
         self.cursor = (self.cursor as i64 + d).clamp(0, n - 1) as usize;
     }
-
-    /// Force a rebuild on the next refresh.
-    pub fn invalidate(&mut self) {
-        self.sig = None;
-        self.shown_for = None;
-    }
 }
 
 #[cfg(test)]

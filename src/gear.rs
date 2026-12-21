@@ -26,17 +26,6 @@ pub enum Slot {
 
 impl Slot {
     pub const ALL: [Slot; 5] = [Slot::Feet, Slot::Neck, Slot::Ring, Slot::Cape, Slot::Pickaxe];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Slot::Feet => "Feet",
-            Slot::Neck => "Neck",
-            Slot::Ring => "Ring",
-            Slot::Cape => "Cape",
-            Slot::Pickaxe => "Pickaxe",
-        }
-    }
-
 }
 
 /// Per-slot perks. Each field is a multiplier or pct delta that downstream

@@ -88,6 +88,7 @@ pub struct TalismanDef {
     pub biomes: u8,
     /// Waters this one is fished up from more often (bit per `Water`).
     pub waters: u8,
+    #[allow(dead_code)]
     pub generated: bool,
 }
 
@@ -102,11 +103,6 @@ impl TalismanDef {
             None => {}
         }
         v
-    }
-
-    /// Parts of a generated id: (rarity, stat, condition index).
-    pub fn gen_parts(&self) -> Option<(Rarity, Stat, usize)> {
-        decode_gen(self.id)
     }
 }
 
@@ -450,6 +446,7 @@ pub const GOLDEN_ARMILLARY: TalismanId = 4;
 /// `seed`. Talismans tied to the biome (or the water, when given) are
 /// four times as likely as the rest. This is the entry point for anything
 /// that hands out talismans: fishing, chests, curios, world interactables.
+#[allow(dead_code)]
 pub fn roll(biome: Biome, rarity: Rarity, seed: u32) -> TalismanId {
     roll_in(Some(biome), None, rarity, seed)
 }

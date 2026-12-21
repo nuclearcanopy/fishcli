@@ -236,6 +236,19 @@ pub struct SaveData {
     /// re-arm the loot drop.
     #[serde(default)]
     pub opened_chests: Vec<(i32, i32)>,
+    /// Talismans: loose copies, the bag and the effect engine's state.
+    #[serde(default)]
+    pub accessories: crate::accessories::Accessories,
+    /// Wear pieces for the new body slots, worn and loose.
+    #[serde(default)]
+    pub wardrobe: crate::equipment::Wardrobe,
+    /// Version of the equipment model the save was written with. 0 (an
+    /// older save) is migrated on load: see `App::migrate_equipment`.
+    #[serde(default)]
+    pub equipment_v: u32,
+    /// Curios already searched for a talisman.
+    #[serde(default)]
+    pub curios_searched: Vec<(Dimension, i32, i32)>,
 }
 
 fn default_stamina() -> f32 {
@@ -554,5 +567,55 @@ mod tests {
         data.settings.refresh_hz = 120;
         let back: SaveData = serde_json::from_slice(&serde_json::to_vec(&data).unwrap()).unwrap();
         assert_eq!(back.settings.refresh_hz, 120);
+    }
+
+    /// Talismans, the bag, sequence progress, wear pieces and tackle
+    /// ownership survive the trip through the save format.
+    #[test]
+    fn equipment_and_accessories_round_trip() {
+        use crate::effects::Ev;
+        let mut data = SaveData::default();
+        let acc = &mut data.accessories;
+        acc.grant(300, 2);
+        acc.grant(0x1003_0009, 5);
+        acc.bag_in(300).unwrap();
+        let fx = crate::accessories::def(300).unwrap().effects.clone();
+        acc.tracker.feed(Ev::Catch, 4, 10, std::iter::once((300u32, fx.as_slice())));
+        acc.tracker.feed(Ev::Chop, 4, 11, std::iter::once((300u32, fx.as_slice())));
+        data.wardrobe.grant("shell-earring", 2);
+        data.wardrobe.worn.insert("wrist".into(), "tin-wristwatch".into());
+        data.tackle.set_tier(crate::tackle::Slot::Hat, 4);
+        data.tackle.set_tier(crate::tackle::Slot::Hat, 1);
+        data.equipment_v = 1;
+        data.curios_searched.push((Dimension::Surface, 3, -7));
+        let json = serde_json::to_vec(&data).unwrap();
+        let back: SaveData = serde_json::from_slice(&json).unwrap();
+        assert_eq!(serde_json::to_value(&back).unwrap(), serde_json::to_value(&data).unwrap());
+        assert!(back.accessories.bag.contains(&300));
+        assert_eq!(back.accessories.loose(300), 1);
+        assert_eq!(back.accessories.loose(0x1003_0009), 5);
+        let ctx = crate::effects::Ctx { day: 4, ..Default::default() };
+        assert_eq!(back.accessories.tracker.progress(300, 0, &ctx), (2, false));
+        assert_eq!(back.wardrobe.loose["shell-earring"], 2);
+        assert_eq!(back.tackle.hat, 1);
+        assert_eq!(back.tackle.owned(crate::tackle::Slot::Hat), 4);
+        assert_eq!(back.equipment_v, 1);
+    }
+
+    /// A save from before the equipment model loads with empty stores and
+    /// version 0, which the app migrates.
+    #[test]
+    fn a_save_predating_equipment_still_loads() {
+        let mut v = serde_json::to_value(SaveData::default()).unwrap();
+        let o = v.as_object_mut().unwrap();
+        for k in ["accessories", "wardrobe", "equipment_v", "curios_searched"] {
+            o.remove(k);
+        }
+        v["tackle"].as_object_mut().unwrap().remove("owned_max");
+        v["tackle"]["vest"] = serde_json::json!(3);
+        let back: SaveData = serde_json::from_str(&v.to_string()).unwrap();
+        assert_eq!(back.equipment_v, 0);
+        assert!(back.accessories.bag.is_empty());
+        assert_eq!(back.tackle.owned(crate::tackle::Slot::Vest), 3);
     }
 }

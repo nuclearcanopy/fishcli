@@ -38,6 +38,7 @@ mod fishdex;
 mod fishing;
 mod fishlist;
 mod narrator;
+mod pack;
 mod item;
 mod kitty;
 mod mastery_challenges;
@@ -159,6 +160,20 @@ fn handle_mouse(app: &mut App, shown: Option<Shown>, m: MouseEvent) -> bool {
     } else {
         (m.column, m.row)
     };
+    if app.pack_open() {
+        use crate::pack::Mouse;
+        let kind = match m.kind {
+            MouseEventKind::Down(MouseButton::Left) => Mouse::Down,
+            MouseEventKind::Down(MouseButton::Right) => Mouse::Right,
+            MouseEventKind::Up(MouseButton::Left) => Mouse::Up,
+            MouseEventKind::Drag(MouseButton::Left) => Mouse::Drag,
+            MouseEventKind::Moved => Mouse::Moved,
+            MouseEventKind::ScrollUp => Mouse::ScrollUp,
+            MouseEventKind::ScrollDown => Mouse::ScrollDown,
+            _ => return false,
+        };
+        return app.pack_mouse(kind, ccol, crow);
+    }
     if app.menu.is_some() {
         return match m.kind {
             MouseEventKind::Moved | MouseEventKind::Drag(_) => app.menu_hover(ccol, crow),

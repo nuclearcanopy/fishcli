@@ -1,4 +1,3 @@
-use crate::fish::FishDef;
 use crate::fishdex::Fishdex;
 use crate::fishing::{Fishing, FishingResult};
 use crate::fishlist;
@@ -21,6 +20,8 @@ use ratatui::{
 use std::collections::HashMap;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
+
+mod trinkets;
 
 /// A headline event surfaced at the top of the viewport. Each kind picks
 /// its own border colour and prefix; the body is a plain string the
@@ -252,9 +253,9 @@ pub enum Scene {
         line: usize,
     },
     Notes(NotesBuf),
-    Inventory {
-        tab: usize,
-    },
+    /// The pack: equipment on a drawn body, the accessory bag, storage
+    /// in category tabs and the workbench (`pack.rs`).
+    Pack(Box<crate::pack::Pack>),
     Help(HelpTopic),
     Stats,
     Settings,
@@ -346,14 +347,6 @@ pub enum Scene {
     /// the cursor row at (sum of ingot value in its recipe) * 1.10.
     SellGear {
         cursor: usize,
-    },
-    /// Gear-slot manager. `slot_idx` tabs the slot (Feet / Neck / Ring /
-    /// Pickaxe · Cape is auto-managed and not editable). `item_idx` picks
-    /// from the owned items eligible for that slot. Enter equips, `u`
-    /// unequips.
-    Gear {
-        slot_idx: usize,
-        item_idx: usize,
     },
     /// Blacksmith smelt UI. Lists every ore the player has at least
     /// `ore_per_ingot` of; cursor picks which row. Typing "smelt" once
@@ -786,6 +779,8 @@ pub struct App {
     /// the ticks it holds before easing down. Not persisted.
     stamina_trail: f32,
     stamina_trail_hold: u8,
+    /// Curios already searched for a talisman, by (dim, x, y).
+    pub curios_searched: std::collections::HashSet<(crate::world::Dimension, i32, i32)>,
 }
 
 pub const TUTORIAL_STEPS: u32 = 10;
@@ -992,6 +987,7 @@ impl App {
             steps_until_drain: 10,
             stamina_trail: STAMINA_BASE_MAX,
             stamina_trail_hold: TRAIL_IDLE,
+            curios_searched: Default::default(),
         }
     }
 
@@ -1072,6 +1068,9 @@ impl App {
                 self.quest_done.push(q.id.clone());
                 self.narrator
                     .say(format!("Task complete: {} (+{}$V)", q.title, q.reward.valu));
+                for item in &q.reward.items {
+                    self.grant_reward(item, &q.title);
+                }
             } else if !silent {
                 self.narrator
                     .say(format!("{}: {}/{}", q.title, cur, q.objective.count));
@@ -1240,6 +1239,10 @@ impl App {
         for &xy in &data.opened_chests {
             self.world.opened_chests.insert(xy);
         }
+        self.player.accessories = data.accessories.clone();
+        self.player.wardrobe = data.wardrobe.clone();
+        self.curios_searched = data.curios_searched.iter().copied().collect();
+        self.migrate_equipment(data.equipment_v);
         // Legacy save with `has_boat=true` but no hull tier? Treat it as
         // tier 1 with a fresh tank so the player keeps the boat they paid for.
         if self.player.has_boat && self.player.hull_tier == 0 {
@@ -1401,6 +1404,10 @@ impl App {
             landmarks_unlocked: self.landmarks_unlocked.clone(),
             shiny_per_species: self.shiny_per_species.clone(),
             has_shiny_charm: self.player.has_shiny_charm,
+            accessories: self.player.accessories.clone(),
+            wardrobe: self.player.wardrobe.clone(),
+            equipment_v: trinkets::EQUIPMENT_V,
+            curios_searched: self.curios_searched.iter().copied().collect(),
         }
     }
 
@@ -1863,7 +1870,10 @@ impl App {
             crate::world::find_tree_anchor_pub(tx, ty, self.world.seed).unwrap_or((tx, ty));
         self.pending_chop_anchor = Some(anchor);
         let lvl = self.skills.woodcutting_level();
-        let c = crate::chop::Chopping::new(lvl, &mut self.rng_state);
+        let mut c = crate::chop::Chopping::new(lvl, &mut self.rng_state);
+        // Chop speed trims the sequence, never below three keys.
+        let keep = (c.sequence.len() as f32 / self.tal_mult(crate::effects::Stat::ChopSpeed)).round() as usize;
+        c.sequence.truncate(keep.clamp(3.min(c.sequence.len()), c.sequence.len()));
         self.scene = Scene::Chopping(c);
         self.mode = Mode::Insert;
         self.narrator
@@ -1892,11 +1902,15 @@ impl App {
                 .pending_chop_anchor
                 .map(|(ax, ay)| crate::world::tree_yield_mult_at(ax, ay, self.world.seed))
                 .unwrap_or(1.0);
-            let yield_ = ((base_yield as f32 * species_mult).round() as u32).max(1);
+            let yield_ = ((base_yield as f32
+                * species_mult
+                * self.tal_mult(crate::effects::Stat::WoodYield))
+            .round() as u32)
+                .max(1);
             self.spend_stamina(2.0);
             self.player.wood = self.player.wood.saturating_add(yield_);
             let lvl = self.skills.woodcutting_level();
-            let xp = 5 + (lvl as u64) / 3;
+            let xp = ((5 + (lvl as u64) / 3) as f32 * self.tal_mult(crate::effects::Stat::XpGain)) as u64;
             self.skills.woodcutting_xp += xp;
             let after = self.skills.woodcutting_level();
             self.show_xp_gain("Woodcutting", xp, self.skills.woodcutting_xp, after);
@@ -1919,6 +1933,9 @@ impl App {
             self.stats.trees_felled = self.stats.trees_felled.saturating_add(1);
             self.quest_progress_silent("chop", "any");
             self.scene = Scene::Overworld;
+            self.tal_event(crate::effects::Ev::Chop);
+            let biome = self.current_biome;
+            self.find_talisman(0.01, 0.0, biome, None, "Something falls out of the branches");
         }
     }
 
@@ -2264,6 +2281,7 @@ impl App {
         }
         let rname = r.name.clone();
         self.quest_progress_silent("cook", "any");
+        self.tal_event(crate::effects::Ev::Cook);
         self.quest_progress_silent("cook", &rname);
         let xp = (20 + r.min_cooking_level as u64 * 4).saturating_mul((scale * 100.0) as u64) / 100;
         let before = self.skills.cooking_level();
@@ -2382,6 +2400,14 @@ impl App {
         self.world.open_chest(x, y);
         self.narrator
             .say(format!("*** Chest! +{valu}$V and a {tname}. ***"));
+        self.tal_event(crate::effects::Ev::Chest);
+        let biome = self.current_biome;
+        self.find_talisman(1.0, 25.0, biome, Some(crate::effects::Water::Ocean), "Under the coins");
+        if crate::fish::next_rand_f32(&mut self.rng_state) < 0.2 {
+            let w = crate::equipment::wears();
+            let pick = &w[(h as usize >> 4) % w.len()];
+            self.grant_wear(pick.id, "Wrapped in oilcloth at the bottom");
+        }
     }
 
     fn tick_bounty(&mut self, fish_name: &str) {
@@ -2470,7 +2496,9 @@ impl App {
     }
 
     pub fn stamina_max(&self) -> f32 {
-        STAMINA_BASE_MAX + self.skill_tree.stamina_max_bonus()
+        STAMINA_BASE_MAX
+            + self.skill_tree.stamina_max_bonus()
+            + self.tal(crate::effects::Stat::StaminaMax).max(-50.0)
     }
 
     /// Spend `cost` stamina for a non-fishing action. With Second Wind unlocked
@@ -2574,6 +2602,7 @@ impl App {
                     self.narrator
                         .say(format!("The {name} slipped off the hook."));
                     self.stats.fish_escaped += 1;
+                    self.tal_event(crate::effects::Ev::Escape);
                     if self.stats.catch_streak > 0 {
                         self.narrator
                             .say(format!("Streak broken at {}.", self.stats.catch_streak));
@@ -2592,6 +2621,11 @@ impl App {
         let pre_weather = self.current_weather();
         let pre_total_secs = self.total_play_secs();
         let now = self.anim_tick;
+        // Talisman and wear bonuses, read before the cast is borrowed.
+        let tal_bite = self.tal(crate::effects::Stat::BiteSpeed) / 100.0;
+        let tal_rare = self.tal(crate::effects::Stat::RareChance) / 100.0;
+        let tal_speed = self.tal(crate::effects::Stat::FishingSpeed) / 100.0;
+        let mut landed = false;
         let Some(c) = self.cast.as_mut() else {
             return;
         };
@@ -2632,7 +2666,8 @@ impl App {
                         0
                     };
                     let rare_window = crate::gametime::time_of_day(pre_total_secs).is_rare_window()
-                        || crate::weather::weather_modifiers(pre_weather).rare_pct > 0.0;
+                        || crate::weather::weather_modifiers(pre_weather).rare_pct > 0.0
+                        || crate::fish::next_rand_f32(&mut self.rng_state) < tal_rare;
                     let bait_pool_pull = self
                         .bait_pending_pool_pull
                         .as_ref()
@@ -2659,7 +2694,8 @@ impl App {
                 let secs = (k.ceil() as u32).clamp(1, 30) as f32;
                 let total_bite_speed = (self.bait_pending_bite_speed
                     + self.player.tackle.sum_effect("bite_speed")
-                    + scales_bite_speed)
+                    + scales_bite_speed
+                    + tal_bite)
                     .clamp(0.0, 0.7);
                 let bite_mult = (1.0 - total_bite_speed).max(0.3);
                 let scaled =
@@ -2672,6 +2708,7 @@ impl App {
                 if c.hotspot {
                     self.narrator.say("Struck a hotspot!".to_string());
                 }
+                landed = true;
             }
             CastPhase::Biting => {
                 let fish = c.fish;
@@ -2703,7 +2740,8 @@ impl App {
                     + dim_bonus_pct
                     + bait_catch_speed
                     + combo_chain_bonus
-                    + hotspot_bonus;
+                    + hotspot_bonus
+                    + tal_speed;
                 let bait_label = self
                     .player
                     .bait
@@ -2741,6 +2779,9 @@ impl App {
                     .say("Reeled in early. Whatever was nibbling, you'll never know.");
             }
         }
+        if landed {
+            self.tal_event(crate::effects::Ev::Cast);
+        }
     }
 
     /// Per-tick stamina regen. Only the Meditative skill ticks here
@@ -2750,7 +2791,7 @@ impl App {
         if self.stamina >= self.stamina_max() {
             return;
         }
-        let r = self.skill_tree.stamina_idle_regen();
+        let r = self.skill_tree.stamina_idle_regen() * self.tal_mult(crate::effects::Stat::StaminaRegen);
         if r > 0.0 {
             self.grant_stamina(r);
         }
@@ -2795,6 +2836,9 @@ impl App {
             self.valu_flash.fire(26);
         }
         self.valu_flash.tick();
+        if self.anim_tick % 20 == 0 {
+            self.tick_talisman_day();
+        }
         if self.biome_popup_ticks > 0 {
             self.biome_popup_ticks -= 1;
         }
@@ -3113,7 +3157,9 @@ impl App {
         // was kept because matching the faster one would quietly make
         // the whole game run at nearly double its tuned pace.
         const BASE_COOLDOWN_MS: f32 = 126.0;
-        let mult = self.player.gear.combined_perks().move_speed_mult.max(0.2);
+        let mult = (self.player.gear.combined_perks().move_speed_mult
+            / self.tal_mult(crate::effects::Stat::WalkSpeed))
+        .max(0.2);
         // A diagonal crosses sqrt(2) tiles of ground, so it costs
         // sqrt(2) of the time. Charging it one step's worth made
         // diagonal travel 41% faster than straight travel, which is
@@ -3460,6 +3506,10 @@ impl App {
             ObjAction::Inspect => {
                 let line = self.describe_at(tile.0, tile.1);
                 self.narrator.say(line);
+                let near = (tile.0 - self.player.x).abs() <= 1 && (tile.1 - self.player.y).abs() <= 1;
+                if near && matches!(self.world.get(tile.0, tile.1), Tile::Curio) {
+                    self.search_curio(tile.0, tile.1);
+                }
             }
             ObjAction::Interact | ObjAction::TalkTo => {
                 self.use_kind = act;
@@ -4013,33 +4063,7 @@ impl App {
                     _ => {}
                 }
             }
-            Scene::Inventory { tab } => match code {
-                KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('i') => {
-                    self.scene = Scene::Overworld;
-                }
-                KeyCode::Char('l') | KeyCode::Right | KeyCode::Tab => {
-                    *tab = (*tab + 1) % Category::all().len();
-                }
-                KeyCode::Char('h') | KeyCode::Left | KeyCode::BackTab => {
-                    *tab = (*tab + Category::all().len() - 1) % Category::all().len();
-                }
-                KeyCode::Char('c') => {
-                    // Quick-cook shortcut: only works while standing next
-                    // to a cooking pot (mirror of the `:cook` rule).
-                    if !self.is_near_cooking_pot() {
-                        self.narrator.say(
-                            "You need to be at a cooking pot. Find the Chef's pot in the village.",
-                        );
-                    } else {
-                        self.scene = Scene::Cooking {
-                            cursor: 0,
-                            filter: String::new(),
-                            editing_filter: false,
-                        };
-                    }
-                }
-                _ => {}
-            },
+            Scene::Pack(_) => self.handle_pack_key(code),
             Scene::Notes(buf) => {
                 match code {
                     KeyCode::Esc => {
@@ -4152,7 +4176,6 @@ impl App {
             Scene::Mining(_) => self.handle_mining_key(code),
             Scene::Blacksmith { .. } => self.handle_blacksmith_key(code),
             Scene::SellGear { .. } => self.handle_sell_gear_key(code),
-            Scene::Gear { .. } => self.handle_gear_key(code),
             Scene::Smelt { .. } => self.handle_smelt_key(code),
             Scene::Forge { .. } => self.handle_forge_key(code),
             Scene::HouseInterior { .. } => self.handle_house_key(code),
@@ -4345,7 +4368,7 @@ impl App {
             }
             KeyCode::Enter | KeyCode::Char(' ') => {
                 if let Some(d) = defs.get(*cursor) {
-                    let owned = self.player.tackle.tier(slot);
+                    let owned = self.player.tackle.owned(slot);
                     if d.tier <= owned {
                         self.narrator
                             .say(format!("Already own {} (tier {}).", d.name, d.tier));
@@ -4465,84 +4488,6 @@ impl App {
         }
     }
 
-    /// Slots editable in the Gear scene. Cape is omitted · auto-managed.
-    const GEAR_SLOTS: [crate::gear::Slot; 4] = [
-        crate::gear::Slot::Feet,
-        crate::gear::Slot::Neck,
-        crate::gear::Slot::Ring,
-        crate::gear::Slot::Pickaxe,
-    ];
-
-    fn handle_gear_key(&mut self, code: KeyCode) {
-        let n_slots = Self::GEAR_SLOTS.len();
-        let cur_slot = if let Scene::Gear { slot_idx, .. } = self.scene {
-            Self::GEAR_SLOTS[slot_idx.min(n_slots - 1)]
-        } else {
-            return;
-        };
-        let owned_in_slot: Vec<String> = self
-            .player
-            .gear
-            .owned
-            .iter()
-            .filter(|id| {
-                crate::gear::def_by_id(id)
-                    .and_then(|d| d.slot_enum())
-                    .map(|s| s == cur_slot)
-                    .unwrap_or(false)
-            })
-            .cloned()
-            .collect();
-        match code {
-            KeyCode::Esc | KeyCode::Char('q') => {
-                self.scene = Scene::Overworld;
-            }
-            KeyCode::Char('h') | KeyCode::Left => {
-                if let Scene::Gear { slot_idx, item_idx } = &mut self.scene {
-                    *slot_idx = (*slot_idx + n_slots - 1) % n_slots;
-                    *item_idx = 0;
-                }
-            }
-            KeyCode::Char('l') | KeyCode::Right => {
-                if let Scene::Gear { slot_idx, item_idx } = &mut self.scene {
-                    *slot_idx = (*slot_idx + 1) % n_slots;
-                    *item_idx = 0;
-                }
-            }
-            KeyCode::Char('j') | KeyCode::Down => {
-                if let Scene::Gear { item_idx, .. } = &mut self.scene {
-                    if !owned_in_slot.is_empty() {
-                        *item_idx = (*item_idx + 1).min(owned_in_slot.len() - 1);
-                    }
-                }
-            }
-            KeyCode::Char('k') | KeyCode::Up => {
-                if let Scene::Gear { item_idx, .. } = &mut self.scene {
-                    *item_idx = item_idx.saturating_sub(1);
-                }
-            }
-            KeyCode::Enter | KeyCode::Char(' ') => {
-                let idx = if let Scene::Gear { item_idx, .. } = self.scene {
-                    item_idx
-                } else {
-                    return;
-                };
-                if let Some(id) = owned_in_slot.get(idx).cloned() {
-                    self.player.gear.equip(cur_slot, Some(id.clone()));
-                    if let Some(def) = crate::gear::def_by_id(&id) {
-                        self.narrator.say(format!("Equipped {}.", def.name));
-                    }
-                }
-            }
-            KeyCode::Char('u') => {
-                self.player.gear.equip(cur_slot, None);
-                self.narrator
-                    .say(format!("Unequipped {} slot.", cur_slot.label()));
-            }
-            _ => {}
-        }
-    }
-
     fn handle_sell_gear_key(&mut self, code: KeyCode) {
         match code {
             KeyCode::Esc | KeyCode::Char('q') => {
@@ -4605,7 +4550,7 @@ impl App {
                     .unwrap_or(0)
             })
             .sum();
-        let mult = self.buffs.price_mult() * self.skill_tree.valu_mult();
+        let mult = self.buffs.price_mult() * self.skill_tree.valu_mult() * self.tal_mult(crate::effects::Stat::SellValue);
         let price = ((ingot_total as f32) * 1.10 * mult).round() as u64;
         // remove from owned + unequip if currently worn
         self.player.gear.owned.remove(idx);
@@ -4618,6 +4563,7 @@ impl App {
         self.lifetime_valu = self.lifetime_valu.saturating_add(price);
         self.stats.valu_earned = self.stats.valu_earned.saturating_add(price);
         self.ore_sold_today = self.ore_sold_today.saturating_add(1);
+        self.tal_event(crate::effects::Ev::Sell);
         self.narrator.say(format!(
             "Sold {} for {}$V. ({}/{} today)",
             def.name, price, self.ore_sold_today, cap,
@@ -4831,7 +4777,8 @@ impl App {
                         * self.skill_tree.global_xp_mult()
                         * self.skill_tree.mining_xp_mult()
                         * tackle_xp
-                        * faceless_boost) as u64;
+                        * faceless_boost
+                        * self.tal_mult(crate::effects::Stat::XpGain)) as u64;
                     let weight = weight.max(1);
                     let before = self.skills.mining_level();
                     self.skills.mining_xp += weight;
@@ -4843,6 +4790,8 @@ impl App {
                     }
                     self.narrator.say(format!("You chip a {} loose.", ore.name));
                     self.scene = Scene::Overworld;
+                    self.tal_event(crate::effects::Ev::Mine);
+                    self.find_talisman(0.01, 5.0, None, None, "Something glints in the rubble");
                 }
             }
             _ => {}
@@ -4926,8 +4875,7 @@ impl App {
                 self.mode = Mode::Insert;
             }
             "i" | "inv" | "inventory" => {
-                self.scene = Scene::Inventory { tab: 0 };
-                self.mode = Mode::Insert;
+                self.open_pack(crate::pack::Page::Inventory);
             }
             "c" | "controls" => {
                 self.scene = Scene::Help(HelpTopic::Controls);
@@ -5165,12 +5113,14 @@ impl App {
                     self.narrator.say(format!("Unknown destination: '{name}'."));
                 }
             }
-            "gear" | "eq" => {
-                self.scene = Scene::Gear {
-                    slot_idx: 0,
-                    item_idx: 0,
-                };
-                self.mode = Mode::Insert;
+            "gear" | "eq" | "equip" | "equipment" => {
+                self.open_pack(crate::pack::Page::Equipment);
+            }
+            "acc" | "accessories" | "talismans" | "bag" => {
+                self.open_pack(crate::pack::Page::Accessories);
+            }
+            "craft" | "bench" | "workbench" => {
+                self.open_pack(crate::pack::Page::Workbench);
             }
             "smelt" => {
                 if !self.is_near_blacksmith() {
@@ -5268,6 +5218,7 @@ impl App {
             "You smelt {} {} into a {} ingot.",
             need, ore.name, ore.name
         ));
+        self.tal_event(crate::effects::Ev::Smelt);
         true
     }
 
@@ -5327,6 +5278,7 @@ impl App {
                 .say(format!("Blacksmithing level up! Now level {after}."));
         }
         self.narrator.say(format!("You forge a {}.", def.name));
+        self.tal_event(crate::effects::Ev::Forge);
         true
     }
 
@@ -5525,12 +5477,15 @@ impl App {
                         let w = self.current_weather();
                         let tod = crate::gametime::time_of_day(secs);
                         let season = crate::gametime::season(secs);
+                        // Only what the player could read at the time.
+                        let [watch, glass, astro] = self.knows_all();
+                        let unknown = || "?".to_string();
                         if let Some(slot) = self.caught_context.get_mut(i) {
                             if slot.is_none() {
                                 *slot = Some((
-                                    tod.label().to_string(),
-                                    format!("{} {}", w.category(), w.value()),
-                                    season.label().to_string(),
+                                    if watch { tod.label().to_string() } else { unknown() },
+                                    if glass { format!("{} {}", w.category(), w.value()) } else { unknown() },
+                                    if astro { season.label().to_string() } else { unknown() },
                                 ));
                             }
                         }
@@ -5550,7 +5505,8 @@ impl App {
                             _ => 1,
                         };
                         // Necklace perk: roll for a bonus copy (uniques excluded).
-                        let dbl_chance = self.player.gear.combined_perks().double_fish_chance;
+                        let dbl_chance = self.player.gear.combined_perks().double_fish_chance
+                            + self.tal(crate::effects::Stat::DoubleCatch) / 100.0;
                         let bonus = if !fish_ref.unique
                             && dbl_chance > 0.0
                             && crate::fish::next_rand_f32(&mut self.rng_state) < dbl_chance
@@ -5606,7 +5562,8 @@ impl App {
                         * dim_bonus
                         * scales_xp
                         * prestige_xp
-                        * landmark_xp) as u64;
+                        * landmark_xp
+                        * self.tal_mult(crate::effects::Stat::XpGain)) as u64;
                     let gained = gained.max(1);
                     // Bait valu_mult: pay a one-time bonus equal to the fish's
                     // sell price * magnitude, right now (so the player doesn't
@@ -5633,7 +5590,8 @@ impl App {
                     }
                     // Scales drop: ~5% per catch. Token currency is its own
                     // axis-shaped slow-burn upgrade · see `:scales`.
-                    if crate::fish::next_rand_f32(&mut self.rng_state) < 0.05 {
+                    let scale_odds = 0.05 + self.tal(crate::effects::Stat::ScaleFind) / 100.0;
+                    if crate::fish::next_rand_f32(&mut self.rng_state) < scale_odds {
                         self.scales = self.scales.saturating_add(1);
                         self.narrator
                             .say("A scale catches in the line. (+1 scale)".to_string());
@@ -5641,7 +5599,9 @@ impl App {
                     // Each catch gives a small fixed dose of stamina back
                     // · 5..=10, jittered per catch. Scaled by Relaxed.
                     let r = crate::fish::next_rand_f32(&mut self.rng_state);
-                    let relax = (5.0 + r * 5.0) * self.skill_tree.stamina_fish_regen_mult();
+                    let relax = (5.0 + r * 5.0)
+                        * self.skill_tree.stamina_fish_regen_mult()
+                        * self.tal_mult(crate::effects::Stat::StaminaRegen);
                     self.grant_stamina(relax);
                     self.stats.fish_caught += 1;
                     self.stats.catch_streak = self.stats.catch_streak.saturating_add(1);
@@ -5774,6 +5734,7 @@ impl App {
                             }
                         }
                     }
+                    self.on_catch_talismans(fish_ref);
                     self.quest_progress("catch", &fish_ref.name);
                     // also tick the generic "catch any fish" counter so
                     // quests like Shipwright's Hull (1250 catches) work
@@ -5786,6 +5747,7 @@ impl App {
                     self.narrator
                         .say("It slipped the line. You'll never know what.".to_string());
                     self.stats.fish_escaped += 1;
+                    self.tal_event(crate::effects::Ev::Escape);
                     if self.stats.catch_streak > 0 {
                         self.narrator
                             .say(format!("Streak broken at {}.", self.stats.catch_streak));
@@ -5856,6 +5818,7 @@ impl App {
             {
                 let key = format!("curio:{}", entry.0);
                 self.narrator.say(crate::inspect_text::get(&key));
+                self.search_curio(tx, ty);
                 return;
             }
         }
@@ -6235,7 +6198,12 @@ impl App {
                 let mut m = crate::mining::Mining::new(nx, ny, self.world.dim, ore);
                 // Ring perk: prewrite N letters of the ore's name so the
                 // typing minigame starts partially done.
-                let prewrite = self.player.gear.combined_perks().ore_prewrite_letters as usize;
+                // Mine speed pre-types that share of the name on top.
+                let quick = ((ore.name.len() as f32) * (1.0 - 1.0 / self.tal_mult(crate::effects::Stat::MineSpeed)))
+                    .floor()
+                    .max(0.0) as usize;
+                let prewrite = (self.player.gear.combined_perks().ore_prewrite_letters as usize + quick)
+                    .min(ore.name.len().saturating_sub(1));
                 if prewrite > 0 {
                     for c in ore.name.chars().take(prewrite) {
                         m.typed.push(c);
@@ -6314,7 +6282,8 @@ impl App {
                 // Necklace perk: chance the bait is *not* consumed this cast.
                 // Resolve before we touch the stock so the active bait still
                 // applies its effect this cast.
-                let nb_chance = self.player.gear.combined_perks().no_bait_consume_chance;
+                let nb_chance = self.player.gear.combined_perks().no_bait_consume_chance
+                    + self.tal(crate::effects::Stat::BaitSaver) / 100.0;
                 let skip_bait =
                     nb_chance > 0.0 && crate::fish::next_rand_f32(&mut self.rng_state) < nb_chance;
                 let bait_effect_peek = self
@@ -6387,10 +6356,12 @@ impl App {
                 self.bait_pending = bait_effect;
                 let weather_now = self.current_weather();
                 let weather_rare = crate::weather::weather_modifiers(weather_now).rare_pct > 0.0;
+                let tal_rare = self.tal(crate::effects::Stat::RareChance) / 100.0;
                 let rare_window = crate::gametime::time_of_day(self.total_play_secs())
                     .is_rare_window()
                     || rare_boost
-                    || weather_rare;
+                    || weather_rare
+                    || crate::fish::next_rand_f32(&mut self.rng_state) < tal_rare;
                 let weather_name = weather.value();
                 let depth = if water_kind == "ocean" {
                     ocean_depth_at(&self.world, nx, ny)
@@ -6923,7 +6894,7 @@ impl App {
             ));
             return;
         }
-        let mult = self.buffs.price_mult() * self.skill_tree.valu_mult();
+        let mult = self.buffs.price_mult() * self.skill_tree.valu_mult() * self.tal_mult(crate::effects::Stat::SellValue);
         let mut total = 0u64;
         let mut sold_count = 0u32;
         // Raw ore first (lower value per unit so player gets best burn rate)
@@ -6975,6 +6946,9 @@ impl App {
         }
         self.player.valu = self.player.valu.saturating_add(total);
         self.lifetime_valu = self.lifetime_valu.saturating_add(total);
+        if total > 0 {
+            self.tal_event(crate::effects::Ev::Sell);
+        }
         self.stats.valu_earned = self.stats.valu_earned.saturating_add(total);
         self.ore_sold_today = self.ore_sold_today.saturating_add(sold_count);
         self.narrator.say(format!(
@@ -7089,7 +7063,8 @@ impl App {
             * biome_mult
             * (1.0 + self.player.tackle.sum_effect("valu_mult"))
             * (1.0 + self.scales_bonus("valu_mult"))
-            * (1.0 + self.landmark_bonus("valu_mult"));
+            * (1.0 + self.landmark_bonus("valu_mult"))
+            * self.tal_mult(crate::effects::Stat::SellValue);
         let mut sold = 0u64;
         let mut total = 0u64;
         for f in self.player.inventory.iter() {
@@ -7156,7 +7131,8 @@ impl App {
             * biome_mult
             * (1.0 + self.player.tackle.sum_effect("valu_mult"))
             * (1.0 + self.scales_bonus("valu_mult"))
-            * (1.0 + self.landmark_bonus("valu_mult"));
+            * (1.0 + self.landmark_bonus("valu_mult"))
+            * self.tal_mult(crate::effects::Stat::SellValue);
         let mut out: Vec<(String, u64, u64)> = Vec::new();
         for f in self.player.inventory.iter().filter(|f| !f.unique) {
             let mbonus = self.mastery_value_bonus(f);
@@ -7199,7 +7175,8 @@ impl App {
             * biome_mult
             * (1.0 + self.player.tackle.sum_effect("valu_mult"))
             * (1.0 + self.scales_bonus("valu_mult"))
-            * (1.0 + self.landmark_bonus("valu_mult"));
+            * (1.0 + self.landmark_bonus("valu_mult"))
+            * self.tal_mult(crate::effects::Stat::SellValue);
         let mut sold = 0u64;
         let mut total = 0u64;
         let mut keep: Vec<&'static crate::fish::FishDef> =
@@ -7229,6 +7206,9 @@ impl App {
         self.player.inventory = keep;
         self.player.valu = self.player.valu.saturating_add(total);
         self.lifetime_valu = self.lifetime_valu.saturating_add(total);
+        if total > 0 {
+            self.tal_event(crate::effects::Ev::Sell);
+        }
         self.stats.valu_earned = self.stats.valu_earned.saturating_add(total);
         self.stats.fish_sold = self.stats.fish_sold.saturating_add(sold);
         self.fish_sold_today = self.fish_sold_today.saturating_add(sold as u32);
@@ -7244,7 +7224,7 @@ impl App {
     /// Multiplied by the player's price_mult buff. Unique fish stay.
     #[allow(dead_code)]
     fn sell_all_fish(&mut self) {
-        let mult = self.buffs.price_mult();
+        let mult = self.buffs.price_mult() * self.tal_mult(crate::effects::Stat::SellValue);
         let mut total: u64 = 0;
         let mut sold: u64 = 0;
         // Partition: keep unique, sell the rest.
@@ -7269,6 +7249,9 @@ impl App {
         self.player.inventory = keep;
         self.player.valu = self.player.valu.saturating_add(total);
         self.lifetime_valu = self.lifetime_valu.saturating_add(total);
+        if total > 0 {
+            self.tal_event(crate::effects::Ev::Sell);
+        }
         self.stats.valu_earned = self.stats.valu_earned.saturating_add(total);
         self.stats.fish_sold = self.stats.fish_sold.saturating_add(sold);
         if self.tutorial_step <= 4 {
@@ -7478,6 +7461,9 @@ impl App {
                 *slot = slot.saturating_add(1);
             }
         }
+        self.tal_event(crate::effects::Ev::Forage);
+        let here = matches!(dim, crate::world::Dimension::Surface).then_some(biome);
+        self.find_talisman(0.02, 0.0, here, None, "Caught in the roots");
         true
     }
 
@@ -7536,6 +7522,7 @@ impl App {
                 self.player.bait.add(&bait_id, 1);
                 self.narrator
                     .say(format!("Caught the {name}. (+1 to bait stock)"));
+                self.tal_event(crate::effects::Ev::Bug);
             }
             Some(crate::bug_catch::BugCatchResult::Missed) => {
                 // Bug flies off for the day either way · missing still
@@ -7755,9 +7742,11 @@ impl App {
                 crate::perf::flush_world_atomics();
                 // Weather visual effects were removed for perf reasons.
                 // The HUD still displays the current weather as text.
+                let knows = self.knows_all();
                 render_world_hud(
                     frame,
                     inner,
+                    knows,
                     self.total_play_secs(),
                     self.world.dim,
                     self.current_biome.unwrap_or(crate::world::Biome::Meadow),
@@ -7818,14 +7807,7 @@ impl App {
             Scene::NamePrompt(buf) => render_name_prompt(frame, buf),
             Scene::Dialogue { npc, line } => render_dialogue(frame, npc, *line),
             Scene::Notes(buf) => render_notes(frame, buf),
-            Scene::Inventory { tab } => render_inventory(
-                frame,
-                &self.player.inventory,
-                &self.player.fossils,
-                &self.player.items,
-                *tab,
-                &self.recipe_discovered,
-            ),
+            Scene::Pack(_) => {}
             Scene::Help(topic) => render_help(frame, *topic),
             Scene::Stats => render_stats(
                 frame,
@@ -7944,8 +7926,7 @@ impl App {
             Scene::Smelt { .. }
             | Scene::Forge { .. }
             | Scene::Blacksmith { .. }
-            | Scene::SellGear { .. }
-            | Scene::Gear { .. } => {
+            | Scene::SellGear { .. } => {
                 // Handled below: these renderers need read access to
                 // `self` for inventory/skill data which the `&mut self.scene`
                 // borrow above forbids.
@@ -8047,16 +8028,8 @@ impl App {
             }
         }
 
-        if let Scene::Gear { slot_idx, item_idx } = &self.scene {
-            let slot_idx = *slot_idx;
-            let item_idx = *item_idx;
-            render_gear_panel(
-                frame,
-                slot_idx,
-                item_idx,
-                &Self::GEAR_SLOTS,
-                &self.player.gear,
-            );
+        if matches!(self.scene, Scene::Pack(_)) {
+            self.render_pack(frame);
         }
         if let Scene::SellGear { cursor } = &self.scene {
             let cursor = *cursor;
@@ -8065,7 +8038,7 @@ impl App {
                 .iter()
                 .filter_map(|s| self.player.gear.equipped(*s).map(|x| x.to_string()))
                 .collect();
-            let mult = self.buffs.price_mult() * self.skill_tree.valu_mult();
+            let mult = self.buffs.price_mult() * self.skill_tree.valu_mult() * self.tal_mult(crate::effects::Stat::SellValue);
             render_sell_gear(
                 frame,
                 cursor,
@@ -8591,10 +8564,10 @@ fn map_glyph_for(world: &World, x: i32, y: i32) -> (char, Style) {
 /// Small chip pinned to the top-right of the viewport showing the current
 /// catch streak. Sits one row below the weather/HUD panel so it stops
 /// covering the season/time/date lines.
-/// Rows the almanac chip occupies inside the world block (4 content rows
+/// Rows the almanac chip occupies inside the world block (5 content rows
 /// plus its rounded border). Anything else parked on the top-right rail
 /// offsets by this so the panels stack instead of colliding.
-const HUD_RAIL_H: u16 = 6;
+const HUD_RAIL_H: u16 = 7;
 
 fn render_streak_chip(frame: &mut Frame, current: u64, best: u64) {
     let area = viewport(frame);
@@ -8608,8 +8581,8 @@ fn render_streak_chip(frame: &mut Frame, current: u64, best: u64) {
     if w < 6 || h < 3 {
         return;
     }
-    // The almanac chip is 4 content rows inside a border, drawn from the
-    // world block's inner origin · it covers viewport rows 1..=6. Park the
+    // The almanac chip is 5 content rows inside a border, drawn from the
+    // world block's inner origin · it covers viewport rows 1..=7. Park the
     // streak directly under it, sharing the same 1-column right inset so
     // the two read as one stacked rail.
     let y_off = HUD_RAIL_H + 1;
@@ -9093,6 +9066,8 @@ fn render_location_popup(frame: &mut Frame, label: &str) {
 fn render_world_hud(
     frame: &mut Frame,
     inner: ratatui::layout::Rect,
+    // Watch, weather glass, astrolabe: what the player can read.
+    knows: [bool; 3],
     total_play_secs: u64,
     dim: crate::world::Dimension,
     biome: crate::world::Biome,
@@ -9136,35 +9111,62 @@ fn render_world_hud(
             ),
         ])
     }
+    // Each row needs its instrument: a watch on the wrist for the time
+    // and date, a weather glass in the bag for the weather, an astrolabe
+    // in the bag for the season and moon. Without one the row says so.
+    let [watch, glass, astro] = knows;
+    let unknown = |label: &str| hud_row('?', crate::theme::MUTE, label, "unknown".into(), crate::theme::MUTE);
+    let moon = crate::effects::Moon::of_day(day);
     let lines: Vec<Line> = vec![
-        hud_row(
-            season.icon(),
-            season.color(),
-            "season",
-            season.label().to_string(),
-            season.color(),
-        ),
-        hud_row(
-            tod.icon(),
-            tod.color(),
-            "time",
-            format!("{:02}:{:02}  {}", hour, minute, tod.label()),
-            tod.color(),
-        ),
-        hud_row(
-            '\u{25cb}',
-            crate::theme::MUTE,
-            "date",
-            format!("Y{yr}  M{month:02}  D{day:02}"),
-            crate::theme::TEXT,
-        ),
-        hud_row(
-            w.icon(),
-            w.value_color(),
-            &w.category().to_lowercase(),
-            w.value().to_string(),
-            w.value_color(),
-        ),
+        if astro {
+            hud_row(
+                season.icon(),
+                season.color(),
+                "season",
+                season.label().to_string(),
+                season.color(),
+            )
+        } else {
+            unknown("season")
+        },
+        if astro {
+            hud_row(moon.icon(), Color::Rgb(214, 206, 170), "moon", moon.label().to_string(), Color::Rgb(214, 206, 170))
+        } else {
+            unknown("moon")
+        },
+        if watch {
+            hud_row(
+                tod.icon(),
+                tod.color(),
+                "time",
+                format!("{:02}:{:02}  {}", hour, minute, tod.label()),
+                tod.color(),
+            )
+        } else {
+            unknown("time")
+        },
+        if watch {
+            hud_row(
+                '\u{25cb}',
+                crate::theme::MUTE,
+                "date",
+                format!("Y{yr}  M{month:02}  D{day:02}"),
+                crate::theme::TEXT,
+            )
+        } else {
+            unknown("date")
+        },
+        if glass {
+            hud_row(
+                w.icon(),
+                w.value_color(),
+                &w.category().to_lowercase(),
+                w.value().to_string(),
+                w.value_color(),
+            )
+        } else {
+            unknown("weather")
+        },
     ];
     let body_w = lines.iter().map(|l| l.width() as u16).max().unwrap_or(24);
     let panel_w = (body_w + 4).min(inner.width);
@@ -10799,214 +10801,6 @@ fn render_help(frame: &mut Frame, topic: HelpTopic) {
     frame.render_widget(p, inner);
 }
 
-fn group_line_full(
-    name: &str,
-    desc: &str,
-    n: usize,
-    recipes: usize,
-    sell_price: u64,
-) -> ratatui::text::Line<'static> {
-    let label = if n > 1 {
-        format!("({n}) {name}")
-    } else {
-        name.to_string()
-    };
-    let mut spans = vec![
-        ratatui::text::Span::styled(label, Style::default().fg(Color::LightYellow)),
-        ratatui::text::Span::raw("  "),
-        ratatui::text::Span::styled(
-            format!("{sell_price}$V/ea"),
-            Style::default().fg(Color::LightGreen),
-        ),
-        ratatui::text::Span::raw("  - "),
-        ratatui::text::Span::raw(desc.to_string()),
-    ];
-    if recipes > 0 {
-        spans.push(ratatui::text::Span::styled(
-            format!(
-                "   [in {recipes} recipe{}]",
-                if recipes == 1 { "" } else { "s" }
-            ),
-            Style::default()
-                .fg(Color::LightMagenta)
-                .add_modifier(Modifier::BOLD),
-        ));
-    }
-    ratatui::text::Line::from(spans)
-}
-
-fn group_line(name: &str, desc: &str, n: usize) -> ratatui::text::Line<'static> {
-    let label = if n > 1 {
-        format!("({n}) {name}")
-    } else {
-        name.to_string()
-    };
-    ratatui::text::Line::from(vec![
-        ratatui::text::Span::styled(label, Style::default().fg(Color::LightYellow)),
-        ratatui::text::Span::raw("  - "),
-        ratatui::text::Span::raw(desc.to_string()),
-    ])
-}
-
-fn render_inventory(
-    frame: &mut Frame,
-    fish_inv: &[&'static FishDef],
-    fossils: &[&'static FishDef],
-    items: &[Item],
-    tab_idx: usize,
-    recipe_discovered: &[bool],
-) {
-    let area = viewport(frame);
-    let cats = Category::all();
-    let cat = cats[tab_idx.min(cats.len() - 1)];
-    let outer = crate::theme::screen(
-        format!("inventory  ·  {}", cat.label()),
-        "h/l switch tab  ·  q leave",
-    );
-    let inner = outer.inner(area);
-    frame.render_widget(outer, area);
-
-    let mut tab_spans: Vec<ratatui::text::Span> = Vec::with_capacity(cats.len() * 2);
-    for (i, c) in cats.iter().enumerate() {
-        let style = if i == tab_idx {
-            crate::theme::tab_active()
-        } else {
-            Style::default().fg(crate::theme::MUTE)
-        };
-        tab_spans.push(ratatui::text::Span::styled(
-            format!(" {} ", c.label()),
-            style,
-        ));
-        tab_spans.push(ratatui::text::Span::raw(" "));
-    }
-    let tab_area = Rect {
-        x: inner.x,
-        y: inner.y,
-        width: inner.width,
-        height: 1,
-    };
-    frame.render_widget(
-        Paragraph::new(ratatui::text::Line::from(tab_spans)),
-        tab_area,
-    );
-
-    let list_area = Rect {
-        x: inner.x,
-        y: inner.y + 2,
-        width: inner.width,
-        height: inner.height.saturating_sub(2),
-    };
-    let lines: Vec<ratatui::text::Line> = match cat {
-        Category::Fish => {
-            // Collect (name, desc, count, base_sell_price). Group like before
-            // but keep a pointer to the original FishDef so we can read
-            // sell_price() per row.
-            let mut grouped: Vec<(&'static crate::fish::FishDef, usize)> = Vec::new();
-            for f in fish_inv.iter().filter(|f| !f.unique) {
-                if let Some((_, n)) = grouped.iter_mut().find(|(ff, _)| ff.name == f.name) {
-                    *n += 1;
-                } else {
-                    grouped.push((*f, 1));
-                }
-            }
-            grouped
-                .into_iter()
-                .map(|(f, n)| {
-                    let recipe_count = crate::recipes::recipes()
-                        .iter()
-                        .enumerate()
-                        .filter(|(i, r)| {
-                            recipe_discovered.get(*i).copied().unwrap_or(false)
-                                && r.ingredients
-                                    .iter()
-                                    .any(|(in_name, _)| in_name.eq_ignore_ascii_case(&f.name))
-                        })
-                        .count();
-                    group_line_full(&f.name, &f.description, n, recipe_count, f.sell_price())
-                })
-                .collect()
-        }
-        Category::Fossils => {
-            // Fossils are catch-but-not-sellable. Group identical entries
-            // and render their basket count. Cooking / selling never reach
-            // this list · the only thing you can do with them is take them
-            // to a procedural-village archeologist.
-            let mut grouped: Vec<(&'static crate::fish::FishDef, usize)> = Vec::new();
-            for f in fossils.iter() {
-                if let Some((_, n)) = grouped.iter_mut().find(|(ff, _)| ff.name == f.name) {
-                    *n += 1;
-                } else {
-                    grouped.push((*f, 1));
-                }
-            }
-            if grouped.is_empty() {
-                Vec::new()
-            } else {
-                let mut lines = vec![ratatui::text::Line::from(ratatui::text::Span::styled(
-                    "Bring these to an archeologist in a procedural village to unearth them.",
-                    Style::default().fg(crate::theme::MUTE),
-                ))];
-                lines.push(ratatui::text::Line::from(""));
-                lines.extend(
-                    grouped
-                        .into_iter()
-                        .map(|(f, n)| group_line(&f.name, &f.description, n)),
-                );
-                lines
-            }
-        }
-        Category::Misc => {
-            // Unique fish like THE FISH live in Misc so they can't be sold or
-            // accidentally treated as catch. Show them first, deduplicated.
-            let mut grouped: Vec<(&str, &str, usize)> = Vec::new();
-            for f in fish_inv.iter().filter(|f| f.unique) {
-                if !grouped.iter().any(|(n, _, _)| *n == f.name.as_str()) {
-                    grouped.push((f.name.as_str(), f.description.as_str(), 1));
-                }
-            }
-            for it in items.iter().filter(|it| it.category == Category::Misc) {
-                if let Some((_, _, n)) = grouped.iter_mut().find(|(n, _, _)| *n == it.name.as_str())
-                {
-                    *n += 1;
-                } else {
-                    grouped.push((it.name.as_str(), it.description.as_str(), 1));
-                }
-            }
-            grouped
-                .into_iter()
-                .map(|(name, desc, n)| group_line(name, desc, n))
-                .collect()
-        }
-        other => {
-            let mut grouped: Vec<(&str, &str, usize)> = Vec::new();
-            for it in items.iter().filter(|it| it.category == other) {
-                if let Some((_, _, n)) = grouped.iter_mut().find(|(n, _, _)| *n == it.name.as_str())
-                {
-                    *n += 1;
-                } else {
-                    grouped.push((it.name.as_str(), it.description.as_str(), 1));
-                }
-            }
-            grouped
-                .into_iter()
-                .map(|(name, desc, n)| group_line(name, desc, n))
-                .collect()
-        }
-    };
-    let body = if lines.is_empty() {
-        vec![ratatui::text::Line::from(ratatui::text::Span::styled(
-            "(empty)",
-            Style::default().fg(crate::theme::MUTE),
-        ))]
-    } else {
-        lines
-    };
-    frame.render_widget(
-        Paragraph::new(body).wrap(ratatui::widgets::Wrap { trim: false }),
-        list_area,
-    );
-}
-
 fn render_notes(frame: &mut Frame, buf: &NotesBuf) {
     let area = viewport(frame);
     let block = crate::theme::screen("notebook", "esc to save & leave");
@@ -11953,91 +11747,6 @@ fn render_chopping(frame: &mut Frame, c: &crate::chop::Chopping, tick: u64) {
     }
     let p = Paragraph::new(lines);
     frame.render_widget(p, inner);
-}
-
-fn render_gear_panel(
-    frame: &mut Frame,
-    slot_idx: usize,
-    item_idx: usize,
-    slots: &[crate::gear::Slot],
-    gear: &crate::gear::EquippedGear,
-) {
-    let area = viewport(frame);
-    frame.render_widget(Clear, area);
-    let block = crate::theme::screen(
-        "gear",
-        "h/l switch slot, j/k pick, Enter equip, u unequip, q leave",
-    );
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
-    let cur_slot = slots[slot_idx.min(slots.len() - 1)];
-
-    // Slot tab row
-    let mut tab_spans: Vec<ratatui::text::Span> = Vec::new();
-    for (i, s) in slots.iter().enumerate() {
-        let style = if i == slot_idx {
-            crate::theme::tab_active()
-        } else {
-            Style::default().fg(crate::theme::MUTE)
-        };
-        tab_spans.push(ratatui::text::Span::styled(
-            format!(" {} ", s.label()),
-            style,
-        ));
-        tab_spans.push(ratatui::text::Span::raw(" "));
-    }
-    let mut lines: Vec<ratatui::text::Line> = Vec::new();
-    lines.push(ratatui::text::Line::from(tab_spans));
-    lines.push(ratatui::text::Line::from(""));
-    // Equipped header
-    let equipped_id = gear.equipped(cur_slot);
-    let equipped_name = equipped_id
-        .and_then(crate::gear::def_by_id)
-        .map(|d| d.name.clone())
-        .unwrap_or_else(|| "(empty)".to_string());
-    lines.push(ratatui::text::Line::from(ratatui::text::Span::styled(
-        format!("  equipped: {equipped_name}"),
-        Style::default().fg(Color::LightYellow),
-    )));
-    lines.push(ratatui::text::Line::from(""));
-    // Owned list for this slot
-    let owned: Vec<&String> = gear
-        .owned
-        .iter()
-        .filter(|id| {
-            crate::gear::def_by_id(id)
-                .and_then(|d| d.slot_enum())
-                .map(|s| s == cur_slot)
-                .unwrap_or(false)
-        })
-        .collect();
-    if owned.is_empty() {
-        lines.push(ratatui::text::Line::from(ratatui::text::Span::styled(
-            "  (none owned · forge one at the blacksmith)",
-            Style::default().fg(crate::theme::MUTE),
-        )));
-    } else {
-        for (i, id) in owned.iter().enumerate() {
-            let def = crate::gear::def_by_id(id);
-            let name = def.map(|d| d.name.clone()).unwrap_or_else(|| (*id).clone());
-            let is_equipped = Some(id.as_str()) == equipped_id;
-            let tier = def.map(|d| d.tier).unwrap_or(0);
-            let prefix = if i == item_idx { "> " } else { "  " };
-            let style = if i == item_idx {
-                crate::theme::tab_active()
-            } else if is_equipped {
-                Style::default().fg(Color::LightYellow)
-            } else {
-                Style::default().fg(crate::theme::TEXT)
-            };
-            let mark = if is_equipped { " *" } else { "" };
-            lines.push(ratatui::text::Line::from(ratatui::text::Span::styled(
-                format!("{prefix}{name:<28} t{tier}{mark}"),
-                style,
-            )));
-        }
-    }
-    frame.render_widget(Paragraph::new(lines), inner);
 }
 
 fn render_sell_gear(

@@ -546,10 +546,6 @@ pub struct Effect {
 }
 
 impl Effect {
-    pub fn plain(stat: Stat, amount: f32) -> Effect {
-        Effect { stat, amount, when: Vec::new(), seq: None }
-    }
-
     /// "+15% fishing speed while it rains".
     pub fn describe(&self) -> String {
         let num = if self.amount.fract().abs() < 0.01 {

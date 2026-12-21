@@ -58,6 +58,11 @@ pub struct Player {
     /// Logs in the player's stack from `:chop`-ping trees. Currency for
     /// shipwright hull upgrades.
     pub wood: u32,
+    /// Talismans: loose copies and the active accessory bag.
+    pub accessories: crate::accessories::Accessories,
+    /// Pieces for the new body slots (eyes, ears, wrist, hands, waist,
+    /// legs), worn and loose.
+    pub wardrobe: crate::equipment::Wardrobe,
 }
 
 impl Player {
@@ -96,6 +101,8 @@ impl Player {
             crew_hunger: 0,
             biofuel: 0,
             wood: 0,
+            accessories: Default::default(),
+            wardrobe: Default::default(),
         }
     }
 }

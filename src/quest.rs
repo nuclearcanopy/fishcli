@@ -19,6 +19,10 @@ fn one() -> u32 {
 pub struct Reward {
     #[serde(default)]
     pub valu: u64,
+    /// Things handed over on completion: `tal:<talisman id>` or
+    /// `wear:<wear id>`.
+    #[serde(default)]
+    pub items: Vec<String>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -33,7 +37,7 @@ pub struct QuestDef {
 
 impl Default for Reward {
     fn default() -> Self {
-        Self { valu: 0 }
+        Self { valu: 0, items: Vec::new() }
     }
 }
 

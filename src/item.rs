@@ -10,16 +10,6 @@ pub enum Category {
 }
 
 impl Category {
-    pub const fn all() -> &'static [Category] {
-        &[
-            Category::Fish,
-            Category::Fossils,
-            Category::Plant,
-            Category::Mineral,
-            Category::Misc,
-        ]
-    }
-
     pub fn label(self) -> &'static str {
         match self {
             Category::Fish => "Fish",
