@@ -12687,6 +12687,45 @@ pub fn render_into(
                     };
                     let nu = ((span / wu) as i32).clamp(3, 72);
                     let nv = ((slant / wv) as i32).clamp(vmin, 5);
+                    // A hip or a dome stands on all four walls at one
+                    // height, `roof_y` on the wall line. A grid line
+                    // that misses the wall line cuts a chord under the
+                    // surface there, far under a dome's steep skirt, and
+                    // the wall showed through it as a band round the
+                    // roof. So the grid gets a line on the wall plate
+                    // both ways: the oversail is its own row and its own
+                    // end columns.
+                    let (eu, ev) = if hip {
+                        let ue = ((over / span.max(1e-3) * nu as f32).round() as i32).clamp(1, (nu - 1) / 2);
+                        (ue, 1)
+                    } else {
+                        (0, 0)
+                    };
+                    let reach = if along_x { rz1 - rz0 } else { rx1 - rx0 } * 0.5;
+                    let (uw, vw) = if hip {
+                        ((over / span.max(1e-3)).clamp(0.0, 0.5), (1.0 - over / reach.max(1e-3)).clamp(0.0, 1.0))
+                    } else {
+                        (0.0, 1.0)
+                    };
+                    // Grid line `k` along the ridge, and row `k`
+                    // from the ridge out to the eave.
+                    let gu = |k: i32| -> f32 {
+                        if k <= eu {
+                            uw * k as f32 / eu.max(1) as f32
+                        } else if k >= nu - eu {
+                            1.0 - uw * (nu - k) as f32 / eu.max(1) as f32
+                        } else {
+                            uw + (1.0 - 2.0 * uw) * (k - eu) as f32 / (nu - 2 * eu) as f32
+                        }
+                    };
+                    let gv = |k: i32| -> f32 {
+                        if k <= nv {
+                            vw * k as f32 / nv as f32
+                        } else {
+                            vw + (1.0 - vw) * (k - nv) as f32 / ev as f32
+                        }
+                    };
+                    let nv = nv + ev;
                     // How far each course of tiles laps over the one
                     // below. The lap is the whole reason a tiled roof
                     // reads as tiled: it tilts every course a little
@@ -12708,11 +12747,9 @@ pub fn render_into(
                         };
                         let lift = |q: (f32, f32, f32), dy: f32| (q.0, q.1 + dy, q.2);
                         for iv in 0..nv {
-                            let v0 = iv as f32 / nv as f32;
-                            let v1 = (iv + 1) as f32 / nv as f32;
+                            let (v0, v1) = (gv(iv), gv(iv + 1));
                             for iu in 0..nu {
-                                let u0 = iu as f32 / nu as f32;
-                                let u1 = (iu + 1) as f32 / nu as f32;
+                                let (u0, u1) = (gu(iu), gu(iu + 1));
                                 let a = rp(u0, v0);
                                 let b = rp(u1, v0);
                                 let c = lift(rp(u1, v1), lap);
@@ -20083,6 +20120,100 @@ mod tests {
         }
         println!("mix at {:?} with {} kinds", best.0, best.1);
         shot("mix", (best.0 .0 + 6, best.0 .1 + 10));
+    }
+
+    /// One house of each kind, footprint and roof roll the generator
+    /// actually places, from the home village and the towns near it,
+    /// cropped round the roof: `FISHCLI_DUMP/roof-<kind>-<w>x<h>-<roof>.ppm`.
+    /// The roll is read off the same keys `bmass`'s caller uses, so a
+    /// roof style that never shows up in the default views is still
+    /// seen. `FISHCLI_ROOFS=dome,hip` limits the rolls.
+    #[test]
+    #[ignore]
+    fn dump_roofs() {
+        use crate::world::BuildKind::*;
+        let world = World::new(0xDEAD_BEEF);
+        let dir = std::env::var("FISHCLI_DUMP").unwrap_or_else(|_| "/tmp".into());
+        let only = std::env::var("FISHCLI_ROOFS").ok().filter(|s| !s.is_empty());
+        let mut builds = Vec::new();
+        for y in -62..=5 {
+            for x in -33..=33 {
+                if let Some(b) = crate::world::build_at(x, y, world.seed) {
+                    builds.push(b);
+                }
+            }
+        }
+        for v in crate::world::villages_in_rect(-600, -600, 600, 600, world.seed) {
+            if !matches!(v.kind, crate::world::VillageKind::Floating) {
+                builds.extend(crate::world::settlement_plan(&v, world.seed).builds().copied());
+            }
+        }
+        // The roll in the renderer, for a house on dry ground.
+        let roll = |b: &crate::world::Build| -> Option<&'static str> {
+            let st = match b.kind {
+                Cottage | LHouse => 1,
+                TwoStorey | Tavern => 2,
+                _ => return None,
+            };
+            let (kx, kz) = (b.x0, b.y0);
+            let sel = r01(kx, kz, 0x9150);
+            let flatp = match st {
+                1 if sel >= 0.70 => 0.42,
+                2 if sel >= 0.78 => 1.0,
+                _ => 0.0,
+            };
+            let flat = r01(kx, kz, 0x9152) < flatp;
+            let hipped = !flat && r01(kx, kz, 0x9153) < 0.26;
+            let domed = !flat && !hipped && st >= 2 && r01(kx, kz, 0x9156) < 0.30
+                || !flat && !hipped && st == 1 && r01(kx, kz, 0x9156) < 0.12;
+            let turned = r01(kx, kz, 0x9157) < 0.40;
+            Some(if flat {
+                "flat"
+            } else if hipped {
+                "hip"
+            } else if domed {
+                "dome"
+            } else if turned {
+                "turned"
+            } else {
+                "pitch"
+            })
+        };
+        let (w, h) = (1500, 1000);
+        let mut seen = std::collections::HashSet::new();
+        for b in &builds {
+            let Some(r) = roll(b) else { continue };
+            if only.as_ref().is_some_and(|o| !o.split(',').any(|s| s == r)) {
+                continue;
+            }
+            let name = format!("roof-{:?}-{}x{}-{r}", b.kind, b.w(), b.h()).to_lowercase();
+            if !seen.insert(name.clone()) {
+                continue;
+            }
+            println!("{name} at {:?}", (b.x0, b.y0));
+            // From the south-east, which is where the camera looks
+            // from, so the building is above the centre of the frame.
+            let c = render(
+                &world,
+                (b.x1 + 3, b.y1 + 3),
+                w,
+                h,
+                (1.0, 1.0, 1.0),
+                13.0,
+                40.0,
+                Air::wind(0.3),
+                Marks::default(),
+            );
+            let (cx, cy, cw, ch) = (450, 120, 600, 460);
+            let mut out = format!("P6\n{cw} {ch}\n255\n").into_bytes();
+            for y in cy..cy + ch {
+                for x in cx..cx + cw {
+                    let i = ((y * w + x) * 4) as usize;
+                    out.extend_from_slice(&c.px[i..i + 3]);
+                }
+            }
+            std::fs::write(format!("{dir}/{name}.ppm"), out).unwrap();
+        }
     }
 
     /// The mill, swept over consecutive ticks at a still wind and at a
