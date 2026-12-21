@@ -254,6 +254,8 @@ struct SBase {
     stone: bool,
     bush: bool,
     tuft: bool,
+    /// What grows through the tundra snow here: see `tundra_scrap`.
+    tk: u8,
     /// `land` and `col` are filled in.
     kept: bool,
     fx: f32,
@@ -2059,6 +2061,105 @@ fn bough<S: Sink>(
         } else {
             facet(t, cam, &[rim[k], rim[k1], apex], ctr, tint, occ, shade);
         }
+    }
+}
+
+/// Low growth through tundra snow, by `kind`: 1 a tussock of dry grass,
+/// 2 a cushion of heather, 3 a twig of dwarf willow. Blades are
+/// billboarded along `side` like the meadow tufts, so none of it winks
+/// out at this resolution.
+#[allow(clippy::too_many_arguments)]
+fn tundra_scrap<S: Sink>(
+    t: &mut S,
+    cam: &Cam,
+    foot: V3,
+    kind: u8,
+    seed: u32,
+    side: V3,
+    occ: f32,
+    shade: &impl Fn(V3, [f32; 3], f32) -> [f32; 3],
+) {
+    let up = V3::new(0.0, 1.0, 0.0);
+    let h = |k: i32| hf(k, 11, seed);
+    let p = |x: f32, y: f32, z: f32| cam.project(V3::new(x, y, z));
+    match kind {
+        1 => {
+            let straw = jit([0.50, 0.45, 0.32], 1, 2, seed, 0.14);
+            let n = 5 + (seed % 3) as i32;
+            for k in 0..n {
+                let a = h(k) * TAU;
+                let r = 0.10 * h(k + 10);
+                let (bx, bz) = (foot.x + a.cos() * r, foot.z + a.sin() * r);
+                let tall = 0.14 + 0.18 * h(k + 20);
+                let lean = (h(k + 30) - 0.5) * 0.12;
+                let c = jit(straw, k, 0, seed ^ 0x51, 0.14);
+                t.tri(
+                    p(bx - side.x * PX, foot.y, bz - side.z * PX),
+                    p(bx + side.x * PX, foot.y, bz + side.z * PX),
+                    p(bx + lean + 0.03, foot.y + tall, bz + lean * 0.5),
+                    shade(up, c, occ),
+                );
+            }
+        }
+        2 => {
+            let tone = if seed % 3 == 0 { [0.36, 0.25, 0.19] } else { [0.30, 0.20, 0.22] };
+            for k in 0..3 {
+                let (ox, oz) = ((h(k) - 0.5) * 0.10, (h(k + 5) - 0.5) * 0.10);
+                let w = PX * (2.0 + 1.5 * h(k + 15));
+                let c = jit(tone, k, 1, seed ^ 0x52, 0.14);
+                t.tri(
+                    p(foot.x + ox - side.x * w, foot.y, foot.z + oz - side.z * w),
+                    p(foot.x + ox + side.x * w, foot.y, foot.z + oz + side.z * w),
+                    p(foot.x + ox, foot.y + 0.05 + 0.05 * h(k + 25), foot.z + oz),
+                    shade(up, c, occ),
+                );
+            }
+        }
+        _ => dead_bush(t, cam, foot, 0.16 + 0.10 * h(0), seed, occ, shade),
+    }
+}
+
+/// Snow lying on boughs and stones: a little bluer and darker than the
+/// open snow, because it is seen side-on and in the tree's own shade.
+const SNOW_LOAD: [f32; 3] = [0.74, 0.78, 0.84];
+
+/// A drooping bough as `bough` draws it, with the upper face in `snow`:
+/// a snow-laden spruce tier at the same facet count as a bare one.
+#[allow(clippy::too_many_arguments)]
+fn laden_bough<S: Sink>(
+    t: &mut S,
+    cam: &Cam,
+    ctr: V3,
+    rad: f32,
+    hh: f32,
+    sides: usize,
+    seed: u32,
+    col: [f32; 3],
+    snow: [f32; 3],
+    occ: f32,
+    shade: &impl Fn(V3, [f32; 3], f32) -> [f32; 3],
+) {
+    let n = sides.clamp(4, 7);
+    let step = TAU / n as f32;
+    let apex = V3::new(ctr.x, ctr.y + hh, ctr.z);
+    let mut rim = [V3::new(0.0, 0.0, 0.0); 7];
+    let mut mid = rim;
+    for k in 0..n {
+        let ki = k as i32;
+        let a = k as f32 * step + (hf(ki, 1, seed) - 0.5) * step * 0.6;
+        let rr = rad * (0.78 + 0.44 * hf(ki, 2, seed));
+        let (s, c) = a.sin_cos();
+        rim[k] = V3::new(ctr.x + c * rr, ctr.y - hh * (0.12 + 0.18 * hf(ki, 3, seed)), ctr.z + s * rr);
+        // Lower and wider than a bare bough's shoulder, so the white
+        // reaches well down the tier and reads from above.
+        mid[k] = V3::new(ctr.x + c * rr * 0.74, ctr.y + hh * 0.12, ctr.z + s * rr * 0.74);
+    }
+    for k in 0..n {
+        let k1 = (k + 1) % n;
+        let tint = jit(col, k as i32, seed as i32, 0x6302, 0.12);
+        let white = jit(snow, k as i32, seed as i32, 0x6303, 0.04);
+        facet(t, cam, &[mid[k], mid[k1], apex], ctr, white, occ, shade);
+        facet(t, cam, &[rim[k], rim[k1], mid[k1], mid[k]], ctr, tint, occ, shade);
     }
 }
 
@@ -7152,6 +7253,8 @@ struct BiomeFx {
     ground: [f32; 3],
     veg: f32,
     arid: f32,
+    /// How much of the tundra's snow and frost the ground takes.
+    cold: f32,
 }
 
 fn biome_fx(b: Biome) -> BiomeFx {
@@ -7171,7 +7274,45 @@ fn biome_fx(b: Biome) -> BiomeFx {
         ground: biome_ground(b),
         veg,
         arid,
+        cold: if b == Biome::Tundra { 1.0 } else { 0.0 },
     }
+}
+
+/// Open tundra ground at a world point, and how much of it is snow.
+///
+/// Snow lies in drifts pulled out along the wind, and where it has
+/// blown off the ground shows through: lichen, moss, heather and
+/// frost-heaved stone, darker and damper in the hollows. Read once per
+/// ground vertex and scatter spot per tile window, never per pixel.
+fn tundra_ground(wx: f32, wz: f32) -> ([f32; 3], f32) {
+    let (u, v) = (wx * 0.80 + wz * 0.60, wz * 0.80 - wx * 0.60);
+    let drift = fbm(wx * 0.15, wz * 0.15, 0x7D30, 2);
+    let streak = fbm(u * 0.07, v * 0.42, 0x7D31, 2);
+    let depth = drift + (streak - 0.5) * 0.55;
+    let snow = smoothab(0.36, 0.58, depth);
+    let lerp3 = |a: [f32; 3], b: [f32; 3], t: f32| [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
+    // What shows where it has gone. One coarse field picks the cover of
+    // a whole patch, a fine one mottles it.
+    let kind = vnoise(wx * 0.085, wz * 0.085, 0x7D32);
+    let fine = vnoise(wx * 0.55, wz * 0.55, 0x7D33);
+    let heather = [0.34, 0.25, 0.23];
+    let lichen = [0.43, 0.41, 0.29];
+    let moss = [0.27, 0.32, 0.21];
+    let stone = [0.39, 0.39, 0.40];
+    let mut bare = lerp3(heather, lichen, smoothab(0.18, 0.38, kind));
+    bare = lerp3(bare, stone, smoothab(0.64, 0.82, kind));
+    bare = lerp3(bare, moss, smoothab(0.58, 0.80, fine) * (1.0 - smoothab(0.60, 0.78, kind)) * 0.8);
+    // Hollows hold the meltwater: darker and a touch greener.
+    let damp = smoothab(0.36, 0.22, depth);
+    let k = (0.90 + 0.20 * fine) * (1.0 - 0.28 * damp);
+    let bare = [bare[0] * k * (1.0 - 0.10 * damp), bare[1] * k, bare[2] * k];
+    // Thin snow at a drift's edge is blue with the sky in it; deep snow
+    // is white, and a scoured streak leaves a duller crust.
+    let deep = smoothab(0.56, 0.74, depth);
+    let mut sc = lerp3([0.56, 0.62, 0.72], [0.76, 0.79, 0.84], deep);
+    let crust = smoothab(0.60, 0.74, streak) * 0.08;
+    sc = [sc[0] * (1.0 - crust), sc[1] * (1.0 - crust), sc[2] * (1.0 - crust * 0.6)];
+    (lerp3(bare, sc, snow), snow)
 }
 
 impl BiomeFx {
@@ -7186,6 +7327,7 @@ impl BiomeFx {
             ],
             veg: l(self.veg, o.veg),
             arid: l(self.arid, o.arid),
+            cold: l(self.cold, o.cold),
         }
     }
 }
@@ -7732,12 +7874,14 @@ enum Tree {
 
 fn tree_kind(wx: i32, wy: i32, sandy: bool, cold: bool, tundra: bool) -> Tree {
     let roll = h2(wx, wy, 0x6000) % 100;
-    // Tundra: mostly bare snags and low scrub, the odd stunted fir.
+    // Tundra: stunted spruce under snow, dwarf birch and willow scrub,
+    // and the snags of whatever the winters killed.
     if tundra {
         return match roll {
-            0..=64 => Tree::Dead,
-            65..=89 => Tree::Bush,
-            _ => Tree::Conifer,
+            0..=41 => Tree::Conifer,
+            42..=59 => Tree::Birch,
+            60..=75 => Tree::Dead,
+            _ => Tree::Bush,
         };
     }
     if sandy && roll < 62 {
@@ -9413,6 +9557,11 @@ pub fn render_into(
                         let g = bfx(wx as f32 + 0.5, wy as f32 + 0.5).ground;
                         let k = luma(c) / luma(tile_look(Tile::Grass).1);
                         [g[0] * k, g[1] * k, g[2] * k]
+                    } else if tl == Tile::Pebble && bfx(wx as f32 + 0.5, wy as f32 + 0.5).cold > 0.5 {
+                        // Stony tundra ground is the ground round it with
+                        // the grit showing, not a grey diamond in the snow.
+                        let (g, _) = tundra_ground(wx as f32 + 0.5, wy as f32 + 0.5);
+                        [g[0] * 0.6 + c[0] * 0.4, g[1] * 0.6 + c[1] * 0.4, g[2] * 0.6 + c[2] * 0.4]
                     } else {
                         c
                     };
@@ -9933,6 +10082,19 @@ pub fn render_into(
             base[1] * (amb_dn[1] + (amb[1] - amb_dn[1]) * sky + sun_col[1] * lit),
             base[2] * (amb_dn[2] + (amb[2] - amb_dn[2]) * sky + sun_col[2] * lit),
         ]
+    };
+
+    // Open tundra takes its own ground in place of the biome tint: see
+    // `tundra_ground`. Only where the field is grass, so a road or a
+    // shingle bank in the tundra stays what it is.
+    let tundra_tint = |fx: f32, fz: f32, c: [f32; 3], gra: f32| -> [f32; 3] {
+        let (wxf, wzf) = (player.0 as f32 + fx, player.1 as f32 + fz);
+        let w = bfx(wxf, wzf).cold * gra * 0.94;
+        if w < 0.01 {
+            return c;
+        }
+        let (g, _) = tundra_ground(wxf, wzf);
+        [c[0] + (g[0] - c[0]) * w, c[1] + (g[1] - c[1]) * w, c[2] + (g[2] - c[2]) * w]
     };
 
     // ---- continuous ground -------------------------------------------
@@ -10605,7 +10767,8 @@ pub fn render_into(
                     continue;
                 }
                 if vb.state == 1 {
-                    let (h, c, _gra, _st, wet) = sample(fx, fz);
+                    let (h, c, gra, _st, wet) = sample(fx, fz);
+                    let c = tundra_tint(fx, fz, c, gra);
                     (vb.h, vb.col, vb.wet, vb.land) = (h, c, wet, land_at(fx, fz));
                     vb.state = 2;
                 }
@@ -10744,6 +10907,9 @@ pub fn render_into(
         } else {
             0.5
         };
+        // The tundra brings its own bare ground and its own snow, and a
+        // patch of brown earth on top of either reads as a desert.
+        let cold = if dry > 0.004 { bfx(mx, mz).cold } else { 0.0 };
         if dry > 0.004 {
             let earthy = smoothab(0.40, 0.62, n1);
             let earth = [0.30, 0.24, 0.16];
@@ -10751,11 +10917,15 @@ pub fn render_into(
                 let land_c = cc[k] * earthy
                     + earth[k] * (1.0 - earthy) * 0.9
                     + cc[k] * (1.0 - earthy) * 0.45;
-                cc[k] += (land_c - cc[k]) * dry;
+                cc[k] += (land_c - cc[k]) * dry * (1.0 - cold);
             }
         }
+        // Snow is smoother than turf: less facet-to-facet scatter, and
+        // the odd facet catching the light as a glint.
+        let jig = 0.24 * (1.0 - 0.55 * cold);
+        let glint = if cold > 0.5 && n2 > 0.965 && luma(cc) > 0.62 { 1.10 } else { 1.0 };
         for k in 0..3 {
-            cc[k] *= 0.88 + 0.24 * n2;
+            cc[k] *= (1.0 - jig * 0.5 + jig * n2) * glint;
         }
         // ---- surf ----------------------------------------------------
         //
@@ -10907,6 +11077,33 @@ pub fn render_into(
                 let fc = [0.76, 0.84, 0.88];
                 for k in 0..3 {
                     cc[k] += (fc[k] - cc[k]) * foam;
+                }
+            }
+        }
+        // ---- tundra ice ---------------------------------------------
+        //
+        // Still water in the tundra freezes from the bank outward: a
+        // ragged shelf of ice round a lake, and a small pond iced over
+        // nearly to the middle. Rivers keep running and the sea is left
+        // alone.
+        if wetgate > 0.01 && mz < 4.0 && world.dim == Dimension::Surface {
+            let cold = bfx(mx, mz).cold;
+            if cold > 0.01 && !flow[at(lmx.floor() as i32, lmz.floor() as i32)].river() {
+                let reach = 0.8 + 3.2 * fbm(mx * 0.22, mz * 0.22, 0x7D41, 2);
+                let ice = smoothab(reach + 0.35, reach - 0.35, sd) * cold * wetgate;
+                if ice > 0.01 {
+                    // Clear black ice in places, white where snow has
+                    // drifted onto it, and the odd plate a shade apart.
+                    let tone = fbm(mx * 0.7, mz * 0.7, 0x7D42, 2);
+                    let clear = smoothab(0.40, 0.28, tone);
+                    let dust = smoothab(0.58, 0.72, tone);
+                    let mut ic = [0.56, 0.66, 0.74];
+                    for k in 0..3 {
+                        ic[k] += ([0.24, 0.34, 0.42][k] - ic[k]) * clear;
+                        ic[k] += ([0.74, 0.78, 0.84][k] - ic[k]) * dust;
+                        ic[k] *= 0.95 + 0.10 * n2;
+                        cc[k] += (ic[k] - cc[k]) * ice;
+                    }
                 }
             }
         }
@@ -11074,19 +11271,46 @@ pub fn render_into(
             );
             sb.tuft = gra > 0.25 && roll < (0.14 + gra * 0.42) * bio.veg * turf * turf;
             (sb.h, sb.wet, sb.arid) = (h, wet, bio.arid);
-            if sb.stone || sb.bush || sb.tuft || sb.sd < 5.0 {
+            // Tundra grows its own: tussocks and heather where the snow
+            // is thin, frost-split stone over the same fields the world
+            // puts its loose boulders in, and the odd willow twig.
+            let cold = bio.cold * gra;
+            let mut stone_col = None;
+            sb.tk = 0;
+            if cold > 0.35 && !sb.stone {
+                let (wxf, wzf) = (player.0 as f32 + fx, player.1 as f32 + fz);
+                let bare = 1.0 - tundra_ground(wxf, wzf).1;
+                let field = crate::world::value_noise_2d(wxf.floor() as i32, wzf.floor() as i32, world.seed ^ 0x7D2A_5103, 0.085);
+                let p_stone = 0.28 * smoothab(0.20, 0.60, field) * (0.30 + 0.70 * bare);
+                let p_tus = p_stone + (0.004 + 0.11 * bare) * cold;
+                let p_hea = p_tus + 0.05 * bare * cold;
+                let p_wil = p_hea + 0.016 * cold;
+                sb.tuft = false;
+                sb.bush = false;
+                if roll < p_stone {
+                    sb.stone = true;
+                    stone_col = Some(jit([0.40, 0.40, 0.42], wxk, wyk, 0x7D51, 0.10));
+                } else if roll < p_tus {
+                    sb.tk = 1;
+                } else if roll < p_hea {
+                    sb.tk = 2;
+                } else if roll < p_wil {
+                    sb.tk = 3;
+                }
+            }
+            if sb.stone || sb.bush || sb.tuft || sb.tk != 0 || sb.sd < 5.0 {
                 // Scatter takes the road's wear with it, or the gravel in
                 // a rut comes out the pale colour of the crown and fills
                 // the one part of the street that is meant to be worn
                 // smooth.
-                sb.col = worn(c, fx, fz);
+                sb.col = stone_col.unwrap_or_else(|| worn(c, fx, fz));
                 sb.land = land_at(fx, fz);
                 sb.kept = true;
             }
             sb.state = 2;
         }
         let (h, c, wet, sd) = (sb.h, sb.col, sb.wet, sb.sd);
-        let (stone, bush, tuft) = (sb.stone, sb.bush, sb.tuft);
+        let (stone, bush, tuft, tk) = (sb.stone, sb.bush, sb.tuft, sb.tk);
         let in_vortex = || {
             let (wxf, wzf) = (player.0 as f32 + fx, player.1 as f32 + fz);
             vort.iter().any(|v| {
@@ -11095,7 +11319,7 @@ pub fn render_into(
             })
         };
         let foam = sd < 5.0 || in_vortex();
-        if !(stone || bush || tuft || foam) {
+        if !(stone || bush || tuft || tk != 0 || foam) {
             return;
         }
         // Only vortex spray reaches here without a kept relief, and it
@@ -11213,6 +11437,8 @@ pub fn render_into(
                 occ,
                 &shade,
             );
+        } else if tk != 0 {
+            tundra_scrap(t, &cam, V3::new(fx, hh, fz), tk, h2(wxk, wyk, 0x7D50), wr2, occ, &shade);
         } else if tuft {
             // Tufts. Billboarded so a blade never vanishes at this
             // resolution, and leaning so a field has a direction.
@@ -17444,7 +17670,36 @@ pub fn render_into(
         // a block of coursed masonry. Sending it through the wall
         // builder gave every rock the same flat top and the same brick
         // courses, which is why a boulder field read as a row of sheds.
-        if is_rock {
+        // Tundra stone: snow on the boulders, and the odd lone stone
+        // stacked into a cairn by whoever crossed here before.
+        let frost = is_rock
+            && tl != Tile::Stalagmite
+            && world.dim == Dimension::Surface
+            && crate::world::cached_biome_at(wx, wy, world.seed) == Biome::Tundra;
+        let cairn = frost
+            && tl == Tile::Rock
+            && h2(wx, wy, 0x5180) % 7 == 0
+            && [(1i32, 0i32), (-1, 0), (0, 1), (0, -1)].iter().all(|(a, b)| !is_boulder(tiles[at(dx + a, dy + b)]));
+        if cairn {
+            let cx = x0 + 0.5 + (r01(wx, wy, 0x5101) - 0.5) * 0.30;
+            let cz = z0 + 0.5 + (r01(wx, wy, 0x5102) - 0.5) * 0.30;
+            let gy = ground(cx, cz).0;
+            let n = 4 + (h2(wx, wy, 0x5181) % 3) as i32;
+            let mut y = gy;
+            let mut rad = 0.24;
+            for k in 0..n {
+                let hh = rad * (0.55 + 0.25 * r01(wx + k, wy, 0x5182));
+                let (ox, oz) = ((r01(wx, wy + k, 0x5183) - 0.5) * 0.06, (r01(wx + k, wy + k, 0x5184) - 0.5) * 0.06);
+                let c = jit(base, wx * 5 + k, wy, 0x5185, 0.10);
+                boulder(&mut t, &cam, V3::new(cx + ox, y, cz + oz), rad, hh, 0.35, 6, h2(wx * 5 + k, wy, 0x5186), c, occ, &shade);
+                y += hh * 0.80;
+                rad *= 0.80;
+            }
+            // Snow caught on the top stone.
+            blob(&mut t, &cam, V3::new(cx, y + 0.01, cz), rad * 1.05, rad * 0.35, 5, h2(wx, wy, 0x5187), SNOW_LOAD, occ * 0.6, &shade);
+            cast_lozenge(sh, cx, cz, 0.20, y - gy, 0.16, shadow);
+        }
+        if is_rock && !cairn {
             let stal = matches!(tl, Tile::Stalagmite);
             // Stones spill toward their neighbours rather than sitting
             // dead centre, so a cluster of rock tiles reads as an
@@ -17510,6 +17765,23 @@ pub fn render_into(
                 occ,
                 &shade,
             );
+            if frost {
+                // A cap of snow on the top plate, sunk into the stone so
+                // only the white crown shows.
+                boulder(
+                    &mut t,
+                    &cam,
+                    V3::new(cx, gy + tall * 0.58, cz),
+                    rad * 0.64,
+                    tall * 0.46,
+                    0.05,
+                    6,
+                    h2(wx, wy, 0x5113),
+                    SNOW_LOAD,
+                    occ * 0.7,
+                    &shade,
+                );
+            }
             // A second mass leaning on the first on the bigger stones,
             // so a boulder is a broken lump rather than one tidy cone.
             if !stal && r01(wx, wy, 0x5106) < 0.55 {
@@ -17608,9 +17880,17 @@ pub fn render_into(
             let (kx, kz) = shakes.iter().find(|s| s.0 == wx && s.1 == wy).map_or((0.0, 0.0), |s| s.2);
             let (lx, lz) = (la.cos() * lean + kx, la.sin() * lean + kz);
             let hue = (r01(wx, wy, 0x6104) - 0.5) * 0.11;
-            // Stunted by the cold: half height in the tundra.
+            // Stunted by the cold in the tundra, the spruce least.
             let tall = hs
-                * if tundra { 0.5 } else { 1.0 }
+                * if tundra {
+                    match kind {
+                        Tree::Conifer => 0.66,
+                        Tree::Bush => 0.85,
+                        _ => 0.5,
+                    }
+                } else {
+                    1.0
+                }
                 * match kind {
                     Tree::Conifer => 1.95,
                     Tree::Broadleaf => 1.45,
@@ -17727,6 +18007,24 @@ pub fn render_into(
                         let rad =
                             0.56 * rs * (1.0 - 0.68 * f) * (0.86 + 0.28 * hf(wx + k, wy, 0x6102));
                         let lit = 1.0 + 0.16 * f;
+                        if tundra {
+                            // A spruce in the wind: a narrow spire, each
+                            // tier carrying snow on its upper face.
+                            laden_bough(
+                                &mut t,
+                                &cam,
+                                c0,
+                                rad * 0.80,
+                                tall * (0.30 - 0.11 * f),
+                                6,
+                                h2(wx, wy, 0x6110 + k as u32),
+                                tint(k, [dark[0] * 0.9, dark[1] * 0.92, dark[2]]),
+                                jit(SNOW_LOAD, wx + k, wy, 0x6150, 0.05),
+                                occ_leaf * (1.0 - 0.22 * f),
+                                &shade,
+                            );
+                            continue;
+                        }
                         bough(
                             &mut t,
                             &cam,
@@ -17821,6 +18119,37 @@ pub fn render_into(
                         occ_leaf * 0.8,
                         &shade,
                     );
+                }
+                Tree::Birch if tundra => {
+                    // Dwarf birch: a low spreading shrub of pale stems,
+                    // each holding a small mass of leaves gone to gold
+                    // and rust in the cold.
+                    let leaf = if h2(wx, wy, 0x6160) % 3 == 0 {
+                        [0.52 + hue, 0.30, 0.15]
+                    } else {
+                        [0.56 + hue, 0.44 + hue * 0.5, 0.16]
+                    };
+                    let stem = jit([0.62, 0.58, 0.52], wx, wy, 0x6161, 0.08);
+                    let nb = 4;
+                    for k in 0..nb {
+                        let a = (k as f32 / nb as f32 + r01(wx, wy, 0x6162)) * TAU;
+                        let out = 0.30 * rs * (0.6 + 0.7 * hf(wx + k, wy, 0x6163));
+                        let up = tall * (0.32 + 0.30 * hf(wx, wy + k, 0x6164));
+                        let tip = V3::new(cx + a.cos() * out, gy + up, cz + a.sin() * out);
+                        limb(&mut t, &cam, foot, tip, 0.040 * rs, 0.016, 3, stem, occ, &shade);
+                        blob(
+                            &mut t,
+                            &cam,
+                            V3::new(tip.x, tip.y + 0.04, tip.z),
+                            0.20 * rs * (0.8 + 0.4 * hf(wx + k, wy + k, 0x6165)),
+                            0.14 * rs,
+                            5,
+                            h2(wx, wy, 0x6166 + k as u32),
+                            tint(k, leaf),
+                            occ_leaf,
+                            &shade,
+                        );
+                    }
                 }
                 Tree::Birch => {
                     // Banded bark from stacked segments with their own
@@ -18056,8 +18385,27 @@ pub fn render_into(
                         occ,
                         &shade,
                     );
-                    let green = [0.19 + hue, 0.38 + hue, 0.15 - hue * 0.4];
+                    let green = if tundra {
+                        [0.36 + hue, 0.34 + hue, 0.22]
+                    } else {
+                        [0.19 + hue, 0.38 + hue, 0.15 - hue * 0.4]
+                    };
                     let nm = 3;
+                    if tundra {
+                        // Snow sitting in the top of the willow.
+                        blob(
+                            &mut t,
+                            &cam,
+                            V3::new(cx, gy + tall * 0.92, cz),
+                            0.30 * rs,
+                            0.10 * rs,
+                            5,
+                            h2(wx, wy, 0x6148),
+                            SNOW_LOAD,
+                            occ_leaf * 0.6,
+                            &shade,
+                        );
+                    }
                     for k in 0..nm {
                         let a = (k as f32 / nm as f32 + r01(wx, wy, 0x601A)) * TAU;
                         let d = if nm == 1 { 0.0 } else { 0.20 * rs };
@@ -21466,6 +21814,37 @@ mod tests {
                 found.iter().any(|(n, _)| n == d),
                 "no {d} entrance in the searched region"
             );
+        }
+    }
+
+    /// Tundra spots on dry land, for `dump_view`: the middles of the
+    /// deepest few patches in reach of the origin.
+    #[test]
+    #[ignore]
+    fn find_tundra() {
+        let world = World::new(0xDEAD_BEEF);
+        let mut hits: Vec<(i32, i32, i32)> = Vec::new();
+        for cz in (-600..0).step_by(23) {
+            for cx in (-600..600).step_by(23) {
+                let mut n = 0;
+                for dz in (-8..=8).step_by(4) {
+                    for dx in (-8..=8).step_by(4) {
+                        let (x, z) = (cx + dx, cz + dz);
+                        if crate::world::cached_biome_at(x, z, world.seed) == Biome::Tundra
+                            && tile_look(world.get_cached(x, z)).2 != Surf::Water
+                        {
+                            n += 1;
+                        }
+                    }
+                }
+                if n == 25 {
+                    hits.push((cx, cz, cx.abs() + cz.abs()));
+                }
+            }
+        }
+        hits.sort_by_key(|h| h.2);
+        for h in hits.iter().take(12) {
+            println!("tundra at {},{}", h.0, h.1);
         }
     }
 
