@@ -65,6 +65,7 @@ pub enum Hit {
     Slot(BodySlot),
     Row(ListId, usize),
     Area(ListId),
+    Journal(crate::journal::Target),
 }
 
 /// What is being dragged.
@@ -359,8 +360,10 @@ impl Pack {
             Mouse::Moved => (None, true),
             Mouse::ScrollUp | Mouse::ScrollDown => {
                 let d = if kind == Mouse::ScrollUp { -3 } else { 3 };
-                if let Some((_, Hit::Row(id, _) | Hit::Area(id), _)) = hit {
-                    self.scroll_list(id, d);
+                match hit {
+                    Some((_, Hit::Row(id, _) | Hit::Area(id), _)) => self.scroll_list(id, d),
+                    Some((_, Hit::Journal(t), _)) => self.journal.wheel(t, d),
+                    _ => {}
                 }
                 (None, true)
             }
@@ -389,6 +392,7 @@ impl Pack {
                     }
                     Hit::Row(id, i) => self.select(id, i),
                     Hit::Area(_) => {}
+                    Hit::Journal(t) => self.journal.click(t),
                 }
                 if let Some((payload, label, rarity)) = grab {
                     self.drag = Some(Drag { payload, label, rarity, from: (col, row), at: (col, row), live: false });
@@ -417,6 +421,9 @@ impl Pack {
                 let Some((_, h, grab)) = hit else { return (None, false) };
                 if let Hit::Row(id, i) = h {
                     self.select(id, i);
+                }
+                if let Hit::Journal(t) = h {
+                    self.journal.click(t);
                 }
                 if let Hit::Slot(s) = h {
                     self.on_slots = true;
@@ -606,7 +613,7 @@ impl Pack {
             Page::Accessories => "drag into the bag  ·  h/l bag or pile  ·  enter move  ·  / filter  ·  s sort  ·  q leave",
             Page::Inventory => "h/l category  ·  / filter  ·  s sort  ·  enter use  ·  1-5 pages  ·  q leave",
             Page::Workbench => "j/k pick  ·  enter craft  ·  three of a talisman fuse into the next rarity  ·  q leave",
-            Page::Journal => "h/l place  ·  j/k entry  ·  1-5 pages  ·  q leave",
+            Page::Journal => "click or h/l place  ·  click, wheel or j/k entry  ·  1-5 pages  ·  q leave",
         };
         let outer = theme::screen(format!("pack  ·  {}", self.page.label()), hint);
         let inner = outer.inner(area);
@@ -638,7 +645,10 @@ impl Pack {
             Page::Accessories => self.draw_accessories(f, body, d),
             Page::Inventory => self.draw_inventory(f, body, d),
             Page::Workbench => self.draw_workbench(f, body, d),
-            Page::Journal => self.journal.render(f, body, d.finds),
+            Page::Journal => {
+                let hits = self.journal.render(f, body, d.finds);
+                self.hits.extend(hits.into_iter().map(|(r, t)| (r, Hit::Journal(t), None)));
+            }
         }
         if let Some(m) = &self.msg {
             let y = inner.y + inner.height - 1;
@@ -1375,6 +1385,39 @@ mod tests {
         let tab = p.hits.iter().find(|(_, h, _)| *h == Hit::Tab(Tab::Trinkets)).map(|(r, _, _)| *r).unwrap();
         p.mouse(Mouse::Down, tab.x + 1, tab.y);
         assert_eq!(p.inv.tab, Tab::Trinkets);
+    }
+
+    /// The journal takes the mouse through the pack like the other pages.
+    #[test]
+    fn the_journal_page_takes_clicks_and_the_wheel() {
+        use crate::journal::Target;
+        let fx = fixture();
+        let ctx = Ctx::default();
+        let mut l = crate::discoveries::Ledger::default();
+        l.found.extend(crate::discoveries::all_ids().filter(|id| id >> 26 == crate::discoveries::Site::Forest as u32).take(20));
+        let d = Data { finds: &l, ..data(&fx, &ctx, &[]) };
+        let mut p = Pack::new(Page::Journal);
+        let mut term = Terminal::new(TestBackend::new(120, 36)).unwrap();
+        let mut draw = |p: &mut Pack| {
+            term.draw(|f| p.render(f, f.area(), &d)).unwrap();
+        };
+        let cell = |p: &Pack, t: Target| p.hits.iter().find(|(_, h, _)| *h == Hit::Journal(t)).map(|(r, _, _)| (r.x + 1, r.y)).unwrap();
+        draw(&mut p);
+        let (x, y) = cell(&p, Target::Place(1));
+        p.mouse(Mouse::Down, x, y);
+        p.mouse(Mouse::Up, x, y);
+        assert_eq!(p.journal.site, 1);
+        draw(&mut p);
+        let (x, y) = cell(&p, Target::Entry(3));
+        p.mouse(Mouse::Down, x, y);
+        assert_eq!(p.journal.cursor, 3);
+        p.mouse(Mouse::ScrollDown, x, y);
+        assert_eq!(p.journal.cursor, 6);
+        p.mouse(Mouse::ScrollUp, x, y);
+        assert_eq!(p.journal.cursor, 3);
+        let (x, y) = cell(&p, Target::Place(4));
+        p.mouse(Mouse::ScrollDown, x, y);
+        assert_eq!((p.journal.site, p.journal.cursor), (2, 0));
     }
 
     #[test]

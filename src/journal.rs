@@ -15,6 +15,19 @@ pub struct Journal {
     pub site: usize,
     pub cursor: usize,
     scroll: usize,
+    /// Entries in the shown place at the last draw, for the wheel.
+    len: usize,
+}
+
+/// What a cell of the journal is, for the mouse.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Target {
+    /// The column of places.
+    Places,
+    Place(usize),
+    /// The entry list of the shown place.
+    List,
+    Entry(usize),
 }
 
 const PLACES_W: u16 = 26;
@@ -56,10 +69,44 @@ impl Journal {
         }
     }
 
-    pub fn render(&mut self, f: &mut Frame, area: Rect, l: &Ledger) {
-        if area.width < PLACES_W + 20 || area.height < 6 {
-            return;
+    fn set_site(&mut self, i: usize) {
+        if i != self.site {
+            self.site = i;
+            self.cursor = 0;
+            self.scroll = 0;
         }
+    }
+
+    /// A click on what `render` reported under the pointer.
+    pub fn click(&mut self, t: Target) {
+        match t {
+            Target::Place(i) => self.set_site(i.min(Site::ALL.len() - 1)),
+            Target::Entry(i) => self.cursor = i,
+            Target::Places | Target::List => {}
+        }
+    }
+
+    /// The wheel: a place at a time over the places, a few entries at a
+    /// time over the list.
+    pub fn wheel(&mut self, t: Target, d: i64) {
+        match t {
+            Target::Places | Target::Place(_) => {
+                let i = (self.site as i64 + d.signum()).clamp(0, Site::ALL.len() as i64 - 1);
+                self.set_site(i as usize);
+            }
+            Target::List | Target::Entry(_) => {
+                self.cursor = (self.cursor as i64 + d).clamp(0, (self.len as i64 - 1).max(0)) as usize;
+            }
+        }
+    }
+
+    /// Draws the page and returns where the mouse can act on it.
+    pub fn render(&mut self, f: &mut Frame, area: Rect, l: &Ledger) -> Vec<(Rect, Target)> {
+        let mut hits = Vec::new();
+        if area.width < PLACES_W + 20 || area.height < 6 {
+            return hits;
+        }
+        hits.push((Rect { x: area.x, y: area.y, width: PLACES_W, height: area.height }, Target::Places));
         let buf = f.buffer_mut();
         // Places down the left.
         let head = Style::default().fg(theme::DIM).add_modifier(Modifier::BOLD);
@@ -80,6 +127,7 @@ impl Journal {
                 Style::default().fg(theme::TEXT)
             };
             buf.set_stringn(area.x, y, &text, PLACES_W as usize, st);
+            hits.push((Rect { x: area.x, y, width: PLACES_W, height: 1 }, Target::Place(i)));
         }
         let total_y = area.y + 2 + Site::ALL.len() as u16;
         if total_y < area.y + area.height {
@@ -89,12 +137,13 @@ impl Journal {
 
         let site = Site::ALL[self.site];
         let ids = entries(l, site);
+        self.len = ids.len();
         let rx = area.x + PLACES_W + 2;
         let rw = area.width - PLACES_W - 2;
         if ids.is_empty() {
             let msg = format!("Nothing yet from the {}. There is always more out there.", site.label().to_lowercase());
             buf.set_stringn(rx, area.y, &msg, rw as usize, Style::default().fg(theme::MUTE));
-            return;
+            return hits;
         }
         self.cursor = self.cursor.min(ids.len() - 1);
         // The list on top, the selected entry's text under it.
@@ -105,6 +154,7 @@ impl Journal {
             self.scroll = self.cursor + 1 - list_h;
         }
         buf.set_stringn(rx, area.y, site.label().to_lowercase(), rw as usize, head);
+        hits.push((Rect { x: rx, y: area.y + 1, width: rw, height: list_h as u16 }, Target::List));
         for (row, id) in ids.iter().enumerate().skip(self.scroll).take(list_h) {
             let Some(e) = discoveries::entry(*id) else { continue };
             let y = area.y + 1 + (row - self.scroll) as u16;
@@ -114,6 +164,7 @@ impl Journal {
             let lead: Vec<&str> = e.act.split_whitespace().take(4).collect();
             let gist: String = format!("{}... {}", lead.join(" "), e.text).chars().take(rw as usize).collect();
             let name = format!(" {:<22} ", fit(&e.arch.name, 22));
+            hits.push((Rect { x: rx, y, width: rw, height: 1 }, Target::Entry(row)));
             let bg = if sel { theme::BG_SEL } else { theme::BG };
             let name_w = name.chars().count();
             buf.set_stringn(rx, y, &name, rw as usize, Style::default().bg(bg).fg(theme::rarity(e.arch.rarity)));
@@ -129,9 +180,9 @@ impl Journal {
         }
         let dy = area.y + 2 + list_h as u16;
         if dy + 2 >= area.y + area.height {
-            return;
+            return hits;
         }
-        let Some(e) = discoveries::entry(ids[self.cursor]) else { return };
+        let Some(e) = discoveries::entry(ids[self.cursor]) else { return hits };
         let detail = Rect { x: rx, y: dy, width: rw, height: area.y + area.height - dy };
         let text = vec![
             Line::from(Span::styled(e.arch.name.clone(), Style::default().fg(theme::rarity(e.arch.rarity)).add_modifier(Modifier::BOLD))),
@@ -139,6 +190,7 @@ impl Journal {
             Line::from(Span::styled(e.text.to_string(), Style::default().fg(theme::TEXT))),
         ];
         f.render_widget(Paragraph::new(text).wrap(Wrap { trim: true }), detail);
+        hits
     }
 }
 
@@ -180,7 +232,10 @@ mod tests {
         j.key(KeyCode::Char('j'), &l);
         j.key(KeyCode::Char('j'), &l);
         let mut term = Terminal::new(TestBackend::new(110, 30)).unwrap();
-        term.draw(|f| j.render(f, f.area(), &l)).unwrap();
+        term.draw(|f| {
+            j.render(f, f.area(), &l);
+        })
+        .unwrap();
         let s = screen(&term);
         eprintln!("{s}");
         assert!(s.contains("14 of ?"), "{s}");
@@ -195,7 +250,57 @@ mod tests {
         // Empty place reads as an invitation.
         j.key(KeyCode::Char('l'), &l);
         j.key(KeyCode::Char('l'), &l);
-        term.draw(|f| j.render(f, f.area(), &l)).unwrap();
+        term.draw(|f| {
+            j.render(f, f.area(), &l);
+        })
+        .unwrap();
         assert!(screen(&term).contains("always more"));
+    }
+
+    fn at(hits: &[(Rect, Target)], t: Target) -> (u16, u16) {
+        hits.iter().find(|(_, h)| *h == t).map(|(r, _)| (r.x, r.y)).unwrap_or_else(|| panic!("no {t:?}"))
+    }
+
+    fn under(hits: &[(Rect, Target)], (x, y): (u16, u16)) -> Target {
+        hits.iter().rev().find(|(r, _)| x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height).unwrap().1
+    }
+
+    #[test]
+    fn the_journal_answers_clicks_and_the_wheel() {
+        let mut l = Ledger::default();
+        l.found.extend(discoveries::all_ids().filter(|id| id >> 26 == Site::Forest as u32).step_by(7).take(30));
+        let mut j = Journal::default();
+        let mut term = Terminal::new(TestBackend::new(110, 30)).unwrap();
+        let mut draw = |j: &mut Journal| {
+            let mut hits = Vec::new();
+            term.draw(|f| hits = j.render(f, f.area(), &l)).unwrap();
+            hits
+        };
+        // A click on a place shows it, from the top.
+        let hits = draw(&mut j);
+        j.click(under(&hits, at(&hits, Target::Place(1))));
+        assert_eq!((j.site, j.cursor), (1, 0));
+        // A click on an entry picks it, and the text under the list follows.
+        let hits = draw(&mut j);
+        let p = at(&hits, Target::Entry(4));
+        j.click(under(&hits, (p.0 + 30, p.1)));
+        assert_eq!(j.cursor, 4);
+        // The wheel over the list moves through it, and stops at the ends.
+        j.wheel(under(&hits, p), 3);
+        assert_eq!(j.cursor, 7);
+        j.wheel(Target::List, 100);
+        assert_eq!(j.cursor, 29);
+        let hits = draw(&mut j);
+        assert!(hits.iter().any(|(_, t)| *t == Target::Entry(29)), "the list did not follow the cursor");
+        j.wheel(Target::List, -100);
+        assert_eq!(j.cursor, 0);
+        // Over the places, a place a click of the wheel.
+        let hits = draw(&mut j);
+        j.wheel(under(&hits, at(&hits, Target::Place(5))), 3);
+        assert_eq!((j.site, j.cursor), (2, 0));
+        j.wheel(Target::Places, -3);
+        j.wheel(Target::Places, -3);
+        j.wheel(Target::Places, -3);
+        assert_eq!(j.site, 0);
     }
 }
