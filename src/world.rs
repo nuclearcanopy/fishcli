@@ -4283,6 +4283,7 @@ fn pave_walks(
 /// Plan a procedural town: the slot grid, the mix of kinds in it, and
 /// one fisherman's hut per pond inside the walls.
 fn plan_town(ax: i32, ay: i32, vhash: u32, seed: u32) -> TownPlan {
+    let _sp = crate::spike::scope("town plan", 2.0).what(|| format!("({ax}, {ay})"));
     let (hw, hh) = town_half_extents(vhash);
     let tier = town_wall_tier(vhash);
     // Keep clear of the curtain *and* of the piers, which stand one cell
@@ -4680,41 +4681,65 @@ fn plan_hamlet(ax: i32, ay: i32, vhash: u32, seed: u32) -> TownPlan {
     }
 }
 
-// One planned settlement per thread, keyed on its anchor. A town's plan
-// costs a few hundred cached water lookups to build and every tile of
-// the town then reads it, so it is worth keeping the last few around.
-// Thread-local for the same reason the terrain caches are: the render
-// fans out over rayon and a shared one would need a lock on the hot
-// path.
-const PLAN_CACHE: usize = 4;
+// Planned settlements, keyed on anchor and seed. A plan costs tens of
+// milliseconds and every tile of the town reads it, so it is built once
+// for the whole process: the render fans out over rayon, and a cache
+// per thread had every worker plan the same town for itself, and plan
+// it again whenever more towns were in view than it had slots.
+//
+// Each thread keeps the few it used last, so the hot path takes no lock.
+// Behind that is one shared map of once-cells: the map lock is held only
+// to find the cell, and a second thread wanting a plan that is being
+// built waits for it instead of building its own.
+const PLAN_CACHE: usize = 12;
+type PlanKey = (i32, i32, u32);
+type PlanCell = std::sync::Arc<std::sync::OnceLock<std::sync::Arc<TownPlan>>>;
 thread_local! {
-    static TOWN_PLANS: RefCell<Vec<(i32, i32, u32, std::rc::Rc<TownPlan>)>> =
+    static TOWN_PLANS: RefCell<Vec<(PlanKey, std::sync::Arc<TownPlan>)>> =
         const { RefCell::new(Vec::new()) };
 }
+static SHARED_PLANS: std::sync::Mutex<Option<std::collections::HashMap<PlanKey, PlanCell>>> =
+    std::sync::Mutex::new(None);
 
 /// The plan for the settlement anchored at `(ax, ay)`, built on first
 /// use and then reused.
-pub fn settlement_plan(v: &PVillage, seed: u32) -> std::rc::Rc<TownPlan> {
-    TOWN_PLANS.with(|c| {
+pub fn settlement_plan(v: &PVillage, seed: u32) -> std::sync::Arc<TownPlan> {
+    let key = (v.ax, v.ay, seed);
+    let near = TOWN_PLANS.with(|c| {
         let mut c = c.borrow_mut();
-        if let Some(k) = c
-            .iter()
-            .position(|e| e.0 == v.ax && e.1 == v.ay && e.2 == seed)
-        {
-            let hit = c[k].3.clone();
-            // Most recently used to the front: a frame walks one town.
+        let k = c.iter().position(|e| e.0 == key)?;
+        // Most recently used to the front: a frame walks one town.
+        if k != 0 {
             let e = c.remove(k);
             c.insert(0, e);
-            return hit;
         }
-        let plan = std::rc::Rc::new(match v.kind {
-            VillageKind::Hamlet => plan_hamlet(v.ax, v.ay, v.hash, seed),
-            _ => plan_town(v.ax, v.ay, v.hash, seed),
-        });
-        c.insert(0, (v.ax, v.ay, seed, plan.clone()));
+        Some(c[0].1.clone())
+    });
+    if let Some(hit) = near {
+        return hit;
+    }
+    let cell: PlanCell = {
+        let mut map = SHARED_PLANS.lock().unwrap();
+        let map = map.get_or_insert_with(Default::default);
+        if map.len() > 256 {
+            map.clear();
+        }
+        map.entry(key).or_default().clone()
+    };
+    let plan = cell
+        .get_or_init(|| {
+            std::sync::Arc::new(match v.kind {
+                VillageKind::Hamlet => plan_hamlet(v.ax, v.ay, v.hash, seed),
+                _ => plan_town(v.ax, v.ay, v.hash, seed),
+            })
+        })
+        .clone();
+    TOWN_PLANS.with(|c| {
+        let mut c = c.borrow_mut();
+        c.insert(0, (key, plan.clone()));
         c.truncate(PLAN_CACHE);
-        plan
-    })
+    });
+    plan
 }
 
 /// The building standing at a world cell, for the renderer. Covers the
