@@ -1102,6 +1102,7 @@ fn cell(cx: i32, cy: i32, seed: u32) -> Arc<RCell> {
         if let Some(c) = look() {
             return c;
         }
+        let _sp = crate::spike::scope("road cell", 2.0).what(|| format!("({cx}, {cy})"));
         let built = Arc::new(build_cell(cx, cy, seed));
         let mut map = cells().write().unwrap();
         if map.len() >= 96 {

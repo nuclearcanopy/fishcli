@@ -8386,6 +8386,7 @@ fn active_quest_ids(done: &[String]) -> Vec<String> {
 fn kick_off_pregen(seed: u32) {
     std::thread::spawn(move || {
         let w = crate::world::World::new(seed);
+        let _sp = crate::spike::scope("pregen 1000x1000", 0.0);
         w.pregen_square(500);
     });
 }
