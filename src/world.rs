@@ -5185,15 +5185,17 @@ pub(crate) fn hash2(x: i32, y: i32, seed: u32) -> u32 {
 
 // --- multi-dimension helpers ---------------------------------------------
 
-/// Sparse hash-noise: about one mine entrance per ~3000 surface tiles, only
+/// Sparse hash-noise: a mine entrance is a rare find, a few hundred tiles
+/// from the next (the gate is a multiple of the old one, so the entrances
+/// that survive stand where they always did), only
 /// outside the village zone and never inside water. The anchor cell becomes
 /// the interactable MineEntrance; the 5 surrounding cells render as MineFrame.
 fn is_mine_entrance_anchor(x: i32, y: i32, seed: u32) -> bool {
-    // Hash test FIRST · only ~1/12000 cells pass it. The expensive water
+    // Hash test FIRST · only ~1/48000 cells pass it. The expensive water
     // / village / neighbor checks below run for a vanishingly small slice
     // of cells instead of all of them.
     let h = hash2(x, y, seed.wrapping_add(0xE17E_ED01));
-    if h % 12000 != 7 {
+    if h % 48000 != 7 {
         return false;
     }
     if y >= 4 {
@@ -5387,7 +5389,7 @@ pub fn lakebed_region(x: i32, y: i32, seed: u32) -> bool {
 
 /// A lakebed entrance: a wooden A-frame that sits on a lake island and
 /// descends into flooded lakebed caves. Requirements:
-///   - sparse hash gate (~1/1200 cells pass)
+///   - sparse hash gate (~1/3600 cells pass)
 ///   - anchor + 3x2 frame + southern approach all sit on island land
 ///     (grass or sand). Without this the frame dangles over water and
 ///     the entrance is unreachable.
@@ -5395,7 +5397,7 @@ pub fn lakebed_region(x: i32, y: i32, seed: u32) -> bool {
 ///     opens flooded caves instead of dry stone.
 pub fn is_lakebed_entrance_anchor(x: i32, y: i32, seed: u32) -> bool {
     let h = hash2(x, y, seed.wrapping_add(0x1A4E_BED0));
-    if h % 1200 != 3 {
+    if h % 3600 != 3 {
         return false;
     }
     if y >= 4 {
@@ -6150,28 +6152,28 @@ fn dim_portal_candidate(x: i32, y: i32, seed: u32) -> Option<Dimension> {
     }
     let b = cached_biome_at(x, y, seed);
     let h = hash2(x, y, seed.wrapping_add(0xD17F_02A1));
-    if h % 45000 == 13 && matches!(b, Biome::Desert) {
+    if h % 90000 == 13 && matches!(b, Biome::Desert) {
         return Some(Dimension::Pyramid);
     }
-    if h % 55000 == 23 && matches!(b, Biome::Desert | Biome::Scrub) {
+    if h % 220000 == 23 && matches!(b, Biome::Desert | Biome::Scrub) {
         return Some(Dimension::HotSpring);
     }
-    if h % 45000 == 17 && matches!(b, Biome::Tundra) {
+    if h % 180000 == 17 && matches!(b, Biome::Tundra) {
         return Some(Dimension::Iceshelf);
     }
-    if h % 50000 == 19 && matches!(b, Biome::Swamp) {
+    if h % 200000 == 19 && matches!(b, Biome::Swamp) {
         return Some(Dimension::SwampCave);
     }
-    if h % 60000 == 7 && matches!(b, Biome::Swamp) {
+    if h % 240000 == 7 && matches!(b, Biome::Swamp) {
         return Some(Dimension::BogCathedral);
     }
-    if h % 55000 == 31 && matches!(b, Biome::Meadow | Biome::Forest) {
+    if h % 220000 == 31 && matches!(b, Biome::Meadow | Biome::Forest) {
         return Some(Dimension::MirrorLake);
     }
-    if h % 80000 == 41 {
+    if h % 320000 == 41 {
         return Some(Dimension::Crater);
     }
-    if h % 105000 == 51 {
+    if h % 420000 == 51 {
         return Some(Dimension::Colosseum);
     }
     None
