@@ -6700,8 +6700,10 @@ where
         if spent && !prop.stays() {
             return;
         }
-        // A quarter turn per cell so a field of them is not a parade.
-        const TURNS: [(f32, f32); 4] = [(0.0, 1.0), (1.0, 0.0), (0.0, -1.0), (-1.0, 0.0)];
+        // A quarter turn per cell so a field of them is not a parade,
+        // but never the one that shows the camera a prop's back: the
+        // comb, niche or burrow mouth is what says what it is.
+        const TURNS: [(f32, f32); 4] = [(0.0, 1.0), (1.0, 0.0), (1.0, 0.0), (-1.0, 0.0)];
         let (fx, fz) = TURNS[(h2(self.wx, self.wy, 0xF1D0) % 4) as usize];
         let s = self.facing(fx, fz);
         let top = match prop {
@@ -6838,40 +6840,46 @@ where
     }
 
     fn find_nest(&self, t: &mut Mesh, sh: &mut Mesh) -> f32 {
-        let straw = jit([0.50, 0.40, 0.24], self.wx, self.wy, 0xF104, 0.12);
+        // Dark twigs round a darker cup, so the pale eggs are the
+        // brightest thing in it: a nest reads by its eggs.
+        let straw = jit([0.36, 0.27, 0.16], self.wx, self.wy, 0xF104, 0.12);
         let h = 0.10;
-        self.k_disc(t, 0.0, h - 0.02, 0.0, 0.12, 8, [0.20, 0.15, 0.10], 1.0);
-        for k in 0..9 {
-            let a0 = TAU * k as f32 / 9.0 + self.r(0xF140) * 0.6;
-            let a1 = a0 + 1.1;
-            self.k_pole(
-                t,
-                [a0.cos() * 0.15, h * (0.4 + 0.5 * (k % 2) as f32), a0.sin() * 0.15],
-                [a1.cos() * 0.16, h, a1.sin() * 0.16],
-                Self::THIN * 1.6,
-                Self::THIN,
-                jit(straw, k, self.wy, 0xF141, 0.18),
-            );
+        self.k_stone_at(t, 0.0, -0.01, 0.0, 0.20, h + 0.01, 0.0, [straw[0] * 0.8, straw[1] * 0.8, straw[2] * 0.8], 0xF143);
+        self.k_disc(t, 0.0, h + 0.002, 0.0, 0.14, 8, [0.11, 0.08, 0.05], 1.0);
+        for k in 0..10 {
+            let a0 = TAU * k as f32 / 10.0 + self.r(0xF140) * 0.6;
+            let a1 = a0 + 1.0;
+            let c = if k % 3 == 0 { [0.58, 0.48, 0.30] } else { jit(straw, k, self.wy, 0xF141, 0.18) };
+            self.k_pole(t, [a0.cos() * 0.18, h * (0.6 + 0.4 * (k % 2) as f32), a0.sin() * 0.18], [a1.cos() * 0.20, h, a1.sin() * 0.20], 0.022, 0.014, c);
         }
-        let egg = [0.74, 0.84, 0.86];
-        let eggs = 1 + (self.r(0xF142) * 3.0) as usize;
-        for (k, (x, z)) in [(-0.03f32, 0.01f32), (0.04, -0.02), (0.01, 0.05)].into_iter().enumerate().take(eggs) {
-            self.k_stone_at(t, x, h - 0.03, z, 0.035, 0.05, 0.0, egg, 0xF150 + k as u32);
+        // Twig ends sticking out break the round outline.
+        for k in 0..3u32 {
+            let a = TAU * (k as f32 + self.r(0xF144 + k)) / 3.0;
+            self.k_pole(t, [a.cos() * 0.15, h, a.sin() * 0.15], [a.cos() * 0.28, h + 0.03, a.sin() * 0.28], 0.014, Self::THIN, straw);
         }
-        self.k_lozenge(sh, 0.0, 0.0, 0.17, h, 0.15, 0.5);
-        h + 0.02
+        let egg = [0.82, 0.90, 0.92];
+        let eggs = 2 + (self.r(0xF142) * 2.0) as usize;
+        for (k, (x, z)) in [(-0.045f32, 0.01f32), (0.05, -0.025), (0.01, 0.06)].into_iter().enumerate().take(eggs) {
+            self.k_stone_at(t, x, h - 0.025, z, 0.052, 0.075, 0.0, egg, 0xF150 + k as u32);
+        }
+        self.k_lozenge(sh, 0.0, 0.0, 0.22, h, 0.20, 0.5);
+        h + 0.04
     }
 
     fn find_bottle(&self, t: &mut Mesh, sh: &mut Mesh) -> f32 {
-        let glass = if self.r(0xF105) < 0.6 { [0.26, 0.52, 0.38] } else { [0.50, 0.36, 0.20] };
-        // Lying half in the ground, neck out.
-        self.k_pole(t, [-0.16, 0.05, -0.02], [0.06, 0.06, 0.03], 0.055, 0.055, glass);
-        self.k_pole(t, [0.06, 0.06, 0.03], [0.15, 0.08, 0.05], 0.03, 0.022, glass);
-        self.k_pole(t, [0.15, 0.08, 0.05], [0.18, 0.085, 0.06], 0.024, 0.024, [0.62, 0.48, 0.30]);
-        // A scroll showing through the glass.
-        self.k_pole(t, [-0.10, 0.06, 0.0], [0.02, 0.065, 0.025], 0.022, 0.022, [0.86, 0.82, 0.68]);
-        self.k_lozenge(sh, 0.0, 0.0, 0.14, 0.08, 0.10, 0.4);
-        0.10
+        // Pale sea-glass blue or amber: dark green glass vanished into
+        // the grass.
+        let glass = if self.r(0xF105) < 0.6 { [0.42, 0.70, 0.74] } else { [0.70, 0.44, 0.16] };
+        // Lying on its side with the neck propped on a pebble.
+        self.k_pole(t, [-0.17, 0.065, -0.02], [0.07, 0.085, 0.03], 0.068, 0.068, glass);
+        self.k_pole(t, [0.07, 0.085, 0.03], [0.17, 0.13, 0.05], 0.036, 0.026, glass);
+        self.k_pole(t, [0.17, 0.13, 0.05], [0.205, 0.145, 0.057], 0.03, 0.03, [0.52, 0.36, 0.20]);
+        // A highlight along the top, and the scroll inside.
+        self.k_pole(t, [-0.13, 0.13, -0.01], [0.04, 0.145, 0.025], 0.016, 0.016, [0.94, 0.97, 0.96]);
+        self.k_pole(t, [-0.11, 0.07, 0.025], [0.02, 0.08, 0.05], 0.03, 0.03, [0.90, 0.84, 0.66]);
+        self.k_stone(t, 0.11, 0.06, 0.04, 0.05, 0.3, [0.52, 0.50, 0.46], 0xF1F0);
+        self.k_lozenge(sh, 0.0, 0.0, 0.18, 0.12, 0.12, 0.45);
+        0.15
     }
 
     fn find_bones(&self, t: &mut Mesh, sh: &mut Mesh) -> f32 {
@@ -6920,43 +6928,61 @@ where
     }
 
     fn find_campfire(&self, t: &mut Mesh, sh: &mut Mesh, spent: bool) -> f32 {
-        let stone = jit([0.58, 0.56, 0.52], self.wx, self.wy, 0xF108, 0.10);
-        self.k_disc(t, 0.0, 0.015, 0.0, 0.20, 9, [0.09, 0.08, 0.08], 1.0);
-        for k in 0..7u32 {
-            let a = TAU * k as f32 / 7.0;
-            self.k_stone(t, a.cos() * 0.19, a.sin() * 0.19, 0.05, 0.06, 0.4, stone, 0xF170 + k);
+        // Pale stones round grey ash, and a teepee of brown sticks
+        // charred only at the top: black sticks on black ash were one
+        // dark smudge.
+        let stone = jit([0.64, 0.62, 0.58], self.wx, self.wy, 0xF108, 0.10);
+        self.k_disc(t, 0.0, 0.015, 0.0, 0.18, 9, [0.30, 0.29, 0.28], 1.0);
+        self.k_disc(t, 0.0, 0.02, 0.0, 0.09, 7, [0.10, 0.09, 0.08], 1.0);
+        for k in 0..8u32 {
+            let a = TAU * k as f32 / 8.0;
+            self.k_stone(t, a.cos() * 0.20, a.sin() * 0.20, 0.055, 0.07, 0.4, jit(stone, k as i32, self.wy, 0xF173, 0.08), 0xF170 + k);
         }
-        let charred = [0.12, 0.09, 0.07];
-        for k in 0..3 {
-            let a = TAU * k as f32 / 3.0 + self.r(0xF171);
-            self.k_pole(t, [a.cos() * 0.13, 0.02, a.sin() * 0.13], [0.0, 0.14, 0.0], 0.025, 0.02, charred);
+        let wood = [0.42, 0.28, 0.16];
+        let charred = [0.10, 0.08, 0.07];
+        for k in 0..4 {
+            let a = TAU * k as f32 / 4.0 + self.r(0xF171);
+            let foot = [a.cos() * 0.15, 0.02, a.sin() * 0.15];
+            let mid = [a.cos() * 0.06, 0.12, a.sin() * 0.06];
+            self.k_pole(t, foot, mid, 0.024, 0.02, wood);
+            self.k_pole(t, mid, [0.0, 0.17, 0.0], 0.02, 0.014, charred);
         }
         if !spent {
-            self.k_glow(t, 0.0, 0.06, 0.0, 0.07, [1.0, 0.45, 0.15], 0.85 * (1.0 - self.occ * 0.3));
-            self.k_plume(t, 0.0, 0.15, 0.0, 3, 0.6, [0.62, 0.62, 0.64], 0.22, 0xF172);
+            // Embers and a lick of flame: the one thing here that may
+            // light the dark.
+            let fl = 0.85 + 0.15 * (self.wave * 2.3 + self.r(0xF174) * 6.0).sin();
+            self.k_glow(t, 0.0, 0.05, 0.0, 0.08, [1.0, 0.40, 0.12], 0.80 * (1.0 - self.occ * 0.3));
+            self.k_glow(t, 0.0, 0.10, 0.0, 0.04 * fl, [1.0, 0.78, 0.30], 0.90);
+            self.k_plume(t, 0.0, 0.18, 0.0, 3, 0.6, [0.62, 0.62, 0.64], 0.22, 0xF172);
         }
-        self.k_lozenge(sh, 0.0, 0.0, 0.22, 0.10, 0.12, 0.4);
-        0.16
+        self.k_lozenge(sh, 0.0, 0.0, 0.23, 0.12, 0.12, 0.4);
+        0.18
     }
 
     fn find_mushrooms(&self, t: &mut Mesh, sh: &mut Mesh) -> f32 {
         let cap = match h2(self.wx, self.wy, 0xF109) % 3 {
-            0 => [0.72, 0.18, 0.12],
-            1 => [0.58, 0.42, 0.24],
-            _ => [0.86, 0.80, 0.66],
+            0 => [0.80, 0.16, 0.10],
+            1 => [0.66, 0.36, 0.14],
+            _ => [0.92, 0.86, 0.70],
         };
-        let n = 7;
+        // Seven tiny caps were a few stray pixels: six fat ones on pale
+        // stems, one of them big, read as mushrooms.
+        let n = 6;
+        let mut top = 0.0f32;
         for k in 0..n {
             let a = TAU * k as f32 / n as f32 + self.r(0xF180) * 0.5;
-            let rr = 0.24 + 0.05 * (self.r(0xF181 + k) - 0.5);
+            let rr = 0.20 + 0.04 * (self.r(0xF181 + k) - 0.5);
             let (x, z) = (a.cos() * rr, a.sin() * rr);
-            let h = 0.06 + 0.06 * self.r(0xF190 + k);
+            let big = k == 0;
+            let h = if big { 0.15 } else { 0.08 + 0.05 * self.r(0xF190 + k) };
+            let rad = if big { 0.085 } else { 0.06 };
             let y0 = self.g(x * FIND_K, z * FIND_K) / FIND_K;
-            self.k_pole(t, [x, y0, z], [x, y0 + h, z], 0.018, 0.014, [0.86, 0.84, 0.76]);
-            self.k_stone_at(t, x, y0 + h - 0.01, z, 0.045, 0.035, 0.0, jit(cap, k as i32, self.wy, 0xF182, 0.12), 0xF1A0 + k);
+            self.k_pole(t, [x, y0, z], [x, y0 + h, z], 0.026, 0.022, [0.90, 0.88, 0.80]);
+            self.k_stone_at(t, x, y0 + h - 0.015, z, rad, rad * 0.75, 0.0, jit(cap, k as i32, self.wy, 0xF182, 0.10), 0xF1A0 + k);
+            top = top.max(y0 + h + rad * 0.6);
         }
-        self.k_lozenge(sh, 0.0, 0.0, 0.28, 0.06, 0.26, 0.25);
-        0.14
+        self.k_lozenge(sh, 0.0, 0.0, 0.26, 0.10, 0.24, 0.3);
+        top
     }
 
     fn find_stone(&self, t: &mut Mesh, sh: &mut Mesh) -> f32 {
@@ -6981,41 +7007,62 @@ where
     }
 
     fn find_sled(&self, t: &mut Mesh, sh: &mut Mesh) -> f32 {
-        let wood = jit([0.46, 0.30, 0.18], self.wx, self.wy, 0xF10C, 0.10);
-        let iron = [0.30, 0.30, 0.32];
+        // Red-brown slats with gaps, dark runners curling up in front
+        // and only a cap of snow: a deck buried in snow read as a slab
+        // of white and vanished on the tundra it lives on.
+        let wood = jit([0.48, 0.26, 0.16], self.wx, self.wy, 0xF10C, 0.10);
+        let iron = [0.18, 0.17, 0.18];
+        let rope = [0.70, 0.62, 0.42];
         for s in [-1.0f32, 1.0] {
             let x = s * 0.13;
-            self.k_pole(t, [x, 0.02, -0.30], [x, 0.02, 0.20], 0.02, 0.02, iron);
-            self.k_pole(t, [x, 0.02, 0.20], [x, 0.12, 0.30], 0.02, 0.018, iron);
-            for z in [-0.2f32, 0.0, 0.16] {
-                self.k_pole(t, [x, 0.02, z], [x, 0.09, z], 0.015, 0.015, wood);
+            self.k_pole(t, [x, 0.02, -0.30], [x, 0.02, 0.18], 0.024, 0.024, iron);
+            self.k_pole(t, [x, 0.02, 0.18], [x, 0.10, 0.28], 0.024, 0.022, iron);
+            self.k_pole(t, [x, 0.10, 0.28], [x, 0.17, 0.25], 0.022, 0.02, iron);
+            for z in [-0.24f32, -0.03, 0.15] {
+                self.k_pole(t, [x, 0.02, z], [x, 0.09, z], 0.018, 0.018, wood);
             }
         }
-        self.k_bx(t, [-0.16, 0.09, -0.30], [0.16, 0.12, 0.20], wood);
-        // Snow on the deck.
-        self.k_bx(t, [-0.14, 0.12, -0.26], [0.13, 0.16, 0.12], [0.88, 0.91, 0.95]);
-        self.k_slab_shadow(sh, -0.16, -0.30, 0.16, 0.30, 0.16);
-        0.16
+        for k in 0..4 {
+            let z = -0.30 + k as f32 * 0.125;
+            self.k_bx(t, [-0.17, 0.09, z], [0.17, 0.125, z + 0.095], jit(wood, k, self.wy, 0xF1F1, 0.10));
+        }
+        // A rope handle, and a cap of snow at the back.
+        self.k_pole(t, [-0.13, 0.17, 0.25], [0.0, 0.22, 0.34], 0.012, 0.012, rope);
+        self.k_pole(t, [0.0, 0.22, 0.34], [0.13, 0.17, 0.25], 0.012, 0.012, rope);
+        self.k_bx(t, [-0.12, 0.125, -0.28], [0.06, 0.15, -0.12], [0.92, 0.94, 0.97]);
+        self.k_slab_shadow(sh, -0.17, -0.30, 0.17, 0.30, 0.13);
+        0.18
     }
 
     fn find_trap(&self, t: &mut Mesh, sh: &mut Mesh) -> f32 {
-        let rust = jit([0.46, 0.25, 0.13], self.wx, self.wy, 0xF10D, 0.12);
-        self.k_disc(t, 0.0, 0.02, 0.0, 0.07, 6, [0.30, 0.20, 0.12], 1.0);
-        // Two jaws, half rings standing open.
+        // Dark iron jaws sprung open, pale worn teeth along them and a
+        // pale pan between: thin rust on earth was invisible.
+        let iron = jit([0.19, 0.14, 0.11], self.wx, self.wy, 0xF10D, 0.12);
+        let worn = [0.70, 0.66, 0.60];
+        self.k_bx(t, [-0.22, 0.0, -0.03], [0.22, 0.035, 0.03], iron);
+        self.k_disc(t, 0.0, 0.04, 0.0, 0.08, 7, worn, 1.0);
         let n = 6;
         for s in [-1.0f32, 1.0] {
-            let p = |a: f32| [a.cos() * 0.14, 0.02 + a.sin() * 0.06, s * (0.02 + a.sin() * 0.06)];
+            let p = |a: f32| [a.cos() * 0.20, 0.025 + a.sin() * 0.10, s * (0.035 + a.sin() * 0.10)];
             for k in 0..n {
                 let a0 = std::f32::consts::PI * k as f32 / n as f32;
                 let a1 = std::f32::consts::PI * (k + 1) as f32 / n as f32;
-                self.k_pole(t, p(a0), p(a1), 0.016, 0.016, rust);
+                self.k_pole(t, p(a0), p(a1), 0.028, 0.028, iron);
+                if k > 0 {
+                    let q = p(a0);
+                    self.k_pole(t, q, [q[0], q[1] + 0.04, q[2] - s * 0.02], 0.014, Self::THIN, worn);
+                }
             }
         }
         // Chain to a stake.
-        self.k_pole(t, [0.14, 0.02, 0.0], [0.30, 0.02, -0.08], Self::THIN, Self::THIN, rust);
-        self.k_pole(t, [0.30, 0.0, -0.08], [0.30, 0.12, -0.08], 0.022, 0.018, [0.40, 0.30, 0.20]);
-        self.k_lozenge(sh, 0.05, 0.0, 0.18, 0.08, 0.14, 0.35);
-        0.12
+        for k in 0..3 {
+            let f = k as f32 / 3.0;
+            let a = [0.20 + 0.04 * f, 0.02, -0.04 - 0.12 * f];
+            self.k_pole(t, a, [a[0] + 0.015, 0.025, a[2] - 0.04], 0.016, 0.016, iron);
+        }
+        self.k_pole(t, [0.25, 0.0, -0.18], [0.25, 0.16, -0.18], 0.03, 0.024, [0.46, 0.34, 0.22]);
+        self.k_lozenge(sh, 0.03, -0.02, 0.24, 0.12, 0.20, 0.4);
+        0.16
     }
 
     fn find_burrow(&self, t: &mut Mesh, sh: &mut Mesh) -> f32 {
@@ -7032,28 +7079,42 @@ where
     }
 
     fn find_feather(&self, t: &mut Mesh, sh: &mut Mesh) -> f32 {
-        let vane = if self.r(0xF10F) < 0.5 { [0.66, 0.68, 0.70] } else { [0.30, 0.28, 0.32] };
+        // White barred dark at the tip, or black tipped white: two tones
+        // read as a feather where one grey read as a stick.
+        let (vane, band) = if self.r(0xF10F) < 0.5 { ([0.92, 0.91, 0.88], [0.22, 0.20, 0.22]) } else { ([0.16, 0.15, 0.18], [0.90, 0.88, 0.84]) };
+        // Lying flat in the grass with the tip curled up. Stuck upright
+        // it was a one-pixel stroke from above.
         let a = self.r(0xF1D2) * 0.8 - 0.4;
-        let tip = [a.sin() * 0.10, 0.34, -0.04];
-        // Quill stuck in the ground at a lean, vane either side of it.
-        self.k_pole(t, [0.0, -0.02, 0.0], tip, 0.012, Self::THIN, [0.86, 0.84, 0.78]);
-        for k in 1..6 {
-            let f = k as f32 / 6.0;
-            let c = [tip[0] * f, tip[1] * f, tip[2] * f];
-            let w = 0.05 * (1.0 - (f - 0.55).abs() * 1.4).max(0.2);
-            self.k_pole(t, [c[0] - w, c[1] - 0.03, c[2]], [c[0] + w, c[1] - 0.03, c[2]], Self::THIN, Self::THIN, vane);
+        let (dx, dz) = (a.cos(), a.sin());
+        let at = |f: f32| [(f - 0.5) * 0.40 * dx, 0.025 + f * f * 0.07, (f - 0.5) * 0.40 * dz];
+        self.k_pole(t, at(-0.12), at(1.0), 0.014, Self::THIN, [0.86, 0.84, 0.78]);
+        let n = 9;
+        for k in 0..n {
+            let f = (k as f32 + 0.5) / n as f32;
+            let c = at(f * 0.95);
+            let w = 0.075 * (1.0 - (f - 0.45).abs() * 1.4).max(0.3);
+            let col = if k >= n - 3 { band } else { vane };
+            // Barbs sweep back from the quill.
+            let (bx, bz) = (-dz * w - dx * 0.025, dx * w - dz * 0.025);
+            self.k_pole(t, [c[0] - bx, c[1], c[2] - bz], [c[0], c[1] + 0.005, c[2]], 0.02, 0.02, col);
+            self.k_pole(t, [c[0], c[1] + 0.005, c[2]], [c[0] + bx - 2.0 * dx * 0.025, c[1], c[2] + bz - 2.0 * dz * 0.025], 0.02, 0.02, col);
         }
-        self.k_lozenge(sh, 0.0, 0.0, 0.05, 0.34, 0.04, 0.3);
-        0.34
+        self.k_lozenge(sh, 0.0, 0.0, 0.18, 0.06, 0.16, 0.3);
+        0.10
     }
 
     fn find_hive(&self, t: &mut Mesh, sh: &mut Mesh, spent: bool) -> f32 {
         let bark = jit([0.30, 0.23, 0.16], self.wx, self.wy, 0xF1E0, 0.10);
         // A split stump with the comb bulging out of it.
-        self.k_pole(t, [0.0, 0.0, -0.02], [0.0, 0.40, -0.02], 0.13, 0.11, bark);
-        self.k_disc(t, 0.0, 0.405, -0.02, 0.11, 8, [0.58, 0.46, 0.30], 1.0);
-        let comb = [0.78, 0.58, 0.20];
-        self.k_stone_at(t, 0.0, 0.14, 0.09, 0.08, 0.14, 0.0, comb, 0xF1E1);
+        self.k_pole(t, [0.0, 0.0, -0.02], [0.0, 0.36, -0.02], 0.13, 0.11, bark);
+        self.k_disc(t, 0.0, 0.365, -0.02, 0.11, 8, [0.58, 0.46, 0.30], 1.0);
+        // Golden comb bulging out of the split in two lobes, the dark
+        // slot of the split above, and a drip of honey.
+        let comb = [0.94, 0.70, 0.18];
+        self.k_bx(t, [-0.025, 0.26, 0.08], [0.025, 0.34, 0.11], [0.08, 0.06, 0.04]);
+        self.k_stone_at(t, -0.03, 0.08, 0.10, 0.075, 0.12, 0.0, comb, 0xF1E1);
+        self.k_stone_at(t, 0.04, 0.12, 0.10, 0.06, 0.10, 0.0, [comb[0] * 0.9, comb[1] * 0.85, comb[2] * 0.8], 0xF1E6);
+        self.k_pole(t, [0.06, 0.12, 0.11], [0.06, 0.03, 0.12], 0.016, 0.012, comb);
         if !spent {
             for k in 0..4 {
                 let ph = self.wave * 1.7 + k as f32 * 1.6;
@@ -7061,30 +7122,34 @@ where
                 self.k_glow(t, x, y, z, Self::THIN, [0.15, 0.12, 0.05], 0.9);
             }
         }
-        self.k_lozenge(sh, 0.0, -0.02, 0.14, 0.40, 0.12, 0.7);
-        0.42
+        self.k_lozenge(sh, 0.0, -0.02, 0.14, 0.36, 0.12, 0.7);
+        0.38
     }
 
     fn find_wheel(&self, t: &mut Mesh, sh: &mut Mesh) -> f32 {
-        let wood = jit([0.40, 0.29, 0.18], self.wx, self.wy, 0xF1E2, 0.10);
-        let iron = [0.34, 0.24, 0.18];
-        // A cart wheel leaning back on a broken board.
-        let (cy, r, lean) = (0.20f32, 0.18f32, 0.22f32);
-        let pt = |a: f32, rr: f32| [a.cos() * rr, cy + a.sin() * rr, -0.02 - (cy + a.sin() * rr) * lean];
-        let n = 10;
+        // A cart wheel lying in the grass, propped on its hub. Upright,
+        // the cell's quarter turn showed it edge-on as a stick, and
+        // face-on its thin rim was a blur; flat, ring and spokes read the
+        // same from every side.
+        let wood = jit([0.58, 0.44, 0.28], self.wx, self.wy, 0xF1E2, 0.10);
+        let rim = [0.22, 0.16, 0.11];
+        let (r, tilt) = (0.22f32, 0.10f32);
+        let pt = |a: f32, rr: f32, up: f32| [a.cos() * rr, 0.05 + a.cos() * rr * tilt + up, a.sin() * rr];
+        let n = 12;
         for k in 0..n {
             let a0 = TAU * k as f32 / n as f32;
             let a1 = TAU * (k + 1) as f32 / n as f32;
-            self.k_pole(t, pt(a0, r), pt(a1, r), 0.022, 0.022, iron);
+            self.k_pole(t, pt(a0, r, 0.0), pt(a1, r, 0.0), 0.028, 0.028, rim);
         }
         for k in 0..5 {
-            let a = TAU * k as f32 / 5.0 + 0.3;
-            self.k_pole(t, pt(a, 0.0), pt(a, r), Self::THIN, Self::THIN, wood);
+            let a = TAU * k as f32 / 5.0 + 0.25;
+            self.k_pole(t, pt(a, 0.03, 0.02), pt(a, r, 0.0), 0.014, 0.014, wood);
         }
-        self.k_pole(t, pt(0.0, 0.0), [0.0, cy, 0.04], 0.03, 0.03, wood);
-        self.k_bx(t, [-0.05, 0.0, -0.20], [0.30, 0.04, -0.10], [wood[0] * 0.9, wood[1] * 0.9, wood[2] * 0.9]);
-        self.k_lozenge(sh, 0.0, -0.06, 0.18, 0.38, 0.10, 0.5);
-        0.38
+        let c = pt(0.0, 0.0, 0.0);
+        self.k_pole(t, [c[0], c[1] - 0.03, c[2]], [c[0], c[1] + 0.05, c[2]], 0.035, 0.03, rim);
+        self.k_disc(t, c[0], c[1] + 0.052, c[2], 0.02, 6, [0.12, 0.11, 0.12], 1.0);
+        self.k_lozenge(sh, 0.0, 0.0, 0.24, 0.14, 0.22, 0.5);
+        0.18
     }
 
     fn find_shrine(&self, t: &mut Mesh, sh: &mut Mesh) -> f32 {
@@ -7094,13 +7159,23 @@ where
             1 => [0.24, 0.40, 0.62],
             _ => [0.82, 0.70, 0.30],
         };
-        self.k_pole(t, [0.0, 0.0, 0.0], [0.0, 0.50, 0.0], 0.035, 0.03, wood);
-        self.k_bx(t, [-0.13, 0.36, -0.02], [0.13, 0.40, 0.02], wood);
-        // A little roof, and a strip of cloth tied below it.
-        self.k_bx(t, [-0.10, 0.50, -0.08], [0.10, 0.53, 0.08], [wood[0] * 0.8, wood[1] * 0.75, wood[2] * 0.7]);
-        self.k_bx(t, [0.06, 0.24, 0.02], [0.10, 0.37, 0.04], rag);
-        self.k_stone(t, 0.10, 0.12, 0.05, 0.05, 0.3, [0.56, 0.54, 0.50], 0xF1E5);
-        self.k_lozenge(sh, 0.0, 0.0, 0.08, 0.50, 0.08, 0.6);
+        // A wayside shrine: a post carrying a little house with a dark
+        // niche and a candle stub, a stepped roof, a bright rag tied
+        // below and offerings at the foot. A post with a crossbar read
+        // as a signpost.
+        let roof = [wood[0] * 0.62, wood[1] * 0.55, wood[2] * 0.5];
+        self.k_pole(t, [0.0, 0.0, 0.0], [0.0, 0.30, 0.0], 0.04, 0.035, wood);
+        self.k_bx(t, [-0.09, 0.30, -0.07], [0.09, 0.44, 0.07], wood);
+        self.k_bx(t, [-0.06, 0.32, 0.065], [0.06, 0.42, 0.075], [0.07, 0.05, 0.04]);
+        self.k_bx(t, [-0.012, 0.32, 0.055], [0.012, 0.36, 0.08], [0.92, 0.88, 0.74]);
+        self.k_bx(t, [-0.12, 0.44, -0.10], [0.12, 0.47, 0.10], roof);
+        self.k_bx(t, [-0.08, 0.47, -0.10], [0.08, 0.50, 0.10], roof);
+        self.k_bx(t, [-0.035, 0.50, -0.10], [0.035, 0.525, 0.10], roof);
+        self.k_bx(t, [0.035, 0.17, 0.035], [0.075, 0.29, 0.045], rag);
+        self.k_bx(t, [-0.045, 0.26, 0.035], [0.075, 0.29, 0.046], rag);
+        self.k_stone(t, 0.10, 0.08, 0.05, 0.05, 0.3, [0.62, 0.60, 0.56], 0xF1E5);
+        self.k_stone(t, -0.09, 0.10, 0.04, 0.04, 0.3, [0.58, 0.56, 0.52], 0xF1E7);
+        self.k_lozenge(sh, 0.0, 0.0, 0.12, 0.50, 0.10, 0.6);
         0.53
     }
 
@@ -21671,6 +21746,111 @@ mod tests {
         let mut out = format!("P6\n{w} {h}\n255\n").into_bytes();
         out.extend(c.px.chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]]));
         std::fs::write(format!("{dir}/{name}.ppm"), out).unwrap();
+    }
+
+    /// Every discovery prop on open grass, bare earth, sand and snow, at
+    /// noon and at night, cropped round the prop:
+    /// `FISHCLI_DUMP/find-<ground>-<hour>-<key>.ppm`, and on grass at each
+    /// quarter turn, `find-turn<n>-<key>.ppm`. `FISHCLI_PROPS=log,cairn`
+    /// limits the kinds, `FISHCLI_SPENT=1` draws them dealt with.
+    #[test]
+    #[ignore]
+    fn dump_finds() {
+        use crate::discoveries::{FORCE, Prop};
+        let world = World::new(0xDEAD_BEEF);
+        let dir = std::env::var("FISHCLI_DUMP").unwrap_or_else(|_| "/tmp".into());
+        let only = std::env::var("FISHCLI_PROPS").ok().filter(|s| !s.is_empty());
+        let (w, h) = (1500, 1000);
+        let (cw, ch) = (180i32, 130i32);
+        let snowy = Air { snow: 0.7, ..Air::wind(0.3) };
+        // Open cells: a 5x5 of one ground tile with no spot in it.
+        let wr = &world;
+        let open = |at: (i32, i32), want: Tile| {
+            (0..80i32)
+                .flat_map(move |r| (-r..=r).flat_map(move |i| [(at.0 + i, at.1 - r), (at.0 + i, at.1 + r), (at.0 - r, at.1 + i), (at.0 + r, at.1 + i)]))
+                .filter(move |&(x, y)| {
+                    (-2..=2).all(|dy| (-2..=2).all(|dx| wr.get(x + dx, y + dy) == want && crate::discoveries::spot_at(wr, x + dx, y + dy).is_none()))
+                })
+        };
+        let grounds: [(&str, (i32, i32), Tile, Air, fn([f32; 3]) -> bool); 4] = [
+            ("grass", find_biome(&world, Biome::Meadow).unwrap(), Tile::Grass, Air::wind(0.3), |c| c[1] > c[0] + 10.0),
+            ("earth", find_biome(&world, Biome::Meadow).unwrap(), Tile::Grass, Air::wind(0.3), |c| c[0] > c[1] + 6.0),
+            ("sand", find_biome(&world, Biome::Desert).unwrap(), Tile::Grass, Air::wind(0.3), |c| c[0] > c[2] + 30.0),
+            ("snow", find_biome(&world, Biome::Tundra).unwrap(), Tile::Grass, snowy, |_| true),
+        ];
+        let bbox = |a: &[u8], b: &[u8]| {
+            let (mut x0, mut y0, mut x1, mut y1) = (w, h, 0, 0);
+            for (i, (p, q)) in a.chunks_exact(4).zip(b.chunks_exact(4)).enumerate() {
+                if p != q {
+                    let (x, y) = (i as i32 % w, i as i32 / w);
+                    (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y));
+                }
+            }
+            (x0, y0, x1, y1)
+        };
+        for (gname, at, tile, air, want) in grounds {
+            // Where the prop lands on screen, and what the ground there
+            // looks like at noon in clear air.
+            let mut pick = None;
+            for c in open(at, tile).take(40) {
+                let me = (c.0 - 2, c.1);
+                let frame = || render(&world, me, w, h, (1.0, 0.97, 0.92), 13.0, 7.25, Air::wind(0.3), Marks::default()).px;
+                *FORCE.write().unwrap() = None;
+                let base = frame();
+                *FORCE.write().unwrap() = Some((c.0, c.1, Prop::Crate));
+                let (x0, y0, x1, y1) = bbox(&frame(), &base);
+                let (mx, my) = ((x0 + x1) / 2, (y0 + y1) / 2);
+                let mut sum = [0.0f32; 3];
+                for y in my - 12..my + 12 {
+                    for x in mx - 30..mx + 30 {
+                        let i = ((y * w + x) * 4) as usize;
+                        (0..3).for_each(|k| sum[k] += base[i + k] as f32 / 1440.0);
+                    }
+                }
+                if want(sum) {
+                    eprintln!("{gname}: {c:?} ground {sum:?}");
+                    pick = Some((c, mx, my));
+                    break;
+                }
+            }
+            let Some((c, mx, my)) = pick else {
+                eprintln!("{gname}: no open cell near {at:?}");
+                continue;
+            };
+            let (ox, oy) = ((mx - cw / 2).clamp(0, w - cw), (my - ch / 2).clamp(0, h - ch));
+            let mut shots = vec![(c, 13.0f32, (1.0, 0.97, 0.92), format!("{gname}-13")), (c, 23.0, (0.34, 0.36, 0.52), format!("{gname}-23"))];
+            // On grass, every quarter turn a prop can be given, at noon.
+            if gname == "grass" {
+                let turn = |q: (i32, i32)| h2(q.0, q.1, 0xF1D0) % 4;
+                let mut seen = vec![turn(c)];
+                for q in open(at, tile).take(400) {
+                    if !seen.contains(&turn(q)) {
+                        seen.push(turn(q));
+                        shots.push((q, 13.0, (1.0, 0.97, 0.92), format!("turn{}", turn(q))));
+                    }
+                }
+                shots.push((c, 13.0, (1.0, 0.97, 0.92), format!("turn{}", turn(c))));
+            }
+            for (c, hour, sun, name) in shots {
+                let me = (c.0 - 2, c.1);
+                for p in Prop::ALL {
+                    if only.as_ref().is_some_and(|o| !o.split(',').any(|k| k == p.key())) {
+                        continue;
+                    }
+                    *FORCE.write().unwrap() = Some((c.0, c.1, p));
+                    let px = render(&world, me, w, h, sun, hour, 7.25, air, Marks::default()).px;
+                    let mut out = format!("P6\n{cw} {ch}\n255\n").into_bytes();
+                    for y in oy..oy + ch {
+                        for x in ox..ox + cw {
+                            let i = ((y * w + x) * 4) as usize;
+                            out.extend_from_slice(&px[i..i + 3]);
+                        }
+                    }
+                    std::fs::write(format!("{dir}/find-{name}-{}.ppm", p.key()), out).unwrap();
+                }
+            }
+        }
+        *FORCE.write().unwrap() = None;
     }
 
     /// Hashes of a handful of fixed frames, for checking that a

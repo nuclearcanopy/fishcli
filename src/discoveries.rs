@@ -541,11 +541,21 @@ fn in_home(x: i32, y: i32) -> bool {
     x.abs() <= HOME_HALF_W + 4 && (HOME_Y0 - 4..=HOME_Y1 + 1).contains(&y)
 }
 
+/// A prop forced onto one cell, for renderer stills of every kind.
+#[cfg(test)]
+pub static FORCE: RwLock<Option<(i32, i32, Prop)>> = RwLock::new(None);
+
 /// The discovery at a surface cell, if any, whether or not it has been
 /// taken. Cheap for the cells without one: one hash.
 pub fn spot_at(world: &World, x: i32, y: i32) -> Option<Spot> {
     if world.dim != Dimension::Surface {
         return None;
+    }
+    #[cfg(test)]
+    if let Some((fx, fy, prop)) = *FORCE.read().unwrap() {
+        if (fx, fy) == (x, y) {
+            return Some(Spot { x, y, site: Site::Meadow, arch: 0, base: 0, prop });
+        }
     }
     let seed = world.seed;
     let h = mix(x, y, seed ^ SALT);
