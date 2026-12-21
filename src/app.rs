@@ -2832,9 +2832,18 @@ impl App {
 
     pub fn tick(&mut self) {
         self.tick_at = std::time::Instant::now();
-        self.step_air();
-        self.resolve_click();
+        {
+            let _sp = crate::spike::scope("tick: step_air", 4.0);
+            self.step_air();
+        }
+        {
+            let _sp = crate::spike::scope("tick: resolve_click", 4.0);
+            self.resolve_click();
+        }
         let _tick_scope = crate::perf::Scope::new("tick.total");
+        if self.world.dim == crate::world::Dimension::Surface {
+            crate::roads::warm(self.player.x, self.player.y, self.world.seed);
+        }
         self.anim_tick = self.anim_tick.wrapping_add(1);
         if self.player.valu != self.last_seen_valu {
             self.valu_flash_gain = self.player.valu > self.last_seen_valu;
@@ -2848,7 +2857,10 @@ impl App {
         if self.biome_popup_ticks > 0 {
             self.biome_popup_ticks -= 1;
         }
-        self.tick_cast();
+        {
+            let _sp = crate::spike::scope("tick: tick_cast", 4.0);
+            self.tick_cast();
+        }
         self.tick_stamina();
         let max = self.stamina_max();
         self.stamina_trail = ease_stamina_trail(
@@ -2857,20 +2869,53 @@ impl App {
             self.stamina,
             max,
         );
-        self.tick_banners();
-        self.maybe_autosave();
+        {
+            let _sp = crate::spike::scope("tick: tick_banners", 4.0);
+            self.tick_banners();
+        }
+        {
+            let _sp = crate::spike::scope("tick: maybe_autosave", 4.0);
+            self.maybe_autosave();
+        }
         // Pantheon meta-progression checks: cheap, idempotent. Only fires when
         // a threshold is crossed and that god isn't already granted.
         if self.anim_tick % 20 == 0 {
-            self.check_pantheon_unlocks();
-            self.check_achievements();
-            self.refresh_daily();
-            self.tick_faceless();
-            self.sync_cape();
-            self.tick_cape_payout();
-            self.tick_market_day_rollover();
-            self.tick_bugs_day_rollover();
-            self.check_landmarks();
+            {
+                let _sp = crate::spike::scope("tick: check_pantheon_unlocks", 4.0);
+                self.check_pantheon_unlocks();
+            }
+            {
+                let _sp = crate::spike::scope("tick: check_achievements", 4.0);
+                self.check_achievements();
+            }
+            {
+                let _sp = crate::spike::scope("tick: refresh_daily", 4.0);
+                self.refresh_daily();
+            }
+            {
+                let _sp = crate::spike::scope("tick: tick_faceless", 4.0);
+                self.tick_faceless();
+            }
+            {
+                let _sp = crate::spike::scope("tick: sync_cape", 4.0);
+                self.sync_cape();
+            }
+            {
+                let _sp = crate::spike::scope("tick: tick_cape_payout", 4.0);
+                self.tick_cape_payout();
+            }
+            {
+                let _sp = crate::spike::scope("tick: tick_market_day_rollover", 4.0);
+                self.tick_market_day_rollover();
+            }
+            {
+                let _sp = crate::spike::scope("tick: tick_bugs_day_rollover", 4.0);
+                self.tick_bugs_day_rollover();
+            }
+            {
+                let _sp = crate::spike::scope("tick: check_landmarks", 4.0);
+                self.check_landmarks();
+            }
         }
         if let Some(t) = self.pending_quit_at {
             if self.anim_tick >= t {
@@ -2916,6 +2961,7 @@ impl App {
             self.held_dir = None;
         }
         if movement_allowed {
+            let _sp = crate::spike::scope("tick: tick_walk", 4.0);
             self.tick_walk();
         } else {
             self.cancel_walk();

@@ -1125,6 +1125,45 @@ fn cell(cx: i32, cy: i32, seed: u32) -> Arc<RCell> {
     c
 }
 
+/// Build the road cells round `(x, y)` ahead of need, on a thread of
+/// their own.
+///
+/// A cell routes every road through it and costs 50 to 700 ms cold. Left
+/// to first touch, that lands on the render thread the moment the view
+/// reaches a new cell, and the picture stops for as long. Two cells out
+/// in every direction is a cell more than the view can see, so by the
+/// time one is drawn it is already built.
+pub fn warm(x: i32, y: i32, seed: u32) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static BUSY: AtomicBool = AtomicBool::new(false);
+    static LAST: Mutex<Option<(i32, i32, u32)>> = Mutex::new(None);
+    let at = (x.div_euclid(RC), y.div_euclid(RC), seed);
+    if *LAST.lock().unwrap() == Some(at) {
+        return;
+    }
+    // One warmer at a time; a move made while it runs is picked up by
+    // the next call, since LAST is only set when a run starts.
+    if BUSY.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    *LAST.lock().unwrap() = Some(at);
+    let run = move || {
+        let mut want: Vec<(i32, i32)> = (-2..=2).flat_map(|dy| (-2..=2).map(move |dx| (dx, dy))).collect();
+        want.sort_by_key(|&(dx, dy): &(i32, i32)| dx.abs().max(dy.abs()));
+        for (dx, dy) in want {
+            // Nothing is routed south of the shore line (see `rt`).
+            if (at.1 + dy) * RC > 3 {
+                continue;
+            }
+            cell(at.0 + dx, at.1 + dy, seed);
+        }
+        BUSY.store(false, Ordering::Release);
+    };
+    if std::thread::Builder::new().name("road-warm".into()).spawn(run).is_err() {
+        BUSY.store(false, Ordering::Release);
+    }
+}
+
 #[inline]
 fn rt(x: i32, y: i32, seed: u32) -> RT {
     if y > 3 {
