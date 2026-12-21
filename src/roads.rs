@@ -2025,7 +2025,7 @@ mod tests {
                     let i = match k.1 {
                         RoadKey::Link(..) => 0,
                         RoadKey::Stub(..) => 1,
-                        RoadKey::Bridge(..) => 2,
+                        RoadKey::Bridge(..) | RoadKey::Causeway(..) => 2,
                     };
                     kinds[i] += r.pts.iter().filter(|p| p.live && p.s > 0.3).count();
                     counts[i] += 1;
