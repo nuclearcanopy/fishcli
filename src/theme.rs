@@ -437,45 +437,41 @@ pub fn meter_on(frac: f32, width: usize, fg: Color, trough: Color) -> Vec<Span<'
     spans
 }
 
-/// Heartbeat envelope: one thump, then a gap.
-///
-/// `phase` wraps at 1.0 and is one full beat. A gaussian rather than a
-/// sine, because a sine spends the whole cycle somewhere in the middle
-/// and reads as a glow breathing; the flat gap after the spike is what
-/// makes this read as a beat.
-pub fn heartbeat(phase: f32) -> f32 {
-    let p = phase.rem_euclid(1.0);
-    let thump = |x: f32, w: f32| (-(x / w) * (x / w)).exp();
-    // Sampled either side of the wrap so the tail of the previous beat
-    // carries across it and the envelope stays continuous.
-    (thump(p, 0.055) + thump(p - 1.0, 0.055)).min(1.0)
-}
-
-/// How fast the stamina heart beats, in beats per second.
-///
-/// Slow while there is plenty left, quickening as it drains, so the bar
-/// reads as effort before the number does. Roughly 25 bpm full, 52 at
-/// half, 95 nearly empty: a hard run rather than a panic.
-pub fn heartbeat_hz(frac: f32) -> f32 {
-    0.42 + 1.25 * (1.0 - frac.clamp(0.0, 1.0)).powf(1.5)
-}
-
-/// `meter` with the whole fill pulsed by `lit` (0 = base colour, 1 =
-/// full pulse). The colour shift is the animation; nothing moves along
-/// the bar.
-///
-/// The pulse goes *darker*, not brighter. Flashing toward white washes
-/// the gauge colour out at the peak, so the bar stops reading as red or
-/// green at exactly the moment it is loudest.
-pub fn meter_lit(
+/// Two-layer sub-cell meter: `fg` up to `frac`, `ghost` from there up to
+/// `trail`, then `trough`. Eighth blocks on both edges; where both edges
+/// share a cell the ghost shows as that cell's background.
+pub fn meter_trail(
     frac: f32,
+    trail: f32,
     width: usize,
     fg: Color,
+    ghost: Color,
     trough: Color,
-    lit: f32,
 ) -> Vec<Span<'static>> {
-    let deep = mix(fg, Color::Rgb(0, 0, 0), 0.55);
-    meter_on(frac, width, mix(fg, deep, lit.clamp(0.0, 1.0)), trough)
+    let frac = frac.clamp(0.0, 1.0);
+    let f = frac * width as f32;
+    let t = trail.clamp(frac, 1.0) * width as f32;
+    let eighths = |c: f32| (c.clamp(0.0, 1.0) * 8.0).round() as usize;
+    let mut spans: Vec<Span<'static>> = Vec::with_capacity(5);
+    for i in 0..width {
+        let c1 = eighths(f - i as f32);
+        let c2 = eighths(t - i as f32);
+        let (ch, st) = if c1 >= 8 {
+            ('█', Style::default().fg(fg).bg(trough))
+        } else if c1 > 0 {
+            let back = if c2 > c1 { ghost } else { trough };
+            (EIGHTHS[c1 - 1], Style::default().fg(fg).bg(back))
+        } else if c2 > 0 {
+            (EIGHTHS[c2.min(8) - 1], Style::default().fg(ghost).bg(trough))
+        } else {
+            (' ', Style::default().bg(trough))
+        };
+        match spans.last_mut() {
+            Some(last) if last.style == st => last.content.to_mut().push(ch),
+            _ => spans.push(Span::styled(ch.to_string(), st)),
+        }
+    }
+    spans
 }
 
 /// Meter whose fill colour walks the red->green ramp with its own value.

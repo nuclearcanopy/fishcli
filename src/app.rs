@@ -782,6 +782,10 @@ pub struct App {
     /// Rerolled to 5..=20 every time it fires. NOT persisted (ephemeral
     /// per session is fine · at worst you get a slightly easy first walk).
     steps_until_drain: u32,
+    /// Stamina bar ghost: where the fill was before the last spend, and
+    /// the ticks it holds before easing down. Not persisted.
+    stamina_trail: f32,
+    stamina_trail_hold: u8,
 }
 
 pub const TUTORIAL_STEPS: u32 = 10;
@@ -986,6 +990,8 @@ impl App {
             ore_sold_today: 0,
             last_market_day: 0,
             steps_until_drain: 10,
+            stamina_trail: STAMINA_BASE_MAX,
+            stamina_trail_hold: TRAIL_IDLE,
         }
     }
 
@@ -1251,6 +1257,8 @@ impl App {
         self.streak_count = data.streak_count;
         self.mining_boost_until = data.mining_boost_until;
         self.stamina = data.stamina.clamp(0.0, self.stamina_max());
+        self.stamina_trail = self.stamina;
+        self.stamina_trail_hold = TRAIL_IDLE;
         self.settings = data.settings.clone();
         self.bounty = data.bounty.clone();
         self.tutorial_step = data.tutorial_step;
@@ -2792,6 +2800,13 @@ impl App {
         }
         self.tick_cast();
         self.tick_stamina();
+        let max = self.stamina_max();
+        self.stamina_trail = ease_stamina_trail(
+            self.stamina_trail,
+            &mut self.stamina_trail_hold,
+            self.stamina,
+            max,
+        );
         self.tick_banners();
         self.maybe_autosave();
         // Pantheon meta-progression checks: cheap, idempotent. Only fires when
@@ -8202,7 +8217,14 @@ impl App {
                 width: log_w,
                 height: stam_h,
             };
-            render_stamina_bar(frame, stam_area, self.stamina, self.stamina_max());
+            render_stamina_bar(
+                frame,
+                stam_area,
+                self.stamina,
+                self.stamina_max(),
+                self.stamina_trail,
+                self.anim_tick,
+            );
         }
 
         // Boat HUD strip: shows hull tier, crew hunger, biofuel. Only
@@ -12573,57 +12595,88 @@ fn render_boat_hud(
     frame.render_widget(para, area);
 }
 
-fn render_stamina_bar(frame: &mut Frame, area: Rect, current: f32, max: f32) {
+/// Stamina fraction below which the fill leans amber.
+const STAMINA_WARN: f32 = 0.4;
+/// Below this it leans red and the slow breath fades in.
+const STAMINA_LOW: f32 = 0.2;
+/// Low-stamina breath period: 60 ticks, 3 s at 20 Hz.
+const STAMINA_BREATH_TICKS: u64 = 60;
+/// Empty part of the stamina bar, a step above the panel.
+const STAMINA_TRACK: Color = Color::Rgb(32, 41, 53);
+/// `stamina_trail_hold` while the ghost has caught up.
+const TRAIL_IDLE: u8 = u8::MAX;
+/// Ticks the ghost holds still after a fresh spend (0.4 s).
+const TRAIL_HOLD: u8 = 8;
+
+/// One tick of the stamina bar's ghost segment. Gains snap it up with the
+/// fill; a fresh spend holds it for `TRAIL_HOLD` ticks, then it eases down
+/// onto the fill (about a second for a typical spend).
+fn ease_stamina_trail(trail: f32, hold: &mut u8, cur: f32, max: f32) -> f32 {
+    if cur >= trail - max * 0.004 {
+        *hold = TRAIL_IDLE;
+        return cur;
+    }
+    if *hold == TRAIL_IDLE {
+        *hold = TRAIL_HOLD;
+    }
+    if *hold > 0 {
+        *hold -= 1;
+        return trail;
+    }
+    (trail - ((trail - cur) * 0.15 + max * 0.002)).max(cur)
+}
+
+fn render_stamina_bar(
+    frame: &mut Frame,
+    area: Rect,
+    current: f32,
+    max: f32,
+    trail: f32,
+    tick: u64,
+) {
     if area.width < 12 || max <= 0.0 {
         return;
     }
+    use crate::theme::{mix, scale, ACCENT, BG_PANEL, DIM, MUTE, ORANGE, RED};
+    use ratatui::text::Span;
     let pct = (current / max).clamp(0.0, 1.0);
-    let color = crate::theme::gauge_color(pct);
-    // Label + readout are fixed-width so the trough keeps the same length
-    // as the number of digits changes; the world underneath never bleeds
-    // through a half-painted cell.
-    let readout = format!(" {:>3}/{:<3}", current as u32, max as u32);
-    let bar_w = area.width.saturating_sub(6 + readout.len() as u16) as usize;
-    let mut spans = vec![ratatui::text::Span::styled(
-        " STAM ",
-        Style::default()
-            .fg(crate::theme::MUTE)
-            .bg(crate::theme::BG_PANEL),
-    )];
-    // Phase is accumulated rather than derived from the elapsed time,
-    // because the rate changes with stamina: multiplying a running
-    // clock by the current rate would jump the beat every time the
-    // player spent or regained any. Integrating keeps it continuous.
-    // Wall time, not ticks, so it beats the same at any refresh rate.
-    static BEAT: std::sync::Mutex<Option<(std::time::Instant, f32)>> =
-        std::sync::Mutex::new(None);
-    let lit = {
-        let now = std::time::Instant::now();
-        match BEAT.lock() {
-            Ok(mut b) => {
-                let (last, mut phase) = b.unwrap_or((now, 0.0));
-                let dt = now.duration_since(last).as_secs_f32().min(0.25);
-                phase = (phase + dt * crate::theme::heartbeat_hz(pct)).rem_euclid(1.0);
-                *b = Some((now, phase));
-                crate::theme::heartbeat(phase)
-            }
-            Err(_) => 0.0,
-        }
+    let ghost_pct = (trail / max).clamp(pct, 1.0);
+    // Muted HUD palette: teal while healthy, easing to amber then red.
+    let calm = mix(ACCENT, BG_PANEL, 0.25);
+    let warn = mix(ORANGE, BG_PANEL, 0.2);
+    let low = mix(RED, BG_PANEL, 0.2);
+    let base = if pct >= STAMINA_WARN {
+        calm
+    } else if pct >= STAMINA_LOW {
+        mix(warn, calm, (pct - STAMINA_LOW) / (STAMINA_WARN - STAMINA_LOW))
+    } else {
+        mix(low, warn, pct / STAMINA_LOW)
     };
-    spans.extend(crate::theme::meter_lit(
+    // Only cue below STAMINA_LOW: a slow 3 s breath, at most 12% dimmer,
+    // fading in as the bar empties rather than switching on.
+    let depth = ((STAMINA_LOW - pct) / STAMINA_LOW).clamp(0.0, 1.0);
+    let phase = (tick % STAMINA_BREATH_TICKS) as f32 / STAMINA_BREATH_TICKS as f32;
+    let breath = 0.5 - 0.5 * (phase * std::f32::consts::TAU).cos();
+    let fill = scale(base, 1.0 - 0.12 * depth * breath);
+    let ghost = mix(fill, STAMINA_TRACK, 0.6);
+    // Fixed-width label and readout keep the track length stable.
+    let cur = format!(" {:>3}", current as u32);
+    let of = format!("/{:<3}", max as u32);
+    let bar_w = area.width.saturating_sub(7 + (cur.len() + of.len()) as u16) as usize;
+    let panel = Style::default().bg(BG_PANEL);
+    let mut spans = vec![Span::styled(" STAM ", panel.fg(MUTE))];
+    spans.extend(crate::theme::meter_trail(
         pct,
+        ghost_pct,
         bar_w,
-        color,
-        crate::theme::BG_PANEL,
-        lit,
+        fill,
+        ghost,
+        STAMINA_TRACK,
     ));
-    spans.push(ratatui::text::Span::styled(
-        readout,
-        Style::default()
-            .fg(color)
-            .bg(crate::theme::BG_PANEL)
-            .add_modifier(Modifier::BOLD),
-    ));
+    spans.push(Span::styled(" ", panel));
+    let num = if pct < STAMINA_WARN { fill } else { DIM };
+    spans.push(Span::styled(cur, panel.fg(num)));
+    spans.push(Span::styled(of, panel.fg(MUTE)));
     frame.render_widget(Clear, area);
     frame.render_widget(
         Paragraph::new(ratatui::text::Line::from(spans))
@@ -13146,5 +13199,76 @@ mod tests {
             panic!("scene changed");
         };
         assert_eq!((px, py), (sx + dx, sy + dy));
+    }
+
+    fn stamina_row(cur: f32, trail: f32, tick: u64) -> Vec<(String, ratatui::style::Color, ratatui::style::Color)> {
+        use ratatui::{backend::TestBackend, layout::Rect, Terminal};
+        let mut term = Terminal::new(TestBackend::new(42, 1)).unwrap();
+        term.draw(|f| super::render_stamina_bar(f, Rect::new(0, 0, 42, 1), cur, 100.0, trail, tick))
+            .unwrap();
+        let buf = term.backend().buffer().clone();
+        buf.content().iter().map(|c| (c.symbol().to_string(), c.fg, c.bg)).collect()
+    }
+
+    fn rgb(c: ratatui::style::Color) -> (i32, i32, i32) {
+        match c {
+            ratatui::style::Color::Rgb(r, g, b) => (r as i32, g as i32, b as i32),
+            _ => (0, 0, 0),
+        }
+    }
+
+    #[test]
+    fn stamina_bar_calm_and_smooth() {
+        for &cur in &[100.0f32, 60.0, 15.0, 0.0] {
+            let rows: Vec<_> = [0u64, 15, 30, 45].iter().map(|&t| stamina_row(cur, cur, t)).collect();
+            for (t, row) in [0u64, 15, 30, 45].iter().zip(&rows) {
+                let text: String = row.iter().map(|c| c.0.as_str()).collect();
+                let fill = row.iter().find(|c| c.0 == "█").map(|c| c.1);
+                eprintln!("{cur:>5} t={t:>2} |{text}| fill={fill:?} track={:?}", row[7].2);
+            }
+            // No motion at all at or above the low threshold.
+            if cur >= 20.0 {
+                assert!(rows.iter().all(|r| r == &rows[0]), "bar moved at {cur}");
+            }
+            // Below it, only a small brightness drift, never glyph changes.
+            for r in &rows {
+                assert_eq!(r.iter().map(|c| &c.0).collect::<Vec<_>>(),
+                    rows[0].iter().map(|c| &c.0).collect::<Vec<_>>());
+                for (a, b) in r.iter().zip(&rows[0]) {
+                    let (x, y) = (rgb(a.1), rgb(b.1));
+                    assert!((x.0 - y.0).abs() <= 30 && (x.1 - y.1).abs() <= 30 && (x.2 - y.2).abs() <= 30);
+                }
+            }
+        }
+        // 60% of a 27-cell track lands mid-cell: an eighth block, not a jump.
+        let row = stamina_row(60.0, 60.0, 0);
+        assert!(row.iter().any(|c| "▏▎▍▌▋▊▉".contains(c.0.as_str())));
+    }
+
+    #[test]
+    fn stamina_trail_holds_then_eases() {
+        use super::{ease_stamina_trail, TRAIL_HOLD, TRAIL_IDLE};
+        let mut hold = TRAIL_IDLE;
+        let mut t = ease_stamina_trail(100.0, &mut hold, 100.0, 100.0);
+        assert_eq!(t, 100.0);
+        for _ in 0..TRAIL_HOLD {
+            t = ease_stamina_trail(t, &mut hold, 80.0, 100.0);
+            assert_eq!(t, 100.0);
+        }
+        let mut n = 0;
+        while t > 80.0 {
+            let next = ease_stamina_trail(t, &mut hold, 80.0, 100.0);
+            assert!(next <= t);
+            t = next;
+            n += 1;
+        }
+        assert!(n > 5 && n < 40, "eased in {n} ticks");
+        assert_eq!(hold, TRAIL_IDLE);
+        // Ghost is drawn between fill and trail.
+        let row = stamina_row(60.0, 80.0, 0);
+        let text: String = row.iter().map(|c| c.0.as_str()).collect();
+        eprintln!("ghost |{text}| {:?}", row.iter().map(|c| (c.1, c.2)).collect::<Vec<_>>()[6..34].to_vec());
+        // Gains snap the ghost up.
+        assert_eq!(ease_stamina_trail(80.0, &mut hold, 90.0, 100.0), 90.0);
     }
 }
