@@ -4859,13 +4859,13 @@ fn home_build_at(x: i32, y: i32) -> Option<Build> {
 /// the renderer gives them the stilt form.
 fn floating_build_at(dx: i32, dy: i32, ax: i32, ay: i32, _seed: u32) -> Option<Build> {
     for &(hx, hy, door) in FLOATING_HUTS {
-        if (dx - hx).abs() <= 2 && (dy - hy).abs() <= 1 {
+        if (-2..=1).contains(&(dx - hx)) && (-2..=1).contains(&(dy - hy)) {
             let key = hash2(ax + hx, ay + hy, 0x8171_D005);
             return Some(Build {
                 kind: BuildKind::FishersHut,
                 x0: ax + hx - 2,
-                y0: ay + hy - 1,
-                x1: ax + hx + 2,
+                y0: ay + hy - 2,
+                x1: ax + hx + 1,
                 y1: ay + hy + 1,
                 door: (ax + hx, ay + hy + 1),
                 door_tile: door,
@@ -4983,15 +4983,16 @@ const FLOATING_HUTS: &[(i32, i32, Tile)] = &[
 ];
 
 fn floating_tile(dx: i32, dy: i32, vhash: u32) -> Option<Tile> {
-    // hut walls · 5 wide x 3 tall, door middle-bottom
+    // hut walls · 4x4, door on the front row at w / 2 like any building.
+    // They were 5 wide by 3 deep for 2:1 glyphs.
     for &(hx, hy, door) in FLOATING_HUTS {
         let lx = dx - hx;
         let ly = dy - hy;
-        if lx.abs() <= 2 && ly.abs() <= 1 {
+        if (-2..=1).contains(&lx) && (-2..=1).contains(&ly) {
             if (lx, ly) == (0, 1) {
                 return Some(door);
             }
-            if ly == -1 {
+            if ly == -2 {
                 return Some(Tile::Roof);
             }
             return Some(Tile::Wall);
