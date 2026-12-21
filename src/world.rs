@@ -1986,7 +1986,7 @@ struct Lake {
 
 fn lake_roll(ccx: i32, ccy: i32, seed: u32) -> Option<Lake> {
     let h = hash2(ccx, ccy, seed.wrapping_add(0xF00D_BEEF));
-    if h % 9 != 0 {
+    if h % 14 != 0 {
         return None;
     }
     let ox = ((h >> 4) as i32).rem_euclid(WATER_CELL_W);
