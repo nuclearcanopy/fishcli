@@ -1282,9 +1282,182 @@ mod tests {
     use super::*;
     use crate::world::World;
 
-    const SEEDS: [u32; 1] = [0xDEAD_BEEF];
+    const SEEDS: [u32; 2] = [0xDEAD_BEEF, 7];
     /// The survey window: the home village and a few dozen settlements.
     const AREA: (i32, i32, i32, i32) = (-520, -760, 520, -10);
+
+    fn blocking(t: Tile) -> bool {
+        matches!(t, Tile::TreeTrunk | Tile::BigRock | Tile::MediumRock | Tile::Rock | Tile::Cactus | Tile::Curio)
+    }
+
+    /// What a road could have put in the way, or failed to clear.
+    fn prop(t: Tile) -> bool {
+        blocking(t) || matches!(t, Tile::RoadFence | Tile::Signpost | Tile::Lamppost)
+    }
+
+    /// From `(x, y)`, can the player walk to somewhere at least `far`
+    /// tiles from `(ox, oy)` without stepping where `inside` says?
+    /// `soft` walks through trees and props: what is left is the lie of
+    /// the land, which no road can be blamed for.
+    fn walks_out(w: &World, x: i32, y: i32, (ox, oy): (i32, i32), far: i32, inside: &dyn Fn(i32, i32) -> bool, soft: bool) -> bool {
+        let ok = |t: Tile| t.walkable() || (soft && prop(t));
+        if !ok(w.get(x, y)) {
+            return false;
+        }
+        let r = far + 2;
+        let side = (2 * r + 1) as usize;
+        let idx = |x: i32, y: i32| ((y - oy + r) as usize) * side + (x - ox + r) as usize;
+        let mut seen = vec![false; side * side];
+        let mut q = vec![(x, y)];
+        seen[idx(x, y)] = true;
+        while let Some((x, y)) = q.pop() {
+            if (x - ox).abs().max((y - oy).abs()) >= far {
+                return true;
+            }
+            for (a, b) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+                let (nx, ny) = (x + a, y + b);
+                if (nx - ox).abs() > r || (ny - oy).abs() > r || seen[idx(nx, ny)] || inside(nx, ny) {
+                    continue;
+                }
+                if !ok(w.get(nx, ny)) {
+                    continue;
+                }
+                seen[idx(nx, ny)] = true;
+                q.push((nx, ny));
+            }
+        }
+        false
+    }
+
+    fn places(seed: u32) -> Vec<Place> {
+        let (x0, y0, x1, y1) = AREA;
+        places_in(x0, y0, x1, y1, seed, false)
+    }
+
+    /// The bug that started this: trees standing in gateways. Every gate
+    /// of every settlement opens onto a clear apron and a way out into
+    /// the country.
+    #[test]
+    fn every_gate_opens_onto_open_country() {
+        use rayon::prelude::*;
+        let all: Vec<(Place, u32)> = SEEDS.iter().flat_map(|&s| places(s).into_iter().map(move |p| (p, s))).collect();
+        assert!(all.iter().any(|(p, _)| p.kind == PlaceKind::Home));
+        assert!(all.len() > 20, "only {} places", all.len());
+        let bad: Vec<String> = all
+            .par_iter()
+            .flat_map_iter(|&(p, seed)| {
+                let w = World::new(seed);
+                let mut bad = Vec::new();
+                for g in p.gates() {
+                    // A gate onto water is the river's business, not a tree's.
+                    if world::cached_water_body_at(g.x, g.y, seed) {
+                        continue;
+                    }
+                    for k in 0..6 {
+                        for j in -2..=2 {
+                            let (x, y) = (g.x + g.dx * k + g.dy.abs() * j, g.y + g.dy * k + g.dx.abs() * j);
+                            if blocking(w.get(x, y)) {
+                                bad.push(format!("{:?} at {:?} seed {seed:#x}: {:?} in the apron at {:?}", p.kind, p.id(), w.get(x, y), (x, y)));
+                            }
+                        }
+                    }
+                    let inside = |x: i32, y: i32| p.contains(x, y, 0);
+                    if !walks_out(&w, g.x, g.y, (g.x, g.y), 24, &inside, false)
+                        && walks_out(&w, g.x, g.y, (g.x, g.y), 24, &inside, true)
+                    {
+                        bad.push(format!("{:?} at {:?} seed {seed:#x}: gate {:?} is shut", p.kind, p.id(), (g.x, g.y)));
+                    }
+                }
+                bad
+            })
+            .collect();
+        assert!(bad.is_empty(), "{} gates in trouble:\n{}", bad.len(), bad.join("\n"));
+    }
+
+    /// Both ends of every standing bridge lead somewhere.
+    #[test]
+    fn every_bridge_end_opens_onto_open_country() {
+        use rayon::prelude::*;
+        let all: Vec<(crate::hydro::BridgeSite, u32)> = SEEDS
+            .iter()
+            .flat_map(|&s| {
+                let (x0, y0, x1, y1) = AREA;
+                live_bridges(x0, y0, x1, y1, s).into_iter().filter(|b| !b.broken).map(move |b| (b, s))
+            })
+            .collect();
+        assert!(all.len() > 10, "only {} bridges", all.len());
+        let bad: Vec<String> = all
+            .par_iter()
+            .flat_map_iter(|&(b, seed)| {
+                let w = World::new(seed);
+                let mut bad = Vec::new();
+                for side in [-1i8, 1] {
+                    let ((ex, ey), (dx, dy)) = bridge_end(&b, side);
+                    let (gx, gy) = (ex.floor() as i32, ey.floor() as i32);
+                    let (dx, dy) = (dx as i32, dy as i32);
+                    for k in 0..5 {
+                        for j in -2..=2 {
+                            let (x, y) = (gx + dx * k + dy.abs() * j, gy + dy * k + dx.abs() * j);
+                            if blocking(w.get(x, y)) {
+                                bad.push(format!("bridge {:?} seed {seed:#x}: {:?} at the end {:?}", (b.x, b.y), w.get(x, y), (x, y)));
+                            }
+                        }
+                    }
+                    let deck = |x: i32, y: i32| world::hydro_at(x, y, seed).deck();
+                    let far = b.hl + 20;
+                    // A road that runs straight into more water (the end
+                    // is on a spit between two channels) has nowhere to
+                    // lead; what matters there is the apron, checked above.
+                    let wet = bridge_road(&b, side, seed).pts.iter().take(24).any(|p| !p.live);
+                    if !wet && !walks_out(&w, gx, gy, (b.x, b.y), far, &deck, false) && walks_out(&w, gx, gy, (b.x, b.y), far, &deck, true) {
+                        bad.push(format!("bridge {:?} seed {seed:#x}: the end at {:?} is shut", (b.x, b.y), (gx, gy)));
+                    }
+                }
+                bad
+            })
+            .collect();
+        assert!(bad.is_empty(), "{} bridge ends in trouble:\n{}", bad.len(), bad.join("\n"));
+    }
+
+    /// Scan a window for road tiles: never on water, never inside a
+    /// wall, and nothing blocking on the verge.
+    #[test]
+    fn roads_stay_dry_and_clear() {
+        use rayon::prelude::*;
+        let seed = SEEDS[0];
+        let (x0, y0, x1, y1) = AREA;
+        let ps = places_in(x0 - 100, y0 - 100, x1 + 100, y1 + 100, seed, true);
+        let found: Vec<(u32, Vec<String>)> = (y0..y1)
+            .into_par_iter()
+            .map(|y| {
+                let w = World::new(seed);
+                let mut n = 0;
+                let mut bad = Vec::new();
+                for x in x0..x1 {
+                    let walled = ps.iter().any(|p| p.contains(x, y, 0));
+                    let structure = world::mine_entrance_tile_at(x, y, seed).is_some();
+                    if road_clear(x, y, seed) < 2.75 && !walled && !structure && blocking(w.get(x, y)) {
+                        bad.push(format!("{:?} beside a road at {:?}", w.get(x, y), (x, y)));
+                    }
+                    if road_tile(x, y, seed) != Some(Tile::Path) {
+                        continue;
+                    }
+                    n += 1;
+                    if world::cached_water_body_at(x, y, seed) && !world::hydro_at(x, y, seed).deck() {
+                        bad.push(format!("road on water at {:?}", (x, y)));
+                    }
+                    if walled {
+                        bad.push(format!("road inside a wall ring at {:?}", (x, y)));
+                    }
+                }
+                (n, bad)
+            })
+            .collect();
+        let n: u32 = found.iter().map(|f| f.0).sum();
+        let bad: Vec<String> = found.into_iter().flat_map(|f| f.1).collect();
+        assert!(n > 5000, "only {n} road tiles");
+        assert!(bad.is_empty(), "{}:\n{}", bad.len(), bad.iter().take(40).cloned().collect::<Vec<_>>().join("\n"));
+    }
 
     /// A signpost names real settlements, nearest first, and points the
     /// right way to each.

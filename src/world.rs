@@ -1013,6 +1013,7 @@ impl World {
         if base.walkable()
             && !matches!(base, Tile::Path | Tile::Dock)
             && curio_at(x, y, self.dim, self.seed).is_some()
+            && (self.dim != Dimension::Surface || crate::roads::road_clear(x, y, self.seed) >= 2.8)
         {
             return Tile::Curio;
         }
@@ -1116,6 +1117,10 @@ impl World {
             }
             if winfo.in_water {
                 return Tile::Water;
+            }
+            // Nothing that blocks stands on a road's verge.
+            if crate::roads::road_clear(x, y, self.seed) < 2.8 {
+                return if well_at(x, y, self.seed) { Tile::Well } else { Tile::Grass };
             }
             if p.cactus > 0.0 {
                 let rc = hash2(x, y, self.seed.wrapping_add(0xCAC7_CAC7)) as f32 / u32::MAX as f32;
@@ -1548,7 +1553,7 @@ fn is_big_rock_anchor(x: i32, y: i32, seed: u32, density: f32) -> bool {
         return false;
     }
     let r = hash2(x, y, seed.wrapping_add(0xBEEF_FACE)) as f32 / u32::MAX as f32;
-    r < density
+    r < density && crate::roads::road_clear(x, y, seed) >= 3.8
 }
 
 fn big_rock_at(x: i32, y: i32, seed: u32, density: f32) -> bool {
@@ -1740,6 +1745,9 @@ pub fn biome_at_pub(x: i32, y: i32, seed: u32) -> Biome {
 }
 
 fn tree_cleared(x: i32, y: i32, seed: u32) -> bool {
+    if crate::roads::clears_tree(x, y, seed) {
+        return true;
+    }
     const REACH: i32 = 14;
     for cy in (y - REACH).div_euclid(64)..=(y + REACH).div_euclid(64) {
         for cx in (x - REACH).div_euclid(64)..=(x + REACH).div_euclid(64) {
@@ -1818,11 +1826,12 @@ fn is_tree_anchor(x: i32, y: i32, seed: u32, density: f32) -> bool {
                 continue;
             }
             let other_density = tree_density_at(cx, cy, seed, density);
-            if other_density <= 0.0 || tree_cleared(cx, cy, seed) {
+            if other_density <= 0.0 {
                 continue;
             }
+            // The roll first: the clearings are the dearer test.
             let other_roll = tree_roll(cx, cy, seed);
-            if other_roll < other_density && other_roll < my_roll {
+            if other_roll < other_density && other_roll < my_roll && !tree_cleared(cx, cy, seed) {
                 return false; // someone in this grid cell beats me
             }
         }
@@ -5581,7 +5590,7 @@ fn is_medium_rock_anchor(x: i32, y: i32, seed: u32, density: f32) -> bool {
         return false;
     }
     let h = hash2(x, y, seed.wrapping_add(0xDEAF_BEAD)) as f32 / u32::MAX as f32;
-    h < density
+    h < density && crate::roads::road_clear(x, y, seed) >= 3.3
 }
 
 fn medium_rock_at(x: i32, y: i32, seed: u32, density: f32) -> bool {
