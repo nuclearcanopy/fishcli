@@ -5494,6 +5494,7 @@ where
             Fitting::Curio => self.curio(t, sh),
             // Drawn by `road_prop`, which can see the world.
             Fitting::Fence => self.road_fence(t, sh, &[]),
+            Fitting::Sign => self.signpost(t, sh, &[]),
         }
     }
 
@@ -6807,6 +6808,7 @@ enum Fitting {
     Chest,
     Curio,
     Fence,
+    Sign,
 }
 
 fn fitting_at(t: Tile) -> Option<Fitting> {
@@ -6823,6 +6825,7 @@ fn fitting_at(t: Tile) -> Option<Fitting> {
         Tile::Chest => Some(Fitting::Chest),
         Tile::Curio => Some(Fitting::Curio),
         Tile::RoadFence => Some(Fitting::Fence),
+        Tile::Signpost => Some(Fitting::Sign),
         _ => None,
     }
 }
@@ -6907,6 +6910,22 @@ where
                 self.road_fence(t, sh, &ends);
                 true
             }
+            Fitting::Sign => {
+                let sign = crate::roads::signpost_at(self.wx, self.wy, world.seed);
+                let dirs: Vec<(f32, f32)> = sign
+                    .map(|s| {
+                        s.targets
+                            .iter()
+                            .map(|t| {
+                                let l = t.dx.hypot(t.dy).max(1e-3);
+                                (t.dx / l, t.dy / l)
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                self.signpost(t, sh, &dirs);
+                true
+            }
             _ => false,
         }
     }
@@ -6927,6 +6946,28 @@ where
             self.lozenge(sh, x * 0.5, z * 0.5, 0.05, 0.46, 0.04, 0.35);
         }
         self.lozenge(sh, 0.0, 0.0, 0.08, h, 0.07, 0.6);
+    }
+
+    /// A fingerpost: a post, a cap, and a finger per destination
+    /// pointing the true way to it. Plan directions are world ones
+    /// (+z south), which is what `blk` takes.
+    fn signpost(&self, t: &mut Mesh, sh: &mut Mesh, dirs: &[(f32, f32)]) {
+        let wood = jit([0.43, 0.33, 0.22], self.wx, self.wy, 0xF5B1, 0.08);
+        let board = [0.62, 0.55, 0.42];
+        let h = 1.15;
+        self.pole(t, [0.0, 0.0, 0.0], [0.0, h, 0.0], 0.045, 0.040, wood);
+        self.bx(t, [-0.06, h, -0.06], [0.06, h + 0.04, 0.06], [wood[0] * 0.8, wood[1] * 0.8, wood[2] * 0.8]);
+        let blank = [(0.70f32, 0.70f32)];
+        let dirs = if dirs.is_empty() { &blank[..] } else { dirs };
+        for (k, &(fx, fz)) in dirs.iter().take(3).enumerate() {
+            let y = h - 0.12 - 0.15 * k as f32;
+            let c = [fx * 0.24, y, fz * 0.24];
+            self.blk(t, c, [0.022, 0.060, 0.26], (fx, fz), jit(board, self.wx + k as i32, self.wy, 0xF5B2, 0.07));
+            // The pointed end, a shade darker.
+            let tip = [fx * 0.53, y, fz * 0.53];
+            self.blk(t, tip, [0.020, 0.040, 0.05], (fx, fz), [board[0] * 0.85, board[1] * 0.85, board[2] * 0.85]);
+        }
+        self.lozenge(sh, 0.0, 0.0, 0.09, h, 0.08, 0.7);
     }
 }
 

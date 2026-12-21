@@ -3366,6 +3366,7 @@ impl App {
                 | Tile::Chest
                 | Tile::OreRock
                 | Tile::Well
+                | Tile::Signpost
         ) {
             return true;
         }
@@ -3524,6 +3525,9 @@ impl App {
         self.menu = None;
         match act {
             ObjAction::Inspect => {
+                if self.read_signpost(tile.0, tile.1) {
+                    return;
+                }
                 let line = self.describe_at(tile.0, tile.1);
                 self.narrator.say(line);
                 let near = (tile.0 - self.player.x).abs() <= 1 && (tile.1 - self.player.y).abs() <= 1;
@@ -3554,6 +3558,25 @@ impl App {
     }
 
     /// One line about what is at a tile, for Inspect.
+    /// What the signpost at a cell says, if one stands there.
+    fn signpost_lines(&self, x: i32, y: i32) -> Option<Vec<String>> {
+        if self.world.dim != crate::world::Dimension::Surface || self.world.get(x, y) != Tile::Signpost {
+            return None;
+        }
+        crate::roads::signpost_at(x, y, self.world.seed).map(|s| crate::roads::sign_lines(&s))
+    }
+
+    /// Read a signpost into the log, a line per finger.
+    fn read_signpost(&mut self, x: i32, y: i32) -> bool {
+        let Some(lines) = self.signpost_lines(x, y) else {
+            return false;
+        };
+        for l in lines {
+            self.narrator.say(&l);
+        }
+        true
+    }
+
     fn describe_at(&self, x: i32, y: i32) -> String {
         if self.faceless.iter().any(|&(fx, fy)| fx == x && fy == y) {
             return crate::inspect_text::get("faceless:inspect").to_string();
@@ -3569,6 +3592,9 @@ impl App {
             if let Some((entry, _)) = crate::world::curio_at(x, y, self.world.dim, self.world.seed) {
                 return crate::inspect_text::get(&format!("curio:{}", entry.0)).to_string();
             }
+        }
+        if let Some(lines) = self.signpost_lines(x, y) {
+            return lines.join(" ");
         }
         t.describe().to_string()
     }
@@ -5858,6 +5884,9 @@ impl App {
                 return;
             }
         }
+        if self.read_signpost(tx, ty) {
+            return;
+        }
         self.narrator.say(t.describe());
     }
 
@@ -6203,6 +6232,9 @@ impl App {
             }
             Tile::Chest => {
                 self.open_ocean_chest(nx, ny);
+            }
+            Tile::Signpost => {
+                self.read_signpost(nx, ny);
             }
             Tile::OreRock => {
                 if !self.player.has_pickaxe {
@@ -12739,6 +12771,34 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
         assert!(matches!(app.scene, Scene::Dialogue { .. }), "never got talking");
+    }
+
+    /// A signpost outside the home village's north gate can be read with
+    /// `x`, with `f` and from the menu, and it names somewhere real.
+    #[test]
+    fn a_signpost_reads_out_its_fingers() {
+        let mut app = App::fresh();
+        let seed = app.world.seed;
+        let (sx, sy) = (-30..=30)
+            .flat_map(|x| (-90..=-60).map(move |y| (x, y)))
+            .find(|&(x, y)| app.world.get(x, y) == crate::world::Tile::Signpost && app.world.get(x, y + 1).walkable())
+            .expect("no signpost outside the north gate");
+        assert!(app.interactable_at(sx, sy));
+        let sign = crate::roads::signpost_at(sx, sy, seed).unwrap();
+        assert!(!sign.targets.is_empty(), "a blank signpost");
+        let want = crate::roads::sign_lines(&sign).last().cloned();
+        app.player.x = sx;
+        app.player.y = sy + 1;
+        app.player.facing = (0, -1);
+        app.player.on_boat = false;
+        app.handle_overworld(KeyCode::Char('x'));
+        let last = app.narrator.last().map(str::to_owned);
+        assert!(last.as_deref().unwrap_or_default().contains("paces"), "{last:?}");
+        assert_eq!(last, want);
+        app.handle_overworld(KeyCode::Char('f'));
+        assert!(app.narrator.last().unwrap_or_default().contains("paces"));
+        app.choose((sx, sy), ObjAction::Inspect);
+        assert!(app.narrator.last().unwrap_or_default().contains("paces"));
     }
 
     /// Right-clicking bare ground opens nothing and stops a walk.
