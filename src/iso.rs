@@ -20281,7 +20281,9 @@ mod tests {
     /// cropped round the roof: `FISHCLI_DUMP/roof-<kind>-<w>x<h>-<roof>.ppm`.
     /// The roll is read off the same keys `bmass`'s caller uses, so a
     /// roof style that never shows up in the default views is still
-    /// seen. `FISHCLI_ROOFS=dome,hip` limits the rolls.
+    /// seen. `FISHCLI_ROOFS=dome,hip` limits the rolls, and
+    /// `FISHCLI_HOUR=9` lights them by that hour's sun instead of the
+    /// fixed white one, with the hour added to each name.
     #[test]
     #[ignore]
     fn dump_roofs() {
@@ -20289,6 +20291,7 @@ mod tests {
         let world = World::new(0xDEAD_BEEF);
         let dir = std::env::var("FISHCLI_DUMP").unwrap_or_else(|_| "/tmp".into());
         let only = std::env::var("FISHCLI_ROOFS").ok().filter(|s| !s.is_empty());
+        let hour: Option<f32> = std::env::var("FISHCLI_HOUR").ok().and_then(|s| s.parse().ok());
         let mut builds = Vec::new();
         for y in -62..=5 {
             for x in -33..=33 {
@@ -20344,6 +20347,10 @@ mod tests {
             if !seen.insert(name.clone()) {
                 continue;
             }
+            let name = match hour {
+                Some(h) => format!("{name}-h{h}"),
+                None => name,
+            };
             println!("{name} at {:?}", (b.x0, b.y0));
             // From the south-east, which is where the camera looks
             // from, so the building is above the centre of the frame.
@@ -20352,8 +20359,8 @@ mod tests {
                 (b.x1 + 3, b.y1 + 3),
                 w,
                 h,
-                (1.0, 1.0, 1.0),
-                13.0,
+                hour.map_or((1.0, 1.0, 1.0), sun_at),
+                hour.unwrap_or(13.0),
                 40.0,
                 Air::wind(0.3),
                 Marks::default(),
