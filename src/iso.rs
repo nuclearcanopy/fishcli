@@ -20906,8 +20906,11 @@ mod tests {
         assert!(sun_arc(12.0).1 > 0.99);
         assert_eq!(sun_arc(0.0).1, 0.0);
         assert_eq!(sun_arc(3.0).1, 0.0);
-        let dusk = sun_arc(18.2).1;
+        // Shadows outlast the sunset and go during the dusk after it.
+        assert!(sun_arc(18.2).1 > 0.99);
+        let dusk = sun_arc(19.9).1;
         assert!(dusk > 0.0 && dusk < 1.0, "dusk should be mid-fade: {dusk}");
+        assert_eq!(sun_arc(21.5).1, 0.0);
         // Morning and evening are on opposite sides of the sky, so the
         // shadows they throw point opposite ways.
         let (dawn, _) = sun_arc(7.0);
