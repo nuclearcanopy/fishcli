@@ -52,6 +52,14 @@ const PITCH: f32 = 0.5934; // ~34 degrees
 /// Pixels across one tile at 1:1. The half-resolution pass halves it.
 const TILE_PX: f32 = 44.0;
 
+/// Upper bounds on how high above its ground the highest shadow-casting
+/// point of a planned building, and of any other object-pass prop,
+/// stands: the cull grows its margin by the shade thrown from there.
+/// A church spire and a mill cap are the tall buildings; a palm or a
+/// conifer crown the tall props.
+const BUILD_CAST: f32 = 9.0;
+const PROP_CAST: f32 = 3.0;
+
 /// Vertical world units per unit of tile height.
 const HEIGHT_UNIT: f32 = 0.42;
 
@@ -9833,6 +9841,16 @@ pub fn render_into(
     // three tiles below the bottom one. The sides are unaffected by
     // height and need only enough to keep a straddling facet's corners.
     let (mtop, mbot, mside) = (tile_px * 0.8, tile_px * 3.0, tile_px * 1.0);
+    // Screen offset of the shadow a point one world unit up throws, for
+    // the object cull: a caster just off one edge still lays its shade
+    // across the frame, so the margin on that edge grows by it. Zero
+    // once the sun is too low for the footprint builders to cast.
+    let cast_px = if sun_up * 0.95 > 0.02 {
+        let (dx, dz) = (throw.dx * throw.reach, throw.dz * throw.reach);
+        (dx * cam.rx.x + dz * cam.rx.z, -(dx * cam.ry.x + dz * cam.ry.z))
+    } else {
+        (0.0, 0.0)
+    };
     // Camera right in world space, for billboarded blades.
     let wr = V3::new(YAW.cos(), 0.0, -YAW.sin());
     // Phase of everything that moves: the swell, the surf and the smoke.
@@ -11598,10 +11616,17 @@ pub fn render_into(
         // Both ground axes contribute to the screen footprint, so the
         // reach is their sum rather than the larger of the two.
         let reach = (hx + hz) * tile_px;
-        if cxp < -tile_px * 3.0 - reach
-            || cxp > lw as f32 + tile_px * 3.0 + reach
-            || cyp < -tile_px * 4.0 - reach
-            || cyp > lh as f32 + tile_px * 14.0 + reach
+        // And the shadow: the margin on the side a caster's shade falls
+        // toward grows by how far the shade of its highest point lands.
+        // Without it a tall building just off the edge had its shadow
+        // cut off the frame until the building itself came within the
+        // margin, and the shade then appeared whole in one frame.
+        let cast = if plan.is_some() { BUILD_CAST } else { PROP_CAST };
+        let (sx, sy) = (cast_px.0 * cast, cast_px.1 * cast);
+        if cxp < -tile_px * 3.0 - reach - sx.max(0.0)
+            || cxp > lw as f32 + tile_px * 3.0 + reach - sx.min(0.0)
+            || cyp < -tile_px * 4.0 - reach - sy.max(0.0)
+            || cyp > lh as f32 + tile_px * 14.0 + reach - sy.min(0.0)
         {
             return;
         }
@@ -22638,5 +22663,151 @@ mod tests {
         for (k, dt) in [0.0, 6.0, 12.0, 18.0, 24.0, 30.0, 40.0, 60.0].into_iter().enumerate() {
             shot(near, v[3] + dt, &format!("tumble{k}"));
         }
+    }
+
+    /// Walks the player toward the home mill along `d`, over `steps` of
+    /// the walk with four slide offsets a step, rendering every frame in
+    /// this one thread the way the game does so whatever the renderer
+    /// keeps between frames is kept. Each frame is compared with the one
+    /// before it moved back by the camera's own motion, over a box round
+    /// the mill, and every pair differing on more than `lim` output
+    /// pixels is returned as (description, count). Phase is held still
+    /// unless `spin`, so with it off nothing should differ but what the
+    /// camera reveals. `dump` writes each such pair, and the difference
+    /// in red over the second, as PPMs.
+    #[allow(clippy::too_many_arguments)]
+    fn mill_walk(
+        world: &World,
+        (w, h): (i32, i32),
+        hour: f32,
+        d: (i32, i32),
+        steps: std::ops::Range<i32>,
+        spin: bool,
+        lim: usize,
+        dump: Option<&str>,
+    ) -> Vec<(String, usize)> {
+        let mill = (7.5f32, -55.5f32);
+        let start = (7 - d.0 * 40, -55 - d.1 * 40);
+        let mut prev: Option<(Canvas, View, (i32, i32))> = None;
+        let mut ph = 40.0f64;
+        let mut pops = Vec::new();
+        let out = |v: &View, p: (i32, i32), x: f32, y: f32, z: f32| {
+            let (lx, ly, _) = v.cam.project(V3::new(x - p.0 as f32, y, z - p.1 as f32));
+            v.to_out(lx, ly)
+        };
+        for s in steps {
+            let p = (start.0 + d.0 * s, start.1 + d.1 * s);
+            for j in 0..4 {
+                let k = 1.0 - j as f32 / 4.0;
+                let slide = (-d.0 as f32 * k, -d.1 as f32 * k);
+                if spin {
+                    ph += 0.3;
+                }
+                let c = render(world, p, w, h, sun_at(hour), hour, ph, Air::wind(0.3), Marks { slide, ..Marks::default() });
+                let v = View::new(world, p, w, h, slide);
+                // Screen box of the mill: footprint and up past the sails.
+                let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+                for (x, z) in [(5.0, -58.0), (10.0, -58.0), (5.0, -53.0), (10.0, -53.0)] {
+                    for y in [-1.0f32, 10.0] {
+                        let (a, b) = out(&v, p, x, y, z);
+                        (x0, y0, x1, y1) = (x0.min(a), y0.min(b), x1.max(a), y1.max(b));
+                    }
+                }
+                let (x0, y0, x1, y1) = ((x0 - 60.0) as i32, (y0 - 60.0) as i32, (x1 + 60.0) as i32, (y1 + 30.0) as i32);
+                if let Some((pc, pv, pp)) = &prev {
+                    let (ax, ay) = out(pv, *pp, mill.0, 0.0, mill.1);
+                    let (bx, by) = out(&v, p, mill.0, 0.0, mill.1);
+                    let (sx, sy) = ((bx - ax).round() as i32, (by - ay).round() as i32);
+                    let mut marked = Vec::new();
+                    let (mut bx0, mut by0, mut bx1, mut by1) = (w, h, 0, 0);
+                    for y in y0.max(0)..y1.min(h) {
+                        for x in x0.max(0)..x1.min(w) {
+                            let (qx, qy) = (x - sx, y - sy);
+                            if qx < 0 || qy < 0 || qx >= w || qy >= h {
+                                continue;
+                            }
+                            // The walking figure, mid-stride or not.
+                            if (x - w / 2).abs() < 70 && (h / 2 - 170..h / 2 + 40).contains(&y) {
+                                continue;
+                            }
+                            let i = ((y * w + x) * 4) as usize;
+                            let q = ((qy * w + qx) * 4) as usize;
+                            if (0..3).any(|k| c.px[i + k].abs_diff(pc.px[q + k]) > 40) {
+                                marked.push(i);
+                                (bx0, by0, bx1, by1) = (bx0.min(x), by0.min(y), bx1.max(x), by1.max(y));
+                            }
+                        }
+                    }
+                    if marked.len() > lim {
+                        pops.push((
+                            format!(
+                                "dir {d:?} step {s} sub {j} player {p:?} slide {slide:?} shift ({sx},{sy}): \
+                                 {} px differ in ({bx0},{by0})-({bx1},{by1}), mill box ({x0},{y0})-({x1},{y1})",
+                                marked.len()
+                            ),
+                            marked.len(),
+                        ));
+                        if let Some(dir) = dump {
+                            let mut m = Canvas { w, h, px: c.px.clone() };
+                            for &i in &marked {
+                                m.px[i..i + 3].copy_from_slice(&[255, 0, 0]);
+                            }
+                            for (n, cc) in [("a", pc), ("b", &c), ("d", &m)] {
+                                let mut o = format!("P6\n{w} {h}\n255\n").into_bytes();
+                                o.extend(cc.px.chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]]));
+                                std::fs::write(format!("{dir}/mill_{}_{}_{s}_{j}_{n}.ppm", d.0, d.1), o).unwrap();
+                            }
+                        }
+                    }
+                }
+                prev = Some((c, v, p));
+            }
+        }
+        pops
+    }
+
+    /// `mill_walk` from all eight directions, printing every pair over
+    /// `FISHCLI_BAD` pixels (default 300). `FISHCLI_HOUR`, `FISHCLI_W`,
+    /// `FISHCLI_H`, `FISHCLI_SPIN` and `FISHCLI_DUMP` as named.
+    #[test]
+    #[ignore]
+    fn walk_past_mill() {
+        let world = World::new(0xDEAD_BEEF);
+        let env = |k: &str, d: f32| std::env::var(k).ok().and_then(|s| s.parse().ok()).unwrap_or(d);
+        let size = (env("FISHCLI_W", 1500.0) as i32, env("FISHCLI_H", 1000.0) as i32);
+        let hour = env("FISHCLI_HOUR", 13.0);
+        let lim = env("FISHCLI_BAD", 300.0) as usize;
+        let dump = std::env::var("FISHCLI_DUMP").ok();
+        let spin = std::env::var("FISHCLI_SPIN").is_ok();
+        for d in [(1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (-1, -1), (1, -1), (-1, 1)] {
+            for (line, _) in mill_walk(&world, size, hour, d, 0..34, spin, lim, dump.as_deref()) {
+                eprintln!("{line}");
+            }
+        }
+    }
+
+    /// A building's shadow comes into view with the building and not a
+    /// frame later in one piece.
+    ///
+    /// The object cull tested a caster's ground against the screen with
+    /// a margin for the caster's own height but none for the shade it
+    /// throws, so a tall building just off the left edge in the
+    /// afternoon had its shadow missing from the frame until a step of
+    /// the walk brought the building inside the margin, and then the
+    /// whole strip of shade appeared at once beside the home mill.
+    /// These are the two walks past the mill where that happened, with
+    /// the phase held so only the camera moves: the slack is for the
+    /// sails' cross bars, thinner than a rendered pixel, which can land
+    /// on a pixel or miss it between two frames (a few hundred pixels
+    /// against well over a thousand for the shadow).
+    #[test]
+    fn a_building_shadow_does_not_pop_in_at_the_edge() {
+        let _turn = HEAVY.lock().unwrap_or_else(|e| e.into_inner());
+        let world = World::new(0xDEAD_BEEF);
+        let mut pops = Vec::new();
+        for (d, steps) in [((0, 1), 8..14), ((-1, 1), 23..29)] {
+            pops.extend(mill_walk(&world, (1500, 1000), 13.0, d, steps, false, 800, None));
+        }
+        assert!(pops.is_empty(), "{pops:#?}");
     }
 }
