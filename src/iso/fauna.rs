@@ -15,7 +15,7 @@
 use super::{h2, r01, smoothab, tree_kind, Cam, Target, Tree, TAU, V3};
 use crate::hydro::HTile;
 use crate::world::{Biome, Tile};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 
 /// What the renderer hands over: the tile window and the clock.
@@ -29,6 +29,8 @@ pub(super) struct Env<'a> {
     pub phase: f64,
     pub hour: f32,
     pub rain: f32,
+    /// How hard the air is moving: rolls the tumbleweeds.
+    pub wind: f32,
     pub tiles: &'a [Tile],
     pub flow: &'a [HTile],
     /// Distance to dry land per tile, as `render_into` keeps it.
@@ -186,6 +188,10 @@ const BOLT: f64 = 34.0;
 
 thread_local! {
     static SITES: RefCell<Sites> = RefCell::new(Sites::default());
+    /// Wind travelled, the last phase it was told, and whether it has been.
+    static WIND_CLOCK: Cell<(f64, f64, bool)> = const { Cell::new((0.0, 0.0, false)) };
+    #[cfg(test)]
+    static TUMBLES: RefCell<Vec<(f32, f32)>> = const { RefCell::new(Vec::new()) };
     static SCARED: RefCell<Vec<Scare>> = const { RefCell::new(Vec::new()) };
 }
 
@@ -774,6 +780,190 @@ fn probe(t: &Target, cam: &Cam, x: f32, z: f32, lo: f32, hi: f32) -> Option<f32>
     None
 }
 
+// ---- tumbleweeds ------------------------------------------------------
+//
+// Lanes run downwind, `TW_LANE` tiles apart. Each lane holds a couple of
+// weeds that repeat every `TW_LOOP` tiles along it, so the window always
+// holds whichever copies are near and nothing is stored. Where one is is
+// a function of the wind clock alone: distance rolled, with a snag in
+// each cycle where the distance stops growing.
+
+const TW_LANE: f32 = 10.0;
+const TW_LOOP: f32 = 110.0;
+const TW_SALT: u32 = 0x7B3E;
+
+/// Tiles a tick the wind rolls a weed: nothing in a light air.
+fn wind_rate(w: f32) -> f64 {
+    0.15 * smoothab(0.05, 0.5, w) as f64
+}
+
+/// Distance the wind has blown, in tiles, summed over the ticks it has
+/// blown: a gust that eases must not drag the weeds back.
+fn wind_clock(phase: f64, wind: f32) -> f64 {
+    WIND_CLOCK.with(|c| {
+        let (w, last, ok) = c.get();
+        let dp = phase - last;
+        let rate = wind_rate(wind);
+        let n = if ok && (0.0..=400.0).contains(&dp) { w + rate * dp } else { rate * phase };
+        c.set((n, phase, true));
+        n
+    })
+}
+
+/// How much a weed likes the ground at a plan point: none off the
+/// window or on anything a weed could not roll over.
+fn tw_ground(env: &Env, x: f32, z: f32) -> f32 {
+    let (dx, dy) = (x.floor() as i32 - env.player.0, z.floor() as i32 - env.player.1);
+    let r = env.radius - 3;
+    if dx.abs() > r || dy.abs() > r {
+        return 0.0;
+    }
+    if !matches!(env.tile(dx, dy), Tile::Sand | Tile::Grass | Tile::Pebble | Tile::Flower | Tile::Path) {
+        return 0.0;
+    }
+    match crate::world::cached_biome_at(x.floor() as i32, z.floor() as i32, env.seed) {
+        Biome::Desert => 1.3,
+        Biome::Scrub => 0.35,
+        _ => 0.0,
+    }
+}
+
+impl Pass<'_> {
+    fn tumbleweeds(&self, t: &mut Target, clock: f64) {
+        let e = self.env;
+        let (wdx, wdz) = super::SWELL_DIR;
+        let (pdx, pdz) = (-wdz, wdx);
+        let r = (e.radius - 4) as f32;
+        let rr = r * 1.45;
+        let (cx, cz) = (e.player.0 as f32 + 0.5, e.player.1 as f32 + 0.5);
+        let (up, vp) = (cx * wdx + cz * wdz, cx * pdx + cz * pdz);
+        let (ex, ez) = e.eye_world();
+        let calm = smoothab(0.05, 0.15, e.wind);
+        let l = self.look.light;
+        let dim = ((l[0] + l[1] + l[2]) / 3.0).clamp(0.0, 1.0);
+        #[cfg(test)]
+        TUMBLES.with(|c| c.borrow_mut().clear());
+        for j in ((vp - rr) / TW_LANE).floor() as i32..=((vp + rr) / TW_LANE).floor() as i32 {
+            for k in 0..2 {
+                let rn = |n: u32| r01(j, k, e.seed ^ TW_SALT ^ n.wrapping_mul(0x9E37));
+                if rn(0) > 0.55 {
+                    continue;
+                }
+                let v0 = (j as f32 + 0.1 + 0.8 * rn(1)) * TW_LANE;
+                let u0 = rn(2) * TW_LOOP;
+                let q = rn(3);
+                let cyc = 16.0 + 12.0 * rn(4) as f64;
+                let snag = 1.5 + 2.5 * rn(5) as f64;
+                let size = 0.85 + 0.3 * rn(8);
+                // Distance rolled: speed 1 but for a slow start, then a
+                // dead stop at the snag, until the wind has blown it free.
+                let wm = clock + cyc * rn(6) as f64;
+                let kc = (wm / cyc).floor();
+                let m = wm - kc * cyc;
+                let run = cyc - snag;
+                let f = if m < 1.5 { m * m / 3.0 } else { m.min(run) - 0.75 };
+                let s = kc * (run - 0.75) + f;
+                let moving = if m < run { ((run - m) / 0.5).min(1.0) as f32 } else { 0.0 };
+                let uu = (u0 as f64 + s).rem_euclid(TW_LOOP as f64) as f32;
+                let wob = 0.9 * (s * 0.13 + rn(7) as f64 * TAU as f64).sin() as f32;
+                let (n0, n1) = (((up - rr - uu) / TW_LOOP).ceil() as i32, ((up + rr - uu) / TW_LOOP).floor() as i32);
+                for n in n0..=n1 {
+                    let u = uu + n as f32 * TW_LOOP;
+                    let v = v0 + wob;
+                    let (mut x, mut z) = (u * wdx + v * pdx, u * wdz + v * pdz);
+                    // Open ground under it and ahead of it, in desert or
+                    // (for some) scrub; thinning out as it nears a
+                    // cactus, rock or water, and as it leaves the sand.
+                    let g = |a: f32| tw_ground(e, x + wdx * a, z + wdz * a);
+                    let (g0, ga, gb, gc) = (g(0.0), g(0.7), g(1.4), g(-0.6));
+                    if g0 <= 0.0 {
+                        continue;
+                    }
+                    let open = |a: f32| if a > 0.0 { 1.0 } else { 0.0 };
+                    let block = open(ga) * (0.5 + 0.5 * open(gb));
+                    let alpha = (((g0 * 2.0 + ga + gc) / 4.0 - q) * 3.0).clamp(0.0, 1.0) * block;
+                    if alpha <= 0.02 {
+                        continue;
+                    }
+                    #[cfg(test)]
+                    if alpha > 0.5 {
+                        TUMBLES.with(|c| c.borrow_mut().push((x, z)));
+                    }
+                    let hop = 1.7 * size as f64;
+                    let hp = ((s / hop).fract()) as f32;
+                    let ci = (s / hop).floor() as i32;
+                    let amp = 0.14 + 0.24 * r01(ci, j * 2 + k, e.seed ^ 0x7B3F);
+                    let mut lift = if hp < 0.55 { amp * (hp / 0.55 * std::f32::consts::PI).sin() * moving * calm } else { 0.0 };
+                    let mut ang = (s * 2.4) as f32;
+                    if m >= run {
+                        ang += 0.12 * (e.phase as f32 * 0.4 + j as f32).sin() * calm;
+                    }
+                    // Bumped aside by whoever walks into it.
+                    let (bx, bz) = (x - ex, z - ez);
+                    let bd = (bx * bx + bz * bz).sqrt();
+                    if bd < 1.0 && bd > 1e-3 {
+                        let p = 1.0 - bd;
+                        x += bx / bd * p * 0.9;
+                        z += bz / bd * p * 0.9;
+                        lift += 0.2 * p;
+                        ang += 3.0 * p;
+                    }
+                    let (lx, lz) = e.local(x, z);
+                    let rw = 0.34 * size;
+                    let gy = (self.look.ground)(lx, lz);
+                    let (sx, sy, d) = self.proj(lx, gy + rw + lift, lz);
+                    let (shx, shy, gd) = self.proj(lx, gy, lz);
+                    if off(t, sx, sy, 12.0) {
+                        continue;
+                    }
+                    let rp = (rw * self.kp.0).max(2.6);
+                    // Shadow: a soft ellipse on the ground, fainter aloft.
+                    let sa = 0.55 * (0.4 + 0.6 * dim) * (1.0 - (lift * 2.0).min(0.6)) * alpha;
+                    let (srx, sry) = (rp * 1.2, rp * 0.6);
+                    for iy in (-sry.ceil() as i32 - 1)..=(sry.ceil() as i32 + 1) {
+                        for ix in (-srx.ceil() as i32)..=(srx.ceil() as i32) {
+                            let q2 = (ix as f32 / srx).powi(2) + (iy as f32 / sry).powi(2);
+                            if q2 < 1.0 {
+                                mix(t, shx.round() as i32 + ix, shy.round() as i32 + iy, gd - 0.25, [0.05, 0.03, 0.02], sa * ((1.0 - q2) * 2.0).min(1.0));
+                            }
+                        }
+                    }
+                    let (x0, y0) = (sx.round() as i32, sy.round() as i32);
+                    let ri = rp.ceil() as i32;
+                    for iy in -ri..=ri {
+                        for ix in -ri..=ri {
+                            let (rx, ry) = (ix as f32 / rp, iy as f32 / rp);
+                            let rho = (rx * rx + ry * ry).sqrt();
+                            if rho > 1.0 {
+                                continue;
+                            }
+                            let a = ry.atan2(rx) - ang;
+                            let s1 = (a * 3.0 + rho * 4.5).sin();
+                            let s2 = (a * 5.0 - rho * 7.0 + 1.3).sin();
+                            let rim = rho > 0.7 && (a * 7.0).sin() > 0.15;
+                            if !(s1 > -0.15 || s2 > 0.35 || rim) {
+                                continue;
+                            }
+                            if alpha < 1.0 && (h2(x0 + ix, y0 + iy, 0x7B40) & 0xFF) as f32 / 255.0 > alpha {
+                                continue;
+                            }
+                            let tone = 0.78 + 0.22 * s1.max(s2) - 0.1 * ry;
+                            let c = [0.36 * tone, 0.24 * tone, 0.12 * tone];
+                            put(t, x0 + ix, y0 + iy, d - 0.06, lit(c, l));
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Where the tumbleweeds drawn last frame were, in world tiles.
+#[cfg(test)]
+pub(super) fn tumbles_now() -> Vec<(f32, f32)> {
+    TUMBLES.with(|c| c.borrow().clone())
+}
+
 // ---- drawing ----------------------------------------------------------
 
 /// Draw everything alive. Call once the props are down, so the depth
@@ -789,6 +979,7 @@ pub(super) fn draw(env: &Env, t: &mut Target, look: &Look) {
             pass.ducks(t, &s);
             pass.flocks(t, &mut s);
             pass.rabbits(t, &s);
+            pass.tumbleweeds(t, wind_clock(env.phase, env.wind));
             pass.fliers(t, &s);
             pass.skein(t);
         })

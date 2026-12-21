@@ -10812,6 +10812,7 @@ pub fn render_into(
         phase,
         hour,
         rain: air.rain.max(0.0),
+        wind: air.wind,
         tiles,
         flow,
         dist,
@@ -21829,6 +21830,99 @@ mod tests {
         shot(near, v[3], "flush_near0");
         for (k, dt) in [4.0, 15.0, 40.0, 90.0].into_iter().enumerate() {
             shot(near, v[3] + dt, &format!("flush_near{}", k + 1));
+        }
+    }
+
+    fn tumble_key(p: &(f32, f32)) -> (i64, i64) {
+        ((p.0 * 100.0) as i64, (p.1 * 100.0) as i64)
+    }
+
+    /// Tumbleweeds are placed from the world and the wind clock, not
+    /// the window: seen from two tiles at one moment they are in the
+    /// same places.
+    #[test]
+    fn tumbleweeds_stay_put_as_the_window_moves() {
+        let world = World::new(0xDEAD_BEEF);
+        let (a, b) = ((-72, -373), (-69, -371));
+        let near = |p: &(f32, f32)| (p.0 - a.0 as f32).abs() < 30.0 && (p.1 - a.1 as f32).abs() < 30.0;
+        fauna_frame(&world, a, 60.0);
+        let mut pa: Vec<_> = fauna::tumbles_now().into_iter().filter(near).collect();
+        fauna_frame(&world, b, 60.0);
+        let mut pb: Vec<_> = fauna::tumbles_now().into_iter().filter(near).collect();
+        pa.sort_by_key(tumble_key);
+        pb.sort_by_key(tumble_key);
+        assert!(!pa.is_empty(), "no tumbleweeds in the desert to compare");
+        assert_eq!(pa, pb);
+    }
+
+    /// Never over water or anything that is not desert or scrub sand.
+    #[test]
+    fn tumbleweeds_keep_to_open_desert_ground() {
+        let world = World::new(0xDEAD_BEEF);
+        let mut seen = 0;
+        for (p, ph) in [((-72, -373), 30.0), ((-72, -373), 500.0), ((50, -384), 90.0), ((50, -384), 900.0), ((0, 2), 40.0)] {
+            fauna_frame(&world, p, ph);
+            for (x, z) in fauna::tumbles_now() {
+                let (tx, ty) = (x.floor() as i32, z.floor() as i32);
+                seen += 1;
+                assert!(
+                    matches!(world.get(tx, ty), Tile::Sand | Tile::Grass | Tile::Pebble | Tile::Flower | Tile::Path),
+                    "weed on {:?} at {tx},{ty}",
+                    world.get(tx, ty)
+                );
+                assert!(
+                    matches!(world.biome(tx, ty), Biome::Desert | Biome::Scrub),
+                    "weed in {:?} at {tx},{ty}",
+                    world.biome(tx, ty)
+                );
+            }
+        }
+        assert!(seen > 0, "no tumbleweeds at all");
+    }
+
+    /// In still air they sit where they are, and in a breeze they go.
+    #[test]
+    fn tumbleweeds_rest_without_wind() {
+        let world = World::new(0xDEAD_BEEF);
+        let at = |wind: f32, ph: f64| {
+            render(&world, (-72, -373), 1500, 1000, (1.0, 0.97, 0.92), 13.0, ph, Air::wind(wind), Marks::default());
+            let mut v = fauna::tumbles_now();
+            v.sort_by_key(tumble_key);
+            v
+        };
+        let (a, b) = (at(0.0, 100.0), at(0.0, 600.0));
+        assert!(!a.is_empty());
+        assert_eq!(a, b);
+        let (c, d) = (at(0.4, 100.0), at(0.4, 160.0));
+        assert_ne!(c, d);
+    }
+
+    /// Stills of one tumbleweed rolling: `FISHCLI_DUMP/tumble<n>.ppm`.
+    #[test]
+    #[ignore]
+    fn dump_tumble() {
+        let world = World::new(0xDEAD_BEEF);
+        let spec = std::env::var("FISHCLI_VIEW").unwrap_or_else(|_| "-72,-373,13,50".into());
+        let v: Vec<f64> = spec.split(',').map(|t| t.trim().parse().unwrap()).collect();
+        let dir = std::env::var("FISHCLI_DUMP").unwrap_or_else(|_| "/tmp".into());
+        let (w, h) = (1500, 1000);
+        let hour = v[2] as f32;
+        let shot = |p: (i32, i32), ph: f64, name: &str| {
+            let c = render(&world, p, w, h, (1.0, 0.97, 0.92), hour, ph, Air::wind(0.3), Marks::default());
+            let mut out = format!("P6\n{w} {h}\n255\n").into_bytes();
+            out.extend(c.px.chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]]));
+            std::fs::write(format!("{dir}/{name}.ppm"), out).unwrap();
+        };
+        let far = (v[0] as i32, v[1] as i32);
+        shot(far, v[3], "tumble_far");
+        let &(x, z) = fauna::tumbles_now()
+            .iter()
+            .min_by_key(|t| ((t.0 - far.0 as f32).abs() + (t.1 - far.1 as f32).abs()) as i32)
+            .expect("no tumbleweed in view");
+        eprintln!("weed at {x},{z}");
+        let near = (x.floor() as i32 + 3, z.floor() as i32 + 3);
+        for (k, dt) in [0.0, 6.0, 12.0, 18.0, 24.0, 30.0, 40.0, 60.0].into_iter().enumerate() {
+            shot(near, v[3] + dt, &format!("tumble{k}"));
         }
     }
 }
