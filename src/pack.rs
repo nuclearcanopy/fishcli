@@ -27,10 +27,11 @@ pub enum Page {
     Accessories,
     Inventory,
     Workbench,
+    Journal,
 }
 
 impl Page {
-    pub const ALL: [Page; 4] = [Page::Equipment, Page::Accessories, Page::Inventory, Page::Workbench];
+    pub const ALL: [Page; 5] = [Page::Equipment, Page::Accessories, Page::Inventory, Page::Workbench, Page::Journal];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -38,6 +39,7 @@ impl Page {
             Page::Accessories => "accessories",
             Page::Inventory => "inventory",
             Page::Workbench => "workbench",
+            Page::Journal => "journal",
         }
     }
 
@@ -123,6 +125,7 @@ pub struct Data<'a> {
     /// Live stat totals from talismans and wear, non-zero only.
     pub totals: Vec<(Stat, f32)>,
     pub recipes: &'a [(Recipe, bool)],
+    pub finds: &'a crate::discoveries::Ledger,
 }
 
 impl Data<'_> {
@@ -221,6 +224,7 @@ pub struct Pack {
     rows: [usize; 5],
     bag_sorted: Vec<TalismanId>,
     bag_sig: (usize, u64),
+    pub journal: crate::journal::Journal,
 }
 
 impl Pack {
@@ -246,6 +250,7 @@ impl Pack {
             rows: [10; 5],
             bag_sorted: Vec::new(),
             bag_sig: (usize::MAX, 0),
+            journal: Default::default(),
         }
     }
 
@@ -258,7 +263,7 @@ impl Pack {
             Page::Equipment => self.gear.refresh(&d.src),
             Page::Accessories => self.loose.refresh(&d.src),
             Page::Inventory => self.inv.refresh(&d.src),
-            Page::Workbench => {}
+            Page::Workbench | Page::Journal => {}
         }
         let bag = &d.src.acc.bag;
         let sig = (bag.len(), bag.iter().fold(0u64, |a, b| a.wrapping_mul(31).wrapping_add(*b as u64)));
@@ -457,19 +462,19 @@ impl Pack {
         }
         match code {
             KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('i') => return Some(Action::Close),
-            KeyCode::Char(c @ '1'..='4') => {
+            KeyCode::Char(c @ '1'..='5') => {
                 self.page = Page::ALL[(c as u8 - b'1') as usize];
                 return None;
             }
             KeyCode::Tab => {
-                self.page = Page::ALL[(self.page.index() + 1) % 4];
+                self.page = Page::ALL[(self.page.index() + 1) % Page::ALL.len()];
                 return None;
             }
             KeyCode::BackTab => {
-                self.page = Page::ALL[(self.page.index() + 3) % 4];
+                self.page = Page::ALL[(self.page.index() + Page::ALL.len() - 1) % Page::ALL.len()];
                 return None;
             }
-            KeyCode::Char('/') if self.page != Page::Workbench => {
+            KeyCode::Char('/') if !matches!(self.page, Page::Workbench | Page::Journal) => {
                 if self.page == Page::Accessories {
                     self.on_bag = false;
                 }
@@ -479,7 +484,7 @@ impl Pack {
                 self.editing = true;
                 return None;
             }
-            KeyCode::Char('s') if self.page != Page::Workbench => {
+            KeyCode::Char('s') if !matches!(self.page, Page::Workbench | Page::Journal) => {
                 let v = self.focused_view();
                 v.sort = v.sort.next();
                 return None;
@@ -499,6 +504,7 @@ impl Pack {
         let side = matches!(code, KeyCode::Char('h') | KeyCode::Left | KeyCode::Char('l') | KeyCode::Right);
         let enter = matches!(code, KeyCode::Enter | KeyCode::Char(' '));
         match self.page {
+            Page::Journal => self.journal.key(code, d.finds),
             Page::Equipment => {
                 if side {
                     self.on_slots = !self.on_slots;
@@ -596,10 +602,11 @@ impl Pack {
         self.refresh(d);
         self.hits.clear();
         let hint = match self.page {
-            Page::Equipment => "drag a piece onto the body  ·  h/l body or list  ·  enter wear / take off  ·  1-4 pages  ·  q leave",
+            Page::Equipment => "drag a piece onto the body  ·  h/l body or list  ·  enter wear / take off  ·  1-5 pages  ·  q leave",
             Page::Accessories => "drag into the bag  ·  h/l bag or pile  ·  enter move  ·  / filter  ·  s sort  ·  q leave",
-            Page::Inventory => "h/l category  ·  / filter  ·  s sort  ·  enter use  ·  1-4 pages  ·  q leave",
+            Page::Inventory => "h/l category  ·  / filter  ·  s sort  ·  enter use  ·  1-5 pages  ·  q leave",
             Page::Workbench => "j/k pick  ·  enter craft  ·  three of a talisman fuse into the next rarity  ·  q leave",
+            Page::Journal => "h/l place  ·  j/k entry  ·  1-5 pages  ·  q leave",
         };
         let outer = theme::screen(format!("pack  ·  {}", self.page.label()), hint);
         let inner = outer.inner(area);
@@ -631,6 +638,7 @@ impl Pack {
             Page::Accessories => self.draw_accessories(f, body, d),
             Page::Inventory => self.draw_inventory(f, body, d),
             Page::Workbench => self.draw_workbench(f, body, d),
+            Page::Journal => self.journal.render(f, body, d.finds),
         }
         if let Some(m) = &self.msg {
             let y = inner.y + inner.height - 1;
@@ -1247,6 +1255,10 @@ mod tests {
             knows: [true, false, false],
             totals: vec![(Stat::FishingSpeed, 12.0), (Stat::StaminaMax, 5.0)],
             recipes,
+            finds: {
+                static L: std::sync::OnceLock<crate::discoveries::Ledger> = std::sync::OnceLock::new();
+                L.get_or_init(Default::default)
+            },
         }
     }
 

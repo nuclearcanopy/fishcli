@@ -1,0 +1,331 @@
+# Desert: bleached skulls, salt, dunes, caravans, heat.
+site desert
+
+arch bleached-skull | bones | 1 | Sun-Bleached Skull
+  do A camel skull lies half in the sand, bleached so white it hurts to look at. You nudge it with your toe.
+  do You find an ox skull grinning up from a dune, teeth like a row of old dice. You lift it.
+  do The sun-bleached skull has sand pouring from its eye holes like an hourglass. You tip it out.
+  do A long skull, horse or mule, lies where the caravan road bends. You crouch and turn it to the light.
+  do Someone has propped a bleached skull on a stone as a marker. You lift it to see what it guards.
+  find bait:cricket:2 | Two desert crickets, sandy and indignant, have been sheltering in the shade of the skull.
+  find keep:Painted Skull Bead | A clay bead painted with a blue eye, the kind drovers tie on a beast for luck. This beast's luck ran out.
+  find none | Underneath: more sand. It is sand all the way down, out here.
+  find tal | Wedged in the jaw is a little carved charm, sand-scoured smooth as an egg.
+  find coins:4 | A few coins, sun-hot, tucked in the nose bone. Caravaners pay the dead to watch the road.
+  find lore | Scratched on the brow in a careful hand: NOT HIS FAULT. THE WELL WAS DRY.
+
+arch dune-hollow | burrow | 1 | Dune Hollow
+  when wind
+  hint The dune lies smooth and still. A good wind would shift it and show what it is hiding.
+  do The wind is peeling the top off a dune, and a dark hollow opens in its flank. You dig at it with both hands.
+  do You shelter from the wind in a dune hollow. Sand streams overhead. Something hard is under your knee.
+  do The wind has scooped a hollow out of the dune overnight. You slide down into it.
+  do Sand hisses off the dune crest, uncovering a hollow you swear was not there yesterday. You look in.
+  find coins:9 | A spill of coins from some burst purse, buried by one wind, dug up by another.
+  find keep:Sand-Polished Thimble | A brass thimble, scoured by the sand until it shines like gold. Someone's mending went on without it.
+  find bait:cricket:3 | Crickets, three of them, live down in the cool sand at the bottom.
+  find wood:2 | Two old tent pegs, dry as bone and good for burning.
+  find tal | The wind has uncovered a small carved charm, which it seems to have been meaning to give you.
+  find none | The hollow is perfectly empty, perfectly smooth. The wind fills it back in while you watch.
+
+arch caravan-crate | crate | 1 | Caravan Crate
+  do A wooden crate has fallen from a caravan and split on the stones. You pry back a loose slat.
+  do You find a caravan crate stencilled with a merchant's mark, half sunk in sand. You dig the lid clear.
+  do A crate lies on the caravan road, ropes still on it, as if it slipped off and nobody noticed. You open it.
+  do The caravan crate has been used as a bench by everyone who passed. You stand up and finally look inside.
+  do You kick sand off a crate by the old road. Its lid creaks open in the dry air.
+  find coins:11 | Under the straw: a cloth bag of coins, the caravan master's emergency fund. The emergency came and went.
+  find bait:shrimp:2 | Dried shrimp, packed in salt for some coast-bound trader. Still good, if you squint.
+  find keep:Caravan Manifest | A manifest: 40 SACKS SALT, 12 BOLTS CLOTH, 1 GOAT (BAD TEMPER). You hope the goat made it.
+  find wood:3 | The crate itself is the treasure: three good planks of real wood, out here where there is none.
+  find wear:sailcloth-sash | A length of sailcloth, hemmed into a sash. Caravaners wrap these round their middles against the heat.
+  find tal | Packed in a nest of straw, a small carved charm, labelled in a trader's hand: NOT FOR SALE.
+
+arch caravan-wheel | wheel | 2 | Caravan Wheel
+  do A broken cart wheel stands half buried, spokes poking out of the dune like ribs. You dig at the hub.
+  do You find a caravan wheel lying flat, its iron rim shrunk loose in the heat. You lift it and look underneath.
+  do An old wheel has rolled off the road and fallen over in the dunes, as wheels eventually do. You turn it.
+  do The caravan wheel is cracked clean through. You run a finger along the split.
+  find wood:4 | Four spokes come away dry and sound. A small fire, out here, is worth a great deal.
+  find keep:Wheelwright's Peg | A hardwood peg, hand cut, from the hub. Some wheelwright's work outlasted the cart and the road.
+  find coins:10 | In the hollow hub someone hid coins. Caravaners hide money everywhere a thief would not crawl.
+  find lore | Carved on the rim: THREE DAYS OUT. WATER FOR TWO. WE WALKED. That is all.
+  find buff:walk:6:20 | You give the wheel a spin for luck and it rolls, wobbles, and falls. Still, your step is lighter for it.
+
+arch salt-block | stone | 1 | Salt Block
+  do A block of cut salt sits by the road, left by salt-boilers for a caravan that never came. You chip at it.
+  do You find a salt block, grey outside, white within. Someone has licked one corner. Probably a goat.
+  do The salt block is stamped with a boiler's mark. You crack off a sliver from the edge.
+  do A heavy salt block lies on a mat of reeds. You roll it over, which takes some doing.
+  find coins:12 | Salt is money out here. A passing drover buys your sliver on the spot and does not haggle.
+  find keep:Salt-Boiler's Seal | A little clay seal for stamping the blocks. Every block of this boiler's salt carried her name.
+  find buff:sell:6:20 | A pinch of good salt on the tongue. You will drive a harder bargain for a while.
+  find bait:shrimp:3 | Brine shrimp, dried in a crust of salt on the underside. Three, crisp as paper.
+  find lore | Under the block, written on the reed mat: SALT FOR THE WEDDING. The wedding, you hope, went ahead anyway.
+
+arch dry-waterskin | boot | 1 | Dry Waterskin
+  do A goatskin water bag lies flat in the sand, dry and stiff as a boot sole. You pick it up and shake it.
+  do You find a waterskin on the road, stopper missing. You hold it up, just in case.
+  do The waterskin has a drover's mark burned into the leather. You unknot the neck.
+  do A cracked waterskin hangs from a thorn, swinging in the hot wind. You take it down.
+  find none | Not a drop. Not even the memory of a drop. You put it back for the next person to be disappointed by.
+  find coins:6 | Someone used it as a purse after the water was gone. Six coins rattle out.
+  find keep:Carved Bone Stopper | A stopper on a string: carved bone, in the shape of a little fish. Someone out here dreamed of water.
+  find tal | Inside, where the water was, a small charm. A traveller's offering to make the bag fill again.
+  find bait:minnow:1 | A single dried minnow, carried a long way from any river. A keepsake, or a snack.
+
+arch caravan-fire | campfire | 1 | Caravan Fire Pit
+  do A fire pit ringed with stones, ash blown flat by the wind. You poke the ash with a stick.
+  do You find where a caravan camped: a fire pit, the marks of hobbled camels, a scatter of date stones.
+  do The caravan fire pit is cold, but the stones are warm from the sun. You sit on one, then sift the ash.
+  do Someone cooked flatbread on these stones. You can still see the scorched circle. You look round the pit.
+  find wood:2 | Two thorn branches, unburned, stacked for the next caravan. You are the next caravan.
+  find keep:Date Stone Necklace | A string of date stones, threaded by a bored child at the fire. Rough work. Worth keeping.
+  find bait:cricket:2 | Crickets come out of the ash at dusk to eat crumbs. Two linger for you.
+  find lore | Written in the ash with a finger: SINGER, COME BACK, WE MISS YOUR SONGS. The wind has spared it so far.
+  find coins:3 | Three coins in the ash, payment to the fire for keeping them warm.
+  find buff:stamina_regen:6:15 | You scrape together a handful of embers and doze in their warmth. You wake rested.
+
+arch scorpion-hole | burrow | 2 | Scorpion Hole
+  feed cricket
+  hint A scorpion sits in the mouth of its hole, tail up. It will not move for you. Something to eat might tempt it out.
+  do You drop a cricket by the scorpion hole. The scorpion takes it and scuttles off to eat in private.
+  do Tail wagging, the scorpion seizes the cricket you toss and retreats under a stone, leaving its door open.
+  do The cricket you leave by the hole is grabbed in a flash. The doorway stands unguarded.
+  do You offer the scorpion a cricket at arm's length. It accepts, rudely, and goes.
+  find keep:Scorpion Shed Skin | A whole shed skin of the scorpion, light as paper and perfect down to the sting.
+  find coins:15 | Its doorway was a fine place to hide coins. Nobody would reach into a scorpion's hole. You did.
+  find tal | Down in the hole, the scorpion was sitting on a small carved charm like a dragon on a hoard.
+  find bait:cricket:4 | Its larder: four crickets, alive and furious. A fair trade for one.
+  find buff:luck:7:15 | You reached into a scorpion's hole and kept every finger. That has to count for something.
+
+arch prayer-flag | feather | 1 | Torn Prayer Flag
+  do A strip of faded cloth snaps on a thorn, the remains of a prayer flag. You pull it free.
+  do You find a prayer flag tangled in a dead bush, its writing worn to ghosts. You smooth it out.
+  do A torn flag lies in the sand, its blue gone pale as milk. You shake the sand from its folds.
+  do The wind brings you a scrap of prayer flag, which wraps itself round your ankle. You take the hint.
+  find lore | Under the wear you can make out the prayer: FOR THE ONES ON THE ROAD, AND THE ONES AT HOME, AND THE ONES IN BETWEEN.
+  find keep:Faded Blue Flag | A scrap of flag, blue as the sky gone pale. You fold it into your pocket.
+  find tal | Sewn into the hem is a small charm. Pilgrims stitch them there for the wind to carry.
+  find buff:luck:5:15 | You retie the flag on the bush. The wind takes it up again, and the prayer goes on.
+  find none | It falls apart in your hands. Some prayers are finished.
+
+arch waymark-pole | shrine | 2 | Caravan Waymark
+  do A tall pole on the dune crest is hung with bells and rags to guide caravans through sandstorms. You ring a bell.
+  do You find a waymark pole leaning in the sand, its bells silent. You set it upright again.
+  do The caravan waymark is a whitened timber with a skull lashed to the top. You look over the offerings at its foot.
+  do A waymark pole hums in the hot wind, a sound you hear before you see it. You walk round its base.
+  find coins:13 | Coins tied in rags around the pole: tolls paid to the road by people glad to have found it.
+  find keep:Small Brass Bell | A brass bell no bigger than a thumb, fallen from the waymark. It rings very sweetly.
+  find wear:lantern-hook-belt | A belt with a hook for a lantern, hung at the foot of the pole. Night caravaners carry their light at the hip.
+  find tal | Lashed high on the pole: a small carved charm to keep the road from wandering.
+  find lore | Carved down the pole, one under another, are the names of every caravan that passed. The last is two years old.
+  find bait:honey-bait:2 | Somebody left a pot of honey as an offering. The road would want you to have some.
+
+arch lightning-glass | stone | 3 | Lightning Glass
+  do A twisted tube of glass sticks up from the sand where lightning struck and melted it. You dig round it.
+  do You find a branch of glass growing down into the dune, frozen lightning, rough and grey. You ease it out.
+  do Lightning glass lies scattered on the dune top like the shards of a dropped vase. You kneel among them.
+  do The sand here has been fused into a crust of glass. You crack it open with a stone.
+  find keep:Frozen Lightning | A whole branch of it, unbroken. You hold lightning in your hand. It is lighter than you thought.
+  find tal+ | Inside the glass, sealed when the sand melted, is a small charm. How it got there, nobody can say.
+  find coins:25 | Collectors pay for this. A trader on the road buys the best piece off you before you are back on the path.
+  find buff:rare:10:20 | You hold the glass to your eye and the world goes strange and green. Odd things seem nearer.
+  find lore | Scratched in the glass by someone who got here first: STRUCK HERE AND LIVED. 3RD OF THE DRY MONTH.
+
+arch half-buried-bottle | bottle | 2 | Half-Buried Bottle
+  do A green bottle sticks neck-up out of the sand like a periscope. You pull it out.
+  do You find a bottle buried to the shoulder, glass frosted by the wind. You twist it free.
+  do A bottle lies in the sand, cork in, sun glinting through it. You pick it up and hold it to the light.
+  do Sand has polished this bottle until it is milky white. You tip it upside down.
+  find keep:Note in a Bottle | A rolled note: IF YOU READ THIS, THE DESERT IS SMALLER THAN WE FEARED. It is not signed.
+  find coins:8 | Eight coins rattle out of the neck. A safe, of sorts.
+  find none | It holds only sand and the faint smell of very old lemonade.
+  find bait:glowfly:2 | Two glowflies have crept in to escape the day. They blink at you, sleepy.
+  find lore | A recipe inside: FLATBREAD, SALT, THE LAST OF THE OIL. Nothing else. That was the whole recipe.
+  find tal | A small charm rattles inside, put there by somebody who wanted to keep it out of the sand. It almost worked.
+
+arch mirage-stone | stone | 3 | Mirage Stone
+  when heat
+  hint A smooth flat stone lies on the pan. In the full heat of the day, travellers say, it shows things.
+  do In the heat the air above the mirage stone wobbles like water. You lean into the wobble.
+  do The mirage stone shimmers in the heat, and a lake appears around it, full of fish. You reach in.
+  do You step onto the mirage stone and the whole horizon floats up into the sky. You look down instead.
+  do Heat pours off the mirage stone in waves. Through them you see a little door in the rock that is not there.
+  find tal+ | Your hand closes on something real: a charm, sitting where the lake should be.
+  find buff:fish_speed:10:20 | You saw the fish in the mirage, and where they swam. It stays with you for a while.
+  find lore | In the mirage, a town: wells, palms, people at the market. It is gone when you blink. Somebody remembers it.
+  find keep:Shimmering Pebble | A pebble from the stone that still shimmers in your hand, as if a bit of the heat came with it.
+  find coins:30 | Coins, real ones, lying exactly where the mirage showed a market stall.
+
+arch dry-well | burrow | 3 | Dry Well
+  rod 3
+  hint The old well is deep and dark, and something glints at the bottom, far out of reach of any hand.
+  do You let your line down the dry well, hand over hand, until it touches bottom and catches.
+  do You lower a hook into the dark of the dry well. It bumps along the stones and snags.
+  do The well is dry and very deep. You drop your line and fish for a while in nothing.
+  do You lean over the lip of the dry well and cast straight down, which is new.
+  find coins:35 | Up comes a rusted cup full of coins: wishes thrown in for water. The water never came.
+  find keep:Well Bucket Handle | An iron bucket handle, worn bright where a hundred hands have hauled.
+  find tal+ | Up comes a little charm, cool and damp. The well was saving the last of its water for it.
+  find lore | Up comes a slate: THE WELL WENT DRY THE YEAR THE SEA WENT SOUR. WE WENT EAST. Then a list of names.
+  find bait:midnight-moth:2 | Two moths that live in the cool of the well cling to your line all the way up.
+
+arch dead-thornbush | log | 1 | Dead Thornbush
+  do A dead thornbush lies on the sand like a tangle of wire. You pick through it gingerly.
+  do You find a thornbush rolled up against a rock, blown here from some other part of the desert.
+  do A thornbush, grey and leafless, crackles as you poke it with a stick.
+  do The dead thornbush has caught all sorts of windblown things on its spines. You pick it over.
+  find wood:3 | Dry thorn wood, three good armfuls. It burns hot and fast and smells of spice.
+  find keep:Snagged Silk Ribbon | A silk ribbon caught on a thorn, red and gold. A caravan carried a wedding gown past here once.
+  find bait:cricket:3 | Crickets, hiding in the tangle from the noon sun. Three of them are not quick enough.
+  find none | You get one thorn, very deep in your thumb, and nothing else.
+  find coins:5 | A few coins, snagged in a rag on the thorns. The bush was collecting.
+
+arch buried-caravan | wheel | 4 | Buried Caravan
+  do The wind has uncovered the top of a caravan wagon, its canvas roof gone to lace. You climb down inside.
+  do You find a whole wagon buried in a dune, only its painted tailboard showing. You dig until your arms ache.
+  do A caravan wagon lies on its side in a sand drift, wheels in the air. You crawl in through the door.
+  do The painted wagon is buried to its windows. You brush the sand from a little curtained window and peer in.
+  find tal+ | On a shelf in the wagon sits a charm, untouched, in a dish with a lid, as if it were dinner.
+  find coins:70 | A strongbox under the bench, still locked. The lock is not as strong as the box. Seventy coins.
+  find wear:smoked-glass-specs | A pair of smoked glass spectacles on a hook, for driving into the sun. They fit you.
+  find keep:Painted Wagon Panel | A painted panel from the tailboard: a family of six, and a dog, smiling. You take it to keep it safe.
+  find lore | In the wagon's log: WE ARE TAKING THE LONG WAY ROUND. Then: SANDSTORM. Then nothing, and a pressed flower.
+
+# ---- one-offs ----
+
+one salt-crust | stone | 2 | Salt Crust
+  do A crust of salt has dried over the old pan, cracked into plates like a tortoise shell. You break off a piece.
+  find lore | salt is highly valuable. the water has too many dangerous compounds dissolved, mainly sulfur.
+
+one camel-saddle | crate | 2 | Abandoned Saddle
+  do A camel saddle lies on a dune, padded and tasselled, as if the camel simply left one day.
+  find keep:Saddle Tassel | A red wool tassel off the saddle. The camel, you suspect, is doing fine. Camels always are.
+
+one palm-stump | log | 2 | Palm Stump
+  do A palm stump stands alone in the sand, the last sign of an oasis that dried up. You knock on it.
+  find wood:4 | The stump is hollow and gives up four dry lengths of palm wood. The oasis keeps giving.
+
+one boilers-ladle | boot | 2 | Boiler's Ladle
+  do A long iron ladle lies by a dead fire, crusted white to the elbow. Salt-boilers stirred brine with these all day.
+  find keep:Salt-Crusted Ladle | The ladle, crusted in salt, its handle worn to the shape of one particular hand.
+
+one basking-lizard | stone | 2 | Basking Lizard
+  feed cricket
+  hint A fat lizard sprawls on a stone, eyes shut, and pays you no attention. A snack might change that.
+  do You set a cricket in front of the basking lizard. One eye opens. The cricket is gone. The lizard shifts off the stone.
+  find coins:7 | The lizard was lying on coins to keep them warm. It considers this a fair exchange.
+
+one sundial | stone | 3 | Sundial of Stones
+  when day
+  hint Stones stand in a circle around a pole. Without the sun, it is only a circle.
+  do A ring of stones round a pole, and the pole's shadow falls on one painted mark. You stand where it points.
+  find buff:luck:8:20 | Under that mark, someone has painted: NOW IS A GOOD TIME. You agree.
+
+one masters-hat | boot | 2 | Caravan Master's Hat
+  do A wide straw hat sits on a dune crest, upright, as if whoever wore it had sunk straight down.
+  find lore | Inside the band: TO DAD, SO YOU STOP GETTING BURNED. LOVE, R. He got burned anyway. Nobody listens.
+
+one lost-sandal | boot | 2 | Lost Sandal
+  do One sandal, its sole worn through to a hole the size of a coin, lies on the road facing home.
+  find none | You look for the other one for a long time. There is a lot of desert.
+
+one pilgrims-staff | shrine | 3 | Pilgrim's Staff
+  do A pilgrim's staff is planted upright in the sand, hung with a gourd and a string of beads.
+  find wear:bone-bead-bracelet | The bead string unties into a bracelet of carved bone. The staff, you decide, is finished with it.
+
+one paper-kite | feather | 3 | Paper Kite
+  do A paper kite is tangled in a thornbush, its tail streaming toward the dunes. Children were here.
+  find keep:Paper Kite | You untangle it and the wind lifts it at once. A name is on the frame: NIA. You fly it a while, then keep it.
+
+one filed-strongbox | crate | 3 | Filed Strongbox
+  do A small iron strongbox lies in the sand, its lock filed off by somebody with more patience than you.
+  find coins:50 | Someone opened it, then could not carry it. Fifty coins, still in their paper rolls.
+
+one caravan-lantern | bottle | 3 | Caravan Lantern
+  when night
+  hint A cracked lantern hangs from a pole, dark and dead. Something might come to it at night.
+  do In the dark, moths circle the old caravan lantern, drawn to the last light in its glass. You open the little door.
+  find bait:midnight-moth:4 | Four midnight moths fly into your tin, as if they had been waiting for a way out of the desert.
+
+one storm-shrine | shrine | 4 | Storm Shrine
+  when storm,wind
+  hint A little shrine of stones faces into the wind. It is said to speak only when the sand flies.
+  do Sand flies sideways. The storm shrine whistles through its stone holes: a tune, almost a word.
+  find tal+ | In the lee of the shrine the sand drifts aside to show a charm, set there for the storm to keep.
+
+one glass-eye | stone | 5 | The Glass Eye of the Dunes
+  do A huge round of glass lies in a hollow between the dunes, like the eye of something buried very deep. It blinks.
+  find tal+ | Well, it was a cloud crossing the sun. But under the glass, in the sand, a charm lies looking up at you.
+
+one singing-dune | stone | 4 | Singing Dune
+  do You slide down the steep face of a dune, and it booms under you like a cello the size of a hill.
+  find buff:xp:12:20 | The dune hums through your bones long after. You come away knowing something you cannot put into words.
+
+one ox-yoke | wheel | 2 | Ox Yoke
+  do A wooden yoke for two oxen lies in the sand, one side worn smooth, the other almost new.
+  find lore | One ox did all the pulling, the drovers say, for twenty years. The other was very good company.
+
+one buried-jar | crate | 3 | Buried Water Jar
+  wait You find a buried jar marked with a cross and fill it from your own flask, as the road asks of everyone. You will be back.
+  do You return to the buried water jar and lift the lid. Someone has drunk from it, and left something.
+  find keep:Thank You Pebble | A pebble with THANK YOU painted on it, and a little drawing of a fish. Someone was very thirsty.
+
+one old-tortoise | burrow | 3 | Old Tortoise
+  do An old tortoise sits at the mouth of its burrow, its shell painted with initials and a date nobody living remembers.
+  find lore | The initials are E.M. + J.M. Below, newer paint: J.M. ALONE NOW. THE TORTOISE STAYS.
+
+one desert-rose | stone | 2 | Desert Rose
+  do A cluster of sand crystals lies in a dip, grown into the shape of a rose. You lift it from the sand.
+  find keep:Desert Rose | A rose of sand and salt, petal by petal, grown underground in the dark. It never needed rain.
+
+one smugglers-cache | crate | 4 | Smugglers' Cache
+  do A flat stone has a rope handle set into it. Under it is a hole, and in the hole is a crate. Smugglers.
+  find wear:old-silver-bangle | Among the empty bottles, a silver bangle, engraved inside: FOR THE ROAD, AND THE WAY BACK.
+
+one only-shade | log | 2 | The Only Shade
+  when heat
+  hint A single dead tree throws a thin stripe of shade. Today it is barely worth the walk.
+  do In the worst of the heat you find the one tree for miles, and lie down in its stripe of shade.
+  find buff:stamina_regen:12:20 | You sleep ten minutes and wake a new person, or at least a cooler one.
+
+one drovers-dice | boot | 3 | Drover's Dice
+  do Two bone dice lie in the sand by a cold fire, both showing six. Somebody won, or left in disgust.
+  find keep:Loaded Bone Dice | You roll them. Six, six. Again. Six, six. You decide to keep them and never use them.
+
+one sunken-king | shrine | 5 | The Sunken King
+  do A stone face the size of a door looks up out of a dune, crowned, serene, with sand in its ears.
+  find lore | Carved on the crown: I RULED FROM THE SEA TO THE SAND. The sand, you notice, got the last word.
+
+one singers-songbook | feather | 4 | The Singer's Songbook
+  do A little leather songbook lies open on a stone, pages flipping in the wind, as if someone were reading.
+  find keep:The Singer's Songbook | The songs are all about water: rivers, rain, the sea before it soured. The caravans still miss her.
+
+one salt-cart | wheel | 3 | Salt Cart
+  do A low salt cart stands at the edge of the pan, still half full, wheels sunk in the white crust.
+  find bait:shrimp:5 | Brine shrimp have dried in their thousands in the salt. You scoop up five good pinches.
+
+one signal-mirror | boot | 3 | Signal Mirror
+  do A small round mirror lies face up, flashing the sun into your eyes from fifty paces.
+  find keep:Caravan Signal Mirror | A scout's signal mirror. You flash it twice at the horizon. Nobody flashes back. You keep it anyway.
+
+one last-spring | stone | 5 | The Last Spring
+  when rain
+  hint A crack in the rock is dry and pale with old salt. Old folk say it used to run, in the rains.
+  do Rain falls on the desert, rare as a gift. The crack in the rock begins to drip, then trickle, then sing.
+  find tal+ | Washed down from somewhere deep: a charm, polished by water that has not run here in years.
+
+one salt-saint | shrine | 5 | The Salt Saint
+  do A figure carved from a single block of salt stands at a crossroads, worn by the wind into something kind.
+  find buff:luck:15:30 | Every caravan licks her hand for luck. You do too. It tastes of salt, and somehow of luck.
+
+one fallen-star | stone | 5 | Fallen Star
+  when night,midnight
+  hint A black stone lies in a scorched crater. By day it is just a black stone.
+  do At night the fallen star in its crater glows a dull red, still warm after all these years. You crouch by it.
+  find keep:Star Iron Shard | A shard of the star comes away, heavy as a fist, warm in your pocket all night.
+
+one camel-bells | boot | 2 | Camel Bell String
+  do A string of camel bells lies in the sand, each a different size. You lift it and they all ring at once.
+  find tal | Tied among the bells is a small carved charm, the quietest bell on the string.

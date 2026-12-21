@@ -1,0 +1,341 @@
+site meadow
+
+# ---------------------------------------------------------------- archetypes
+
+arch hollow-log | log | 1 | Hollow Log
+  do You roll the hollow log with your boot. Woodlice pour out of the damp side like spilled grain.
+  do A hollow log lies half sunk in clover. You reach into the dry end, up to the elbow.
+  do You kneel and squint down the hollow log. A draught comes out of it smelling of mushrooms and old rain.
+  do The hollow log has been sat on by generations of picnickers. You lift the mossy end and look.
+  find bait:earthworm:3 | Three fat worms knot themselves together in the black crumb of the rotten wood.
+  find keep:Acorn Cap Whistle | Wedged in a knot: an acorn cap worn thin by someone who whistled through it all one summer.
+  find coins:5 | A little stash of coins, green at the edges, hidden by a child who grew up and forgot.
+  find tal | Something small and carved is tucked deep inside, dry as bone and oddly warm.
+  find none | A toad regards you with complete contempt. You put everything back as it was.
+  find wood:3 | The rotten heart crumbles away and leaves a few good dry staves you can burn.
+
+arch molehill | burrow | 1 | Molehill
+  do A fresh molehill sits in the grass like a dropped loaf. You flatten it with the side of your hand.
+  do You count six molehills in a line across the meadow and kick the last one over.
+  do You poke a stick into the top of a molehill. The earth is loose and still warm from below.
+  do A molehill has pushed up right through a cowpat, which you respect. You sift the clean side with your fingers.
+  find bait:earthworm:4 | The mole missed a few. Four worms, pink and indignant, try to get back down.
+  find coins:3 | The mole has brought up a coin from somewhere deep, along with a lot of opinions about soil.
+  find keep:Clay Marble | A clay marble, blue glaze mostly gone, rolls out of the crumbs.
+  find none | Just earth. Excellent earth, though. A gardener would weep.
+  find lore | Up comes a shard of plate with half a word on it: ...ARVEST HOME. The rest is still down there.
+
+arch old-ground-nest | nest | 1 | Old Ground Nest
+  do A cup of woven grass sits in a dip in the meadow, long empty. You part the stems around it.
+  do You nearly step on an old ground nest. Nothing has sat in it for years, but it is still beautifully made.
+  do You lift the old nest out of its hollow. It weighs nothing at all.
+  do An old nest is tucked under a thistle, lined with sheep's wool and thistledown. You tip it gently into your palm.
+  find keep:Speckled Shell Shard | One shard of speckled shell is still caught in the lining. Nobody in the village can say what laid it.
+  find tal | Woven into the base, on purpose, is a tiny charm of plaited hair.
+  find bait:cricket:2 | Two crickets have moved in and are furious about being evicted.
+  find buff:luck:5:10 | A four-leaf clover grows right where the nest sat. You take that as a sign.
+  find none | Thistledown lifts out of it and drifts off across the meadow. That is all.
+
+arch boundary-stone | stone | 1 | Boundary Stone
+  do A squat boundary stone leans in the grass, lettered on two faces. You scrape the lichen off with a thumbnail.
+  do You find the boundary stone by stubbing your toe on it. You crouch to read it.
+  do The boundary stone is the only straight thing for a mile. You walk round it once, then tip it to look at the base.
+  do Sheep have rubbed the boundary stone smooth on one side. You sit on it, then think to look at it properly.
+  find lore | Cut deep: W.P. on one side, H.G. on the other. Both families are gone, and the meadow has quietly made up its own mind.
+  find coins:7 | Somebody paid their rent in coins under this stone, once, and the landlord never came.
+  find keep:Surveyor's Brass Pin | A brass survey pin, bent, still driven into the turf at the stone's foot.
+  find bait:earthworm:2 | Round the foot of the stone the ground is cool and worm-rich.
+  find tal | In a hollow cut into the base sits a small carved token, placed there with care.
+  find none | It says the meadow ends here. The meadow disagrees and carries on for miles.
+
+arch old-scarecrow | shrine | 2 | Old Scarecrow
+  do An old scarecrow stands guard over a field nobody plants. You straighten its hat.
+  do You shake the old scarecrow's hand. Straw comes out of the sleeve in a sad little rush.
+  do The scarecrow has been dressed and redressed for years, coats on coats. You pat down the outermost one.
+  do You turn the scarecrow so it faces the village again. It was looking the wrong way, out to sea.
+  do A scarecrow with a turnip head leans on its pole. You check its pockets, as is traditional.
+  find wear:canvas-trousers | Under the coat it is wearing a perfectly good pair of canvas trousers. It will not miss them, you decide.
+  find coins:11 | Someone has been tucking coins into its pocket for luck. You take a few and leave one.
+  find keep:Scarecrow's Bone Button | A carved bone button, one of its eyes. You promise to bring a replacement.
+  find tal | Hung on string round its neck, under the straw, is a small charm somebody made for it.
+  find buff:luck:6:15 | Its stitched expression is so reassuring you walk off whistling.
+  find lore | Stitched inside the collar in red thread: KEEP THEM AWAY. It does not say what from.
+  find none | A spider lives in its hat and has strong views on visitors.
+
+arch forgotten-hamper | crate | 2 | Forgotten Hamper
+  do A wicker hamper sits in the grass with its lid strapped down. You unbuckle it.
+  do You find a picnic hamper tucked behind a tussock, as if someone meant to come back for it.
+  do The hamper is faded by many summers. You lift the lid and the hinges complain.
+  do A hamper lies on its side where it rolled down the slope. You set it upright and open it.
+  find coins:8 | A purse with coins in it, under a folded napkin. Picnics were serious business once.
+  find bait:honey-bait:2 | A jar of honey, still sealed, still good. Honey never goes off.
+  find keep:Picnic Salt Twist | A twist of paper with real salt in it, kept for eggs. Nobody would leave salt behind. Somebody did.
+  find buff:stamina_regen:8:15 | A stoppered flask of cold tea, somehow still drinkable. You drink it in the sun.
+  find none | A note: BACK IN TEN MINUTES. The ink has faded to the colour of weak tea.
+  find wood:2 | The hamper has had it. You break it down for kindling, and you are sorry about it.
+
+arch fairy-ring | mushrooms | 3 | Fairy Ring
+  when night,fog
+  hint A ring of pale mushrooms in the grass. In plain daylight it is just mushrooms. Come back in the dark or the fog.
+  do You step carefully into the ring of mushrooms. The meadow outside it goes very quiet.
+  do A perfect circle of mushrooms glows faintly. You kneel at the edge and count them, losing count twice.
+  do You walk the ring of mushrooms once, the way your grandmother said you must, then look into the middle.
+  do The ring of mushrooms has a gap in it, like a door. You go in through the gap, politely.
+  find tal+ | In the centre, on a clean disc of grass, someone or something has left you a small carved gift.
+  find buff:luck:12:20 | When you step out, the dew has soaked your boots and you are certain, for no reason, that your luck has turned.
+  find keep:Thimble of Dew | A silver thimble full of dew sits in the middle, too small for any hand you know.
+  find bait:fey-lure:1 | A lure, glittering, made of something that is not quite metal, lies in the moss.
+  find lore | The mushrooms make a sound when you stand still, like breath through a keyhole. Then they stop.
+  find tal | Tucked under the biggest cap is a charm, damp, carved with rings inside rings.
+
+arch dropped-sun-hat | boot | 1 | Dropped Sun Hat
+  do A straw sun hat lies crown down in the grass. You pick it up by the brim.
+  do The wind has blown a sun hat into a thistle. You unhook it, one stem at a time.
+  do You spot a sun hat, ribbons and all, sitting in the meadow like it is waiting for a head.
+  do A battered straw hat is caught in the long grass. You shake the seeds out of it.
+  find coins:4 | A few coins fall out of the hatband, where someone kept their fare for the carter.
+  find keep:Faded Hat Ribbon | You keep the ribbon. It was blue once, and someone tied it in a double bow.
+  find bait:cricket:3 | Three crickets had moved into the crown. They leave, eventually.
+  find buff:walk:6:10 | You wear it for a while. It is exactly your size, which is unsettling and nice.
+  find none | It has a hole in the top just the right size for an ear. Not a human one.
+
+arch rabbit-warren | burrow | 1 | Rabbit Warren
+  do A rabbit warren riddles the bank, every hole with a little apron of sand. You kneel at the biggest one.
+  do You lie flat and look down a rabbit hole. Something looks back, then thinks better of it.
+  do The rabbit warren has a back door hidden in the nettles. You find it the painful way.
+  do You put your ear to the ground over the warren. Thumping, then silence, then more thumping.
+  find bait:earthworm:3 | The spoil heap at the entrance is full of worms the rabbits had no use for.
+  find keep:Lucky Rabbit Tooth | A single long tooth lies on the sand. Luckier than a foot, and kinder.
+  find coins:4 | The rabbits have kicked a few coins up out of the earth. Someone buried savings here and the rabbits found them first.
+  find none | A rabbit pops up behind you, stares, and goes back down. You were judged and found boring.
+  find buff:walk:5:10 | You chase a rabbit across the meadow for no reason. It wins, but you are warmed up.
+
+arch field-mushrooms | mushrooms | 1 | Field Mushrooms
+  do Field mushrooms have come up overnight in the cropped grass. You pick the biggest, pink-gilled and perfect.
+  do You find a scatter of field mushrooms in a cow track. You kneel and twist them free.
+  do A crop of field mushrooms has pushed up a flat stone. You lift the stone to see.
+  do You fill your hat with field mushrooms before you notice what is under the last one.
+  find bait:earthworm:2 | Two worms are underneath, enjoying the shade.
+  find buff:stamina_regen:6:15 | You eat one raw, still cold with dew. It tastes of the whole morning.
+  find coins:5 | A few coins lie in the grass among the stems, dropped by the last person who picked here.
+  find tal | One of the mushrooms has grown up around a tiny carved charm, cupping it like a hand.
+  find none | A slug got there first and has eaten a perfect map of somewhere into each cap.
+
+arch bee-skep | hive | 2 | Old Bee Skep
+  feed honey-bait
+  hint The straw skep hums like a kettle. The bees will not let you near without something sweet.
+  do You set a dab of honey on the board in front of the skep. The bees forget you exist.
+  do You smear honey on a stick and lay it by the skep. The hum softens into something like approval.
+  do You leave a little honey on a dock leaf by the skep and wait for the bees to take the bribe.
+  do You offer the old skep a spoonful of honey, which is either very polite or very silly.
+  find tal | Wedged in the straw coil is a little waxed charm the bees have been building around for years.
+  find keep:Skep-Maker's Awl | Pushed into the straw is a bone awl, the kind used to stitch skeps. Its owner never came back for it.
+  find bait:honey-bait:3 | The bees let you scrape off some comb. Fair trade, all things considered.
+  find buff:sell:8:20 | You come away smelling of honey and wax. Everyone at the market will want to talk to you.
+  find coins:10 | Under the skep's board, a tin with coins and a label: HONEY MONEY. HONEST BOX.
+
+arch hay-cart | wheel | 2 | Abandoned Hay Cart
+  do A hay cart sits where the meadow dips, one wheel off and grass growing through the boards. You climb up.
+  do You lift the tarp on an old hay cart. The hay underneath went grey a long time ago.
+  do The hay cart's shafts point at nothing. You crawl underneath to see what the axle is hiding.
+  do You lean on an abandoned hay cart, and it shifts with a groan. Something rolls inside it.
+  find wood:5 | The boards are loose and dry, good for burning. The cart will not need them now.
+  find keep:Carter's Brass Tally | A brass tally disc from the carter's belt, stamped with a number and a horse's name: BESS.
+  find coins:12 | A canvas purse nailed under the seat, where the carter kept the takings away from his wife.
+  find tal | A charm hangs from the axle on a twist of wire, to keep the wheels from sticking.
+  find wear:drovers-leggings | Folded in the toolbox: a pair of drover's leggings, oiled and ready for a wet road.
+  find bait:earthworm:3 | The hay at the bottom has gone to rich black compost, thick with worms.
+
+arch shepherds-fire | campfire | 2 | Shepherd's Fire Ring
+  wait You stack fresh sticks in the old fire ring and bank it with turf. Someone might be glad of it.
+  do You come back to the shepherd's fire ring. The turf has been lifted and the ash is still warm.
+  do The fire ring you built up has been used. Someone sat on your side of it, too.
+  do You kneel at the old shepherd's fire ring and lay a hand on the stones. Warm. Somebody came.
+  do The fire you banked is out now, neatly, with a flat stone laid over the coals.
+  find coins:9 | Left on the hearth stone: a few coins, and a thumbprint in the ash.
+  find keep:Carved Crook Handle | Someone has whittled a little crook handle by your fire and left it for you.
+  find bait:minnow:3 | Three minnows, wrapped in wet dock leaves. A shepherd who fishes.
+  find buff:stamina_regen:10:20 | A tin cup of tea has been left beside the ashes, still warm enough to drink.
+  find tal | A small charm sits on the hearth stone, turned to face the way you came.
+
+arch sheep-bones | bones | 3 | Sheep Bones
+  do A sheep's skeleton lies white in the long grass, the collar still round its neck. You crouch beside it.
+  do You find the bones of a ewe, laid out tidy as if she just lay down. You lift the skull.
+  do Sheep bones, clean and bleached, sit in a hollow. Someone has ringed them with pebbles.
+  do You part the grass and there are the bones, picked bare, a scrap of fleece still caught on a rib.
+  do The bones of a big ram lie by a fence post. You tap the horn and it rings like a bell.
+  find keep:Shepherd's Ear Tag | A tin ear tag, punched with the number 41. The flock has been counted down since then.
+  find lore | Painted on the skull, faded: a name. Not a sheep's name. Someone gave their last sheep a person's name.
+  find tal+ | Under the skull, in the hollow it made, lies a charm carved out of horn.
+  find wear:bone-bead-bracelet | Someone threaded beads cut from knuckle bones onto a cord, and left it here as a goodbye.
+  find none | You stay a while. It seems rude not to.
+  find coins:15 | A drover's purse, rotted through, spilled its coins among the ribs years ago.
+
+arch tangled-kite | feather | 3 | Tangled Kite
+  when wind
+  hint A kite lies flat in the grass, tail tangled. On a still day it is just paper and sticks. Wait for wind.
+  do A kite tugs at its tangled string in the wind. You free it and it nearly takes you with it.
+  do You pick up the kite and the wind snatches it up at once. The string sings in your hand.
+  do The wind lifts a tangled kite off the ground. You run with it, a bit embarrassed, a bit delighted.
+  do You hold the kite up into the wind and let the string out until the kite is a speck.
+  find buff:walk:12:20 | You run until you are out of breath. Your legs remember they were young once.
+  find keep:Painted Kite Tail | The kite's tail is made of painted rags, each with a name on it. You keep one, carefully.
+  find tal | Tied to the end of the string, where a child's hand would hold it, is a small charm.
+  find lore | Written on the kite in a child's hand: IF YOU FIND THIS, LET IT GO AGAIN. You do.
+  find coins:13 | A twist of coins was tied to the crosspiece. A bet, perhaps, on how high it could go.
+
+arch standing-stone | stone | 4 | Standing Stone
+  when fullmoon
+  hint A tall stone stands alone in the meadow. Something carved on it only shows clearly under a full moon.
+  do Under the full moon the standing stone casts a long shadow. You walk along it to the base.
+  do You lay your palm on the standing stone in the moonlight. It is warmer than the night.
+  do The full moon picks out carvings on the standing stone you have never seen before. You trace them.
+  do You sit with your back to the standing stone and look up. The moon sits right on top of it.
+  find tal+ | At the foot of the stone, where the moonlight ends, a carved charm waits in the dew.
+  find buff:rare:12:30 | One carving is a fish. A big one. You take it as a promise.
+  find keep:Moonlit Stone Flake | A flake has come away from the stone, silver in this light, grey by morning.
+  find lore | The carvings are names, hundreds of them, very small. The newest are not weathered at all.
+  find coins:40 | Coins have been pushed into a crack in the stone, very old ones, a wish for each.
+  find buff:luck:15:30 | Your shadow and the stone's shadow touch. You will be lucky for a while. You just know it.
+
+# ---------------------------------------------------------------- one-offs
+
+one memorial-stone | stone | 4 | Memorial Stone
+  do A low stone stands among the buttercups, fresh flowers at its foot and older ones under those. You read the names.
+  find lore | one of many. barely thousands, soon hundreds.
+
+one dairymaids-pail | boot | 2 | The Dairymaid's Pail
+  do A tin milk pail sits upside down on a fence post, where someone put it to dry and never came back for it.
+  find coins:14 | Under the pail, a little pile of coins and a chalked note: FOR WHOEVER BRINGS BACK DAISY.
+
+one drovers-whistle | boot | 3 | Drover's Whistle
+  do A tin whistle is tied to a gatepost with a bootlace. You blow it once and the whole meadow seems to turn its head.
+  find keep:Drover's Tin Whistle | It plays two notes, high and low, the call for bringing a herd home. You keep it, in case.
+
+one counting-post | shrine | 3 | The Counting Post
+  do A tall post stands at the meadow's edge, cut with tally marks from the ground to as high as a person can reach.
+  find lore | The oldest marks at the top are close together. Lower down they spread out. The newest was scratched last week.
+
+one hares-form | burrow | 2 | Hare's Form
+  do You find a shallow scrape in the grass, the exact shape of a hare, still warm.
+  find buff:walk:8:15 | The hare is already gone, a brown streak over the rise. You set off after it, just to see.
+
+one cricket-bank | burrow | 2 | Cricket Bank
+  when evening,dusk
+  hint The sunny bank is full of little holes. Nothing stirs now. The crickets sing at the end of the day.
+  do At dusk the bank fills with chirping. You crouch and tickle a grass stem down the nearest hole.
+  find bait:cricket:6 | Out they come, one after another, indignant. You collect six and apologise to the rest.
+
+one haymakers-whetstone | boot | 2 | Haymaker's Whetstone
+  do A long grey whetstone lies in the stubble, worn into a smile shape by a lifetime of scythe blades.
+  find keep:Haymaker's Whetstone | It still has its horn sheath. Whoever owned it sharpened a meadow's worth of blades and then just stopped.
+
+one carved-initials | stone | 2 | Carved Initials
+  do A flat rock by the path has two sets of initials scratched into it, inside a lopsided heart.
+  find lore | A.R. + J.M. Beneath, in a different hand, years later: STILL. Beneath that, in a third: ONE LEFT.
+
+one fiddlers-case | crate | 4 | The Fiddler's Case
+  do A fiddle case lies open in the grass as if someone was about to play and was called away. The fiddle is gone.
+  find keep:Boxwood Fiddle Peg | One tuning peg is left in the velvet, polished by a thousand evenings of village dances.
+
+one dandelion-clock | feather | 2 | Dandelion Clock
+  when wind
+  hint A perfect dandelion clock stands in the grass. There is no wind to take the seeds yet.
+  do You hold up a dandelion clock and let the wind have it. You count the hours as the seeds go.
+  find buff:luck:5:10 | Thirteen. Your grandmother would have said that was the luckiest number in the meadow.
+
+one glowworm-bank | burrow | 3 | Glowworm Bank
+  when night
+  hint The bank looks ordinary in daylight. People say it does something after dark.
+  do The bank is spangled with tiny green lights. You kneel and cup your hands around one.
+  find bait:glowfly:4 | You coax four into a jar. They keep glowing in the dark of your pack, like a promise.
+
+one washing-on-the-hedge | feather | 2 | Washing on the Hedge
+  do Someone spread washing on a hawthorn hedge to dry, a long time ago. Most of it has blown away.
+  find wear:fingerless-gloves | A pair of knitted fingerless gloves is still pegged on with thorns. They are dry, at last.
+
+one cracked-wether-bell | bones | 3 | Cracked Wether Bell
+  do A leather collar lies in the grass with nothing in it any more, just a bell, cracked through.
+  find keep:Cracked Wether Bell | The bell that led the flock. Cracked, it makes a flat clank, which is still more than silence.
+
+one tin-soldier | boot | 2 | One-Legged Tin Soldier
+  do A tin soldier stands at attention on a molehill, one leg gone, rifle at the shoulder, guarding absolutely nothing.
+  find keep:One-Legged Tin Soldier | You relieve him of duty. He seems relieved. The paint on his coat is still bright red.
+
+one beekeepers-row | hive | 4 | The Beekeeper's Row
+  feed honey-bait
+  hint A row of old white hives hums angrily. The bees have kept going without anyone. They want something sweet first.
+  do You set a dab of honey on each landing board in turn. The bees let you lift the lid of the last hive.
+  find wear:beekeepers-gauntlets | Inside, folded on top of the frames: the beekeeper's gauntlets, left where she always kept them.
+
+one corn-dolly | shrine | 3 | Corn Dolly
+  wait The corn dolly hanging on the gate has come untied. You plait it back together as best you can.
+  do You come back and the corn dolly on the gate has been retied properly, by better hands than yours.
+  find tal+ | Tucked in its straw skirt is a little charm, and a scrap of paper: THANK YOU FOR TRYING.
+
+one milestone | stone | 2 | Milestone
+  do A milestone by the old drove road reads TO THE SEA 9. Someone has scratched out the 9 and written FAR.
+  find coins:9 | Travellers leave a coin on top for luck. You take what is there and leave one, which is how it works.
+
+one lightning-post | shrine | 5 | Lightning Post
+  when storm
+  hint A fence post stands split and blackened. Old shepherds say it only answers when the sky is angry.
+  do Lightning walks across the meadow. The split post hums, and the blackened wood glows along the crack.
+  find tal+ | When the thunder passes, there is something in the crack that was not there before, still smoking.
+
+one fox-earth | burrow | 3 | Fox Earth
+  feed minnow
+  hint A fox watches you from the mouth of its den, ready to bolt. It might trade for something fishy.
+  do You toss a minnow toward the den. The fox takes it, goes in, and comes back out carrying something.
+  find wear:fox-fur-cuffs | It drops a pair of fur cuffs at your feet, stolen from some washing line. A fair trade, by fox law.
+
+one schoolhouse-slate | crate | 3 | Schoolhouse Slate
+  do A child's writing slate lies in the grass in its wooden frame. Chalk names are still on it, half rubbed away.
+  find keep:Child's Writing Slate | Eleven names, a class register. Someone has drawn a tiny star beside each one.
+
+one clay-pipe | boot | 2 | Clay Pipe
+  do A white clay pipe lies on a sunny rock, as if its smoker just got up to see to a gate.
+  find tal | Pressed into the cold tobacco in the bowl is a small carved charm, kept where nobody would look.
+
+one broken-plough | wheel | 2 | Broken Plough
+  do A wooden plough lies tipped over in the grass, its share rusted away to lace.
+  find wood:5 | The handles and beam are still sound. You break them up for the fire, with thanks.
+
+one letter-in-a-jar | bottle | 4 | Letter in a Jar
+  wait A jar in a hawthorn fork holds a letter: IS ANYONE STILL OUT HERE? You write YES on the back and put it back.
+  do You come back to the hawthorn. The jar has been turned around, and there is a new letter inside.
+  find keep:Reply in Pencil | It says: GOOD. ME TOO. Then a list of things to plant this spring, and a small drawing of a fish.
+
+one dew-pond | stone | 3 | Dew Pond
+  when morning
+  hint A stone-lined hollow at the top of the meadow. By this hour it has dried out.
+  do At first light the dew pond is brim full and flat as glass. You kneel and splash your face.
+  find buff:stamina_regen:10:20 | The water is cold enough to make you gasp. You walk away a little lighter than you came.
+
+one molecatchers-line | trap | 2 | Molecatcher's Line
+  do A line of rusted mole traps hangs from a fence wire, each with a cardboard tag tied on with string.
+  find coins:12 | The tags are bounty slips, never claimed. The parish would still pay a few coins for them, probably.
+
+one rabbit-king | burrow | 5 | The Rabbit King
+  do A warren entrance bigger than the rest has a ring of white pebbles around it and a tiny gate made of twigs.
+  find tal+ | A very old rabbit comes to the gate, looks at you for a long moment, and nudges a carved charm out onto the step.
+
+one meadow-sundial | stone | 5 | The Meadow Sundial
+  when clear
+  hint A lichened sundial stands in the grass. Without sun on it, it tells you nothing.
+  do The sun is out and the old sundial's shadow points to a line carved below the hours: GO FISHING.
+  find buff:luck:15:30 | You decide not to argue with a sundial. The whole day seems arranged in your favour.
+
+one moon-daisies | mushrooms | 5 | Moon Daisies
+  when fullmoon
+  hint A patch of daisies, all closed. They say they open for one night a month.
+  do Under the full moon the whole patch of daisies has opened at once, white faces turned up like an audience.
+  find tal+ | In the middle of the patch, one daisy holds a tiny carved charm in its open face, like an offering.
+
+one button-box | crate | 5 | The Button Box
+  do A biscuit tin is buried to its lid under an old ash tree, the lid marked BUTTONS in careful paint.
+  find keep:A Button From Every Coat | One from every coat in the village, each labelled with a name. Some names are crossed through. There is room for more.
+
+one worm-charmers-fork | boot | 2 | Worm Charmer's Fork
+  do A garden fork is stuck upright in the grass. You waggle it, the old way, and drum on the handle.
+  find bait:earthworm:6 | The ground answers. Worms come up all around the fork, convinced it is raining.

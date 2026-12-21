@@ -1,0 +1,338 @@
+# marsh: oxbow lakes and still marsh pools. herons, reeds, eels, frogs, will-o-wisps.
+
+site marsh
+
+arch heron-feather | feather | 1 | Heron Feather
+  do A long grey heron feather lies on the mud, quill down, like a pen stood in an inkpot.
+  do You pick a heron feather off the reeds. It is longer than your forearm and weighs nothing.
+  do A heron lifts off the pool as you come near and leaves a feather turning on the water. You scoop it out.
+  do You find a grey feather pinned under a stone at the water's edge, as if someone wanted it kept.
+  find keep:Grey Heron Quill | The quill is cut to a nib. Someone wrote letters with it, here, by the water.
+  find wear:heron-quill-earring | Threaded on a loop of wire at the base: an earring, the quill still attached.
+  find tal | Under where it lay, pressed into the mud: a small charm, the same grey as the bird.
+  find buff:bite:8:15 | You tuck it in your hat. Herons are patient. Some of it rubs off on you.
+  find bait:minnow:3 | The heron was busy here. Three minnows it dropped are still flapping in the shallows.
+  find none | You stand on one leg for a while to see what it is like. It is not great.
+
+arch reed-bundle | log | 1 | Cut Reed Bundle
+  do A bundle of cut reeds lies tied at the waist, waiting for a thatcher who never came.
+  do You lift a sheaf of reeds off the bank. Dry stalks rattle like a box of pencils.
+  do Reeds are stacked against a willow in a neat wigwam. You pull one bundle out of the side.
+  do A reed cutter left this bundle on a hummock to dry. You slit the twine and spread it.
+  find wood:2 | Dry reeds burn fast and bright. Enough here for two good fires.
+  find keep:Thatcher's Needle | A long wooden needle for sewing thatch, tucked in the binding and forgotten.
+  find bait:cricket:3 | Crickets have been sleeping in the hollow stems. Three of them blink at you.
+  find wear:reed-whistle-cord | Woven into the binding, a cord strung with little reed whistles, each a different note.
+  find coins:4 | Some coins have trickled to the bottom of the bundle. Payment for the reeds, never collected.
+  find lore | One reed has a name scratched on it, then a date, then nothing. Thatchers mark their last bundle.
+
+arch eel-trap | trap | 1 | Wicker Eel Trap
+  do A wicker eel trap sits half sunk at the edge of the oxbow, its funnel mouth green with weed.
+  do You haul a long willow eel trap out of the mud. Water pours out of a hundred gaps.
+  do An eel trap is pegged to the bank by a frayed rope. You pull it in hand over hand.
+  do You find an old eel trap wedged between two roots and lift the lid at the narrow end.
+  find bait:minnow:4 | No eels, but minnows have crowded inside to hide from them. You take four.
+  find keep:Eel Catcher's Tag | A wooden tag tied to the trap, carved with initials and a small fish.
+  find coins:6 | A pouch of coins hung inside the trap, which is a very eel-proof place for a purse.
+  find tal | An eel is in there, and so is something it swallowed. The eel goes free. The charm stays.
+  find none | A single, enormous frog sits inside the trap, completely unbothered. You let it be.
+  find bait:shrimp:3 | Pale freshwater shrimp have settled in the wicker. Three come along with you.
+
+arch basking-stone | stone | 1 | Frog Basking Stone
+  do A flat stone sits in the marsh, warm in the sun. Five frogs sit on it in a row and stare at you.
+  do You step onto a flat stone in the pool. It rocks, and frogs pour off it on every side.
+  do A smooth stone rises out of the still water, wet and dark. You turn it over with both hands.
+  do The basking stone is covered in tiny wet footprints. You crouch and look under the lip.
+  find bait:cricket:2 | The frogs have been storing crickets under the stone. You take two. They mind.
+  find keep:Smooth Pebble With Hole | A pebble worn smooth as soap, with a tiny hole right through.
+  find tal | Under the stone, in the cold mud: a small charm, kept cool by the water.
+  find buff:luck:6:15 | You sit on the warm stone for a bit, like the frogs do. It is a very good stone.
+  find none | Nothing under there but cold mud. The frogs come back as soon as you stand up.
+
+arch moorhen-nest | nest | 1 | Moorhen Nest
+  do A moorhen's nest floats on a raft of reeds, the parents shouting at you from the water.
+  do You find an empty nest woven into the reeds, still warm. You part the stems around it.
+  do A tidy cup of reed and grass sits just above the waterline. You check it while the moorhen is away.
+  do The moorhen nest is built on an old crate lid. You lift the edge carefully.
+  find keep:Speckled Eggshell | Half a speckled eggshell, the chick long gone. It fits in the palm of your hand.
+  find coins:3 | Moorhens like shiny things, apparently. Three coins are woven into the base.
+  find bait:earthworm:2 | Under the nest, in the dry space, two earthworms are hiding from the birds.
+  find tal | Built into the rim like a brick in a wall: a small charm the bird thought looked useful.
+  find none | The moorhen comes back and tells you exactly what she thinks of you. You go.
+
+arch stranded-punt | wheel | 2 | Stranded Punt
+  do A flat-bottomed punt lies stranded on the mud where the oxbow has dried back. You step aboard.
+  do You find a punt pulled up into the reeds, its pole still lying across the seats.
+  do A punt sits half full of rainwater and lily leaves. You bail out the near end.
+  do The old punt is rotting quietly in the shallows. You run a hand under the bench.
+  find wood:4 | The seats come loose as four solid planks. The punt will not miss them.
+  find keep:Punt Pole Ferrule | The iron cap from the end of a punt pole, worn smooth from years of pushing mud.
+  find coins:9 | A tin under the bench holds fares, a little damp. Someone ran a ferry across the oxbow.
+  find wear:rubber-waders | Folded under the seat: a pair of waders, patched, but sound. The punter had big feet.
+  find buff:fish_speed:8:20 | You pole the punt round the pool once, for the joy of it. Your arms are warmed through.
+  find bait:minnow:3 | Minnows have been living in the bilge water. You scoop out three.
+
+arch will-o-wisp | feather | 3 | Will-o'-the-Wisp
+  when night,midnight
+  hint Mist hangs over the still pool. People say lights walk here, but only after dark.
+  do A pale light bobs over the marsh pool, just out of reach. You follow it along the bank.
+  do A blue flame floats a hand's width above the water. When you reach for it, it drifts back a step.
+  do You see the wisp low over the reeds, flickering like a candle in a draught. You wade after it.
+  do A cold light hangs in the mist over the oxbow, waiting for you to notice it. You do.
+  find tal+ | The light goes out over a tussock. Where it hung, a charm sits in the grass, glowing faintly.
+  find bait:glowfly:4 | The wisp turns out to be a cloud of glowflies. You net four in your hat.
+  find keep:Marsh Lantern Glass | It leads you to an old lantern sunk in the mud, its glass still clear.
+  find lore | It stops over a grave marker you never noticed. A name, and DROWNED HERE SAVING THE DOG. THE DOG LIVED.
+  find bait:fey-lure:1 | When it fades, a strange shining lure floats in its place on the black water.
+  find none | It leads you in a slow circle and goes out exactly where you started. You have been politely mocked by a light.
+
+arch heron-roost | nest | 2 | Heron Roost
+  rod 3
+  hint A heron's great untidy nest sits high in a dead willow. You need a better rod to reach it.
+  do You hook the edge of the heron's nest in the dead willow and tip it toward you.
+  do Your line snags the heron roost high above the oxbow. You coax a bundle of sticks down.
+  do You cast up into the dead tree and catch the side of the nest. A twig shower comes down with it.
+  do The heron's nest hangs over the water like a bad haircut. You reach it with the rod tip and tug.
+  find keep:Heron's Hoard Spoon | A tarnished teaspoon. Herons should not collect cutlery, but here we are.
+  find wear:heron-quill-earring | Woven into the sticks: an earring made of a heron quill, as if the bird made it.
+  find tal | Lodged among the sticks, where a heron would sit to think: a charm.
+  find bait:minnow:5 | The nest is a larder of fish. Five are fresh enough to use.
+  find coins:12 | A lost purse, carried up and built in. The heron owed nobody anything.
+
+arch wildfowler-hide | crate | 2 | Wildfowler's Hide
+  do A hide of woven reed sits on the bank, a slot cut at eye level. You duck inside.
+  do You find a wildfowler's hide half collapsed into the marsh. You crawl under the roof.
+  do The hide smells of old tobacco and wet dog. You check the shelf under the viewing slot.
+  do A reed hide stands empty at the edge of the oxbow. A crate inside serves as a seat. You open it.
+  find keep:Wildfowler's Logbook | A notebook of ducks counted, year by year. The numbers go down. The handwriting gets shakier.
+  find coins:8 | A tin of coins behind the seat. Wildfowlers are careful people.
+  find buff:rare:8:20 | You sit and watch the water for a while, very still. You start to see things you missed.
+  find wear:moss-patched-breeches | Hanging on a peg: breeches patched with moss so they disappear into the bank.
+  find tal | On the shelf, beside a stub of candle: a small charm, left for luck.
+  find lore | Carved on the slot: WE WATCHED THE GEESE GO EVERY AUTUMN. THEY STOPPED COMING BACK.
+
+arch wooden-decoy | boot | 1 | Wooden Decoy
+  do A painted wooden duck bobs in the reeds, fooling nobody. You wade out and fetch it.
+  do You find a decoy duck washed up on the bank, paint flaking, one eye still bright.
+  do A wooden decoy is tethered to a stake by a rotten cord. You pull it in.
+  do A decoy duck floats upside down in the shallows. You turn it right side up.
+  find keep:Painted Decoy Duck | A carved mallard, painted by someone who loved ducks more than shooting them.
+  find coins:5 | The decoy has a hollow belly with a plug. Inside, five coins.
+  find bait:earthworm:3 | Worms have taken over the tether rope's knot. Three come along.
+  find wood:1 | It is past saving as a duck. It will make good kindling.
+  find none | A real duck lands beside it, gives it a long look, and leaves.
+
+arch lily-bottle | bottle | 2 | Bottle Among the Lilies
+  do A green bottle floats among the lily pads, bobbing slowly. You lean out and grab it.
+  do You find a corked bottle snagged in water lilies at the edge of the oxbow.
+  do A bottle has drifted into the still pool and settled among the lilies. You wade in to your knees.
+  do The bottle lies on a lily pad like a frog on a raft. You lift it, and the pad sinks.
+  find lore | A note inside: THE RIVER MOVED AND LEFT US THIS POOL. WE STAYED. YOU SHOULD STAY TOO.
+  find keep:Marsh Water Sample | The bottle holds clear water and a label: SAFE. TESTED. Someone was proud of that.
+  find tal | Inside, rolling in the neck, a small charm too big to shake out. You break the glass.
+  find buff:bite:10:20 | A tonic, smelling of mint and marsh. You sip it. Your hands go steady and patient.
+  find coins:10 | A roll of coins inside, wrapped in a page from a hymn book.
+  find bait:shrimp:2 | Two shrimp have been living in the bottle. They are glad of the larger world.
+
+arch otter-holt | burrow | 2 | Otter Holt
+  feed minnow
+  hint An otter's face appears in a hole under the roots, then vanishes. A fish might buy you a visit.
+  do You leave a minnow at the mouth of the holt. A whiskery face takes it and leaves you something in return.
+  do You toss a minnow toward the otter holt. The otter darts out, eats, and drops something at your feet.
+  do You set a fish on a root by the holt and wait. The otter comes out, takes it, and looks at you.
+  do The otter holt opens under an alder root. You offer a minnow. It is accepted with a chirp.
+  find keep:Otter-Polished Shell | A mussel shell, polished bright by an otter that has been playing with it for years.
+  find tal | The otter brings out a small charm and drops it in your hand, like a trade.
+  find bait:shrimp:4 | The otter brings you four shrimp. Generous, or showing off.
+  find coins:7 | The otter has a collection of coins. It parts with a few, reluctantly.
+  find buff:fish_speed:10:20 | You watch it swim. It makes everything look easy. You go off inspired.
+
+arch reed-cutters-fire | campfire | 2 | Reed Cutters' Fire
+  wait You rake the cold ash of the reed cutters' fire together and bank it with turf. It might take.
+  do A ring of stones on a dry hummock, ash still grey. The reed cutters ate here.
+  do You find the reed cutters' fire pit, a blackened kettle beside it. You stir the ash.
+  do The reed cutters' fire is cold, but a bundle of reeds is stacked beside it, ready. You sit down.
+  do An old fire on a mud island, ringed with clay pots. You rake through it.
+  find buff:stamina_regen:10:20 | The banked fire took. You warm your hands at it until they are your own again.
+  find wood:3 | The cutters left a pile of dry wood stacked by the fire for the next lot. Now you are the next lot.
+  find keep:Clay Reed Cutter's Pipe | A short clay pipe, its bowl blackened, its stem bitten flat.
+  find coins:8 | Under the hearthstone, a little stash of coins for whoever keeps the fire going.
+  find lore | Burnt into the hearthstone: CUT THE REEDS. MEND THE ROOFS. COUNT THE HOUSES WITH SMOKE.
+
+arch pike-bones | bones | 3 | Pike Bones
+  do A huge pike skeleton lies on the mud, jaw full of teeth, longer than you are tall.
+  do You find the bones of a great fish stranded where the oxbow shrank. You kneel by the skull.
+  do A pike's skull grins up from the reeds, every tooth still sharp. You lift it carefully.
+  do Bones of something very big lie in a neat line along the mud. The jaw alone is a hand span.
+  find tal+ | Inside the old pike's skull, where its brain would be, lies a charm. It ate well.
+  find keep:Pike's Jaw | A pike's jaw, hinged, still fearsome. You could frighten children with it, but you won't.
+  find lore | It was the last pike in the oxbow. The old ones talk about it like a person.
+  find bait:minnow:6 | Minnows swarm in the pool where it lay. Nothing eats them now.
+  find wear:bone-bead-bracelet | Someone threaded its vertebrae into a bracelet and left it beside the skull.
+  find buff:rare:10:25 | You put your hand on the skull. Big fish are still out there. You know it now.
+
+arch marker-post | shrine | 3 | Marsh Marker Post
+  do A tall post stands in the marsh, carved with notches showing how high the floods came.
+  do You find a marker post sunk deep in the mud, topped with a heron carved in wood.
+  do A post rises from the still pool, hung with ribbons, shells and old fishing hooks. You read the notches.
+  do The marker post leans, its notches dark with old water. You put your hand on the highest one.
+  find lore | Each notch is a flood and a name. Most names are old. The newest ones are children.
+  find tal+ | Hung with the ribbons, among offerings: a charm, better made than the rest.
+  find keep:Flood Notch Ribbon | A faded blue ribbon tied at the highest notch. Someone remembers that one.
+  find coins:20 | Coins wedged in the cracks. Offerings to the water, for staying where it is.
+  find buff:luck:12:20 | You tie a reed to the post, like everyone else did. The water seems to approve.
+
+arch drowned-barge | wheel | 4 | Barge in the Oxbow
+  do The ribs of a barge rise out of the oxbow, stranded when the river moved and left it behind.
+  do You wade out to a sunken barge, its deck just under the still water. You run a hand along the rail.
+  do A barge lies on its side in the marsh, its name worn off. You climb into the hold.
+  do The oxbow has a barge in it, half sunk and full of reeds. You lever up a hatch.
+  find tal+ | In the captain's locker, in a tin box: a charm, wrapped in oilcloth, dry for a hundred years.
+  find coins:90 | A strongbox of trade coins. The barge must have been carrying them when the river left.
+  find wear:lantern-hook-belt | Hanging on a nail in the hold: a belt with a brass hook for a lantern.
+  find keep:Barge Captain's Compass | A brass compass, needle still swinging. It points at the river, not north.
+  find lore | The log reads: RIVER GONE OVERNIGHT. WE ARE IN A FIELD. SENT THE BOY FOR HELP. WAITING.
+  find buff:sell:12:30 | A bill of lading tells you what fish used to sell for. You remember the numbers.
+
+one old-heron | nest | 4 | The Old Heron
+  feed minnow
+  hint A huge grey heron stands in the shallows, ignoring you. It might talk to someone with a fish.
+  do You lay a minnow at the water's edge. The old heron steps over, eats it, and drops something.
+  find wear:heron-quill-earring | It leaves you a quill on a loop of wire, then flies off, the way a gentleman leaves a tip.
+
+one frog-wedding | shrine | 3 | The Frog Wedding
+  when rain
+  hint A little ring of stones sits in the reeds, a twig arch above it. It seems to be waiting for rain.
+  do In the rain, frogs gather in the stone ring under the twig arch, very formal, very loud.
+  find none | You are not invited. They make this very clear. You watch from a respectful distance.
+
+one eel-wife | crate | 3 | Martha's Eel Basket
+  do A long willow basket sits on the bank, a label tied on in faded ink: MARTHA. DO NOT TOUCH.
+  find keep:Martha's Label | You don't touch. You take the label though. Martha has been gone a long time.
+
+one wisp-jar | bottle | 5 | Wisp in a Jar
+  when night,midnight
+  hint A jar sits corked on a post. It is empty in daylight, and a little dusty.
+  do After dark, the jar on the post glows soft blue. Something is inside and very interested in you.
+  find tal+ | You pull the cork. The wisp floats out, circles you twice, and leaves a charm in the jar.
+
+one reed-organ | shrine | 3 | Reed Organ
+  when wind
+  hint Pipes of cut reed are bound to a post in a row. On a still day, they say nothing.
+  do The wind catches the reed pipes on the post and they play a slow chord, over and over.
+  find buff:bite:12:25 | It is a bit out of tune. You hum along anyway. The fish seem to be listening.
+
+one ferrymans-pole | log | 2 | Ferryman's Pole
+  do A long punt pole lies in the reeds, its end painted with three red rings.
+  find wood:5 | You break it over your knee. Three red rings and plenty of firewood.
+
+one frogspawn | burrow | 2 | Frogspawn Pool
+  when spring
+  hint A shallow pool sits in the reeds, empty. Come spring it will be busy.
+  do The spring pool is thick with frogspawn, clear jelly and black dots, all wriggling.
+  find bait:earthworm:4 | Around the edge, where the mud is warm, worms have gathered too.
+
+one marsh-harrier | feather | 3 | Harrier's Feather
+  do A long barred feather lies on the bank, brown and cream, sharp at the tip.
+  find keep:Marsh Harrier Feather | A hunter's feather. Above you, something wheels, and is gone before you look.
+
+one eel-trap-letter | trap | 3 | Note in the Eel Trap
+  do An eel trap pulled from the water has no eels in it, only a glass jar with a paper inside.
+  find lore | IF YOU FIND THIS, THE EELS HAVE GONE UPSTREAM. SO HAVE WE. SEE YOU AT THE MILL.
+
+one bog-bean | mushrooms | 2 | Bogbean Patch
+  do White flowers stand above the still water, fringed like feathers. Bogbean, bitter as anything.
+  find buff:stamina_regen:8:15 | You chew a leaf, as the old ones did. It is horrible. Then, slowly, it is not.
+
+one tin-whistle | boot | 2 | Tin Whistle
+  do A tin whistle lies on a hummock, its mouthpiece chewed by something.
+  find wear:reed-whistle-cord | Tied to it, a cord threaded with reed whistles. You play a tune. A frog answers.
+
+one oxbow-stone | stone | 5 | The Oxbow Stone
+  do A carved stone at the oxbow's edge shows the river's old course, a loop scratched deep.
+  find lore | The stone says the river has moved seven times. Each time the village moved with it. Now there is no village.
+
+one coot-squabble | nest | 2 | Coot Squabble
+  do Two coots are fighting over a nest, all splashing and outrage. Neither of them is sitting on it.
+  find coins:14 | While they argue, you check the nest. Coins. Neither coot will ever know.
+
+one fishing-chair | crate | 3 | Empty Fishing Chair
+  do A folding chair sits at the edge of the oxbow, a rod rest in front, a flask beside it.
+  find keep:Unopened Flask | The flask is full of cold tea, never drunk. The rod line runs out into the water and stops.
+
+one reed-boat | log | 2 | Toy Reed Boat
+  do A little boat woven of reeds is stranded on a lily pad, its sail a scrap of red cloth.
+  find keep:Toy Reed Boat | A child's boat, made with care. You set it back on the water. Then you take it, after all.
+
+one heron-statue | stone | 4 | Heron in Stone
+  do A heron stands in the shallows, perfectly still. You wait a long time. It is made of stone.
+  find tal+ | At its feet, under the water, someone has left a small charm as an offering.
+
+one eel-run | trap | 4 | The Eel Run
+  when autumn
+  hint A narrow channel cuts between the pools. In autumn, people say, it moves.
+  do On an autumn night, the channel ripples with silver eels heading for the sea.
+  find bait:shrimp:6 | The eels have stirred up the shrimp from the mud. You fill your pockets.
+
+one bittern | feather | 4 | The Bittern's Boom
+  when dusk,evening
+  hint Something hides in the reeds. You only hear it at dusk.
+  do At dusk, a deep booming sound rolls across the marsh, like someone blowing over a bottle.
+  find buff:luck:15:25 | A bittern. Nobody has heard one in years. You stand very still until it stops.
+
+one spilled-tackle | crate | 2 | Spilled Tackle Tin
+  do A tackle tin has been knocked into the reeds, hooks and floats scattered in the mud.
+  find bait:minnow:4 | Among the floats, a tin of preserved minnows, still sealed.
+
+one dragonfly-skin | feather | 2 | Dragonfly Case
+  do An empty dragonfly case clings to a reed, split down the back, perfect as glass.
+  find keep:Dragonfly Case | You take it, very gently. The dragonfly is gone, out over the water.
+
+one muddy-wellington | boot | 2 | One Muddy Wellington
+  do A single rubber boot is stuck upright in the mud, filled to the brim with rainwater.
+  find wear:rubber-waders | Its partner is nearby, and so are the rest of the waders. All of them, still useful.
+
+one lantern-post | shrine | 3 | Eel-Fisher's Lantern
+  rod 4
+  hint A lantern hangs from a post far out in the oxbow. You would need a long rod to hook it.
+  do You hook the lantern off its post and swing it back to shore, dripping.
+  find wear:lantern-hook-belt | The lantern hangs from a belt hook, belt and all. Eel fishers worked at night.
+
+one frog-king | stone | 5 | The Frog King's Seat
+  when fullmoon
+  hint A mossy stone in the pool has a hollow on top like a seat. Something sits there under a full moon.
+  do Under the full moon, a fat old frog sits on the stone, gold-eyed, wearing a reed crown.
+  find bait:fey-lure:1 | It gives you a long look, then nods, and pushes a strange shining lure toward you.
+
+one reed-cutters-song | feather | 3 | Song on a Scrap
+  do A scrap of paper is caught in the reeds, words in pencil, half washed out.
+  find lore | CUT THE REED AND BIND THE SHEAF, ONE FOR ROOF AND ONE FOR GRIEF. The rest is gone.
+
+one heron-skeleton | bones | 5 | The Last Heron
+  do A heron's skeleton lies in the reeds, neck curved, as if it lay down and decided to stay.
+  find keep:Heron's Wishbone | Its wishbone, delicate as wire. You make no wish. It would be too much to ask.
+
+one drowned-violin | crate | 5 | The Drowned Fiddle
+  rod 5
+  hint Something dark floats in the middle of the oxbow, out of reach. A stronger rod might do it.
+  do You hook a case floating far out on the oxbow and draw it in, slow and steady.
+  find tal+ | Inside is a fiddle, ruined, and tucked under its strings a charm. Someone played here for the frogs.
+
+one marsh-cup | boot | 2 | Tin Cup on a Post
+  do A tin cup hangs on a post by the oxbow, for anyone thirsty enough to trust the water.
+  find coins:6 | Someone has dropped coins in it as thanks. You add your own, and take theirs. Fair.
+
+one eel-smoker | campfire | 3 | Eel Smokehouse
+  wait You stoke the eel smoker's fire and hang a fresh rack. It will need a day to cure.
+  do A little smokehouse of turf and reed stands on the bank, its racks empty, the fire low.
+  find coins:35 | Smoked eel sells. When you come back, someone has bought the lot and paid in coins.
+
+one moth-trap | trap | 3 | Moth Trap
+  when night
+  hint A white sheet hangs between two posts, a lamp unlit beside it.
+  do At night, the sheet glows under the lamp and moths settle on it like snow.
+  find bait:midnight-moth:5 | You gather five midnight moths, very gently. Whoever set the trap would approve.
+
+one willow-charm | shrine | 2 | Charm in the Willow Roots
+  do Old willow roots trail in the still pool like hair. Something small is knotted into them with reed twine.
+  find tal | You pick the knot loose with a thumbnail. A little charm drops into your palm, cold from the water.

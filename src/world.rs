@@ -2486,16 +2486,9 @@ type CurioEntry = (&'static str, &'static str, (u8, u8, u8));
 /// so this directly drives the render hot-path cost. Keep small.
 const MAX_CURIO_WIDTH: i32 = 5;
 
-const CURIOS_SURFACE: &[CurioEntry] = &[
-    ("driftwood", "~/~", (160, 130, 90)),
-    ("seaglass", "<*>", (140, 210, 200)),
-    ("rusted-reel", "[O]", (140, 80, 50)),
-    ("cairn", "/A\\", (170, 165, 150)),
-    ("broken-buoy", "(o)", (220, 150, 80)),
-    ("memorial-stone", "[+]", (180, 175, 165)),
-    ("crow-feather", "v", (60, 55, 70)),
-    ("salt-crust", ".:.", (220, 220, 230)),
-];
+// The surface has no curios: its finds are `discoveries`, which do not
+// block and which the old surface curios were folded into.
+
 
 const CURIOS_MINES: &[CurioEntry] = &[
     ("rust-helmet", "(h)", (110, 80, 55)),
@@ -2620,7 +2613,7 @@ const CURIOS_ALLBLUE: &[CurioEntry] = &[
 
 fn curio_pool_for(dim: Dimension) -> &'static [CurioEntry] {
     match dim {
-        Dimension::Surface => CURIOS_SURFACE,
+        Dimension::Surface => &[],
         Dimension::Mines => CURIOS_MINES,
         Dimension::Atlantis => CURIOS_ATLANTIS,
         Dimension::Inferno => CURIOS_INFERNO,

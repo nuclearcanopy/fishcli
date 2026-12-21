@@ -1,0 +1,326 @@
+# Tundra: snowed-in sleds, ice, herders, frozen things.
+site tundra
+
+arch snowed-in-sled | sled | 1 | Snowed-In Sled
+  do A sled lies under a hump of snow, only its curled runners showing. You dig it out with your hands.
+  do You find a herder's sled snowed in to the rails, its harness frozen into loops. You brush the snow off.
+  do The sled's runners stick up from a drift like a pair of eyebrows. You heave the snow aside.
+  do Someone abandoned a sled in the lee of a rock, load still lashed on. You work the frozen knots.
+  do A small sled, a child's, sits in the snow with its rope still out, as if waiting to be pulled. You look it over.
+  find wood:3 | Firewood, birch, split and bundled. Out here, that is a fortune left on the road.
+  find bait:minnow:3 | A sack of frozen minnows for the ice holes, stiff as nails. Three come loose.
+  find keep:Carved Runner Tip | One runner tip is carved into a reindeer's head. The carver gave it a very smug expression.
+  find coins:8 | A purse tied under the seat, frozen solid. You thaw it in your armpit. Eight coins. Worth it.
+  find tal | Wedged between the slats: a little carved charm herders hang on a sled to keep it from tipping.
+  find none | The sled is empty, and the snow you dug out is already blowing back in.
+
+arch shed-antler | bones | 1 | Shed Antler
+  do A reindeer antler juts from the snow, dropped in autumn and buried since. You tug it loose.
+  do You find a shed antler lying across the trail, tines up, like a hand reaching out of the snow.
+  do A big antler rests on a hummock, gnawed at the tips by something small and determined. You pick it up.
+  do The shed antler is pale and heavy. You knock the ice off it against your boot.
+  find keep:Antler Toggle | Near the base, someone has already cut a toggle for a coat. They took the coat and left the toggle.
+  find bait:shrimp:2 | Frozen under the antler, two little shrimp from a pool that froze too fast. Still good.
+  find tal | Tied to one tine with sinew is a tiny carved charm. A herder's gift to the deer, returned.
+  find coins:6 | Six coins, frozen into the snow where the antler lay. Somebody dropped them while looking for it.
+  find lore | Scratched along the beam: SNOWFALL, 9 HEAD. THAW, 7 HEAD. The herders count everything twice.
+
+arch frozen-net | trap | 1 | Frozen Net
+  do A fishing net hangs frozen between two poles over an old ice hole, stiff as a sheet of glass. You crack it free.
+  do You find a net frozen into the lake ice, floats locked in place. You chip at the edges with your heel.
+  do A frozen net lies heaped by the shore, iced into a single heavy lump. You thump it.
+  do The net was set under the ice and left. You haul on the rope and it comes up groaning.
+  find bait:minnow:4 | Four minnows, frozen into the mesh mid-escape. They will thaw in your tin.
+  find keep:Birch Bark Net Float | A float of rolled birch bark, marked with a herder family's sign. Every family has one.
+  find tal | Caught in the mesh with the minnows: a small charm, as if the lake were making a donation.
+  find none | The net tears in two. You apologise to it. It was very old.
+  find buff:bite:6:15 | You untangle a corner of the net, and your fingers remember how a fish feels. It helps, after.
+
+arch sled-box | crate | 1 | Herder's Sled Box
+  do A painted box sits on the snow where it slid off a sled. The lid is iced shut, so you thump it first.
+  do You find a herder's travelling box half buried in a drift. Painted flowers peek out from under the frost.
+  do A sled box lies on its side, lid sprung. Snow has got in and made itself at home. You dig through it.
+  do The herder's box is strapped with reindeer hide. You unbuckle it with fingers that do not want to.
+  find wear:fingerless-gloves | Knitted gloves, fingers cut off for handling harness buckles in the cold.
+  find keep:Herder's Birch Spoon | A birch spoon carved with a reindeer chasing its own tail round the handle.
+  find coins:10 | A tin of coins wrapped in a sock, wrapped in another sock, wrapped in fur.
+  find bait:shrimp:3 | Dried shrimp in a twist of birch bark, packed for some lake further on.
+  find wood:2 | Spare tent pole sections, two of them, dry birch.
+  find lore | A letter, never sent: WE ARE FOURTEEN NOW. THE DEER ARE FINE. WRITE IF YOU ARE THERE.
+
+arch frozen-boot | boot | 1 | Frozen Boot
+  do A fur boot stands frozen to the ground, toe pointed north. You kick it loose.
+  do You find a reindeer-skin boot lying in the snow, the upper stiff as wood. You tap it against a rock.
+  do A boot has been frozen into a puddle, which is now ice. You chip it free like an archaeologist.
+  do The frozen boot is stuffed with dry grass, the herder's way of keeping toes warm. You pull the grass out.
+  find coins:5 | Five coins, hidden in the toe. Herders keep their money where they keep their feet: close.
+  find bait:cricket:1 | One cricket has overwintered in the grass, slow and dignified.
+  find keep:Bone Boot Hook | A little hook of carved bone, for pulling the laces tight. It has done a lot of pulling.
+  find none | Just a boot. Nobody would leave a boot out here. Somebody did. You frown at the horizon.
+  find tal | Tucked in the grass lining: a small charm, for warm feet and safe walking.
+
+arch lemming-mound | burrow | 1 | Lemming Mound
+  do A small mound in the snow has tunnels running out of it in every direction. You kneel and listen.
+  do You find a lemming mound where the snow is criss-crossed with tiny tracks. You poke a mitten into a tunnel.
+  do The snow mound twitches as you approach. Then it goes very still, pretending.
+  do You brush the top off a lemming mound and look down into a maze of grassy tunnels.
+  find bait:earthworm:2 | Under the snow the ground is barely frozen, and two worms are deep in thought.
+  find keep:Lemming Hoard Button | The lemmings have stolen a brass button off some herder's coat. They were very proud of it.
+  find coins:3 | Three coins in a tunnel. Even lemmings save for a rainy day, or a snowy one.
+  find none | A lemming pokes its face out, decides you are dull, and vanishes.
+  find buff:luck:5:15 | Dozens of lemmings boil out and away across the snow. It is impossible not to laugh.
+
+arch herders-cairn | cairn | 2 | Herders' Cairn
+  do A tall cairn shaped like a person, arms out, stands on the ridge. Herders build them to point the way.
+  do You find a stone figure on the white plain, arms outstretched toward the far grazing. You walk round it.
+  do The herders' cairn wears a hat of snow and a scarf of frozen moss. You dust it off.
+  do A cairn in the shape of a man points east with one long stone arm. You look east, then at its feet.
+  find lore | Built into the chest, a flat stone: WE ARE GONE TO THE SUMMER GROUNDS. BACK BEFORE THE FIRST SNOW. It is snowing.
+  find tal | In a gap between the stones where the heart would be: a small carved charm.
+  find keep:Stone Arm Chip | A chip of the arm, flaked off by the frost. You will carry a bit of the way with you.
+  find wear:reed-whistle-cord | Round the figure's neck hangs a whistle on a plaited cord, for calling in the herd. Left for the next walker.
+  find coins:9 | Nine coins on the cairn's flat head, tolls paid for the direction.
+  find buff:walk:7:20 | You follow the stone arm for a mile and the snow is firmer that way. The cairn knew.
+
+arch fish-cache | crate | 2 | Fish Cache
+  do A heap of stones on the lake shore hides a fish cache. You lift off the top stones.
+  do You find a wooden box sunk into the frozen ground, covered with stones so the foxes cannot get in. You can.
+  do The fish cache is lined with birch bark and full of the smell of winter. You reach in.
+  do A cache of fish lies buried under snow and stone for the hungry months. You uncover a corner.
+  find bait:minnow:5 | Frozen minnows, more than anyone needs. You take five and close the cache properly.
+  find keep:Bone Fish Hook | A bone hook, too fine to be for anything but showing off. Somebody's grandfather made it.
+  find buff:stamina_regen:8:20 | You eat one dried fish from the top. It is terrible and wonderful and keeps you going all afternoon.
+  find tal | Under the fish, a small carved charm guards the cache. Fish need luck too.
+  find coins:7 | A few coins left in the cache by someone who took fish and did not want to owe.
+
+arch frozen-log | log | 1 | Frozen Log
+  do A dead larch lies along the ground, coated in ice like sugar on a cake. You knock the ice off one end.
+  do You find a frozen log half buried in drift, bark split by the cold. You pry at the split.
+  do A fallen trunk, white with frost, blocks the trail. You climb over, then look back under it.
+  do The frozen log is hollow, and the wind whistles across its mouth. You crouch and peer in.
+  find wood:4 | The log breaks up into four good pieces of firewood, dry inside the ice.
+  find bait:earthworm:2 | In the rotten heart, two worms are sitting out the winter in the warm.
+  find keep:Frost Fern Bark | A curl of bark with frost grown on it in the shape of a fern. The frost will melt. The bark will remember.
+  find none | A small sleeping thing grumbles from inside the log. You leave quietly.
+  find coins:4 | Someone's stash, four coins under a flap of bark, frozen to the wood.
+
+arch fox-den | burrow | 2 | Arctic Fox Den
+  feed minnow
+  hint A white fox watches you from its den with bright black eyes, and will not move for nothing.
+  do You toss a minnow toward the den. The fox snaps it up and trots off, tail high.
+  do You set a minnow on the snow and back away. The white fox darts out, grabs it, and is gone.
+  do A white fox takes the minnow from the snow in front of you, gently, like a gentleman.
+  do The fox catches the minnow you throw in mid-air, sits and grins at you, then leaves.
+  find keep:Fox-Gnawed Toggle | The fox's treasure: a horn toggle off some herder's coat, chewed lovingly.
+  find tal | Just inside the den, among white fur, lies a small charm the fox must have found and liked.
+  find wear:fox-fur-cuffs | Rolled up in the den: fur cuffs, the fox's bedding. It has better bedding now. It can spare them.
+  find coins:6 | The fox has a fondness for shiny things. Six coins, and you leave it the bottle top.
+  find bait:shrimp:2 | Two frozen shrimp, the fox's own reserves, left by the door like a thank you.
+
+arch ice-shrine | shrine | 3 | Ice Shrine
+  when snow
+  hint A shrine of piled ice blocks stands on the plain, glassy and blank. It is said to come alive in falling snow.
+  do Snow falls on the ice shrine and clings in the shape of a face. You bow, because it seems right.
+  do In the falling snow, the ice shrine glows faintly blue. You brush the flakes from its offering shelf.
+  do The snow muffles everything until all you hear is the ice shrine ticking as it settles. You kneel.
+  do Flakes swirl around the ice shrine, and for a moment it looks like it is breathing. You step close.
+  find tal+ | Frozen into the shrine's heart, visible now in the snowlight, a charm. It slides out as if it was ready.
+  find keep:Ice-Clear Pebble | A pebble so clear it might be ice, except it does not melt in your hand.
+  find lore | Etched into the ice: FOR THOSE WHO WALKED OUT INTO THE WHITE. Then a long row of tiny notches.
+  find buff:luck:10:20 | The snow on your shoulders lands like a blessing. Maybe it is one.
+  find coins:20 | Offerings left on the shelf, more than the shrine could ever spend. It does not mind sharing.
+
+arch aurora-stone | stone | 3 | Aurora Stone
+  when night,midnight
+  hint A dark slab of stone faces the north. In daylight it is plain. Herders say to look at it under the lights.
+  do Green light ripples across the sky and across the polished face of the aurora stone. You look into it.
+  do The lights are out tonight, and the aurora stone reflects them like a pond. You put your palm flat on it.
+  do You sit by the aurora stone at night and watch the sky curtain itself green and violet.
+  do Under the night lights the aurora stone shows colours that are not in the sky. You follow them down.
+  find tal+ | Where the light pools at the base of the stone lies a charm, glowing just a little.
+  find bait:glowfly:3 | Glowflies have gathered on the stone, three of them, convinced it is a very big glowfly.
+  find lore | In the stone's reflection, the sky spells out nothing. It is just light. It is enough.
+  find buff:rare:12:20 | You stay till the lights fade. Afterwards, strange things seem not quite as strange.
+  find keep:Aurora Sliver | A sliver of the stone, smaller than a fingernail. Hold it up at night and it shows the lights.
+
+arch thing-in-ice | stone | 3 | Thing in the Ice
+  wait You build a small fire beside a block of ice with something dark inside, and bank it with turf. It will take time.
+  do You come back to the ice block. Your fire has melted it down to a puddle and a lump.
+  do The ice has let go, and the thing inside lies in the slush. You reach in.
+  do The fire is ash, the ice is half gone, and something shows through it. You prise it out.
+  do The ice block has slumped into a puddle round its secret. You fish for it with your sleeve rolled up.
+  find keep:Frozen Pocket Watch | A pocket watch, stopped at twelve. You wind it and it starts, as if no time has passed at all.
+  find tal+ | A charm, dry inside a pocket of air the ice kept for it all these years.
+  find coins:35 | A frozen purse, burst open. The coins are from a mint that no longer exists.
+  find lore | A tin of letters, mostly ruined. The one you can read says: THE ICE IS SAFE TILL SPRING. IT WAS NOT.
+  find wear:bone-bead-bracelet | A bracelet of bone beads, kept bright by the ice, as if just taken off.
+
+arch herders-fire | campfire | 1 | Herders' Fire
+  do A fire ring of stones sits in a dip, ringed by trampled snow and reindeer droppings. You stir the ash.
+  do You find the black circle of a herders' fire melted into the snow. The ground under it is soft and dark.
+  do The herders' fire is days cold, but the snow around it is still melted in a perfect circle. You crouch.
+  do Somebody boiled tea here: the leaves lie in a frozen clump by the fire stones. You sift through.
+  find wood:2 | Two sticks of birch, left by the fire for whoever comes next. It is the rule out here.
+  find keep:Reindeer Kettle Lid | A kettle lid, black with soot, its knob carved like a little reindeer. The kettle went on without it.
+  find buff:stamina_regen:7:15 | You coax a flame from the last of the coals and warm your hands until they stop hurting.
+  find bait:earthworm:2 | Under the warm stones the earth has thawed, and two worms have come up to see why.
+  find lore | A tally drawn in charcoal on the fire stone: HERDERS THIS WINTER, ELEVEN. LAST WINTER, TWELVE.
+
+arch frozen-laundry | feather | 2 | Frozen Laundry
+  do A line strung between two posts holds laundry frozen stiff as boards. A shirt waves one rigid sleeve at you.
+  do You find frozen washing on a line, the owner long gone. A pair of long johns stands at attention.
+  do The frozen laundry clacks together in the wind like chimes made of shirts. You unpeg one.
+  do A scarf on the washing line has frozen in mid-flap, flying sideways with no wind at all. You reach up.
+  find wear:canvas-trousers | Canvas trousers, frozen in a sitting shape. They thaw into the best trousers you have had in years.
+  find keep:Clothes Peg Doll | A peg with a face drawn on it and a scrap of wool for hair. A child made her, and she held up the socks.
+  find none | The shirt snaps in half. You put it back on the line. That is how they will find it.
+  find coins:5 | A frozen shirt pocket gives up five coins, flat and cold as coins can be.
+  find tal | Pegged among the socks: a little charm, hung out to dry like everything else.
+
+arch lost-sledge-train | sled | 4 | Lost Sledge Train
+  do A line of sleds, roped nose to tail, lies half under the snow. The lead sled points into a drift.
+  do You find a whole sledge train buried on the plain, rope still taut between each sled. You dig at the last one.
+  do The lost sledge train stretches a hundred paces under the snow, a frozen caterpillar. You brush off a load.
+  do Snow has swallowed the sledge train to its rails, but the bells on the harness still show. You follow them.
+  find tal+ | In the lead sled's box: a charm on a cord, kept by whoever drove. It is warm, as if just taken off.
+  find coins:80 | A strongbox on the middle sled. Herd money, a whole season's sales. Eighty coins.
+  find wear:snow-goggles | Bone snow goggles hang on the lead sled's post, slits cut thin against the white glare.
+  find keep:Sledge Train Bell | A harness bell from the lead deer. It rang the whole way here, and would ring the way home.
+  find lore | A tally carved on the rail: 30 DEER, 6 SLEDS, 4 OF US. THE DEER KNOW THE WAY. TRUST THE DEER.
+
+# ---- one-offs ----
+
+one reindeer-bell | boot | 2 | Lost Reindeer Bell
+  do A copper bell lies in the snow, its collar strap snapped. The snow round it is trampled with hooves.
+  find keep:Lead Reindeer's Bell | The bell of the lead deer, by its size. The herd will be wandering now. You hope not far.
+
+one ice-stool | crate | 2 | Ice Fishing Stool
+  do A three-legged stool sits by a frozen-over fishing hole, perfectly placed, as if someone just stepped away.
+  find buff:bite:8:20 | You sit on it, just to see. The view of the ice is very good. You will fish better for having sat.
+
+one old-snowman | shrine | 2 | Old Snowman
+  when winter
+  hint A lump of grey slush on the plain, with two coals in it. Come back when the snow does.
+  do A snowman stands alone on the plain: coal eyes, antler arms, a scarf of frozen moss. He has been here all winter.
+  find keep:Snowman's Coal Eye | You borrow one coal eye. He looks at you with the other, unbothered. He has seen worse.
+
+one sauna-stones | campfire | 3 | Sauna Stones
+  wait You light a fire under the old sauna stones and leave it to heat them. They will be ready on your next visit.
+  do The sauna stones are hot. You splash snow on them and step into the cloud of steam.
+  find buff:stamina_regen:15:30 | You sit in the steam until your bones are soft. Then you roll in the snow, because those are the rules.
+
+one mammoth-tusk | bones | 5 | Mammoth Tusk
+  do A curved tusk longer than you are tall pokes from a melting bank. Something walked here before the herders.
+  find keep:Mammoth Ivory Chip | A chip of the old tusk, brown with age. It belonged to something that saw a very different world.
+
+one dog-harness | boot | 2 | Dog Harness
+  do A small dog harness lies on the snow, one buckle undone, as if the dog decided to go and do something else.
+  find lore | Stitched inside the collar: PIP. WILL WORK FOR FISH. Under it, in another hand: WILL NOT WORK.
+
+one frozen-falls | stone | 4 | Frozen Falls
+  rod 4
+  hint Something hangs frozen in the waterfall high above, glinting. You would need a long cast to reach it.
+  do You cast up at the frozen waterfall and your hook catches the glint. Ice tinkles down around you.
+  find tal+ | A charm, frozen mid-tumble in the falls, comes down on your line like a fish from the sky.
+
+one song-post | shrine | 3 | Herder's Song Post
+  do A post is carved with lines of little marks, like notes, from top to bottom. A herder's song, written for the wind.
+  find lore | You hum it as best you can. Somewhere behind the ridge, a deer lifts its head. The song still works.
+
+one old-ice-hole | trap | 3 | Old Ice Hole
+  rod 2
+  hint An old fishing hole has skinned over with ice, and something dark sits in the water beneath.
+  do You break the skin of ice over the old hole and drop a hook. It snags on something heavy.
+  find keep:Iced Tackle Tin | A tackle tin, sealed tight. Inside, dry: hooks, lures, and a photo of a girl holding a huge fish.
+
+one musk-ox-wool | feather | 2 | Musk Ox Wool
+  do A thick hank of musk ox wool has blown up against a rock, soft as smoke, warm even in the snow.
+  find keep:Musk Ox Wool | Softer than anything you own. Herders spin it into the finest yarn. You just hold it a while.
+
+one mitten-on-a-pole | boot | 2 | Mitten on a Pole
+  do A red mitten has been stuck on top of a marker pole, thumb up. Someone lost it and someone else found it.
+  find none | You leave it there. Whoever lost it will see it from far off and laugh.
+
+one tent-frame | log | 2 | Tent Frame
+  do The bare poles of a herders' tent stand in a ring on the snow, the skins taken on to the next camp.
+  find wood:5 | Two poles are cracked and left behind on purpose. Five lengths of good dry birch.
+
+one grandpas-flask | bottle | 3 | Grandpa's Flask
+  do A flask lies on the snow, the drink inside frozen solid. A label says GRANDPA'S, DO NOT TOUCH.
+  find bait:fey-lure:1 | When you knock out the ice, a strange lure drops out with it. Grandpa had secrets.
+
+one herders-memorial | cairn | 4 | Herders' Memorial
+  do A low ring of stones stands on the ridge, each with an antler set on top. You count them: twenty three.
+  find lore | One stone has no antler yet. A fresh one lies beside it, ready. The herders always plan ahead.
+
+one sun-stone | stone | 5 | Sun Stone
+  when clear
+  hint A flat stone with a hole bored through it faces south. On a clear day the sun might look through.
+  do On a clear day the low sun shines straight through the hole in the stone and lays a bright coin of light on the snow.
+  find tal+ | Where the light falls you dig, and there is a charm, as the herders always said there would be.
+
+one school-slate | crate | 3 | School Slate
+  do A school slate in a wooden frame lies on the snow. The herders' travelling school must have passed.
+  find lore | On the slate, in chalk: 14 CHILDREN. 3 TEACHERS. 1 DOG. The dog has been underlined twice.
+
+one bone-skates | boot | 3 | Bone Skates
+  do A pair of skates made of polished bone lies on the lake edge, laces tied together.
+  find buff:walk:12:20 | You strap them on and fly across the ice, badly, then well. Your legs remember for hours.
+
+one trappers-line | trap | 3 | Trapper's Line
+  do A line of wire snares runs along the willow scrub, each one sprung and empty. The trapper never came to check.
+  find coins:25 | At the end of the line, a cache tin: the trapper's fur money, twenty five coins, never collected.
+
+one night-sled | sled | 5 | The Night Sled
+  when night,midnight
+  hint Two runner tracks cross the snow from nowhere to nowhere. You might see what made them after dark.
+  do At night a sled glides across the plain with no deer and no driver, bells ringing, and stops beside you.
+  find tal+ | On its seat is a charm, and a note: YOU LOOKED COLD. Then the sled is just snow again.
+
+one ice-pike | stone | 4 | Pike in the Ice
+  do Under the clear lake ice lies a pike as long as a sled, frozen mid-turn, one eye looking up at you.
+  find buff:rare:12:25 | You lie on the ice face to face with it for a long time. Rare fish will seem nearer for a while.
+
+one silver-on-the-ice | boot | 4 | Silver on the Ice
+  do Something silver lies on the frozen lake, far from shore. You walk out to it, testing every step.
+  find wear:old-silver-bangle | A silver bangle, engraved: FOR AILI, WHO WALKED HOME ACROSS THE ICE. You hope she got there.
+
+one reindeer-moss | mushrooms | 2 | Reindeer Moss
+  do A patch of reindeer moss grows on a bare rock, grey-green and crunchy. The deer have not found it yet.
+  find bait:earthworm:3 | Under the moss, in a pocket of thawed earth, three worms curl up tight.
+
+one singing-ice | stone | 3 | Singing Ice
+  do The lake ice booms and pings under your feet, like whales talking in a far off room. You lie down to listen.
+  find lore | The herders say it is the lake counting its fish. The numbers go down every year. The lake keeps counting.
+
+one coins-in-the-ice | stone | 2 | Coins in the Ice
+  do Coins lie scattered under the clear ice of a puddle, like fish in a pond. You stamp until it cracks.
+  find coins:12 | Twelve coins, cold enough to stick to your fingers. Somebody's pocket gave way here.
+
+one antler-shrine | shrine | 5 | Antler Shrine
+  feed wood:2
+  hint A shrine of stacked antlers stands over a cold hearth. An offering of firewood is customary.
+  do You lay two sticks of firewood in the antler shrine's hearth. They catch by themselves, and burn blue.
+  find tal+ | In the blue flames a charm appears, as though it had been in the hearth all along, waiting for warmth.
+
+one frozen-fiddle | crate | 5 | The Frozen Fiddle
+  do A fiddle case sits on top of a snowdrift, latched, dry inside. Somebody played for the herders, once.
+  find keep:Herders' Fiddle | The fiddle is whole. Draw the bow and it plays a reel on its own for a bar or two, then waits for you.
+
+one hares-form | burrow | 2 | Hare's Form
+  do A hollow in the snow is shaped exactly like a hare. The hare sits ten feet away, watching you inspect its bed.
+  find buff:luck:6:15 | The hare thumps once and runs. Herders say a hare that runs left is lucky. It ran left.
+
+one iron-kettle | boot | 2 | Iron Kettle
+  do A blackened kettle hangs from a tripod over a fire long dead, a lump of ice where the tea should be.
+  find bait:honey-bait:2 | Next to it, a jar of cloudberry honey frozen into a brick. You chip off enough for two baits.
+
+one map-stone | stone | 3 | Herders' Map Stone
+  do A flat boulder is scratched all over with lines: rivers, ridges, and little deer heading for the summer grounds.
+  find buff:fish_speed:8:20 | The map shows every good lake for a week's walk. You memorise the fish marks.
+
+one herd-dog | burrow | 3 | Herd Dog in the Snow
+  feed minnow
+  hint A shaggy herd dog lies curled in a snow hollow, watching you hopefully. It looks like it missed dinner.
+  do You give the herd dog a minnow. It eats it in one gulp, wags its whole back half, and digs in the snow for you.
+  find keep:Herd Dog's Collar Tag | It digs up a collar tag: PIP. So this is Pip. Pip will not work, but Pip will dig.

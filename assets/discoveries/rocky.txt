@@ -1,0 +1,336 @@
+# Rocky uplands: cairns, scree, goats, quarries, shepherds.
+site rocky
+
+arch scree-slope | stone | 1 | Scree Slope
+  do You pick your way across the scree, and a slab shifts under your heel with a sound like a dropped plate.
+  do A tongue of loose scree spills down from the crag. You kneel and sift the flat stones with your hands.
+  do The scree has slid in the night and laid bare a fresh scar of pale rock. You poke at it.
+  do You lever up a broad slate from the scree. Beneath, everything is cold and grey and surprised.
+  do Scree clatters down past you from somewhere higher up. You wait, then dig where it settled.
+  find bait:cricket:3 | Crickets, pale from living under stone, spring out in every direction. You catch three.
+  find coins:8 | A little stack of coins, wedged flat between two slates as though someone was saving them for the climb back.
+  find keep:Split Slate Arrowhead | A sliver of slate, knapped to a point. It is older than the path, and older than the people who made the path.
+  find tal | Under the last stone lies a small carved thing, worn smooth by years of rock grinding over it.
+  find none | Nothing. The scree shrugs and slides another inch toward the valley.
+  find buff:walk:6:15 | You find the knack of it: weight forward, small steps, trust the slide. Your feet stay clever for a while.
+
+arch waymark-cairn | cairn | 1 | Waymark Cairn
+  do A waymark cairn stands knee high on the ridge. You add a stone to the top, as is polite.
+  do You circle the waymark cairn. Someone has tucked something into a gap near its base.
+  do The waymark cairn leans downhill like it is tired of pointing. You straighten the top stones.
+  do You rest a hand on the cold top of the waymark cairn and look along the line it marks.
+  do A waymark cairn, green with lichen on the north side. You pull out a loose stone near the bottom.
+  find lore | Scratched into the base stone: TWELVE CAME UP. Below, in a newer hand: NINE WENT DOWN.
+  find coins:5 | Five coins, left as a toll. You take them, and promise the cairn you will pay it back some day.
+  find keep:Shepherd's Tally Stick | A notched hazel stick, one notch per sheep. Somebody stopped counting at forty one.
+  find bait:earthworm:2 | Two worms have found the one damp spot in the cairn and refuse to say how.
+  find tal | Inside the cairn, in a hollow left on purpose, sits a small charm wrapped in a twist of wool.
+  find buff:luck:5:20 | Beyond the cairn, the path drops away into a valley full of light. It puts you in a lucky frame of mind.
+
+arch goat-skull | bones | 1 | Goat Skull
+  do A goat skull rests on a boulder, horns curled back like a question mark. You turn it over.
+  do You find a goat skull wedged in a crack, looking out at the weather with great patience.
+  do Someone has set a goat skull on a pillar of piled stones. You lift it down carefully.
+  do The goat skull is bleached nearly white and smaller than you expected. You peer into the eye holes.
+  find none | A spider lives in it now and has made that very clear.
+  find keep:Goat Horn Button | Rattling inside the skull: a button carved from goat horn, still threaded with a scrap of blue.
+  find bait:cricket:2 | Two crickets have moved into the brain pan. They object, then leap into your tin.
+  find tal | Lodged behind the teeth is a little carved charm. The goat kept it safe for years.
+  find lore | Someone has painted a name on the forehead: OLD BESS. Under it: SHE KNEW EVERY PATH.
+
+arch shepherds-box | crate | 1 | Shepherd's Box
+  do A wooden box sits tucked under an overhang, lid weighted with a flat stone. You lift the stone off.
+  do You find a battered shepherd's box in the lee of a wall, latch rusted open. You peek inside.
+  do A shepherd's box, painted green once, is wedged where the wind cannot reach it. You ease the lid up.
+  do You crouch by a squat wooden box stowed in a rock cleft and work its stiff lid loose.
+  do The shepherd's box creaks open on leather hinges. It smells of tar, wool and old cheese.
+  find wood:2 | Dry kindling, split thin and stacked neat, left for whoever gets caught out up here next.
+  find bait:earthworm:4 | A tin of worms in damp moss, labelled in pencil: FOR THE TARN. DO NOT EAT.
+  find coins:12 | A cloth purse, heavy for its size. A note says FOR THE NEXT ONE, and you suppose that is you.
+  find keep:Tin of Hoof Salve | A little tin of hoof salve, half used, with a thumbprint pressed in the wax.
+  find wear:fingerless-gloves | Folded on top: wool gloves, fingers cut off for working gate latches with cold hands.
+  find lore | A ledger of the flock, mostly crossed out. The last page says only: KEPT THE DOG. KEPT THE HUT.
+
+arch quarry-barrow | wheel | 2 | Quarry Barrow
+  do An old quarry barrow lies on its side, iron wheel rusted solid. You tip it upright.
+  do You kick at the abandoned barrow. Its wheel squeals, turns half a circle, then gives up.
+  do A barrow full of rainwater and broken stone sits at the quarry lip. You tip it out.
+  do Somebody left a stone barrow here mid-job and never came back for it. You search the tray.
+  find keep:Quarrier's Chalk Stub | A stub of red chalk, used for marking where to cut. It has written its last line.
+  find coins:14 | Under the tray, pressed into the mud, a handful of coins: a week of somebody's wages.
+  find wood:3 | The barrow's handles come off clean. Seasoned ash, good for burning.
+  find tal | Tied to the axle with wire: a carved charm, the kind quarry folk hang where things might break.
+  find buff:stamina_regen:8:15 | You push the barrow a few yards for the sheer joy of it, and come away warm and loose in the shoulders.
+  find none | The wheel falls off. You put it back on. It falls off again. You leave the barrow to its peace.
+
+arch marmot-burrow | burrow | 1 | Marmot Burrow
+  do A marmot burrow opens under a boulder, the earth around it scratched smooth. You lean in close.
+  do You hear a sharp whistle as you near the burrow. Something fat and brown vanishes down it.
+  do The marmot burrow has a front porch of flattened grass. You kneel at the doorstep.
+  do You lie flat beside the marmot burrow and reach in up to the elbow, which is brave.
+  find bait:earthworm:3 | The marmot has been digging for you, it seems. Three worms wriggle in the spoil heap.
+  find keep:Chewed Pencil | A pencil, gnawed to half its length. The marmot has been doing its accounts.
+  find coins:4 | The marmot's hoard: four coins, a bottle cap and a single dried pea. You take the coins only.
+  find none | The marmot pops up ten feet away and whistles at you, scandalised. You withdraw.
+  find tal | Down the burrow, among the bedding grass, lies a little carved charm that is not the marmot's.
+
+arch rusted-snare | trap | 2 | Rusted Snare
+  wait You reset the old snare, loop and peg, the way a trapper once showed you. It will take a night or two.
+  do The snare is set again, its loop trembling in the wind between two rocks. You check it.
+  do You check the wire snare by the goat track. The peg has held.
+  do You crouch over the reset snare. Something has been here, and been clever.
+  do The snare you set sits quiet in the heather, wire glinting. You lift the loop.
+  find bait:cricket:4 | No hare, but crickets have tangled themselves in the heather around it. You collect four.
+  find keep:Trapper's Brass Tag | Snagged in the loop: a brass tag stamped with a number. Some trapper's licence, long expired.
+  find coins:9 | A trapper passing by has left coins on the peg, payment for minding the line.
+  find none | The snare is sprung and empty, and a hare has left a perfectly round pellet beside it. A comment.
+  find wear:fox-fur-cuffs | Hung on the peg with a note, FOUND YOUR SNARE, HERE, FOR THE COLD: cuffs of old fox fur.
+
+arch old-fire-ring | campfire | 1 | Old Fire Ring
+  do A ring of blackened stones sits in a hollow out of the wind. You stir the cold ash with a stick.
+  do You find an old fire ring where the drovers stop. The ash is grey and days old.
+  do Someone's fire burned out here, leaving a circle of cracked stones. You sit a moment on the log beside it.
+  do You kneel at the old fire ring and blow into the ash, just in case.
+  find wood:2 | Two half-burned branches, good for another fire. Waste not.
+  find keep:Tin Cup With a Dent | A tin cup, dented exactly where a thumb goes. Someone drank a lot of tea here.
+  find buff:stamina_regen:6:20 | A last ember wakes under your breath. You warm your hands until it gives out.
+  find bait:earthworm:2 | Under the warm stones the ground is soft, and two worms have come up to enjoy it.
+  find lore | A charred scrap of paper in the ash reads: ...AND IF THE MIST COMES DOWN, STAY PUT, AND SING...
+  find coins:3 | Three coins, blackened, raked out of the ash. Somebody's pocket had a hole.
+
+arch snagged-wool | feather | 1 | Snagged Wool
+  when wind
+  hint The wire fences are bare today. On a windy day the fleece goes wandering.
+  do A tuft of wool flutters from a thorn on the wall. You pick it free.
+  do You find a ragged knot of fleece caught on a rusted fence wire, grey with weather.
+  do Snagged wool rolls past in the wind like a small cloud. You stamp on it.
+  do A long streamer of wool hangs from a briar, cracking in the gusts. You wind it round two fingers.
+  find keep:Hank of Black Wool | A hank of black wool, from the one black ewe every flock seems to have.
+  find tal | Wound inside the fleece is a tiny carved charm. A shepherd tied it there, or a sheep found it.
+  find bait:cricket:2 | Two crickets fall out of the fleece, offended.
+  find none | Just wool. You stuff it in your pocket anyway. It will come in handy, or it will not.
+  find buff:luck:4:15 | The wool is soft and warm from the sun. It is very hard not to be cheerful about it.
+
+arch boundary-post | shrine | 3 | Boundary Post
+  do A carved boundary post leans in the heather, one face worn blank. You trace the marks on the other.
+  do You find a squat boundary stone with a hole bored through it. You put your eye to the hole.
+  do The boundary post has offerings left on it: a pebble, a button, a coin. You add your own pebble.
+  do You scrape the moss off the boundary post. Two parish names come up, both of them lost villages.
+  do The boundary post stands where three walls meet. You touch each wall in turn, as the old rhyme says.
+  find tal+ | In the hollow on top, under a slate lid, lies a charm older than the walls.
+  find lore | Past the post you see the next valley, and in it, smoke rising from a chimney. One. You count it.
+  find keep:Parish Beating Rod | A short willow rod, the kind they used to beat the bounds with every spring. Now nobody walks them.
+  find coins:25 | A cache of old coins, laid there to settle some argument about grazing a century ago.
+  find wear:drovers-leggings | Tied round the post: oiled leggings, left by a drover who crossed here once too often to need them.
+
+arch quarry-face | stone | 3 | Old Quarry Face
+  do The old quarry face rises in sharp grey steps. You run a hand along a line of chisel marks.
+  do You climb the bottom ledge of the quarry face and look into a drill hole that was never used.
+  do A slab hangs half cut from the quarry face, held by a ridge of rock no thicker than a book. You step lightly.
+  do You tap the quarry face with a pebble. One spot rings hollow.
+  find keep:Mason's Mark Chip | A chip of stone bearing a mason's mark: a little fish. Someone signed their work.
+  find tal+ | Behind a loose block, in a pocket of crystal, nestles a charm the quarrymen must have hidden.
+  find coins:30 | A tobacco tin of coins, pay for stone that was cut and never collected.
+  find lore | Chiselled small, low down: WE CUT THE CHAPEL FROM THIS FACE. THE CHAPEL IS GONE. THE HOLE REMAINS.
+  find buff:rare:8:20 | Water seeps from the cut, sweet and cold. You drink. Things look sharper for a while.
+
+arch crevice-fungus | mushrooms | 2 | Crevice Fungus
+  when rain
+  hint Grey crusts sit dry and shut in the crevice. Rain would open them.
+  do Rain has woken the fungus in the crevice. Pale caps unfurl along the crack. You reach in.
+  do You find grey fungus swollen fat with rain, crowding a crack in the boulder. You pick around it.
+  do The wet crevice is lined with soft little fungus, brown and gold. You part them carefully.
+  do Rain runs down the crevice, and the fungus there opens like a row of tiny umbrellas. You look closer.
+  find bait:earthworm:4 | Worms have come up the crevice to drink, four of them, slick and shining.
+  find tal | Under the dripping caps lies a small carved charm, set there as though on a shelf.
+  find keep:Dried Puffball | A puffball, dry inside despite the rain. Squeeze it and it smokes. You will want to keep that.
+  find buff:bite:7:15 | The smell of wet stone and mushroom clears your head. Fish will be biting, you are sure of it.
+  find lore | Scratched into the rock above: GRAN SAYS NOT THE GREY ONES. Then, smaller: GRAN WAS RIGHT.
+
+arch glowing-crack | stone | 3 | Glowing Crack
+  when night,midnight
+  hint There is a crack in the boulder, dull and ordinary in daylight. Something in it might show after dark.
+  do A thin green light leaks from a crack in the boulder. You kneel and press your face near.
+  do The crack in the rock glows faintly, like a lamp turned low. You follow it down with a finger.
+  do You find a crack shining softly in the dark, steady as a held breath. You prise at the edge.
+  do Under the stars, a seam in the boulder glows the colour of weak tea. You lean on the rock and peer in.
+  find bait:glowfly:3 | The light is glowflies, crammed in a hollow to keep warm. Three come away with you.
+  find tal+ | Deep in the glow sits a charm that hums under your thumb.
+  find lore | Lit from within, the crack shows letters: a list of names, carved by a hand that did not know light would come.
+  find keep:Glowing Pebble | A pebble that keeps the glow even when you close your hand. It fades by morning, then returns.
+  find buff:luck:10:20 | The light washes over your hands. You are glad you came up here, at night, alone, with the stars.
+
+arch tumbled-wall | stone | 2 | Tumbled Wall
+  do A dry stone wall has tumbled across the path. You lift a capstone back where it belongs.
+  do You pick over a tumbled wall where the sheep have pushed through. The stones are warm on top.
+  do A stretch of wall lies in a heap, as if it simply got tired. You dig into the rubble.
+  do You step over the tumbled wall and look back along the line of it, up and over the hill.
+  do Part of a stone wall has slumped into a gap. You pull out a long through-stone.
+  find keep:Waller's Hammer Head | The iron head of a walling hammer, handle long rotted. Every wall here passed through it.
+  find coins:7 | Coins slotted between the stones, for luck or for safekeeping. Either way, yours now.
+  find bait:cricket:3 | Crickets, three of them, sing from the warm rubble until you bag them.
+  find wood:1 | A fence rail that once filled the gap. Dry, light, good for a small fire.
+  find tal | Built into the wall's heart, where nobody would see, is a little charm. Wallers keep their customs.
+  find none | A lizard regards you from the top stone. It was here first. You go.
+
+arch dropped-glove | boot | 1 | Dropped Glove
+  do A single leather glove lies on a rock, fingers curled up like it is asking for something.
+  do You find a glove wedged in the scree, palm worn shiny from rope. You shake it out.
+  do A lost glove is pinned under a pebble, as if someone meant to come back for it. You lift the pebble.
+  do The glove lies in the path, stiff with cold. You pick it up and turn it inside out.
+  find coins:6 | Six coins tumble out of the thumb. A secret pocket, not so secret now.
+  find keep:Climber's Knot Card | Tucked inside: a card of knots drawn in pencil. Somebody was learning. Somebody learned.
+  find bait:cricket:1 | One cricket inside the thumb. It is very small and very loud.
+  find wear:cairn-builders-gloves | The glove has its pair after all, pushed under the rock: thick working gloves, stone dust ground in.
+  find none | Just a glove. You set it on a cairn, fingers up, for whoever lost it to see from far off.
+
+arch hermits-shelf | crate | 4 | Hermit's Shelf
+  do High in a rock face, a shelf has been cut and filled with odds and ends. You reach up and pull them toward you.
+  do You find a rough shelf hidden behind a curtain of ivy. Someone lived here once, alone, a long time.
+  do A hermit's shelf, cut into the cliff and lined with flat stones. You blow the dust away.
+  do Behind a boulder, the hermit's shelf holds jars, tins and a wooden spoon worn to a sliver. You sort through.
+  find tal+ | In a jar sealed with wax: a charm, and a note that reads FOR WHOEVER IS NEXT. TRY TO BE KIND.
+  find keep:Hermit's Almanac | A homemade almanac. Every day for nine years records the weather and one good thing.
+  find coins:60 | A sock of coins. The hermit never spent a penny. There was nowhere up here to spend it.
+  find lore | Scratched on the shelf: I CAME UP TO BE ALONE. NOW EVERYONE IS ALONE. I SHOULD GO BACK DOWN.
+  find buff:xp:12:25 | You read the hermit's notes about fish and water. The hermit knew things. Now you do too.
+  find wear:moss-patched-breeches | Folded neat on the shelf: breeches patched with moss and wool, warm as a hug.
+
+# ---- one-offs ----
+
+one cairn | cairn | 2 | Cairn
+  do A neat cairn stands alone on a flat rock, each stone chosen and balanced with great care.
+  find lore | they say stacked stones are bad, breaks the "leave no trace principle"...
+
+one muffled-goat-bell | boot | 2 | Muffled Goat Bell
+  do A dented goat bell lies in a puddle, its clapper tied up with grass so it would not ring.
+  find keep:Muffled Goat Bell | Someone silenced it to sneak the goat past a sleeping farmer. The goat, you suspect, was in on it.
+
+one goat-on-the-rock | stone | 3 | The Goat on the Rock
+  feed wood:1
+  hint A goat stands on a boulder, staring down at you, and will not budge. It looks hungry for something it should not eat.
+  do You hold up a stick of firewood. The goat eats it slowly, keeping eye contact, then hops down.
+  find tal | Where the goat was standing, worn into a hollow by years of hooves, lies a small carved charm.
+
+one crook-in-the-rock | shrine | 2 | Crook in the Rock
+  do A shepherd's crook is jammed upright in a crack, hung with a faded red ribbon.
+  find lore | Burnt into the handle: TOM AYRE, 61 YEARS ON THIS HILL. The ribbon is newer. Somebody still comes.
+
+one powder-box | crate | 3 | Quarry Powder Box
+  do A tin box stencilled DANGER sits at the quarry edge. You open it very, very slowly.
+  find coins:40 | No powder, thank goodness. Just the quarry's last payroll, never handed out.
+
+one echo-gully | stone | 3 | Echo Gully
+  do You shout your name down the gully. It comes back three times, then a fourth, in a voice that is not yours.
+  find buff:luck:10:20 | The fourth voice adds: GOOD FISHING. You decide to take this at face value.
+
+one mist-whistle | feather | 3 | Shepherd's Whistle
+  when fog
+  hint A thin tin whistle hangs on a thorn. In clear air it is just tin. Shepherds blew them in the mist.
+  do In the fog you blow the tin whistle on the thorn. Far off, a dog barks once, then nothing.
+  find wear:reed-whistle-cord | The whistle's cord is plaited reed and wool. You hang it round your neck, and the fog seems less lonely.
+
+one rams-horns | bones | 2 | Ram's Horns
+  do Two curled ram's horns lie in the heather, still joined by a sliver of skull, heavy as a pair of boots.
+  find keep:Polished Horn Tip | One tip has been rubbed by hand to a dark shine. Someone carried this ram a long way.
+
+one bothy-key | boot | 2 | Bothy Key
+  do A big iron key hangs on a nail driven into a boulder, miles from any door.
+  find lore | The bothy it opened fell down years ago, but somebody still oils the key and hangs it back up.
+
+one ore-cart | wheel | 4 | Ore Cart in the Adit
+  rod 4
+  hint An ore cart sits deep in a flooded adit, out of reach. A long cast might hook it.
+  do You cast into the flooded adit and hook the cart's rim. It rolls toward you on rails nobody has used in decades.
+  find tal+ | In the cart, under black water and red rust, sits a charm the miners left for the mountain.
+
+one lambing-pen | crate | 2 | Lambing Pen
+  do A pen of hurdles leans against a rock, straw still in it from last spring's lambs.
+  find bait:earthworm:5 | The old straw has rotted down to rich black stuff, full of worms. Five come with you.
+
+one shepherds-seat | stone | 2 | Shepherd's Seat
+  do A flat stone has been set on two others to make a seat facing the valley. You sit.
+  find buff:stamina_regen:10:20 | You sit until your breath slows to match the clouds. Good shepherds always knew where to sit.
+
+one watcher-stone | shrine | 5 | The Watcher Stone
+  when fullmoon
+  hint A tall stone with a weathered face carved into it. Its eyes are shallow cups, dry and empty tonight.
+  do Under the full moon, the Watcher's eyes brim with dew. You look where it is looking.
+  find tal+ | Its gaze falls on a hollow at your feet. A charm sits there, bright as if left this morning.
+
+one giants-thumb | stone | 4 | Giant's Thumb
+  do A pillar of rock sticks up from the hillside like a thumb. Someone has climbed it and left a cairn on top.
+  find keep:Summit Pebble | From the tiny summit cairn, a white pebble with three words scratched on it: I MADE IT.
+
+one goatherds-cheese | crate | 3 | Cheese in the Rocks
+  do A wheel of cheese is wrapped in cloth and wedged in a cold crevice to age. It smells like a decision.
+  find buff:stamina_regen:12:25 | You take one slice and scratch a thank you on the rock. The cheese is magnificent.
+
+one shepherds-sling | boot | 2 | Shepherd's Sling
+  do A leather sling lies coiled on a rock, the pouch worn soft from a thousand pebbles.
+  find keep:Shepherd's Sling | With it, a boy once kept foxes off a whole flock. The pouch still holds his last pebble.
+
+one counting-stone | stone | 3 | Counting Stone
+  do A boulder is covered in tally marks, hundreds of them, in groups of five. The last group has only four.
+  find lore | At the bottom, carved deep: ONE FOR EVERY ONE WE LOST. Nobody has made the fifth mark. Nobody wants to.
+
+one dogs-cairn | cairn | 3 | Dog's Cairn
+  do A small cairn, set apart, has a worn leather collar laid around its top stone.
+  find lore | The collar tag reads FLY. Beneath it: BEST DOG ON THE FELL. BROUGHT EVERY ONE OF THEM HOME. EVERY TIME.
+
+one bothy-hearth | campfire | 2 | Bothy Hearth
+  wait You lay a fire in the old bothy hearth and bank it under turf. It will keep till you are back.
+  do You come back to the bothy and lift the turf off. The banked fire is still alive, a red eye under the ash.
+  find wood:5 | Someone has used the fire and paid their way: a stack of five split logs beside the hearth.
+
+one pilgrims-post | shrine | 4 | Pilgrims' Post
+  do A post on the pass is hung with dozens of bootlaces, tied by everyone who has walked over to the sea.
+  find wear:pilgrim-wraps | Wound round the foot of the post: pilgrim wraps, left by someone who no longer needed them. You add a lace.
+
+one quarry-tin | boot | 2 | Quarry Tin
+  do A tobacco tin lies on a slab of cut stone, half lid, half rust. Something inside rattles.
+  find coins:15 | Coins and a note: FOR BEER, WHEN WE FINISH. They did not finish. Have a beer for them.
+
+one fairy-ring | mushrooms | 3 | Ring of Toadstools
+  when autumn
+  hint A ring of dead grass marks the slope, as if something sat here. In autumn it might show what.
+  do A ring of tawny mushrooms has come up on the slope, perfectly round. You step inside it, because who would not.
+  find bait:fey-lure:1 | In the very middle sits a lure made by no hand you know. It glimmers. You take it, politely.
+
+one tarn-bottle | bottle | 3 | Bottle in the Tarn
+  rod 3
+  hint A bottle bobs in the tarn below the crag, just out of reach. A cast might snag it.
+  do You cast to the bottle bobbing in the tarn and draw it in, neck first, beaded with cold water.
+  find keep:Message From the Tarn | A note inside: IF FOUND, I AM STILL UP HERE. COME FOR TEA. A map on the back, with an X and a teapot.
+
+one shepherds-calendar | stone | 5 | Shepherd's Calendar
+  do Thirteen stones stand in a ring, one taller than the rest. Its shadow touches a different stone every month.
+  find tal+ | Under the stone the shadow points to today, a charm waits, as if the calendar had been expecting you.
+
+one lost-ewe | burrow | 3 | Lost Ewe
+  do A lone ewe is tucked into a hollow under a rock, chewing, entirely unbothered by being lost.
+  find buff:walk:10:20 | You walk her down to the wall and over. She trots off to her flock without thanks. You walk tall anyway.
+
+one stone-fish | stone | 4 | Stone Fish
+  do A slab by the path has a fish in it: a perfect fish of stone, every scale and fin, swimming nowhere for ever.
+  find keep:Fossil Fish Scale | A loose chip of the stone fish comes away in your hand. It is the oldest fish you will ever catch.
+
+one struck-rowan | log | 4 | Struck Rowan
+  when storm
+  hint A lone rowan grows from a crack in the crag. In a storm, they say, it shows you something.
+  do Lightning lights the rowan white for an instant. In the flash you see a hollow in its trunk you never noticed.
+  find tal+ | In the hollow is a charm, still warm. Rowan keeps off bad luck. Lightning, apparently, brings the good.
+
+one last-quarryman | shrine | 5 | The Last Quarryman
+  do A life-size figure is carved into the quarry wall, chisel raised, mid-strike. His face is very carefully made.
+  find lore | At his feet: HE CARVED HIMSELF WHEN THE OTHERS LEFT, SO THERE WOULD BE TWO OF US. Signed by the same hand.
+
+one highest-cairn | cairn | 5 | The Highest Cairn
+  when clear
+  hint The top cairn is lost in cloud. On a clear day you could see what it was built to see.
+  do On a clear day you climb to the highest cairn. Every valley is laid out below you like a map.
+  find buff:rare:15:30 | From here you can see all the water in the world, and where the fish are thickest. You will remember.
+
+one old-billy | bones | 5 | Skull of the Old Billy
+  do An enormous goat skull sits on a boulder, horns sweeping out wider than your arms. Goats give it a wide berth.
+  find wear:bone-bead-bracelet | Threaded on one horn: a bracelet of carved bone beads. Herders say the old billy wore it in his prime.

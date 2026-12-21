@@ -243,6 +243,7 @@ pub fn build(s: &Sources) -> Vec<Stack> {
             Category::Mineral => Tab::Ore,
             Category::Misc if name == "Shiny Charm" => Tab::Quest,
             Category::Misc => Tab::Junk,
+            Category::Keepsake => Tab::Trinkets,
         };
         let rarity = ore.map(|o| o.tier.clamp(1, 5) as u8).unwrap_or(1);
         let value = ore.map(|o| o.value).unwrap_or(0);

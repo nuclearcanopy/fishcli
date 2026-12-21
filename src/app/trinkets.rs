@@ -67,6 +67,7 @@ impl App {
     pub(crate) fn tal_with(&self, stat: Stat, ctx: &Ctx) -> f32 {
         let p = &self.player;
         effects::total(stat, ctx, &p.accessories.tracker, p.accessories.active().chain(p.wardrobe.active()))
+            + self.finds.boost(stat, ctx.secs)
     }
 
     /// `1 + tal/100`, floored so a pile of penalties cannot zero a stat.
@@ -95,6 +96,9 @@ impl App {
                     sums[e.stat as usize] += e.amount;
                 }
             }
+        }
+        for s in Stat::ALL {
+            sums[s as usize] += self.finds.boost(s, ctx.secs);
         }
         Stat::ALL.iter().map(|s| (*s, sums[*s as usize])).filter(|(_, v)| v.abs() >= 0.5).collect()
     }
@@ -248,8 +252,7 @@ impl App {
     /// One-time search of a curio: a fair chance of a talisman tied to
     /// where it stands.
     pub(crate) fn search_curio(&mut self, x: i32, y: i32) {
-        let key = (self.world.dim, x, y);
-        if !self.curios_searched.insert(key) {
+        if !self.finds.spent.insert(crate::discoveries::pack(self.world.dim, x, y)) {
             return;
         }
         let biome = matches!(self.world.dim, crate::world::Dimension::Surface).then(|| self.world.biome(x, y));
@@ -371,6 +374,7 @@ impl App {
             knows: self.knows_all(),
             totals,
             recipes,
+            finds: &self.finds,
         }
     }
 

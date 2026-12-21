@@ -1,0 +1,338 @@
+site forest
+
+# ---------------------------------------------------------------- archetypes
+
+arch rotting-stump | log | 1 | Rotting Stump
+  do A rotting stump stands at knee height, soft as cake. You break off the top with your hands.
+  do You kick a rotting stump and the whole side gives way in a shower of red crumbs.
+  do A stump furred with moss stands in a patch of light. You dig your fingers into the soft heart.
+  do You sit on a rotting stump. It decides, slowly, that it is no longer a seat.
+  find bait:earthworm:3 | The heartwood has gone to rich red mulch, and the worms in it are enormous.
+  find wood:2 | The outer ring is still sound. You prise off a couple of good dry pieces for the fire.
+  find keep:Iron Felling Wedge | An iron wedge, rusted into the wood, left there on the day the tree came down.
+  find tal | In a hollow where a root once ran, there is a small carved charm, dry and patient.
+  find none | A beetle the size of your thumb rears up and hisses at you. You leave it the stump.
+  find bait:cricket:2 | Two crickets jump out, then sit on your boot looking unsure what to do next.
+
+arch foresters-woodpile | log | 1 | Forester's Woodpile
+  do A woodpile is stacked between two trees, neat as bricks, roofed with bark. You take from the end.
+  do You find a woodpile gone green with moss, every log split the same careful way.
+  do The woodpile leans badly. You restack the top row so it will not fall on anyone.
+  do You pull a log from a forester's woodpile and the pile shifts and settles with a sigh.
+  find wood:4 | Seasoned and dry. Whoever stacked it would want it burned, not rotting.
+  find wood:6 | You load your arms. There is enough here to keep a hearth going for a week.
+  find keep:Forester's Tally Stick | A notched stick tucked into the pile: one cut for every cord. The tally stops at forty-three.
+  find bait:earthworm:2 | Beneath the bottom row the ground is black and full of worms.
+  find coins:6 | A tobacco tin is hidden in a gap between logs, with a few coins and a scrap of a shopping list.
+  find none | A dormouse is asleep in a nest of moss between two logs. You put everything back very quietly.
+
+arch bracket-fungus | mushrooms | 1 | Bracket Fungus
+  do Shelves of bracket fungus climb a dead birch like stairs. You snap off the lowest one.
+  do You find bracket fungus as big as a dinner plate on a fallen trunk. You knock on it. It is hard as wood.
+  do A row of bracket fungus juts from a beech. You run your thumb along the pale underside.
+  do You prise a bracket fungus off its tree, the way tinder-makers used to.
+  find keep:Fungus Cottage Sketch | Someone scratched a tiny drawing of a cottage into the white underside, years ago. It is still there.
+  find tal | Behind the bracket, in a pocket of the bark, a carved charm has been pushed in for safekeeping.
+  find buff:stamina_regen:5:10 | A piece smoulders slowly in your fire and smells of autumn. You stand in the smoke and warm up.
+  find bait:cricket:3 | Crickets have been sheltering behind it. Three of them make a run for it, toward your pocket.
+  find coins:3 | A couple of coins have been tucked behind it, payment for something long forgotten.
+
+arch squirrel-cache | burrow | 1 | Squirrel Cache
+  do A little mound of fresh earth at a beech root has been dug and redug. You scrape it open.
+  do You watch a squirrel bury something, wait until it leaves, and then dig, guiltily.
+  do A squirrel's larder is tucked under the roots of an oak. You ease your hand inside.
+  do You notice the beech mast has been piled in one hollow. You brush it aside.
+  find bait:earthworm:2 | Nuts, mostly, and two worms who were not invited.
+  find coins:4 | Squirrels steal anything shiny. Four coins, polished by small teeth.
+  find keep:Hazelnut Thimble | A hollowed hazelnut with a hole for a finger. A child's thimble, or a squirrel's cup.
+  find tal | Among the nuts is a little carved charm. The squirrel has clearly been saving it for something.
+  find none | Only nuts. You put them all back. The squirrel will never know, but you will.
+
+arch shed-antler | bones | 1 | Shed Antler
+  do A shed antler lies in the leaf litter, tines up. You pull it from the moss.
+  do You trip over a deer antler hidden in the bracken and pick it up to have a look.
+  do A pale antler is caught in a bramble. You work it free without too much bleeding.
+  do You find an antler gnawed at the tips by something small and determined.
+  find keep:Antler Tine Toggle | Someone has carved one tine into a coat toggle and never finished drilling it.
+  find coins:5 | Lying next to it, half buried, are a few coins dropped by whoever came looking for the other one.
+  find wear:bone-bead-bracelet | A cord is looped round the base, threaded with beads carved from the same antler.
+  find tal | A charm hangs from the brow tine on a leather thong, as if the stag wore it.
+  find lore | Antler hunters say a stag drops one, then walks a mile before it drops the other. You look around. Nothing.
+
+arch dropped-mitten | boot | 1 | Dropped Mitten
+  do A wool mitten hangs on a twig, put there by someone who found it and hoped the owner would come back.
+  do You find a mitten lying thumb up in the leaves, waving at no one.
+  do A knitted mitten is frozen into the mud of the track. You prise it up.
+  do You spot one red mitten in the brown leaves. It is the only bright thing for miles.
+  find keep:Mitten Marked Stef | The name STEF is stitched inside the cuff. You keep it, in case anyone named Stef turns up.
+  find coins:3 | There are three coins in the thumb, where children are told to keep their market money.
+  find wear:fingerless-gloves | It is not a mitten after all. The fingers have worn through, and it fits you perfectly.
+  find bait:cricket:1 | A cricket has made a winter home in it. It complains, but comes along.
+  find none | It is soaking wet and smells of dog. You hang it somewhere more visible and move on.
+
+arch waymark-post | shrine | 1 | Waymark Post
+  do A waymark post leans by the path, its arrow pointing firmly into a thicket. You go and look.
+  do You find a carved post at the fork in the track, its painted sign worn off to bare wood.
+  do A waymark post is buried to its shoulders in ivy. You pull the ivy away.
+  do You stop at a waymark post with three arms, all pointing the same way.
+  find lore | Carved on the post: CHARCOAL CAMP 2, VILLAGE 5, THE SEA (TOO FAR). Someone has added, small: HOME.
+  find coins:5 | Travellers have pushed coins into a crack in the post, an old toll nobody collects.
+  find tal | A charm hangs on a nail at the top, the kind people leave to help others find the way.
+  find buff:walk:7:15 | You follow the arrow. It turns out to be the quickest way anywhere.
+  find keep:Painted Arrow Slat | A loose slat with half an arrow painted on it, red. You keep it to point at things.
+
+arch badger-sett | burrow | 2 | Badger Sett
+  feed earthworm
+  hint The sett is huge and the badger in it is grumpy. Worms might put it in a better mood.
+  do You drop a worm at the mouth of the badger sett. A striped face appears, eats it, and grunts.
+  do You leave a worm on the spoil heap outside the sett and step back. The badger comes out like a landlord.
+  do You scatter worms by the badger sett and sit very still. A badger trundles out and tidies them up.
+  do You hold out a worm at arm's length. The badger takes it delicately, as if it had manners.
+  find keep:Badger-Dug Coin | The badger shoves a coin out of its bedding with its nose, older than any coin you have seen.
+  find coins:16 | The badger kicks out a fistful of old bedding, and coins fall from it. Badgers dig deep.
+  find wear:canvas-trousers | The badger has been using a pair of canvas trousers as bedding. It gives them up, grudgingly.
+  find tal | A charm, nosed out from somewhere deep in the sett, lands at your feet.
+  find bait:earthworm:5 | It turns over a log for you, revealing a far better worm supply than yours. Show-off.
+
+arch high-nest | nest | 2 | Old Nest in the Fork
+  rod 3
+  hint A big old nest sits in a fork high in a tree, well out of reach. A long rod might hook it down.
+  do You hook the old nest with your rod tip and ease it down through the branches.
+  do You cast up into the fork of the oak and snag the old nest. It comes down in a slow tumble.
+  do Your line catches the edge of the high nest. You tug, and it drops into your arms with a cloud of dust.
+  do You reach up with the rod and tip the old nest over. Things fall out of it, one by one.
+  find keep:Blue Glass Bead | Whatever built this nest collected shiny things. A blue glass bead is woven into the rim.
+  find coins:10 | Coins are woven into the twigs. Whatever made the nest liked the glint. Nobody has seen one in years.
+  find tal | Woven into the lining is a carved charm, polished by something that sat on it for a long time.
+  find wear:old-silver-bangle | A thin silver bangle is caught in the twigs, stolen from some wrist long ago.
+  find none | Twigs, dust, a very old spider. The spider seems pleased to be down.
+
+arch charcoal-hearth | campfire | 2 | Charcoal Burner's Hearth
+  wait You rake the old charcoal hearth level and stack a cone of sticks under turf, the way the burners did. It needs a day.
+  do You come back to the charcoal hearth. Your stack has burned down to black and silver, still warm.
+  do The hearth you built has smoked overnight. You poke the mound and it crunches like frost.
+  do You lift the turf off your charcoal stack. The smell of it fills the clearing.
+  do Your cone of sticks has gone to charcoal, every piece ringing like pottery when you tap it.
+  find wood:5 | Good charcoal, light and clean. It will burn hotter than anything you could cut.
+  find coins:14 | Someone has left coins on the hearth stone and taken half the charcoal. A fair price.
+  find keep:Burner's Rake Tine | In the ash at the bottom: an iron tine from an old burner's rake, cooked clean and black.
+  find tal | A charm sits in the middle of the ash, unburnt, as if it walked in after the fire.
+  find buff:stamina_regen:8:20 | You warm your hands over the last of the heat and stop being cold for the first time in days.
+
+arch rusted-trap | trap | 2 | Rusted Trap
+  do A rusted gin trap lies in the bracken, jaws open. You spring it safely with a stick.
+  do You find an old snare line strung between two hazels, the wire gone brown. You follow it to its stake.
+  do A trapper's peg trap is staked under a holly. You lift it out with care.
+  do You nearly put your foot in a rusted trap. You spring it with a branch and it snaps like a dog.
+  find keep:Trapper's Brass Tag | A brass tag wired to the chain: a trapper's number and a name, M. HOLT. Nobody by that name is left.
+  find coins:8 | Tied to the stake is a pouch of coins. Bounty money, or rent, or both.
+  find bait:earthworm:3 | The ground around it is wet and churned and full of worms.
+  find wear:fox-fur-cuffs | Hung on the stake are a trapper's fur cuffs, worn smooth inside.
+  find none | Empty. It has been empty for years. Everything in this wood learned about it long ago.
+  find tal | A charm hangs on the stake, put there by someone who was sorry about the trap.
+
+arch mossy-boulder | stone | 2 | Mossy Boulder
+  do A boulder sits in the wood, furred green, as if it rolled in and fell asleep. You heave at one edge.
+  do You climb onto a mossy boulder to see the path. The moss peels away under your hand.
+  do A moss-covered boulder has a hollow on top that holds rainwater. You peer in.
+  do You put your shoulder to a mossy boulder. It does not move, but something underneath does.
+  find bait:earthworm:3 | Under the edge of the moss the soil is dark and full of worms.
+  find keep:Fern Fossil | A flake of stone comes away with a perfect fern pressed into it, older than every tree here.
+  find tal | Pressed into the moss on its north side is a carved charm, green as the moss itself.
+  find lore | Under the moss, letters: GEORGE CARRIED THIS. Nobody could have carried this.
+  find wear:moss-patched-breeches | Behind the boulder, out of the weather, someone stashed spare breeches patched with moss and wool.
+  find coins:6 | A few coins are wedged in a crack in the boulder, put there for wishes.
+
+arch bee-tree | hive | 3 | Bee Tree
+  rod 4
+  hint Bees go in and out of a split high in a hollow beech, far out of reach. A good long rod could reach the comb.
+  do You reach up with the rod and break off a slab of comb from the split in the beech. Bees boil out.
+  do You hook a wedge of old comb from the bee tree with your rod tip and lower it with great care.
+  do Your rod tip finds the bees' split high in the beech. You twist, and a slab drops into the bracken.
+  do You fish up the trunk of the bee tree, as stupid as that sounds, and something comes loose.
+  find bait:honey-bait:4 | Dark forest honey, thick with pollen. The bees forgive you, mostly.
+  find tal+ | Built into the old comb is a carved charm the bees have waxed over for generations.
+  find keep:Wax-Sealed Locket | A locket sealed in wax, the picture inside still dry: a woman laughing at whoever was looking.
+  find buff:sell:10:20 | You come away sticky and fragrant. Market folk always trust someone who smells of honey.
+  find wear:beekeepers-gauntlets | A pair of beekeeper's gauntlets was stuffed into the split, left by the last person to try this.
+  find coins:18 | A coin purse, waxed into the comb, as if someone thought bees were the safest bank.
+
+arch woodland-shrine | shrine | 3 | Woodland Shrine
+  do A little shrine stands in the roots of a yew: a wooden box, a roof of bark, offerings on the step. You kneel.
+  do You find a shrine in a clearing, a carved post wrapped in ribbons faded to the same grey. You touch one.
+  do A shrine has been built into a hollow tree, with a shelf for candles. You brush the dead leaves off.
+  do You stop at a forest shrine and add a pine cone to the pile, which seems to be the custom.
+  find tal+ | Among the offerings is one that is clearly meant for whoever stops next. A charm, carved with leaves.
+  find lore | A list is pinned in the shrine, names of foresters, each with a year. The years get closer together.
+  find buff:luck:10:20 | It is very quiet. You leave lighter than you came, sure that something has been arranged.
+  find keep:Prayer Ribbon | You untie one faded ribbon. On it, in tiny stitches: LET THE TREES OUTLAST US.
+  find coins:20 | Coins are piled on the step. A note says TAKE WHAT YOU NEED. You need some.
+  find tal | A small carved charm sits on the step, turned toward the path.
+
+arch lost-lantern | bottle | 3 | Lost Lantern
+  when night
+  hint An old lantern hangs from a branch, cold and dark. In daylight there is nothing to it.
+  do After dark, a lantern glows faintly on a low branch with no one near it. You unhook it.
+  do You follow a light between the trees to a lantern hung on a nail, burning low on nothing at all.
+  do A lantern sits on a stump in the dark, its glass smoked, its flame a soft green. You lift the lid.
+  do You see the lantern's light from a long way off. When you get there it is waiting, patient.
+  find bait:glowfly:4 | It is not a flame inside: it is glowflies, dozens, kept in by the glass. You borrow a few.
+  find wear:lantern-hook-belt | Under the lantern, coiled on the ground, is a belt with a brass hook for carrying it.
+  find tal+ | Inside, where the wick should be, a carved charm glows by itself.
+  find keep:Lamplighter's Wick Key | Tied to the handle: a lamplighter's wick key, from when there were streets to light.
+  find lore | Scratched on the base: FOR WHOEVER IS LOST. LIGHT IT AGAIN WHEN YOU ARE DONE. You do.
+  find buff:rare:10:20 | The green light makes every puddle look deep and full of fish. Maybe they are.
+
+arch old-oak-hollow | log | 4 | The Old Oak's Hollow
+  when rain
+  hint A vast oak with a hollow at its foot big enough to sit in. Old foresters said to listen to it in the rain.
+  do In the rain, the old oak's hollow fills with the sound of dripping, like someone talking quietly. You crawl in.
+  do Rain streams down the old oak into its hollow. You crouch inside, out of the wet, and look around.
+  do You shelter in the oak's hollow from the rain and something knocks against your heel.
+  do The rain drums on the oak. Inside its hollow it is dry and smells of a thousand years. You grope around.
+  find tal+ | In a niche where the heartwood used to be, a carved charm sits as if it grew there.
+  find keep:Acorn of the Old Oak | A single acorn, smooth and dark, rolls into your palm. Plant it somewhere, the old foresters said.
+  find lore | Carved inside at child height: names, generations of children who sheltered here. You add yours.
+  find buff:luck:15:30 | Water runs in through the bark and drips on your head exactly once, like a blessing.
+  find coins:45 | A purse of old coins, stuffed in the hollow by someone who trusted the oak more than any bank.
+  find wear:moss-patched-breeches | Folded on a dry shelf: a pair of moss-patched breeches, left for whoever gets caught in the rain next.
+
+# ---------------------------------------------------------------- one-offs
+
+one axe-in-stump | log | 3 | The Axe in the Stump
+  do An axe is sunk deep in a broad stump, handle grey with weather. You set a boot on the stump and heave.
+  find none | It does not move. Scratched on the handle is a tally of everyone who has tried. You add your mark.
+
+one burners-chest | crate | 2 | The Burner's Chest
+  do A small iron-bound chest sits under a tarpaulin at an old charcoal burners' camp. The padlock has rusted open.
+  find coins:15 | Inside is a soot-black purse with the camp's takings, and a list of who was owed what. Nobody came to collect.
+
+one foresters-ledger | crate | 4 | The Forester's Ledger
+  do In a tin box nailed to a tree is a ledger in oilcloth, pages swollen and spotted, written in a slow neat hand.
+  find lore | Every tree felled and every tree planted, for forty years. The last line: PLANTED 300 OAKS. FOR WHOEVER COMES AFTER.
+
+one dormouse-nest | nest | 2 | Dormouse Nest
+  when winter
+  hint A ball of woven grass is tucked in a hazel. It is empty now. Something sleeps in it through the winter.
+  do A dormouse is asleep in its ball of grass, curled tight for the winter. You part the grass very gently.
+  find tal | It is curled around a tiny carved charm, like a pillow. You swap it for a hazelnut. It does not wake.
+
+one chanterelle-patch | mushrooms | 2 | Chanterelle Patch
+  when autumn
+  hint A patch of moss under the birches where people used to gather mushrooms. Not the season yet.
+  do The autumn moss under the birches is scattered with golden chanterelles, smelling of apricots. You gather a hatful.
+  find buff:stamina_regen:12:20 | You fry them on a flat stone over a small fire. Best meal you have had all year.
+
+one foxfire | mushrooms | 3 | Foxfire
+  when night
+  hint A rotten log is wrapped in pale fungus. By day it is nothing. After dark it is supposed to glow.
+  do The log is glowing a soft green in the dark, the fungus shining like a pale lamp. Moths drift around it.
+  find bait:midnight-moth:3 | The moths are drunk on the light. Three of them walk onto your finger and stay.
+
+one hunters-hide | crate | 3 | The Hunter's Hide
+  do A hide of woven branches crouches at the edge of a glade. Inside there is a stool, and a box beneath it.
+  find keep:Hunter's Bone Whistle | A whistle made from a deer's leg bone, for calling the stags in autumn. Nobody has answered it in years.
+
+one rope-swing | feather | 2 | The Rope Swing
+  do A rope swing hangs from a high branch over the brook, a stick knotted across the bottom. You test it. It holds.
+  find buff:xp:8:15 | You swing out over the water whooping like a child, and land on the far bank a little wiser.
+
+one lovers-beech | log | 2 | The Lovers' Beech
+  do A huge smooth beech is carved all over with initials, some fresh, some stretched wide by decades of growth.
+  find lore | The oldest pair has spread as wide as a hand. Someone has carved a tiny house beside them, with smoke coming out of the chimney.
+
+one tree-house | crate | 4 | The Tree House
+  rod 5
+  hint High in an oak sits a tree house with its rope ladder pulled up. Your arms will not reach. A long rod might.
+  do You cast a hook up to the tree house and drag the rope ladder down. You climb up, ducking through a tiny door.
+  find keep:Club Rules Page One | Pinned to the wall: RULE 1, NO GROWN UPS. RULE 2, NO CRYING. RULE 3, WAIT FOR TOM. Tom is underlined twice.
+
+one bluebell-hollow | mushrooms | 2 | Bluebell Hollow
+  when spring
+  hint A hollow under the beeches carpeted with flat green leaves. Come back in spring.
+  do The hollow under the beeches is a lake of bluebells, the smell so thick it is almost a sound. You wade in.
+  find buff:luck:8:15 | You walk out the other side with blue pollen on your boots, and the year has properly started.
+
+one hobnail-boot | boot | 2 | Hobnailed Boot
+  do A woodsman's hobnailed boot sits on a mossy log, polished and laced, as if waiting for its foot to come back.
+  find coins:7 | The toe is stuffed with coins, which is where woodsmen keep money. Feet do not get robbed.
+
+one white-hart | bones | 5 | The White Hart's Skull
+  do In a ring of ferns lies the skull of a stag, white as snow, with antlers too wide for any deer you know.
+  find tal+ | Tangled in the antlers is a carved charm. The ferns around the skull are greener than anywhere else in the wood.
+
+one childs-sledge | sled | 3 | A Child's Sledge
+  when snow
+  hint A wooden sledge leans against a tree, runners rusted. It wants snow.
+  do Snow lies thick on the slope. You drag the old sledge to the top, sit on it, and push off.
+  find buff:walk:12:20 | You reach the bottom upside down, laughing. You climb back up four more times. Your legs are ready for anything.
+
+one coin-log | log | 3 | Coin Log
+  do A fallen log is studded with coins hammered in edge-first, thousands of them, like the scales of a fish.
+  find coins:20 | Some have rusted loose. You take what has fallen and hammer one of your own back in, edge first.
+
+one hermits-kettle | boot | 4 | The Hermit's Kettle
+  wait A blackened kettle sits on a cold hearth by a lean-to. You fill it from the stream and hang it over fresh kindling.
+  do You come back. The kettle has been used. Two cups sit on the hearth stone, one clean, one with a note under it.
+  find buff:stamina_regen:12:25 | The note says SIT. You do, and drink, and the wood goes on around you.
+
+one stag-beetle-log | log | 2 | Stag Beetle Log
+  do Two stag beetles are wrestling on top of a fallen log, antlers locked. You watch, then roll the log aside.
+  find bait:earthworm:5 | Nobody wins the fight. Under the log, though, the worms are packed thick as string in a drawer.
+
+one stew-pot | boot | 2 | Abandoned Stew Pot
+  do An iron stew pot sits on three stones in a clearing, long cold, with a wooden ladle still inside.
+  find keep:Notched Wooden Ladle | The handle is notched, one notch per person fed. There are fifty-one, then the notches stop.
+
+one empty-snare | trap | 3 | The Empty Snare
+  wait A wire snare on a rabbit run has been pulled loose. You reset the noose the way you were taught, and leave it.
+  do You come back to check the snare. There is no rabbit in it, but something has been tied to the peg.
+  find coins:12 | A pouch of coins and a note: THANK YOU. I THOUGHT NOBODY CHECKED THE LINES ANY MORE.
+
+one ivy-statue | stone | 4 | Ivy-Covered Statue
+  do Under a curtain of ivy you find a stone woman, worn smooth, holding out one cupped hand. You pull the ivy back.
+  find tal+ | In her palm sits a carved charm, left by someone who thought she should be holding something.
+
+one cold-spring | stone | 2 | The Cold Spring
+  do A spring wells up between mossy stones into a pool the size of a washbasin. Tiny fish dart in it.
+  find bait:minnow:4 | The minnows are so curious they swim into your cupped hands. Four of them decide to come along.
+
+one green-man | shrine | 5 | The Green Man
+  feed wood:3
+  hint A face of leaves is carved into an old oak, mouth open. Foresters always fed it a little firewood. It looks hungry.
+  do You set three pieces of firewood in the open mouth of the carved face. The leaves around it stir, with no wind.
+  find tal+ | When you look again the wood is gone, and in the mouth sits a charm carved with oak leaves, warm as a hearth.
+
+one ring-of-stumps | log | 5 | The Ring of Stumps
+  do Thirteen stumps stand in a ring in a clearing, cut flat like chairs. Twelve are mossed over. One is clean. You sit.
+  find buff:rare:15:30 | Nobody comes. But the wood is very attentive, and when you get up you are sure something agreed to something.
+
+one brass-compass | boot | 4 | Brass Compass
+  do A brass compass lies in the leaf litter, lid open, glass cracked. The needle swings and settles.
+  find keep:Compass That Points Home | It does not point north. You turn around three times to be sure. It points to the village, every time.
+
+one bramble-wrap | feather | 2 | Wrap on a Bramble
+  do A long wool wrap is snagged on a bramble by the path, flapping like it is trying to get someone's attention.
+  find wear:pilgrim-wraps | You unpick it thread by thread. Pilgrim wraps, faded, warm, and long enough to wind twice around.
+
+one post-oak | crate | 5 | The Post Oak
+  do A hollow oak has a little door fitted into it with a brass slot and the word LETTERS. You open the door.
+  find keep:Letter Never Collected | A sealed letter, addressed TO WHOEVER IS LEFT. You do not open it. Some things should stay letters.
+
+one childrens-den | crate | 2 | Children's Den
+  do A den of bent branches and bracken has been built against a fallen tree, with a doorway exactly child-sized.
+  find keep:Conker on a String | Inside, hung from the roof: a conker on a string, hard as stone, champion of a hundred fights.
+
+one lunch-tin | boot | 2 | Woodcutter's Lunch Tin
+  do A dented lunch tin sits on a stump, lid shut, the way it was left when the whistle went for the end of the day.
+  find tal | No lunch inside, only crumbs and a small carved charm, wrapped in waxed paper as if it were a sandwich.
+
+one snagged-line | trap | 3 | Snagged Line
+  rod 3
+  hint An angler's line is tangled in the branches over the brook, something heavy dangling from it. Too high to reach.
+  do You cast up into the branches and snag the old line, then work it down a knot at a time.
+  find wear:tackle-belt | Down comes a whole tackle belt, flies and hooks still in it. It went up with an angry cast, by the look of it.
+
+one forest-bell | shrine | 5 | The Forest Bell
+  do A bronze bell hangs from a high bough, its rope worn smooth by many hands. You take the rope.
+  find lore | You ring it once. Far off, from somewhere you cannot see, another bell rings once back. Then silence.

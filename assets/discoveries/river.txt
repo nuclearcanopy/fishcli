@@ -1,0 +1,328 @@
+# river: river banks and fords. tackle boxes, drowned carts, ferrymen, mills, anglers.
+
+site river
+
+arch tackle-box | crate | 1 | Forgotten Tackle Box
+  do A green tackle box sits on the bank under a willow, its latch rusted shut. You thump it open.
+  do You find a tackle box wedged between two roots at the water's edge. The trays fold out with a creak.
+  do Someone left their tackle box on a flat stone by the river, lid up, as if they would be right back.
+  do A tackle box lies on its side in the grass, floats spilling out like sweets. You set it upright.
+  find bait:earthworm:4 | A tin of worms, still lively. The angler packed them in damp moss, properly.
+  find keep:Hand-Tied Mayfly | A fly tied with such care that you can almost see it twitch. Someone sat up late for this.
+  find coins:8 | A roll of coins under the bottom tray. Every angler keeps one there. Nobody admits it.
+  find wear:tackle-belt | In the bottom compartment, coiled: a belt with loops for hooks, lines and a priest.
+  find tal | In among the spinners, a little charm someone kept for luck. It did not help them much.
+  find bait:minnow:3 | A bait tin of minnows in river water, still swimming. The angler cannot have gone far.
+
+arch snagged-line | trap | 1 | Snagged Line
+  rod 2
+  hint A taut line runs from a branch into the deep water. Your rod is not up to working it free.
+  do A line is snagged on a sunken branch, humming in the current. You hook it and pull.
+  do You catch a lost line drifting in the eddy and wind it in, slow, onto your reel.
+  do A float bobs in the middle of the river, tied to something heavy. You cast over it and draw it in.
+  do Someone's line runs out into the river and down. You hook it with your rod and work it free.
+  find keep:Brass Spinner | A brass spinner, polished by the current until it shines like a coin.
+  find bait:shrimp:3 | The line is wrapped round a branch crawling with river shrimp. You take three.
+  find coins:6 | At the end of the line, of all things, a purse. Somebody was fishing for money.
+  find tal | Tied to the hook, as if as bait: a small charm, worn smooth by the water.
+  find none | It is a boot. Of course it is a boot. You throw it back in for the next person.
+
+arch ford-cart | wheel | 3 | Drowned Cart at the Ford
+  do A cart lies on its side in the ford, one wheel above the water, turning slowly in the current.
+  do You wade out to a drowned cart at the crossing. Its bed is full of gravel and weed.
+  do A carter misjudged the ford, years ago. The cart is still here. You reach under the seat.
+  do The ford is shallow, but a cart has sunk in it anyway. You lever up a board with your heel.
+  find tal+ | Under the driver's seat, in a box sealed with tar: a charm, dry as the day it was packed.
+  find coins:35 | A strongbox of market money. The carter was coming back from selling, not going.
+  find wear:drovers-leggings | Tied to the axle: oiled leggings, folded and wrapped, as if for a long trip.
+  find keep:Carter's Brass Horse | A small brass horse that once stood on the cart's front board, worn by many hands.
+  find lore | Painted on the side, faded: FORD UNSAFE AFTER RAIN. Someone added beneath: WE KNOW.
+  find wood:5 | The side boards come away in your hands, oak, heavy and good for a long fire.
+
+arch millstone | stone | 3 | Cracked Millstone
+  do A millstone lies in the shallows below the ruined mill, split clean in two.
+  do You find a millstone half buried in the riverbank, its grooves worn almost smooth. You sit on it.
+  do An old millstone leans against a willow, green with moss. You look through the hole in the middle.
+  do The mill is gone but its millstone remains, flat in the river, water parting round it. You step onto it.
+  find tal+ | Wedged in the hole at the centre, where the axle ran: a small charm, ground smooth.
+  find keep:Miller's Flour Scoop | A wooden scoop, smooth with use, still dusty in the corners.
+  find lore | Carved on the stone: GROUND FOR THREE VILLAGES. NOW FOR ONE. The rest was never finished.
+  find coins:22 | Coins in the grooves, left by children who used to dare each other to jump the race.
+  find buff:sell:10:20 | You find an old price chalked on the stone. Flour was worth more then. So is fish, now.
+  find bait:earthworm:5 | Under the stone, the mud is full of worms that have never been disturbed.
+
+arch ferry-bell | shrine | 2 | Ferry Bell Post
+  do A post stands by the water with a bell hung from it, for calling the ferry. You ring it. Nobody comes.
+  do You find the ferry bell green with age, the rope rotten. You ring it with your knuckles.
+  do A bell post leans by the old ferry landing, the bell tied up to stop it ringing in the wind.
+  do The ferry bell hangs from a crooked post. Someone has nailed a horseshoe under it for luck.
+  find wear:ferry-bell-earring | A tiny bell on a wire, tied to the post. A ferryman's daughter's, maybe.
+  find keep:Ferry Fare Token | A brass token stamped ONE CROSSING, left in a crack in the post.
+  find tal | Hanging from the clapper, where only the ferryman could reach: a small charm.
+  find coins:9 | A box nailed to the post for fares. Nobody has emptied it in years.
+  find lore | Carved in the post: RING TWICE FOR THE FERRY. RING ONCE FOR THE DEAD. Nobody rings once now.
+  find none | The bell rings, long and low. Across the river, someone you cannot see waves.
+
+arch angler-fire | campfire | 1 | Angler's Campfire
+  do A ring of river stones holds cold ash and a bent tin cup. An angler slept here.
+  do You find a campfire on the gravel bar, still warm underneath. You poke it with a stick.
+  do The angler's fire has been covered with sand, the right way. You brush it off.
+  do A blackened kettle sits on the stones of an old fire. You lift the lid.
+  find buff:stamina_regen:8:15 | Warm stones, and a kettle that still holds a little tea. You drink and rest.
+  find wood:3 | A stack of driftwood, dried by the fire and left for whoever came next.
+  find bait:cricket:3 | Crickets have moved in among the warm stones. You pocket three.
+  find keep:Bent Tin Cup | A tin cup, dented from years of being knocked against rocks.
+  find coins:5 | A few coins in the ash, dropped from a pocket while someone cooked.
+
+arch driftwood-jam | log | 1 | Driftwood Jam
+  when rain,storm
+  hint The driftwood jam is packed tight and dry. When the river rises in the rain, it starts to shift.
+  do A tangle of branches and logs is jammed against a rock in the river. You pull one out.
+  do You climb onto the driftwood jam above the weir. It shifts underfoot, then holds.
+  do Old logs have piled up at the bend of the river. You reach into the gaps between them.
+  do The flood left a mound of driftwood on the bank, bleached grey. You kick at the bottom of it.
+  find wood:4 | Dry driftwood, salt free and clean. It will burn hot.
+  find bait:earthworm:3 | Worms are thick in the rotting wood at the base. You take three.
+  find keep:River-Smoothed Root | A twisted root worn by the river into a shape like a sleeping cat.
+  find tal | Caught in the jam, as if the river brought it here on purpose: a small charm.
+  find none | A water vole stares at you from the top of the jam. You have intruded. You withdraw.
+
+arch lost-wader | boot | 1 | Lost Wader
+  do A single rubber wader stands in the shallows, full of water, like someone stepped out of it.
+  do You find a wader caught on a branch, flapping in the current like a flag. You pull it in.
+  do A wader lies on the gravel, the strap snapped. You tip the river out of it.
+  do A green wader has washed up against the bank. You fish it out with a stick.
+  find bait:minnow:2 | Two minnows were trapped in the boot. They seem relieved to be anywhere else.
+  find keep:Wader Strap Buckle | A brass buckle from the strap. Waders come and go, buckles stay.
+  find wear:rubber-waders | Its partner is lying nearby. Both are sound. Somebody went home barefoot.
+  find coins:4 | Coins in the toe, slipped down from a pocket and left there for years.
+  find none | It is full of tadpoles. You pour them back into the river very carefully.
+
+arch kingfisher-bank | burrow | 2 | Kingfisher Bank
+  do A neat hole is bored into the sandy bank above the water. A blue flash leaves it as you look.
+  do You find a kingfisher's tunnel in the bank, fishbones scattered below. You peer inside.
+  do A kingfisher sits on a branch over its hole and watches you. You crouch below the bank.
+  do The sandy bank is full of holes, but this one is round and tidy. You reach up and look.
+  find keep:Kingfisher Feather | A single blue feather, brighter than anything else on this river.
+  find bait:minnow:3 | The kingfisher has been stashing minnows. You take three. It shrieks at you.
+  find tal | Inside the tunnel, in the dry sand: a small charm the bird must have found shining in the water.
+  find buff:bite:8:20 | You watch the kingfisher dive twice and come up with a fish both times. You learn something.
+  find coins:5 | Some coins have tumbled out of the bank where the river cut it away.
+
+arch eddy-bottle | bottle | 1 | Bottle in the Eddy
+  do A bottle spins in an eddy behind a boulder, going nowhere. You lean out and catch it.
+  do You find a bottle lodged in the reeds where the current slows. You pull it out.
+  do A brown bottle knocks against the bank with each wave. You pick it up and shake it.
+  do A bottle bobs in the backwater, corked with a twist of cloth. You wade in after it.
+  find lore | A note inside: WE ARE UPSTREAM. IF THIS REACHES YOU, YOU ARE DOWNSTREAM. WAVE.
+  find keep:Message Bottle Cork | A cork carved with a tiny fish. The message has long since dissolved.
+  find coins:7 | Coins, rolled in a bit of paper. Somebody's luck, sent downriver.
+  find bait:shrimp:2 | Nothing inside but two river shrimp who got in and could not find the way out.
+  find tal | A small charm rattles inside, too big for the neck. You break the glass on a stone.
+
+arch crayfish-pot | trap | 1 | Crayfish Pot
+  wait You bait the old crayfish pot and drop it back by the roots. Come back another day.
+  do A wire crayfish pot sits under the bank, tied to a root. You pull it up, dripping.
+  do You find a crayfish pot half buried in silt, its rope frayed. You lift it out.
+  do Someone has set a crayfish pot in the shallows and marked it with a red rag.
+  do A crayfish pot is wedged between two stones in the current. You untangle it.
+  find bait:shrimp:5 | It is full of river shrimp, clicking and jostling. You take five.
+  find keep:Crayfish Claw | A crayfish claw, huge and blue. You wonder where the rest of it is.
+  find coins:6 | Tied inside the pot: a little tin of coins. A good place to hide money.
+  find bait:minnow:4 | Minnows have come in for the bait and could not get out.
+  find none | Empty, except for a very large crayfish who looks at you as if you owe it money.
+
+arch stepping-stones | stone | 3 | Old Stepping Stones
+  do Flat stones cross the river in a line. You step from one to the next. One of them rocks.
+  do You find the old stepping stones at the ford, each worn into a dip by centuries of feet.
+  do A line of stepping stones runs across the river. The middle one is carved with a mark.
+  do The ford's stepping stones are green and slippery. You crouch on the middle one and look down.
+  find tal+ | Under the middle stone, in a hollow the river carved: a charm, cold and very old.
+  find keep:Worn Stepping Stone | A chip from the stone, polished by bare feet. You put it in your pocket.
+  find lore | Someone carved names into each stone, one for every person who crossed safely. The list stops.
+  find buff:walk:12:20 | You cross and recross, quick and sure. Your legs remember how to move.
+  find coins:18 | Coins wedged between the stones, dropped by people who lost their balance.
+
+arch dipper-nest | nest | 1 | Dipper's Nest
+  do A ball of moss is tucked under the old footbridge, just above the water. A dipper bobs on a stone below.
+  do You find a dipper's nest behind a little waterfall, moss and grass soaked through.
+  do A dipper whirrs past you upstream. Its nest sits on a ledge under the bank. You look in.
+  do Moss is packed into a gap in the bridge stones, a dipper's front door. You peer in.
+  find keep:Dipper's Moss Ball | A tight ball of moss and down, soft as wool. The dipper has built another.
+  find bait:minnow:2 | Two minnows are lying on the ledge. The dipper got greedy.
+  find tal | Woven into the moss: a small charm, shining wet in the dark.
+  find coins:3 | A few coins have fallen from the bridge above and been built into the nest.
+  find none | The dipper flies at you and scolds you from a stone. You apologise and leave.
+
+arch mayfly-hatch | feather | 2 | Mayfly Hatch
+  when evening,dusk
+  hint The river is quiet, flat and empty. The anglers say the flies only come up in the evening.
+  do The river comes alive with mayflies, dancing in the low sun. Fish rise everywhere.
+  do Clouds of mayflies hover over the water at dusk. You hold out your hand and they land on it.
+  do The evening hatch begins. Trout break the surface and the air is full of wings.
+  do Mayflies drift past you in their thousands. You walk down to the water to watch.
+  find buff:bite:12:25 | The fish are rising to everything. You fish the rest of the evening in a fever.
+  find bait:cricket:4 | Crickets in the grass have come out for the feast too. You take four.
+  find keep:Pressed Mayfly | A mayfly, pressed between two leaves, its wings like glass. You keep it.
+  find tal | A small charm drifts past on the surface, carried down from somewhere upstream.
+  find lore | An old angler watches beside you. He says: THE HATCH USED TO LAST A WEEK. NOW IT IS AN EVENING.
+
+arch salmon-bones | bones | 2 | Salmon Bones
+  do The bones of a big salmon lie on the gravel, picked clean, the jaw still hooked.
+  do You find a heap of fish bones on a flat rock where an otter has been eating.
+  do A salmon skull lies in the shallows, mouth open, teeth like needles. You lift it out.
+  do Fish bones are scattered along the bank, a feast long over. You sift through them.
+  find keep:Hooked Salmon Jaw | The salmon's hooked lower jaw, white and fearsome. Every angler wants one.
+  find bait:shrimp:3 | Shrimp are cleaning the last of the bones. You take three.
+  find lore | It was a big fish. Bigger than any you have caught. That is not a challenge. It is a fact.
+  find tal | Among the bones, a small charm. The salmon carried it a long way.
+  find buff:rare:8:20 | You look at the size of the jaw and resolve to catch its grandchild.
+
+arch ferry-strongbox | crate | 4 | Ferryman's Strongbox
+  do A strongbox sits in the cellar of the ruined ferry house, iron bands rusted but holding.
+  do You find the ferryman's strongbox chained under the landing, the padlock long gone.
+  do A heavy box lies on the bank where the ferry house stood, its lid stamped FERRY.
+  do The ferryman's strongbox is half sunk in the river by the old landing. You drag it out.
+  find tal+ | Inside, in a velvet pouch: a charm the ferryman wore, by the look of it, every day.
+  find coins:100 | Years of fares, packed in rows. The ferry made money. The ferryman never spent it.
+  find wear:ferry-bell-earring | A little brass bell earring, the badge of the ferryman's trade.
+  find keep:Ferryman's Ledger | A ledger of every crossing. The last entry: ONE CROSSING. NO RETURN.
+  find buff:sell:15:25 | A list of fair prices for everything that crossed this river. You memorise a few.
+  find lore | A letter inside: THE BRIDGE IS BUILT. NOBODY NEEDS ME. I WILL KEEP THE FERRY ANYWAY.
+
+one rusted-reel | crate | 3 | Rusted Reel
+  do A reel lies on the bank, rusted solid, the line still wound tight around a stub of broken rod.
+  find lore | someone's dream ended.
+
+one ferrymans-hat | boot | 3 | The Ferryman's Hat
+  do A wide-brimmed hat floats in the eddy behind the landing, turning slowly, brim up.
+  find keep:Ferryman's Hat | Inside the band, in pencil: FOR WHEN I AM OLD. He did get old. He just stopped crossing.
+
+one mill-race | wheel | 4 | The Mill Wheel
+  do The mill's wheel still turns in the race, creaking, grinding nothing.
+  find buff:fish_speed:12:25 | You stand beside it, counting turns. Its patience is catching. Your hands find the rhythm.
+
+one ford-sign | shrine | 2 | Ford Sign
+  do A sign at the ford reads DEPTH: in faded paint. Someone has added a pencil scale. The bottom says GOOD LUCK.
+  find none | You check the water against the scale. It reads GOOD LUCK. Fair enough.
+
+one anglers-flask | bottle | 2 | Angler's Flask
+  do A hip flask is half buried in the gravel, engraved: FOR THE COLD MORNINGS.
+  find buff:stamina_regen:10:20 | Plum brandy, very old. You take one sip, for the cold mornings.
+
+one heron-poacher | feather | 3 | The Heron's Fish
+  do A heron has dropped a fish on the bank and is trying to pretend it did not.
+  find bait:minnow:5 | You take the fish. The heron watches with deep, wounded dignity.
+
+one millers-bread | crate | 2 | Bread Crock at the Mill
+  do A stoneware crock sits on the ruined mill's step, a lid on it. Inside is a smell of yeast.
+  find bait:honey-bait:3 | Honey cakes, sealed in wax. The miller's wife made them every week, someone says.
+
+one drowned-mare | bones | 5 | The Grey Mare's Bones
+  do A horse skeleton lies in the reeds by the ford, a harness still round its neck.
+  find keep:Grey Mare's Harness Bell | A harness bell, stamped MAISIE. She tried the ford in flood. The carter made it. She did not.
+
+one angler-bench | log | 2 | Angler's Bench
+  do A bench made from a split log faces the river. It is carved: FOR TED, WHO NEVER CAUGHT A THING.
+  find buff:luck:10:20 | You sit on Ted's bench a while. You hope you catch something. You think Ted would like that.
+
+one otter-slide | burrow | 3 | Otter Slide
+  feed minnow
+  hint A muddy slide runs from the bank into the river. Something uses it, but only for a reason.
+  do You leave a minnow at the top of the slide. Two otters come up, take it, and slide away laughing.
+  find tal | When they are gone, a small charm lies at the bottom of the slide. A gift, or a trade.
+
+one ferry-chain | trap | 3 | Ferry Chain
+  rod 3
+  hint A heavy chain runs across the river under the water. You need a better rod to lift it.
+  do You hook the old ferry chain and haul it up, dripping weed, link by rusty link.
+  find wear:mudlark-gloves | Snagged on a link: a pair of leather gloves, river-stiff but whole.
+
+one fishermans-memorial | stone | 4 | Anglers' Stone
+  do A small stone by the river is carved with fish, one for each angler who fished here and is gone.
+  find lore | You count the fish. There are many. Someone has scratched a new one, small, freshly done.
+
+one ferry-ghost | shrine | 5 | The Night Ferry
+  when night,midnight
+  hint The old ferry landing is empty, a bell hung over the water.
+  do At midnight, the ferry bell rings on its own. A ferry you cannot see creaks against the landing.
+  find tal+ | You do not get on. When the bell stops, a charm lies on the landing, wet with river water.
+
+one weir-sandal | boot | 2 | Sandal on the Weir
+  do A child's sandal is caught on the weir, bobbing in the white water.
+  find keep:Child's River Sandal | You fish it out. On the sole, in marker: BEA. You hope Bea is a grandmother now.
+
+one water-mill-cat | burrow | 2 | Mill Cat
+  do A thin grey cat lives in the ruined mill. It watches you from a gap in the wall.
+  find bait:minnow:3 | It drops three minnows at your feet, as if to say: you look hungry.
+
+one fishing-poem | feather | 2 | Poem on a Float
+  do A wooden float is painted with tiny words, spiralling round it, in white.
+  find lore | WAIT, it says. JUST WAIT. THE RIVER IS NOT IN A HURRY, WHY ARE YOU.
+
+one coracle | crate | 3 | Upturned Coracle
+  do A round boat of hide and willow lies upside down on the bank like a giant beetle.
+  find wear:canvas-trousers | You lift it. Underneath, stashed from the rain: canvas trousers, folded square.
+
+one fly-box | crate | 4 | Old Dai's Fly Box
+  do A tin fly box sits on a mossy stone, its lid painted with a salmon and the name DAI.
+  find bait:fey-lure:1 | The flies are beautiful, but one is strange, shimmering, and alive. Dai knew a thing or two.
+
+one fish-ladder | stone | 2 | Fish Ladder
+  do Stone steps climb the side of the weir, each with a little pool, for salmon heading upstream.
+  find buff:rare:8:20 | A salmon leaps from step to step, as if showing you how. You take the hint.
+
+one rope-swing | log | 2 | Rope Swing
+  do A rope hangs from an oak over the deep pool, a knot at the bottom, the bark worn smooth.
+  find none | You swing out once, very high. You let go. You are now in the river. Worth it.
+
+one river-washerwoman | crate | 3 | Washing Stones
+  do Flat stones lie at the river's edge where women once washed clothes. A basket sits on one.
+  find wear:fingerless-gloves | In the basket, a pair of gloves, the fingers worn away. Washerwomen wore them in the cold.
+
+one flooded-chapel | stone | 5 | The Flooded Chapel
+  rod 5
+  hint A stone cross rises from the river, the rest underwater. You need a long rod to reach anything.
+  do You hook something on the chapel step under the water, and draw it up, slow.
+  find keep:Chapel Collection Plate | A brass plate, still with coins in it. Someone kept collecting after the flood.
+
+one ford-stone-of-names | stone | 3 | Ford Stone of Names
+  do A stone at the ford is covered in scratched initials: people who crossed, and wanted it known.
+  find coins:20 | Coins wedged in the deepest initials. People paid to be remembered. You add yours to the stone.
+
+one eel-gate | trap | 4 | Eel Gate at the Mill
+  when rain,storm
+  hint The eel gate under the mill race is dry and still. It opens when the river rises.
+  do The rain has swelled the river and the eel gate is groaning open. Something wriggles in the race.
+  find bait:shrimp:6 | Silver eels pour through, and with them, so many shrimp you lose count.
+
+one mudlark-find | boot | 2 | Mudlark's Find
+  do A child has drawn a circle in the mud at low water and written DIG HERE.
+  find coins:12 | You dig. You find coins. You leave a drawing of a fish for the child to find.
+
+one bridge-troll | shrine | 5 | The Bridge Troll's Toll
+  feed honey-bait
+  hint A sign under the bridge reads: TROLL TOLL. PAYMENT IN SWEETS ONLY.
+  do You leave honey on the troll's shelf. Something under the bridge rumbles, pleased.
+  find tal+ | A lumpy hand pushes out a charm, then a note: THANK YOU. NOBODY PAYS ANYMORE. PLEASE COME BACK.
+
+one anglers-cooler | crate | 3 | Angler's Cool Box
+  wait You find a cool box with a note: GONE TO THE FERRY. BACK TOMORROW. You leave it be and wait.
+  do A blue cool box sits on the bank, lid held down with a stone.
+  find bait:midnight-moth:4 | The note is gone. In its place: four midnight moths in a jar, and THANKS FOR WAITING.
+
+one moonlit-trout | feather | 5 | The Moon Trout
+  when fullmoon
+  hint Old anglers talk of a white trout in the deep pool, seen only by full moon.
+  do Under the full moon, a white trout rises in the pool, slowly, like a ghost.
+  find buff:rare:15:30 | It looks at you. You look back. Then it goes down, and the river feels full of possibility.
+
+one lumbermans-raft | log | 2 | Lumberman's Raft
+  do Logs chained together into a raft lie grounded on a gravel bar, a pole still jammed upright in the middle.
+  find wood:6 | The chain is rusted through. Six logs roll free, dry on top. Nobody is coming down the river for them now.
+
+one lantern-in-the-reeds | feather | 3 | Lantern in the Shallows
+  when dusk,night
+  hint A lantern sits in the reeds at the river's edge, wick trimmed, unlit. It looks like it waits for dark.
+  do At dusk the lantern in the shallows is lit, though nobody is near. Its light lies across the water like a path.
+  find wear:lantern-hook-belt | The lantern hangs from a belt someone set down to wade in. The belt waits. They do not come back.

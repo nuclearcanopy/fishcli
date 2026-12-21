@@ -1,0 +1,343 @@
+# Sea beach: wrack lines, wreck timber, gulls, crabs, salt, smugglers,
+# lobster pots and messages in bottles.
+
+site beach
+
+# ---------------------------------------------------------------- arches
+
+arch wrack-line | feather | 1 | Wrack Line
+  do The high tide left a long black line of weed along the sand. You walk it, kicking at the clumps.
+  do You crouch by the wrack line and lift a mat of bladderwrack. Sandhoppers explode out of it.
+  do A rope of kelp lies along the tideline like something shed. You turn it over with your foot.
+  do You poke through the wrack: weed, feathers, a plastic comb, a crab claw, more weed.
+  do The wrack line steams faintly in the sun and smells of eggs. You hold your breath and dig.
+  find bait:shrimp:3 | Little shrimp are stranded in a wet pocket of weed. You save a few for later.
+  find keep:Bleached Crab Claw | A crab claw bleached white, the size of a thumb, still clicking when you squeeze it.
+  find coins:4 | A couple of green coins are tangled in the weed, rolled up the beach by a long patient sea.
+  find tal | A small charm is knotted into the kelp, as if the sea tied it there and meant it.
+  find none | A gull lands beside you and watches every move, in case you find something it wants.
+  find wood:1 | A stick of driftwood, silvery and light, rattles out of the weed. Enough to start a fire.
+
+arch wreck-timber | log | 1 | Wreck Timber
+  do A great black beam lies half sunk in the sand, studded with iron bolts. You heave at one end.
+  do You find a ship's timber on the beach, curved like a rib. Barnacles crust the lower half.
+  do A plank with a row of trenail holes lies where the tide dropped it. You lift it out of the sand.
+  do You knock on the old wreck timber. It sounds hollow, and very tired.
+  do Someone has dragged this wreck timber above the tideline, then given up. You see why: it is heavy.
+  find wood:4 | A split end comes away in long dry slabs. It will burn blue with salt.
+  find keep:Ship's Trenail | A wooden peg, shaped by hand, that held a ship together until the sea disagreed.
+  find coins:6 | Under the timber, pressed into wet sand: a few coins that fell from a sailor's pocket long ago.
+  find bait:earthworm:3 | Lugworms coil in the cool wet sand underneath. They will do for bait.
+  find lore | Painted on the timber, worn nearly away: a single word, HOME. Whether it was a name or a wish, nobody knows.
+  find tal | Hammered into the beam with a copper tack: a small charm, the kind sailors nailed up for luck.
+
+arch rock-pool | burrow | 1 | Rock Pool
+  do A rock pool sits in the reef, clear as a window. You kneel at the edge and look in.
+  do You lift a weedy stone in the rock pool. A crab sprints sideways for cover.
+  do The rock pool is ringed with pink weed and limpets. You slide a hand under the overhang.
+  do You stir the rock pool with a finger. Anemones close up one after another, offended.
+  find bait:shrimp:4 | Prawns hang in the clear water, see-through but for their eyes. You catch a few.
+  find bait:minnow:2 | Two blennies wriggle into your palm and look up at you with real annoyance.
+  find keep:Limpet Shell | A limpet shell, perfectly whole, with a pearl of purple inside.
+  find none | A crab holds its ground and raises both claws. You concede the pool.
+  find buff:luck:5:15 | A starfish has written a slow five-pointed signature on the bottom. It looks like good luck.
+
+arch gull-scrape | nest | 1 | Gull Scrape
+  do A gull's nest sits in a hollow of the dunes, a scruffy ring of grass. You reach in quickly.
+  do You find a gull scrape on a shelf of rock above the tide. The gulls overhead get very loud.
+  do The gulls have nested in the remains of a fishing basket. You tip it toward you.
+  do You look into a gull's nest, carefully. Gulls are not known for their forgiving nature.
+  find keep:Gull's Stolen Spoon | A teaspoon, bent, polished bright by a beak. A gull took it from someone's tea.
+  find coins:5 | Gulls collect shiny things. This one collects coins, and has done quite well.
+  find bait:minnow:3 | Dropped fish, still fresh, lie around the scrape. You take a few for bait before the gulls come back.
+  find tal | Woven into the nest with string and wire: a small charm, the only thing in it the gull did not steal.
+  find none | The gull comes back. You leave fast, and with your hat on.
+
+arch lobster-pot | trap | 2 | Lobster Pot
+  wait You rebait the old lobster pot with a fish head and sink it at the end of its rope by the rocks.
+  do The lobster pot comes up out of the kelp, streaming. Something inside it is angry.
+  do You haul on the lobster pot's rope, hand over hand. The pot clatters up onto the rocks.
+  do Your lobster pot has dragged along the bottom in the night. You pull it in, weed and all.
+  do You lift the lobster pot and peer through the netting. Many legs, many opinions.
+  find coins:15 | A lobster, a proper one. You sell it in your head already. Coins well earned.
+  find bait:shrimp:5 | No lobster, but the pot is full of prawns, crowding the bait like a market.
+  find keep:Pot Maker's Tag | A tin tag is wired to the pot: a name, a number, a village. You keep it, for someone.
+  find tal | Something small and hard is caught in the netting: a charm, worn by the tide into a smooth little shape.
+  find buff:sell:8:20 | You throw the lobster back. It feels like the right kind of business deal.
+  find none | The pot is empty, the bait is gone, and the door is open. Somebody is laughing at you, underwater.
+
+arch message-bottle | bottle | 2 | Message in a Bottle
+  do A green bottle lies in the wet sand with its cork still in. You pick it up and hold it to the light.
+  do You find a bottle stuck neck first in the sand, as if planted. There is paper inside.
+  do A bottle bobs in the shallows, nudging the stones. You wade in and grab it.
+  do You pull a bottle from the wrack, crusted with tiny barnacles. You twist out the cork.
+  do The bottle rolls toward your boot on the backwash, almost polite. You take the hint.
+  find keep:Child's Bottle Letter | IS ANYONE THERE, it says, in crayon. On the back, in a grown hand: YES. Then a third hand: STILL HERE.
+  find coins:10 | No message, just coins, rolled tight in a rag. A tip for whoever found it.
+  find lore | WE ARE 43 NOW, the note says. On the back, in a different ink: 41. Then 38. It has been found and sent back many times.
+  find tal | A small charm rattles inside, with a slip of paper that says only: PASS IT ON.
+  find buff:luck:8:20 | The note says: YOU WILL HAVE A GOOD DAY. You decide to believe it.
+  find keep:Recipe for Fish Pie | A recipe for fish pie, beautifully written, with a note: DO NOT LET HAROLD COOK IT.
+
+arch tangled-net | trap | 1 | Tangled Net
+  do A fishing net lies in a heap on the sand, dragged up by a storm. You start picking at it.
+  do You find a net snagged on a rock at the tideline, full of weed and broken floats.
+  do A ball of old net has rolled up the beach like tumbleweed. You pull it apart.
+  do You tug at the end of a net poking from the sand. More and more of it comes up.
+  find bait:minnow:3 | Small fish are still caught in the mesh, flapping. You keep a few.
+  find keep:Cork Net Float | A cork float burned with a fishing family's mark. They marked everything.
+  find wood:2 | The net was tied to a piece of plank and a broken oar. Firewood, at least.
+  find coins:6 | A few coins are knotted into the corner of the net, a fisher's bank.
+  find wear:tackle-belt | Tangled in the mesh: a tackle belt, buckle green, still with a knife sheath on it.
+
+arch salt-pan | stone | 2 | Salt Pan
+  when heat,summer
+  hint A shallow pool on the rocks holds seawater. In a hot spell it would dry to salt.
+  do A rock basin has dried to a white crust in the heat. You crouch and scrape at it with a shell.
+  do The sun has boiled a shallow pool down to salt. You break off a slab of it.
+  do You find a salt pan in the rocks, white and crackling. Someone has scratched initials in it.
+  do The rock pool is all salt now, ridged like frost. You run your fingers across it.
+  find coins:20 | Clean salt, worth more than it should be. You will get a good price.
+  find keep:Salt Crystal | A single crystal of salt, cubed and clear, that formed by itself in the sun.
+  find buff:sell:10:20 | You pack up a pouch of salt. People will pay for it. People always pay for salt.
+  find lore | The salt is yellow at the edges. Even sun-dried, it holds the sulfur. You scrape off the clean part.
+  find tal | Salt has crusted over something small in the pan. You crack it open: a charm, preserved like a fish.
+
+arch smugglers-cache | crate | 3 | Smuggler's Cache
+  do A crate is wedged under an overhang in the cliff, tarred shut. You prise the lid with a stone.
+  do You find a flat stone in the dune that is not quite flat. Under it: a tarred wooden box.
+  do A smuggler's crate lies in a crack in the rock, lashed down with old rope. You cut the rope.
+  do You notice footholds cut into the rock leading to a tiny cave. At the back: a box.
+  do The sand has blown off a buried crate, stencilled with a false name. You dig it out.
+  find coins:40 | A purse of coins, in at least four currencies, none of which are worth much. Except to you.
+  find tal+ | A cloth bundle holds a small charm and a note: FOR THE NEXT ONE WHO NEEDS TO HIDE.
+  find wear:smoked-glass-specs | A pair of smoked glass spectacles, the kind you wear to watch a beach without being seen.
+  find keep:Smuggler's Tally Stick | A tally stick, notched for every run. The notches stop halfway down.
+  find buff:sell:12:20 | A ledger of prices. You learn, quickly, what things are really worth.
+  find lore | Inside are only empty bottles and a note: WE DRANK IT. SORRY. COME BACK NEXT YEAR.
+
+arch tide-post | shrine | 1 | Tide Marker
+  do A wooden post stands at the bottom of the beach, painted with tide heights. You walk down to it.
+  do You lean against the tide marker. It is slick with weed to your shoulder.
+  do Someone painted a face on the tide marker, a long time ago. It looks out at the sea, unimpressed.
+  do The tide marker has a bucket nailed to it, for nobody knows what. You check the bucket.
+  find bait:shrimp:2 | A couple of shrimp in the bucket, saved by the tide.
+  find coins:5 | A few coins lie in the bucket, for luck, left by someone who believed in buckets.
+  find lore | The top marks are labelled with storms: GREAT TIDE, THE BAD ONE, THE ONE AFTER THE BAD ONE.
+  find tal | A charm is tied at the high water mark, where the sea can just touch it.
+  find wear:tide-reader-gloves | Gloves hang on a nail on the post: thin, salt-stiffened, and stitched with tide tables.
+
+arch beach-cart | wheel | 2 | Beach Cart
+  do A cart sits axle deep in the sand, its bed piled with old seaweed. You climb up to look.
+  do You find a seaweed cart abandoned below the dunes, one wheel off. The shafts point at the sea.
+  do The old cart is bleached grey and sun cracked. You try to turn its one good wheel.
+  do You walk round a sunken beach cart. A crab lives in the hub of the wheel.
+  find wood:3 | The tailboard pulls off in your hands and breaks into good dry wood.
+  find keep:Cart Wheel Hub Nut | A big iron nut from the axle, salt-swollen, too heavy for its size.
+  find bait:earthworm:4 | The rotten seaweed in the bed is full of worms. Seaweed carts made good gardens.
+  find coins:8 | A tin box under the seat, with a few coins and a receipt for seaweed.
+  find none | The crab in the wheel hub tells you, in no uncertain terms, that it lives here.
+
+arch whale-ribs | bones | 3 | Whale Ribs
+  do The ribs of a whale arch up out of the sand like a house with no roof. You walk inside.
+  do You find a whale's vertebra, the size of a stool, half buried. You dig it out.
+  do A whale's jaw has been stood on end in the dunes like a gate. You walk through it.
+  do You climb on the old whale bones. They are smooth from years of being climbed on.
+  do The whale skeleton lies along the beach, longer than any boat. You walk its length.
+  find keep:Whale Ear Bone | An ear bone, curled like a shell, heavy as a stone. You can almost hear the deep in it.
+  find tal | Tucked in the curve of a rib: a small charm, left as an offering by somebody.
+  find lore | Scratched on a rib: the names of everyone who came to see it when it washed up. A whole village of names.
+  find buff:rare:8:25 | You stand inside the ribs and listen. The sea sounds bigger from here, and fuller.
+  find wear:bone-bead-bracelet | A bracelet of beads carved from whalebone hangs on a rib, threaded by someone with time.
+  find coins:20 | Coins are pressed into the gaps between the vertebrae, the way people leave coins at wells.
+
+arch storm-spill | crate | 3 | Storm Spill
+  when storm,wind
+  hint The beach is quiet and swept. In a gale, the sea throws up all sorts.
+  do The storm has thrown a crate up the beach and smashed it. You wade through the spill.
+  do You find the beach strewn with storm wrack: barrels, rope, a shoe. You check the barrel.
+  do Waves throw something heavy up the sand and drag it back. You grab it on the next wave.
+  do The wind tears at your coat as you pull a burst sack out of the foam.
+  find coins:30 | A cargo of coins, or at least a pocket's worth, spilled from somebody's purse.
+  find wear:sailcloth-sash | A strip of torn sailcloth, long enough to wrap round your waist. It still smells of the ship.
+  find tal+ | A sealed box holds only a charm, wrapped in oilcloth, as if someone knew it would end up here.
+  find wood:5 | Barrel staves, ship's planks, a mast hoop. Enough wood for a week.
+  find keep:Storm Barrel Bung | A wooden bung with a ship's mark burned into it. The ship's name is all that is left.
+  find bait:shrimp:6 | The sea has thrown a whole shoal of shrimp up the sand. You save what you can.
+
+arch shell-heap | cairn | 1 | Shell Heap
+  do A heap of empty shells sits above the tideline, the leftovers of a thousand meals. You sift through it.
+  do You find a mound of oyster and mussel shells, all opened the same way, by someone with a knife.
+  do Somebody has built a little cairn of shells on the sand. You take it apart, carefully.
+  do You kneel by a heap of cockle shells and run your hands through them. They clink like plates.
+  find keep:Double Cockle | A cockle shell still hinged, both halves, closed on nothing.
+  find wear:shell-earring | Threaded on a hair: a shell earring, small and spiral, lost at a beach supper.
+  find bait:shrimp:2 | Shrimp are picking at the heap. You catch a couple.
+  find none | A gull watches you go through its pile. It does not approve.
+  find coins:3 | Under the shells, a couple of coins that paid for the meal.
+
+arch washed-boot | boot | 1 | Washed-Up Boot
+  do A single sea boot lies on its side in the wet sand, full of water. You pick it up and tip it out.
+  do You find a rubber boot standing upright at the tideline, as if someone stepped out of it to swim.
+  do A boot is wedged among the rocks, sole up. You twist it free.
+  do You lift a boot by its strap. Something rattles in the toe.
+  find bait:minnow:2 | Two small fish slide out of the boot with the water, startled.
+  find keep:Name Inside a Boot | Inked inside the boot: a name, and IF FOUND, RETURN TO THE SEA. You decide that is done.
+  find coins:5 | Coins in the toe, hidden by a sailor who trusted boots more than banks.
+  find none | A hermit crab looks up from the toe. The boot is taken. It has been taken for some time.
+  find wood:1 | The boot has a wooden heel block, swollen with salt. It prises off and will burn, slowly.
+
+arch wreck-hull | wheel | 4 | Wreck Offshore
+  rod 4
+  hint The ribs of a wreck show at low tide, out past the rocks. You would need a decent rod to reach it.
+  do A wreck sits on the reef, ribs bare. You cast at its broken deck and drag slow.
+  do You can see the wreck's hold through the green water. You hook something in it and reel.
+  do The wreck shifts in the swell. You cast at the hatch, and catch.
+  do You cast out to the drowned ship's bow and feel your hook bite wood.
+  find coins:70 | A captain's purse comes up, leather gone to slime, coins inside still sharp.
+  find tal+ | Your hook comes up with a charm on it, threaded on a chain, as if it chose to come.
+  find keep:Ship's Brass Compass | A compass, glass cracked, needle still swinging. It points at the wreck, and only the wreck.
+  find keep:Ship's Bell Clapper | A bell clapper. The bell must still be down there, ringing for no one.
+  find lore | You hook a nameboard: HOPE OF HARBOUR. You let it slip back. It should stay where it ended.
+  find buff:rare:12:30 | You look at the wreck a long time. Everything in the sea looks a little more possible.
+
+# ---------------------------------------------------------------- ones
+
+one driftwood | log | 3 | Driftwood
+  do A smooth piece of driftwood lies above the tideline, apart from the rest. Nobody has touched it.
+  find lore | almost soft piece of wood. everyone that glances at it immediately looks away. they all know whose boat it was. with so little of us, we count every loss.
+
+one seaglass | bottle | 2 | Sea Glass
+  do A frosted pebble of green glass glints among the shingle. You pick it up and roll it between your fingers.
+  find lore | the high salt concentration isn't enough to explain the texture of it. the truth is, the sea has an almost abrasive quality.
+
+one broken-buoy | wheel | 2 | Broken Buoy
+  do A split buoy lies on its side on the shingle, its paint blistered. You get close, then wish you had not.
+  find lore | the sulfur from the seas seems to have reacted with it, it smells horrible, it's turned a yellow-ish green.
+
+one gull-lunch | feather | 2 | Gull With Your Lunch
+  do A gull is sitting on a rock eating a sandwich, which you are fairly sure is yours.
+  find none | It finishes, looks you in the eye, and leaves. You never even saw it take the sandwich.
+
+one hermit-crab | burrow | 2 | Hermit in a Thimble
+  do A tiny hermit crab is wearing a brass thimble as a shell. It is very proud.
+  find keep:Crab's Old Thimble | You leave it a proper shell. It changes, and leaves you its old one. Fair trade.
+
+one smugglers-lamp | bottle | 4 | Smuggler's Signal Lamp
+  when night
+  hint A shuttered lamp sits on a cliff ledge, cold. Smugglers only lit them after dark.
+  do A lamp blinks on the cliff, three short, one long. You climb up and find it set on a ledge.
+  find wear:lantern-hook-belt | The lamp is on a belt hook, and the belt is on a nail, and nobody has come for it in years.
+
+one salt-boilers-pan | wheel | 3 | Salt Boiler's Pan
+  do A great iron pan sits on stones above the beach, rusted through, crusted white.
+  find coins:40 | Under the pan, in a box: the salt boiler's earnings. Salt was worth more than silver once. It still is.
+
+one torn-sail | feather | 3 | Torn Sail
+  do A sail lies across the dunes, pinned by sand, flapping one corner at you.
+  find wear:sailcloth-sash | You cut a strip of the good canvas. It wraps round your waist twice, and smells of tar and long trips.
+
+one tide-gloves | boot | 4 | Gloves Above the Tideline
+  do A pair of thin gloves is laid out on a rock, palms up, exactly where the high tide stops.
+  find wear:tide-reader-gloves | The palms are stitched with the tides for every day of a year. The year is long gone. The tides are the same.
+
+one shell-earring | boot | 3 | Shell on a Hair
+  do A tiny spiral shell is caught on a long hair, swinging from a thistle in the dunes.
+  find wear:shell-earring | Somebody's earring. You wait a while in case they come back for it. Nobody comes.
+
+one mudlark-trowel | boot | 3 | Mudlark's Trowel
+  when fog,morning
+  hint Footprints lead into the mud flats and stop. The mudlarks only work early, in the fog.
+  do A trowel stands upright in the mud, where a mudlark was working before the fog lifted.
+  find wear:mudlark-gloves | Next to it, a pair of mud-caked gloves, warm still. The mudlark is nowhere.
+
+one bottle-reply | bottle | 3 | The Letter Writer
+  wait A bottled letter asks for a reply. You write one on the back and throw it into the sea.
+  do Another bottle washes up in the same spot, with your handwriting on the outside.
+  find keep:Second Letter | They wrote back: THANK YOU. IT HAS BEEN A WHILE. I WILL KEEP WRITING. Signed, L.
+
+one figurehead | shrine | 5 | The Figurehead
+  do A carved woman leans out of the dunes, painted eyes looking at the sea. A ship's figurehead.
+  find tal+ | People leave things for her. You leave nothing, and she gives you something anyway: a charm, in the crook of her arm.
+
+one sea-bell | shrine | 5 | Bell Under the Waves
+  when storm
+  hint The fishermen say there is a church bell out on the reef. You only hear it in the worst storms.
+  do The storm is so loud you almost miss it: a bell, ringing under the waves, slow and clear.
+  find tal+ | The swell drops back and a small charm lies on the sand at your feet, ringing very faintly.
+
+one wreckers-light | bottle | 5 | Wreckers' Light
+  when midnight,newmoon
+  hint The old wreckers' cove is pitch black. It wants a darker night than this.
+  do A light walks along the beach with nobody carrying it. You follow it to the water's edge.
+  find tal+ | The light goes out at the waterline. Where it stopped, a small charm sits in the sand, still glowing.
+
+one mermaids-purse | feather | 2 | Mermaid's Purse
+  do A black leathery pouch with curly horns lies in the wrack, light as paper.
+  find keep:Mermaid's Purse | A skate's egg case, empty. Something hatched and swam away. Good for it.
+
+one old-crab | burrow | 3 | The Old Crab
+  feed shrimp
+  hint A huge crab backs into a crevice, clacking a claw. You get the sense it wants paying.
+  do You hold out a shrimp. The old crab takes it, very delicately, and eats it in front of you.
+  find tal | The crab pushes something out of the crevice with its claw: a small charm, crusted with barnacles. A trade.
+
+one seal | stone | 4 | Seal on the Rocks
+  feed minnow
+  hint A seal lies on a rock, watching you sideways. It looks like it expects lunch.
+  do You toss a minnow. The seal snaps it out of the air and rolls over, belly up, delighted.
+  find buff:luck:12:25 | The seal sings at you, a long low note. You walk away grinning and unreasonably lucky.
+
+one pot-marker | shrine | 2 | Pot Marker Flag
+  do A stick with a rag flag marks where someone's lobster pot used to be. The pot is gone.
+  find bait:shrimp:4 | A small net bag is tied to the stick, full of shrimp somebody left as bait.
+
+one smugglers-hole | burrow | 5 | Smuggler's Hole
+  do A hole in the dunes goes down further than it should. There are steps cut into the sand.
+  find coins:150 | Down the steps, a tunnel, a chamber, and a sealed chest of coins. Nobody has been down here in a very long time.
+
+one brandy-keg | crate | 3 | Half-Buried Keg
+  do A keg is buried to its middle in the sand, stamped with a crown that has been scratched out.
+  find buff:sell:12:20 | The keg is empty, but the smuggler's price list is still nailed to it. You learn a thing or two.
+
+one lifeboat-board | shrine | 4 | Lifeboat Board
+  do A board hangs by the old lifeboat slip, listing every rescue in gold letters.
+  find lore | The list is long. The gold letters stop. Then there is a line in pencil: CREW NOW 4. Then: CREW NOW 2.
+
+one sandcastle | cairn | 2 | Sandcastle
+  do A sandcastle stands at the tideline, built with real care: towers, a moat, a shell on every turret.
+  find none | You do not touch it. The tide is coming in. It will have to do its own fighting.
+
+one smugglers-ledger | crate | 5 | The Smuggler's Ledger
+  rod 6
+  hint A tarred box sits on a ledge under the waves, out past the reef. A fine rod could hook it.
+  do You cast out to the reef and drag. Your hook catches a tarred box, and you haul it in.
+  find coins:250 | Inside, a ledger, and every page lists a debt. Every debt is paid. The payment is in the box.
+
+one cormorant-rock | stone | 3 | Cormorant's Rock
+  do A cormorant stands on a rock with its wings spread out to dry. It looks like an umbrella with opinions.
+  find buff:fish_speed:10:20 | It dives, and comes up with a fish, and dries its wings again. You copy its timing.
+
+one keepers-mug | boot | 3 | Keeper's Tin Mug
+  do A tin mug sits on a rock below the old lighthouse, half full of rainwater.
+  find keep:Keeper's Tin Mug | Painted on the side: KEEPER. The lighthouse has been dark for years. Somebody still comes down for tea.
+
+one pilgrim-scallop | shrine | 3 | Pilgrim's Scallop
+  do A scallop shell is nailed to a post at the end of the beach, where the old path leaves the sea.
+  find wear:pilgrim-wraps | Beneath it hangs a bundle of road wraps left by a pilgrim who finished the walk.
+
+one lugworm-flats | burrow | 2 | Lugworm Flats
+  when morning
+  hint The flats are covered. The tide goes out early, and the worms with it.
+  do At low tide the sand is covered in little coiled worm casts. You dig where they are thickest.
+  find bait:earthworm:6 | Fat lugworms, as long as your hand. Any fish would be glad of them.
+
+one sea-coal | stone | 2 | Sea Coal
+  do Black lumps of sea coal lie scattered along the tideline, washed up from some seam under the sea.
+  find wood:3 | You fill your pockets. It burns hot and smoky, and nobody owns it but the sea.
+
+one foghorn | shrine | 4 | Hand Foghorn
+  when fog
+  hint A brass horn hangs on a post. It only seems right to blow it in fog.
+  do You find a hand foghorn on a post at the tideline, and blow it into the fog.
+  find buff:rare:12:25 | Somewhere out in the fog, a horn blows back. You never find out who.

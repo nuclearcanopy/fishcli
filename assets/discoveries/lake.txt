@@ -1,0 +1,346 @@
+# Lake shores: jetties long gone, rowing boats, pike anglers, reeds,
+# winter ice and the old swimming places.
+
+site lake
+
+# ---------------------------------------------------------------- arches
+
+arch jetty-stumps | log | 1 | Jetty Stumps
+  do A row of black stumps marches out into the water where a jetty used to be. You wade to the nearest one.
+  do You rest a hand on the last jetty stump still above water. It is soft as cake on top.
+  do Three stumps lean together in the shallows like old men at a bar. You peer between them.
+  do You kick at the stump of a jetty post. An iron staple still bites into the wood.
+  do Someone tied a rag to this jetty stump once. You pick at what is left of the knot.
+  find bait:minnow:3 | Minnows flicker in the stump's shadow, and a few dart straight into your cupped hands.
+  find coins:5 | Wedged in a split: coins, dropped through the planks by somebody paying for a boat ride.
+  find keep:Jetty Nail | A square nail, hand forged, works loose. Somebody hammered it in when there were enough people to need a jetty.
+  find wood:2 | The top of the stump comes away in two clean chunks. Dry enough, once it has sat by a fire.
+  find none | A moorhen shoots out from underneath, complaining at length. Nothing else.
+  find tal | Tucked into a hollow at the waterline, wrapped in waxed string: a little carved thing, kept dry on purpose.
+
+arch upturned-boat | wheel | 1 | Upturned Rowing Boat
+  do A rowing boat lies keel up on the grass, its paint peeled to the grain. You heave one side up.
+  do You knock on the hull of the upturned boat. Something inside knocks back, then scuttles.
+  do The rowing boat has been flipped and left so long that nettles grow through the oarlocks. You lift the stern.
+  do You crouch and look under the gunwale of the old boat. It smells of tar and toad.
+  do Somebody painted a number on this upturned boat: 14. You wonder where the other thirteen went.
+  find wood:3 | A loose thwart slides out, and a broken oar with it. Good firewood, and nobody to mind.
+  find bait:earthworm:4 | The grass underneath is pale and cool and wriggling with worms.
+  find keep:Painted Rowlock | A brass rowlock, painted blue by someone who thought brass was too showy.
+  find coins:8 | A tin of coins is wedged under the bow seat: the boat hire takings, never banked.
+  find buff:stamina_regen:6:15 | You sit on the hull a while and watch the water. Your shoulders drop an inch.
+  find none | A frog the size of a fist glares at you from the dark. You lower the boat gently.
+
+arch reed-margin | feather | 1 | Reed Margin
+  do The reeds rattle against each other as you push a path through to the water.
+  do You part the reeds with both arms. A wren scolds you from somewhere very close.
+  do Tall reeds bend over the shallows. You crouch where a few have been trampled flat.
+  do You pull a reed and blow across the cut end. It makes a sad little note.
+  find bait:cricket:3 | Crickets leap out of the stems and a few land in your hat.
+  find keep:Bleached Reed Pipe | A reed someone hollowed and notched long ago, gone white as bone. It still plays two notes.
+  find tal | Bound to a stem with green thread: a small charm, hung where the wind would rattle it.
+  find lore | The reeds here are cut in a neat line further along. Someone still thatches, then. Someone still bothers.
+  find wear:reed-whistle-cord | A cord hung with tiny reed whistles is snagged on a stem. It sings when you shake it.
+
+arch anglers-pitch | campfire | 1 | Old Angler's Pitch
+  do Two forked sticks for a rod rest still stand by a ring of fire stones. You crouch at the old pitch.
+  do You find a flattened square of grass where someone sat for hours. A ring of ash sits beside it.
+  do Somebody fished from this spot for years: the bank is worn into a seat. You sit in it.
+  do You stir the cold ash of an angler's fire with a stick. A kettle hook still hangs over it.
+  do The pitch looks out over the deepest water on the lake. Whoever chose it knew things.
+  find bait:earthworm:3 | An old bait tin, lid rusted shut, prises open on a fistful of living worms. Patient worms.
+  find coins:4 | Coins are pressed into the bank under the seat, like a tip left for the lake.
+  find keep:Chewed Pike Float | A big cork float with teeth marks right through it. Whatever took it, it was not small.
+  find buff:bite:8:15 | You sit where they sat and look where they looked. The water seems to look back, interested.
+  find tal | Under a fire stone, kept dry: a tiny carved fish with a hole worn smooth by a thumb.
+  find wood:2 | A neat stack of kindling waits under a sheet of bark, set by someone who meant to come back.
+
+arch alder-roots | log | 1 | Alder Roots
+  do An alder grips the bank with roots like knuckles. You reach into the dark between them.
+  do The water has washed out under an alder, leaving its roots hanging. You poke a stick in.
+  do You lie flat on the bank and look under the alder roots. Something glints, or is just wet.
+  do Alder roots trail in the water like hair. You lift a handful of them.
+  find bait:shrimp:4 | Freshwater shrimp kick about in the root mat. You scoop a few into a pocket.
+  find keep:Green Glass Marble | A green glass marble, perfectly round, lost by some child skimming stones here.
+  find coins:6 | A small purse, rotten through, spills coins into your palm.
+  find none | A crayfish backs away from you, claws raised, deeply offended.
+  find tal | A charm hangs on a root just under the surface, swaying, as if it was put there to be found.
+
+arch vole-bank | burrow | 1 | Vole Bank
+  do The bank is pocked with neat round holes at the waterline. You kneel by the biggest.
+  do A water vole plops into the lake as you arrive. You look into the hole it left.
+  do You find a vole's lawn: a patch of grass clipped short beside a burrow. You part the edge.
+  do Tiny paths run through the grass to a hole in the bank. You follow one on your knees.
+  find bait:earthworm:2 | The spoil heap outside the burrow is crawling with worms.
+  find keep:Vole-Gnawed Pencil | A stub of pencil, gnawed at both ends. One by the owner, one by the vole.
+  find lore | A pile of clipped reeds sits outside the hole, cut at a perfect slant. Someone here is very particular.
+  find none | Nobody is home. A small, round, extremely clean nobody.
+  find coins:3 | The vole has lined its doorway with a few bright coins. You take one or two and leave the rest.
+
+arch mooring-post | shrine | 1 | Mooring Post
+  do A lone mooring post stands at the water's edge, rope-worn smooth at the waist. You walk round it.
+  do Someone carved initials into the mooring post, then crossed them out. You run a thumb over them.
+  do You lean on the old mooring post. It leans a little further, and thinks better of it.
+  do A rope still hangs from the mooring post, tied to nothing, frayed to whiskers. You untie it.
+  find keep:Carved Boat Name | A sliver of board with half a name on it: ...ELINE. Somebody loved her enough to paint it twice.
+  find coins:7 | A few coins sit in a notch on top. Payment for a mooring, never collected.
+  find tal | Hung on a nail at the back: a small charm, the kind boatmen tied on for a safe crossing.
+  find lore | Notches run down one side of the post, dated in scratches. Water heights. The lake used to be higher.
+  find buff:walk:6:20 | You stretch against the post and roll your shoulders. The path along the shore looks shorter now.
+
+arch snagged-line | trap | 2 | Snagged Line
+  rod 2
+  hint A line glints from an overhanging branch, out past where you can reach. A rod might hook it.
+  do A fishing line hangs from a willow far over the water. You hook it with your rod tip and reel it in.
+  do You catch the snagged line with your rod and pull. The branch shakes, and lets go.
+  do Someone lost a whole rig to the overhanging alder. You fish for it with your own rod.
+  do A float bobs on a line tangled in reeds out of reach. You cast over it and drag it in.
+  find bait:minnow:4 | The line ends in a keep net with live minnows in it, still swimming, very confused.
+  find keep:Painted Wooden Float | A float painted in rings of red and gold by a careful hand.
+  find coins:12 | A little tackle pouch comes with it, and in the pouch, coins and a hook.
+  find wear:tackle-belt | The line is tied to a tackle belt hanging from the branch, as if someone hung it up and walked off.
+  find tal | Threaded on the line, below the hook: a charm somebody used for luck. It did not work for them.
+
+arch pike-bones | bones | 2 | Pike Skeleton
+  do A long jaw full of backward teeth lies in the shingle. You turn the pike skull over with a stick.
+  do You find the skeleton of a big pike laid out on the stones as neat as a diagram.
+  do The pike's bones are bleached white and very long. You pace them out: nearly your own height.
+  do You crouch over the pike skeleton. Even dead, it has the look of something that wins.
+  do Gulls have picked this pike clean. You lift the skull. The teeth still catch your sleeve.
+  find keep:Pike Tooth | A single tooth, hooked and glassy. You could thread it on a cord.
+  find tal | Lodged in the throat bones: a small charm, swallowed along with whoever wore it on a lure.
+  find lore | A hook is rusted into the jaw, and another, and another. It beat everyone, for years.
+  find buff:rare:6:20 | You look at the size of it and think: there are bigger ones still out there.
+  find bait:minnow:3 | Minnows nose at the bones in the shallows. You net a few with your hat.
+  find coins:10 | Inside the gut cage, of all places: a ring of coins, swallowed with a spinning lure.
+
+arch grebe-nest | nest | 2 | Floating Nest
+  do A grebe's nest floats among the reeds, a sodden raft of weed. You reach out to it.
+  do You wade to a floating nest. The grebe slips away underwater without a ripple.
+  do Something has built a nest on a sunken branch, heaped with green weed. You tilt it toward you.
+  do A floating nest bumps against your boot. Whoever built it has gone, and left it to drift.
+  find keep:Grebe Crest Feather | A rust and black crest feather, the fancy kind they wear in spring to show off.
+  find bait:shrimp:3 | The nest weed is alive with tiny shrimp. You pick out a handful.
+  find none | The nest is empty except for a strong opinion about you, left by the grebe.
+  find tal | Woven right into the nest, where a bird would not put it: a small charm on a thread.
+  find keep:Grebe's Odd Egg | A single egg, cold and stained green by the weed. It never hatched. It is lighter than it looks.
+
+arch bathing-locker | crate | 2 | Bathing Hut Locker
+  do A wooden locker sits by the old swimming place, numbered in peeling paint. You prise the door.
+  do You find a row of bathing lockers, all doors gone but one. You try that one.
+  do A changing hut has fallen down around its own locker. You dig it out of the boards.
+  do The swimming club locker still has a name card on it. The name is too faded to read. You open it anyway.
+  find keep:Rubber Swimming Cap | A rubber swimming cap with a flower on the side, perished stiff, folded with care.
+  find coins:9 | Coins in a little canvas bag, for the tea hut. The tea hut is a heap of nettles now.
+  find wear:canvas-trousers | Folded on the shelf: a pair of canvas trousers, dry, as if the swimmer is still out there.
+  find wood:3 | The locker comes apart in your hands into decent dry planks.
+  find lore | Inside the door: a list of swimmers, crossed off one by one through the years. The last line is a date and nothing else.
+
+arch eel-trap | trap | 2 | Eel Trap
+  wait You rebait the old wicker eel trap and sink it back by its rope. Eels take their time.
+  do The eel trap comes up heavy and streaming. You set it on the bank and look inside.
+  do You haul the wicker trap up by its rope. Something long thrashes once, then goes still.
+  do The trap you sank has rolled into the reeds. You drag it out by the neck.
+  do You lift the eel trap and tip it toward the light. The wicker creaks.
+  find bait:minnow:5 | No eel, but the trap is full of minnows who came for the bait and stayed for the company.
+  find coins:14 | A tin box has found its way into the trap. Coins rattle inside it.
+  find keep:Eel Skin Purse | An eel skin, dried and stitched into a small purse by someone with patience.
+  find tal | Caught in the neck of the trap: a small charm on a string, washed in from somewhere.
+  find buff:fish_speed:8:20 | A fat eel glares at you, then slides out between your hands. Your hands are quicker for having nearly held it.
+  find none | The trap is empty, and the bait is gone. Somewhere in the lake an eel is very pleased.
+
+arch ice-sled | sled | 3 | Ice Sled
+  when winter,snow
+  hint Runners rust in the reeds, where they wait for ice. Come back when the lake freezes.
+  do A wooden sled sits out on the lake ice, its runners frozen in. You stamp it loose.
+  do You find an ice fisher's sled by a hole in the ice, rimmed with new skin. You brush the snow off it.
+  do Someone dragged a sled out to the middle of the frozen lake and left it. You walk out carefully.
+  do The sled is piled with a frozen tarp. You pull it back, ice cracking off the folds.
+  find wear:fingerless-gloves | Wool gloves with the fingertips cut off, the angler's kind, stiff with cold but whole.
+  find wear:snow-goggles | Slit goggles carved from bone, for the glare off the ice. They fit you.
+  find bait:midnight-moth:2 | A jar of moths frozen in a doze. They wake, slowly, in your warm hands.
+  find coins:25 | A tin of coins sits under the seat: someone's winter takings from selling fish on the ice.
+  find tal+ | A charm is frozen into a clear chunk of ice on the sled. It sits in there like a fly in amber.
+  find keep:Ice Auger Handle | The wooden handle of an ice drill, worn to the shape of two particular hands.
+
+arch drowned-lantern | bottle | 3 | Drowned Lantern
+  when night,dusk
+  hint There is a lantern down in the shallows, dark now. People say it lights itself when the sun goes.
+  do A lantern glows under the water, a foot down, steady as a candle. You reach in after it.
+  do You see a light in the shallows and wade toward it. It is a lantern, lit, and very wet.
+  do Something glows green among the stones by the shore. You lift out a lantern, still burning.
+  do A lantern sits on the lake bed with its wick alight. You fish it out by the handle.
+  find wear:lantern-hook-belt | The lantern hangs from a belt hook, belt and all. You strap it on. The light goes out, satisfied.
+  find bait:glowfly:4 | The light was glowflies, trapped in the glass. They pour out, and a few cling to you.
+  find tal+ | The flame gutters out and leaves something bright on the wick: a small charm, warm as a coal.
+  find lore | The lantern was a ferryman's. It went down with him. It has been looking for the far shore ever since.
+  find coins:30 | The base of the lantern unscrews. Coins are packed in it, dry as a sermon.
+
+arch swimming-rock | stone | 3 | Diving Rock
+  do A big flat rock leans out over deep water. Generations of swimmers have worn a step into it.
+  do You climb the diving rock. Names are scratched all over the top, layer on layer.
+  do The diving rock is warm from the sun. You lie on it and look straight down into green water.
+  do You stand on the lip of the old diving rock and count to three. You do not jump.
+  do Someone painted a line on the diving rock: DEEP ENOUGH HERE. You trust it about halfway.
+  find keep:Scratched Name Stone | A flake of rock breaks off with two names scratched on it and a heart. Neither name was crossed out.
+  find buff:stamina_regen:10:20 | You sit with your feet in the water until your toes go numb. Everything else goes quiet too.
+  find keep:Lost Bathing Shoe | Hidden in a crack: one rubber bathing shoe, left by a swimmer who went home hopping.
+  find tal | In a pocket of the rock, where hands go to steady a jump: a small charm, smooth as a pebble.
+  find lore | The newest name scratched on the rock is eleven years old. There were children here once. There will be again, maybe.
+  find coins:20 | Coins glint on a shelf just under the water, thrown for luck before the jump.
+
+arch drowned-skiff | wheel | 4 | Drowned Skiff
+  rod 4
+  hint A boat lies under the water, out past the reeds. You would need a good rod to hook anything off it.
+  do A skiff lies on the lake bed, its bow just breaking the surface. You cast at its open locker.
+  do You can see a whole boat down there, oars shipped. You hook the gunwale with your rod and heave.
+  do The drowned skiff has a rope trailing from its stern. You catch it on your line and haul.
+  do Weed waves from a sunken rowing boat. You snag the seat board and drag up what is under it.
+  find wear:rubber-waders | A pair of waders comes up, full of lake. You empty them out. They are your size.
+  find tal+ | Nailed to the seat: a small charm, its owner's last bet on staying afloat.
+  find coins:60 | A cash box, swollen but locked. You break it open on a stone. A ferryman's season of fares.
+  find keep:Ferryman's Fare Token | Snagged on your hook: a brass fare token, stamped with a boat, good for one crossing. Nobody is left to honour it.
+  find keep:Brass Boat Plate | A brass plate from the bow, with a name and a town on it. You do not know the town. Nobody does now.
+  find lore | The skiff's name is painted on the stern: SECOND TRY. You hope there was a third.
+
+# ---------------------------------------------------------------- ones
+
+one pike-mans-flask | boot | 2 | The Pike Man's Flask
+  do A dented flask sits on a stone by the water, cap off, beside an empty rod rest.
+  find keep:Dented Hip Flask | Engraved on the side: FOR STAN, WHO WILL CATCH IT ONE DAY. It smells faintly of plum.
+
+one club-board | shrine | 2 | Swimming Club Board
+  do A notice board leans by the old bathing place, still pinned with a list of race times.
+  find lore | The fastest time on the board belongs to someone called Dot, aged nine. Nobody beat it. Nobody ever will now.
+
+one bone-skate | boot | 3 | One Bone Skate
+  when winter,snow
+  hint Something long and pale is frozen in the reeds. It will only come loose when the ice is thick.
+  do You find a skate made of a shin bone, strapped to nothing, frozen upright in the lake ice.
+  find keep:Bone Ice Skate | An ice skate carved from a cow's shin. Somebody went skating with one foot, then had to hop home.
+
+one float-tin | crate | 2 | Float Tin
+  do A flat tin lies open on the bank, full of floats in neat rows like sweets.
+  find bait:earthworm:5 | Under the floats, a second layer: worms in damp moss, kept by someone tidy.
+
+one heron-stand | feather | 3 | The Heron's Standing Place
+  when morning,fog
+  hint A heron stands here most mornings, people say. Now there is only the print of its feet.
+  do A grey heron stands knee deep in the fog, not moving at all. You stand still with it.
+  find wear:heron-quill-earring | It leaves eventually, as if it had somewhere else to be. One long quill floats where it stood.
+
+one boathouse-key | boot | 2 | Boathouse Key
+  do A big iron key hangs on a nail in a tree. There is no boathouse anywhere near.
+  find keep:Key to No Boathouse | The tag on the key says BOATHOUSE: SPARE. The boathouse must have taken the other one.
+
+one crayfish-pot | trap | 2 | Crayfish Pot
+  wait You bait a mesh crayfish pot with a scrap and lower it in. They come at night.
+  do You pull the crayfish pot up from the shallows. It clacks.
+  find bait:shrimp:6 | A heap of crayfish and shrimp, all arguing. You keep the shrimp and let the crayfish settle it.
+
+one frog-chorus | stone | 2 | Frog Stone
+  when rain,evening
+  hint A mossy stone sits in the shallows, quiet. People say it sings when it rains.
+  do The frogs come up in the rain and every one of them sits on the same stone, singing.
+  find buff:bite:10:20 | You listen to the whole song. By the end, the fish are listening too.
+
+one weathercock | shrine | 5 | The Drowned Weathercock
+  rod 6
+  hint Out in the deep middle, a rusty point breaks the water. Something tall stands underneath it. A long cast might reach.
+  do You cast to the iron point sticking out of the lake. It is a weathercock, on a steeple, under the water.
+  find lore | The village is still down there. You can see roofs on a still day. They flooded the valley for the water, and the water went bad anyway.
+
+one old-gnasher | bones | 5 | Old Gnasher's Jaw
+  do A pike jaw as wide as a door hangs from a tree, nailed up by the anglers who finally caught her.
+  find tal+ | A plaque under it reads OLD GNASHER, 41 YEARS. Behind the jaw, someone left a charm for her, as thanks.
+
+one ferry-bell | shrine | 4 | Lake Ferry Bell
+  do A small bronze bell hangs on a post at the end of a jetty that is not there any more.
+  find wear:ferry-bell-earring | You ring it. No ferry comes. The clapper drops off in your hand, tiny and bright, the right size for an ear.
+
+one reed-sickle | boot | 3 | Reed Cutter's Sickle
+  do A sickle lies in a bundle of cut reeds, as if the cutter put it down to rub their back.
+  find keep:Reed Cutter's Sickle | The handle is wrapped in string and worn white where the thumb sits. The bundle is still waiting by the water.
+
+one letter-jar | bottle | 3 | Jar With a Letter
+  do A jam jar with a screw lid bobs in the margin. There is folded paper inside.
+  find keep:Letter for R | Dear R, I will row over on Sunday if the wind is right. The wind is right. The letter was never collected.
+
+one kingfisher-post | feather | 3 | Kingfisher Perch
+  do A blue flash, and a kingfisher lands on a twig a yard from your face. It looks at the water, not you.
+  find buff:fish_speed:12:15 | It dives, comes up with a fish, and is gone. You try to remember exactly how it did that.
+
+one bathers-towel | feather | 2 | Forgotten Towel
+  do A striped towel is spread on the grass by the swimming place, with a book weighted on it by a stone.
+  find coins:15 | The book is a bird guide. Tucked in it as a bookmark: coins, and a list of birds seen. Only three.
+
+one rowing-cup | crate | 4 | Rowing Club Cup
+  do A battered silver cup sits in the rushes, full of water and one surprised frog.
+  find coins:120 | The cup is real silver and engraved: LAKE REGATTA, WINNERS. There was no one left to race. You tip the frog out.
+
+one mayfly-evening | feather | 3 | Mayfly Evening
+  when evening,summer
+  hint There are papery wings drifting on the water here, old ones. The flies hatch on warm evenings.
+  do The mayflies are hatching. The air over the lake fills with them, slow and gold.
+  find bait:cricket:6 | The fish go mad for them. You gather what you can of the slow ones that land on you, and a few crickets in the grass.
+
+one lamp-under-water | bottle | 5 | Lamp Under the Water
+  when midnight,fullmoon
+  hint Old anglers talk about a light that shows out in the deep. Not tonight, it seems.
+  do Far out, a soft light glows under the surface. It drifts toward you, slow, and stops at your feet.
+  find tal+ | The light goes out. Where it was, on the stones, lies a small charm. The water around it is warm.
+
+one otter-holt | burrow | 3 | Otter Holt
+  feed minnow
+  hint Something whistles from a hole under the roots and slaps the water. It sounds hungry, and rude about it.
+  do You leave a minnow at the mouth of the holt. A whiskered face takes it, and stares.
+  find tal | The otter comes back and drops something at your feet: a little charm, washed clean. Payment, or a dare.
+
+one swan-nest | nest | 2 | Swan's Nest
+  do A swan's nest sits on a heap of reeds the size of a cart. The cob rises up at you, wings out.
+  find none | You agree, out loud, that it is his lake. He seems satisfied. You back away.
+
+one depth-post | shrine | 4 | Depth Post
+  do A white post stands in the water, painted with depths in feet and, beside them, years.
+  find lore | Beside each mark someone has written a number of houses. The number goes down as the water goes down. The last one says 12.
+
+one kings-spectacles | boot | 5 | Spectacles on the Lake Bed
+  rod 6
+  hint Something gold winks from the deepest part of the lake bed. Only a fine rod would reach it.
+  do You cast into the deep and drag slow. Something catches gently, the way a hand catches a sleeve.
+  find wear:drowned-kings-spectacles | Gold spectacles with lake-green glass. Through them the water looks clear all the way down.
+
+one silver-bangle | boot | 4 | Bangle on a Jetty Nail
+  do One jetty post still has its top board. A silver bangle hangs on a nail on it, out of the water's reach.
+  find wear:old-silver-bangle | It is engraved inside: FOR SWIMMING TO THE ISLAND. You look at the island. It is a very long way.
+
+one wishing-shallows | stone | 5 | The Wishing Shallows
+  wait You toss a coin into the clear shallows where the bed is silver with old coins, and make a wish.
+  do You come back to the wishing shallows. Your coin has gone, and something else is there.
+  find tal+ | In its place sits a small charm, set on the stones as neatly as a reply.
+
+one ice-hut | crate | 3 | Ice Fisher's Hut
+  when winter
+  hint A tiny hut sits on runners at the shore. It waits for the lake to freeze before it goes anywhere.
+  do An ice fishing hut sits out on the frozen lake, door banging. Inside: a stool, a stove, a hole.
+  find keep:Ice Hut Note | On the stool, a note held down by a stone: TAKE THE STOVE IF YOU NEED IT, MY HANDS ARE WARM NOW.
+
+one rope-swing | log | 2 | Rope Swing
+  do A rope hangs from an oak over the water, knotted at the bottom, worn shiny.
+  find buff:stamina_regen:8:20 | You swing out, and back, and out. You do not let go. Nobody has ever actually let go.
+
+one initialled-paddle | log | 3 | Initialled Paddle
+  do A canoe paddle is wedged upright in the mud, carved down the shaft with two sets of initials.
+  find keep:Initialled Paddle | M.B. and J.B., and dates, every summer for thirty years. Then just M.B., three more times.
+
+one name-board | log | 2 | Boat Name Board
+  do A painted board washed up in the reeds says DOROTHY II in careful letters.
+  find lore | Nobody on the lake can tell you what happened to the first Dorothy. Everyone tells you something different.
+
+one bench-plaque | stone | 4 | Bench With No Bench
+  do A stone footing by the water still holds a brass plaque. The bench it held has gone.
+  find lore | IN MEMORY OF ALICE, WHO SWAM HERE EVERY DAY. Below it, scratched more recently: AND ALL OF THEM.
+
+one stone-skimmer | stone | 2 | Skimming Pile
+  do A pile of perfectly flat stones sits on the shore, collected by someone who took skimming seriously.
+  find buff:luck:8:15 | You skim one. Eleven bounces. You stop there, before your luck notices.

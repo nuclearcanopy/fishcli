@@ -167,6 +167,25 @@ pub fn wears() -> &'static [WearDef] {
             ("ore-pouch-belt", "Ore Pouch Belt", Waist, "mine+8", false, 2, "Heavy at the end of a good day."),
             ("rubber-waders", "Rubber Waders", Legs, "walk+6 if rain ; walk+6 if swamp ; bite+3 if river", false, 3, "Up to the chest and still damp."),
             ("canvas-trousers", "Canvas Trousers", Legs, "stamina_max+5", false, 1, "Patched at both knees."),
+            // Found lying about the world: see `discoveries`.
+            ("heron-quill-earring", "Heron Quill Earring", Ears, "bite+5 if river", false, 3, "A grey heron quill hung from a loop of fishing line."),
+            ("fox-fur-cuffs", "Fox Fur Cuffs", Wrist, "stamina_regen+6 if snow", false, 2, "Two strips of red fur, stitched to stay on."),
+            ("bone-bead-bracelet", "Bone Bead Bracelet", Wrist, "luck+3 if desert", false, 2, "Knucklebones of something small, strung on gut."),
+            ("mudlark-gloves", "Mudlark Gloves", Hands, "scales+5 if swamp", false, 2, "Stiff with dried river mud, and lucky with it."),
+            ("cairn-builders-gloves", "Cairn Builder's Gloves", Hands, "mine+6 if rocky", false, 2, "Palms worn shiny from lifting stones onto other stones."),
+            ("smoked-glass-specs", "Smoked Glass Specs", Eyes, "rare+5 if heat", false, 3, "Two discs of smoked glass in a wire frame."),
+            ("sailcloth-sash", "Sailcloth Sash", Waist, "rare+4 if ocean ; walk+3 if wind", false, 3, "A strip of old sail, salt-stiff, knotted at the hip."),
+            ("snow-goggles", "Snow Goggles", Eyes, "walk+8 if snow ; rare+3 if tundra", false, 3, "Bone slits against the glare, carved by someone patient."),
+            ("beekeepers-gauntlets", "Beekeeper's Gauntlets", Hands, "luck+4 if meadow", false, 2, "Waxed canvas, faintly sweet."),
+            ("drovers-leggings", "Drover's Leggings", Legs, "stamina_max+8 ; walk+3 if rain", false, 3, "Oiled leather, scarred by a thousand hedges."),
+            ("ferry-bell-earring", "Ferry Bell Earring", Ears, "rare+6 if fog ; bite+3 if river", false, 4, "A tiny bronze bell. It rings for no one."),
+            ("pilgrim-wraps", "Pilgrim Wraps", Legs, "walk+5 if scrub ; walk+5 if desert", false, 2, "Linen wound from ankle to knee, for long roads."),
+            ("lantern-hook-belt", "Lantern Hook Belt", Waist, "fish_speed+5 if night", false, 3, "An iron hook at the hip, just the size of a lantern ring."),
+            ("reed-whistle-cord", "Reed Whistle Cord", Wrist, "xp+5 if swamp", false, 3, "A reed whistle on a cord, tied round the wrist."),
+            ("old-silver-bangle", "Old Silver Bangle", Wrist, "luck+5 if night", false, 4, "Tarnished silver, a name inside worn smooth."),
+            ("drowned-kings-spectacles", "Drowned King's Spectacles", Eyes, "rare+8 ; luck+5 if fullmoon", false, 5, "Gold rims, no glass. They still seem to see."),
+            ("tide-reader-gloves", "Tide Reader Gloves", Hands, "bite+6 if ocean", false, 3, "Sealskin, cracked at the knuckles, cold even in summer."),
+            ("moss-patched-breeches", "Moss-Patched Breeches", Legs, "wood+6 if forest", false, 2, "More patch than breeches, and the patches are growing."),
         ];
         raw.iter()
             .map(|&(id, name, slot, fx, watch, rarity, desc)| WearDef {

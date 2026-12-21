@@ -21,6 +21,7 @@ use std::collections::HashMap;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
+mod finds;
 mod trinkets;
 
 /// A headline event surfaced at the top of the viewport. Each kind picks
@@ -779,8 +780,8 @@ pub struct App {
     /// the ticks it holds before easing down. Not persisted.
     stamina_trail: f32,
     stamina_trail_hold: u8,
-    /// Curios already searched for a talisman, by (dim, x, y).
-    pub curios_searched: std::collections::HashSet<(crate::world::Dimension, i32, i32)>,
+    /// Discoveries taken, found and begun; also the curios searched.
+    pub finds: crate::discoveries::Ledger,
 }
 
 pub const TUTORIAL_STEPS: u32 = 10;
@@ -987,7 +988,7 @@ impl App {
             steps_until_drain: 10,
             stamina_trail: STAMINA_BASE_MAX,
             stamina_trail_hold: TRAIL_IDLE,
-            curios_searched: Default::default(),
+            finds: Default::default(),
         }
     }
 
@@ -1241,7 +1242,11 @@ impl App {
         }
         self.player.accessories = data.accessories.clone();
         self.player.wardrobe = data.wardrobe.clone();
-        self.curios_searched = data.curios_searched.iter().copied().collect();
+        self.finds = data.discoveries.clone();
+        for &(dim, x, y) in &data.curios_searched {
+            self.finds.spent.insert(crate::discoveries::pack(dim, x, y));
+        }
+        crate::discoveries::publish(&self.finds);
         self.migrate_equipment(data.equipment_v);
         // Legacy save with `has_boat=true` but no hull tier? Treat it as
         // tier 1 with a fresh tank so the player keeps the boat they paid for.
@@ -1407,7 +1412,8 @@ impl App {
             accessories: self.player.accessories.clone(),
             wardrobe: self.player.wardrobe.clone(),
             equipment_v: trinkets::EQUIPMENT_V,
-            curios_searched: self.curios_searched.iter().copied().collect(),
+            discoveries: self.finds.clone(),
+            curios_searched: Vec::new(),
         }
     }
 
@@ -3363,7 +3369,7 @@ impl App {
         ) {
             return true;
         }
-        crate::forage::forage_at(t, self.world.biome(x, y), dim).is_some()
+        self.find_at(x, y).is_some() || crate::forage::forage_at(t, self.world.biome(x, y), dim).is_some()
     }
 
     /// Right-click on something usable: walk to the nearest tile beside
@@ -3442,6 +3448,7 @@ impl App {
         }
         let title = match npc::npc_at_dim(tile.0, tile.1, self.world.dim, self.world.seed) {
             Some(n) => n.name.clone(),
+            None if self.find_at(tile.0, tile.1).is_some() => self.find_name(tile.0, tile.1),
             // The tile's own name, "BaitBench" read as "Bait bench".
             None => {
                 let raw = format!("{:?}", self.world.get_cached(tile.0, tile.1));
@@ -3540,6 +3547,9 @@ impl App {
         }
         if let Some(npc) = npc::npc_at_dim(x, y, self.world.dim, self.world.seed) {
             return format!("{}. Right-click to talk.", npc.name);
+        }
+        if let Some(line) = self.find_look(x, y) {
+            return line;
         }
         let t = self.world.get(x, y);
         if matches!(t, Tile::Curio) {
@@ -5122,6 +5132,9 @@ impl App {
             "craft" | "bench" | "workbench" => {
                 self.open_pack(crate::pack::Page::Workbench);
             }
+            "journal" | "j" | "finds" | "discoveries" => {
+                self.open_pack(crate::pack::Page::Journal);
+            }
             "smelt" => {
                 if !self.is_near_blacksmith() {
                     self.narrator
@@ -5799,6 +5812,10 @@ impl App {
             self.narrator.say(format!("{}: press f to talk.", npc.name));
             return;
         }
+        if let Some(line) = self.find_look(tx, ty) {
+            self.narrator.say(line);
+            return;
+        }
         let t = self.world.get(tx, ty);
         // Inspect-to-board: if the player has a boat and the inspected
         // tile is open water, step in and become the boat. Otherwise just
@@ -5969,6 +5986,9 @@ impl App {
             return;
         }
         if self.try_dig_soil_at(nx, ny) {
+            return;
+        }
+        if self.try_find_at(nx, ny) {
             return;
         }
         if self.try_forage_at(nx, ny) {

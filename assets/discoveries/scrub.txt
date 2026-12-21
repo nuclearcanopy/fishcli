@@ -1,0 +1,338 @@
+site scrub
+
+# ---------------------------------------------------------------- archetypes
+
+arch gorse-snag | feather | 1 | Gorse Snag
+  do A scrap of something is caught deep in a gorse bush, fluttering. You reach in, slowly, and regret it quickly.
+  do The gorse is in yellow flower and smells of coconut. Something pale is snagged in the middle. You fish for it.
+  do You part the gorse with a stick. Tufts of goat hair hang on every spine, and something else.
+  do A gorse bush has caught half the hillside's lost things. You pick through it with your sleeve over your hand.
+  find keep:Goat-Hair Tuft | A tuft of white goat hair, soft as smoke. Herders used to spin it as they walked.
+  find wear:fingerless-gloves | A pair of fingerless gloves, torn off on the thorns by someone who climbed through in a hurry.
+  find coins:4 | A coin purse, empty except for four coins that the gorse would not let go of.
+  find tal | A charm on a broken cord, held in the thorns like a gift the bush is in two minds about.
+  find none | It is a sweet wrapper, so old the sweets it names are not made any more.
+  find bait:cricket:2 | Two crickets have been living in the shade of it. They come out to complain.
+
+arch sandy-scrape | burrow | 1 | Sandy Scrape
+  do Something has dug a scrape in the sandy soil under the heather. You widen it with your hands.
+  do You find a fresh hole in the sandy bank, spoil fanned out in front like a doormat. You peer in.
+  do A rabbit scrape cuts under a juniper root. You lie on your front and reach in.
+  do The sand at the foot of the heather has been dug and dug again. You brush it back.
+  find bait:earthworm:2 | The sand is dry, but deeper down it turns dark, and two worms are hiding there.
+  find coins:5 | Somebody buried a little pot of coins in soft sand once. The rabbits found it before you did.
+  find keep:Flint Arrowhead | A flint arrowhead, chipped perfectly, from people older than anyone has a name for.
+  find tal | A carved charm lies in the sand, half buried, as if it was being dug up from the other side.
+  find none | A lizard runs out over your hand, which is a surprise for both of you.
+
+arch herders-cairn | cairn | 1 | Herder's Cairn
+  do A little cairn marks the goat path over the rise. You add a stone to the top, as you should.
+  do You find a cairn of white quartz stones on the scrub, built by herders to find the way in fog.
+  do A herder's cairn has toppled. You stack it back up, one flat stone at a time.
+  do You crouch by a waist-high cairn among the heather and look at how the stones have been chosen.
+  find coins:6 | Tucked in the base, under the flattest stone: a little offering of coins for whoever mends it.
+  find keep:White Quartz Pebble | One stone is quartz, white as milk and smooth. You swap it for one of yours. Fair is fair.
+  find lore | Scratched on a top stone: GOATS 31. Below it, another hand: GOATS 12. Below that, nothing.
+  find wear:cairn-builders-gloves | Wedged in the stones: a pair of thick leather gloves, worn through at the fingertips by cairn work.
+  find buff:walk:6:15 | From here you can see the whole path laid out. Your feet already know the way.
+
+arch goat-skull | bones | 1 | Goat Skull
+  do A goat's skull sits on a thorn stump, horns curled, set there on purpose. You lift it down.
+  do You find a goat skull bleached white in the heather, the horns still ridged with growth rings.
+  do A goat skull grins up from a dry gully. You pick it up and something rattles inside.
+  do You turn over a goat skull with your boot. It is lighter than it looks.
+  find keep:Goat Horn Ring | A ring sawn from horn and polished, slipped over one tip as if the goat had been married.
+  find bait:cricket:3 | Crickets have moved into the skull and sing from the eye sockets. You borrow three.
+  find coins:7 | Coins are packed inside it, a herder's hiding place nobody would think to look in.
+  find lore | Painted on the brow in faded ochre: DORA, KING OF GOATS. Nobody corrected the King part.
+  find tal | A charm hangs from the horn on a twist of copper wire, put there to keep the herd safe.
+
+arch bramble-patch | mushrooms | 1 | Bramble Patch
+  do A bramble patch sprawls across the scrub, berries dark and heavy. You pick, and eat, and pick.
+  do You wade into a bramble patch after the best berries, which are always in the middle.
+  do The brambles have grown over something square. You lift the runners with a stick.
+  do You find a bramble patch with a path through it trodden by something small. You follow, bent double.
+  find bait:honey-bait:2 | Wild bees nest in the bramble roots and have spilled honey on the dry ground. You scoop some up.
+  find buff:stamina_regen:6:15 | Your fingers are purple and your mouth is purple and the walk back is easy.
+  find keep:Berry Picker's Tin | A tin with holes punched in the lid, for berry picking. A child's initials are scratched on the bottom.
+  find coins:3 | A few coins lie in the dust, dropped by pickers when the thorns caught their sleeves.
+  find none | Your sleeve is now part of the bramble patch. You leave it a piece of yourself.
+  find tal | A charm is tangled in the runners, as if the bramble picked it.
+
+arch basking-rock | stone | 1 | Basking Rock
+  do A flat rock sits warm in the sun, polished by lizards. You sit on it and look around.
+  do You turn over a basking rock at the edge of the heather. The underside is cool and damp.
+  do A lizard flicks off a sun-warmed rock as you come up. You lean on the rock where it was.
+  do You find a basking rock with a crack down its middle, warm as bread. You run your fingers along the crack.
+  find bait:cricket:3 | Crickets shelter in the shade of it. Three of them are slow enough to catch.
+  find buff:fish_speed:5:10 | The heat soaks into your hands and your fingers go loose and quick.
+  find keep:Shed Lizard Skin | A whole lizard skin, shed and perfect, thin as paper, every scale still in place.
+  find coins:4 | Someone has left four coins in a dip in the rock, warm from the sun.
+  find tal | A charm lies in a cleft of the rock, sun-hot, carved with a little lizard.
+
+arch juniper-stump | log | 1 | Juniper Stump
+  do A twisted juniper stump sticks up from the scrub like a hand. You crack off a dead branch.
+  do You find an old juniper, mostly dead, its bark peeling in long red strips. You pull some away.
+  do A juniper stump has been hollowed by fire on one side. You reach into the black pocket.
+  do You kick a dead juniper and the whole thing rocks on its shallow roots. The smell of gin rises.
+  find wood:3 | Juniper burns hot and smells wonderful. You carry off three good pieces.
+  find keep:Juniper Berry Necklace | Strung berries, dried hard and blue, on a thread. Someone wore this to a dance.
+  find bait:earthworm:2 | Under the roots, where the ground stays damp, are two thin worms.
+  find tal | A carved charm is tucked behind a strip of bark, warm and smelling of resin.
+  find none | A beetle the colour of a jewel walks across your hand and goes about its business.
+  find coins:5 | A few coins, blackened by some old fire, are wedged in a crack in the wood.
+
+arch herders-lean-to | crate | 2 | Herder's Lean-To
+  do A lean-to of sticks and sacking leans against a rock. You crawl in under the low roof.
+  do You find a herder's shelter, a frame of thorn sticks roofed with heather. A box sits inside.
+  do The lean-to has half fallen down. You lift the sacking and look underneath.
+  do You duck into a herder's lean-to out of the sun. It smells of goats and old smoke.
+  find coins:12 | A tin box under the bedding holds coins and a tally of goats sold, years ago.
+  find wear:drovers-leggings | Hung on a peg: a herder's oiled leggings, stiff with age, still good.
+  find keep:Herder's Horn Spoon | A spoon carved from horn, its bowl worn thin on one side by one person's way of eating.
+  find bait:cricket:3 | Crickets have taken over the bedding. You evict three.
+  find lore | Scratched on the rock: days crossed off, and at the end: DOWN FOR WINTER. BACK IN SPRING. No spring is marked.
+  find wood:3 | The roof sticks are dry as bone. You take a few for a fire and prop the rest back up.
+
+arch ant-hill | burrow | 2 | Ant Hill
+  do A domed ant hill stands knee-high in the heather, crawling with red ants. You poke it with a long stick.
+  do You find an ant hill built round an old post. You kneel at a respectful distance.
+  do An ant hill bulges from the dry ground. You brush the top layer away with a heather sprig.
+  do You sit down next to an ant hill by mistake and get up again very quickly.
+  find keep:Ant-Polished Bead | The ants have built a glass bead into the mound and polished it with their feet.
+  find coins:6 | Coins are buried in the mound. Ants will carry anything, even money.
+  find tal | The ants have walled a tiny carved charm into their mound like treasure.
+  find buff:walk:8:10 | You walk off at speed, slapping at your trousers. The pace stays with you.
+  find none | The ants are busy. You are not their business. They make that clear.
+
+arch herders-snare | trap | 2 | Herder's Snare
+  do A wire snare is pegged in a gap in the gorse. You lift the noose with a stick.
+  do You find an old snare line along the scrub, pegs gone grey. You walk it to the end.
+  do A rusted snare hangs from a juniper root. You loosen the wire with your fingers.
+  do You catch your ankle in an old snare and swear. Then you crouch to see what it was set for.
+  find bait:cricket:2 | Two crickets sit on the peg as if they own it, which by now they do.
+  find coins:9 | A pouch of coins is tied to the peg, trapper's money, set aside and never spent.
+  find keep:Snare-Maker's Peg | A peg carved from blackthorn, notched for the wire, with a name cut in it: OWEN.
+  find wear:fox-fur-cuffs | A pair of fur cuffs is tied to the peg, left for whoever reset the line next.
+  find none | The snare is empty, and has been since before you were born.
+  find tal | A small charm is threaded on the wire, for luck in the trapping.
+
+arch broken-barrow | wheel | 2 | Broken Barrow
+  do A wheelbarrow lies on its side in the scrub, wheel buckled. You right it.
+  do You find a barrow sunk to its axle in sand, handles up like arms. You pull.
+  do An old barrow full of rainwater and sand sits by the path. You tip it out.
+  do You find a broken barrow wedged between two gorse bushes, left where it jammed.
+  find wood:4 | The handles are oak, still sound. You knock them free for the fire.
+  find coins:8 | Under the barrow's tray, wired on, is a tin of coins for the road.
+  find keep:Hand-Forged Linchpin | An iron linchpin, hand forged, a little bent. It held the wheel on for a very long time.
+  find bait:earthworm:3 | The damp sand under the tray holds three worms.
+  find tal | A charm is tied to the axle on a leather thong, to keep loads from spilling.
+
+arch goatherds-fire | campfire | 2 | Goatherd's Fire
+  feed wood:2
+  hint An old herder's fire is down to grey ash and a single coal. It needs wood to come back.
+  do You feed two sticks into the goatherd's fire and blow. Flame comes up at once, glad of it.
+  do You lay wood on the dying fire. It catches, cracks, and throws a circle of light on the heather.
+  do You build the goatherd's fire back up with your wood. Smoke goes straight up into the still air.
+  do You kneel and feed the herder's fire. The coal under the ash was waiting for you.
+  find buff:stamina_regen:10:20 | You sit by it until your bones are warm right through.
+  find coins:10 | By the new flames you see coins under the hearth stone, left to pay for wood like yours.
+  find tal | When the flames settle, a charm sits on the hearth stone that was not there before.
+  find keep:Soot-Black Kettle Lid | A kettle lid, black with years of soot. The kettle is nowhere. The lid is very sure of itself.
+  find bait:cricket:4 | The heat draws crickets out of the heather to sit at the edge of the warmth.
+
+arch wasp-nest | hive | 3 | Paper Wasp Nest
+  when morning
+  hint Wasps patrol a grey paper nest in the gorse. Too lively now. In the cool of morning they are sleepy.
+  do In the cold of early morning the wasps are slow. You lift the paper nest out of the gorse.
+  do You cut the paper wasp nest free at dawn, while the wasps are too sluggish to care.
+  do The morning is still cold. You ease aside the grey paper of the nest, layer by layer.
+  do You find the wasp nest in the morning chill, quiet as a lantern with no light. You peer inside.
+  find keep:Wasp Paper Scroll | A strip of wasp paper, grey and fine, patterned like writing in a language only wasps can read.
+  find tal+ | Built into the heart of the nest is a carved charm the wasps clearly worshipped.
+  find bait:honey-bait:3 | Wasps steal honey. They stored some here. Now you steal it back.
+  find coins:22 | The wasps built round a purse of coins. Somebody hid it in the gorse and never came back.
+  find buff:bite:8:20 | You come away unstung and very pleased with yourself. The fish will notice.
+  find lore | The wasps have chewed up a letter and built it into their walls: ...WILL WAIT UNTIL... Then only comb.
+
+arch sun-bottle | bottle | 3 | Sun-Bleached Bottle
+  when heat
+  hint A bottle lies in the dry grass, dull and blind. In real heat, they say, it catches fire with light.
+  do In the heat the bottle on the hillside flashes like a signal. You find it by squinting.
+  do You pick up a sun-hot bottle from the scrub, the glass gone violet in the heat.
+  do The heat makes the air wobble over a bottle in the heather. You uncork it.
+  do A bottle lies in the blazing sun, focusing a dot of light onto a dry leaf. You move it before it starts a fire.
+  find keep:Violet Sun Glass | The glass has gone purple over many summers. You keep the bottle, light and all.
+  find lore | Inside, a rolled note: DAY 40 WITHOUT RAIN. THE GOATS ARE THIN. SO ARE WE. It has rained since. Not much.
+  find coins:20 | The bottle is full of coins, a herder's savings, stoppered tight against the dust.
+  find tal+ | Inside the glass, too big to come out of the neck, is a charm. You break the bottle. It comes out.
+  find buff:sell:10:20 | You hold up the bottle and the light through it lands on your hands like coins. A good omen for market.
+  find wear:smoked-glass-specs | Lying next to it: a pair of smoked-glass spectacles, for staring at the sun with impunity.
+
+arch rag-thorn | shrine | 3 | Rag Thorn
+  do A lone hawthorn on the scrub is hung with rags, ribbons and string. You tie on a strand of your own.
+  do You find the rag thorn, its branches heavy with knotted cloth. Some ribbons are new.
+  do The rag thorn bends in the wind, rags flying like flags. You walk round it once.
+  do You reach up into the rag thorn and touch the oldest-looking knot.
+  find tal+ | Tied into the oldest knot is a carved charm, waiting for whoever would reach that high.
+  find wear:pilgrim-wraps | Pilgrims leave their wraps here when the journey is done. One set is clean and folded.
+  find lore | Each rag has a name in ink. You find one with yours. Not you: someone else with your name.
+  find buff:luck:10:20 | A rag comes loose and lands on your shoulder. Everybody knows what that means.
+  find keep:Knotted Wish Ribbon | A ribbon falls into your hand, knotted three times. You leave the wish in it.
+  find coins:15 | Coins are hammered into the trunk, a whole bark of them, and a few have worked loose.
+
+arch adder-stone | stone | 4 | Adder Stone
+  when clear
+  hint A stone with a hole worn clean through it lies in the heather. Herders say look through it on a clear day.
+  do On a clear day you lift the adder stone and look through its hole across the scrub.
+  do You hold the holed stone to your eye under the clear sky. The world inside the hole is sharper.
+  do The sky is clear and the adder stone casts a ring of light on the heather. You pick it up.
+  do You find the adder stone and, because the day is clear, you look through it at the sea far off.
+  find tal+ | Through the hole you see a glint in the heather. You walk to it, and there is a charm, exactly where it looked.
+  find buff:rare:15:30 | Through the hole the sea looks full of fish, shining. Maybe that is what the stone sees.
+  find keep:Holed Adder Stone | You keep the stone itself. Herders hang them on the door to keep bad luck out.
+  find lore | Through the hole you see the village as it was, every chimney smoking. You lower it. Fewer chimneys.
+  find wear:old-silver-bangle | Threaded through the hole, hidden from above: an old silver bangle, bent to fit.
+  find coins:50 | Where it lay, the stone has kept a trove: old coins in a little leather bag gone hard as wood.
+
+# ---------------------------------------------------------------- one-offs
+
+one crow-feather | feather | 5 | Crow Feather
+  do A single black feather lies on a flat stone in the heather, glossy as oil. The wind moves everything but it.
+  find lore | terribly rare. no one even knows where they came from, we see no birds. it is said that when everyone's eyes are closed, crows fly over the village.
+
+one goat-bell | boot | 2 | Lost Goat Bell
+  do A copper bell lies in the heather on a broken strap. You pick it up and it clonks, once, in a hollow way.
+  find keep:Copper Goat Bell | Every goat had a different note, and the herder knew them all by ear. This one is a low, contented clonk.
+
+one bone-flute | boot | 3 | Herder's Bone Flute
+  do A little flute made from a hollow bone hangs on a cord from a gorse branch, swinging in the breeze.
+  find wear:reed-whistle-cord | You keep the cord and the flute on it. It plays three notes, and goats, wherever they are, look up.
+
+one heather-bees | hive | 3 | Heather Bees
+  when summer
+  hint A hole in a sandy bank where wild bees live. Come back when the heather is purple and they are busy.
+  do The heather is in full purple and the bank hums. You reach into the bees' hole, slowly, while they are out working.
+  find bait:honey-bait:5 | Heather honey, dark and thick enough to stand a spoon in. The best there is, herders say, and they are right.
+
+one basking-adder | burrow | 2 | Basking Adder
+  when heat
+  hint A hole under a warm rock, with a trail in the sand leading in. Whatever lives there comes out in the heat.
+  do In the full heat an adder lies across the goat path, zigzag back shining. You stop. You wait.
+  find none | It moves off when it is good and ready, and not one moment before. You were never in charge here.
+
+one goat-pen | crate | 2 | Empty Goat Pen
+  do A pen of woven hurdles stands on the scrub with the gate tied open. The goats have been gone a long time.
+  find wood:5 | The hurdles have gone silver and dry. You take a few for the fire and leave the gate tied open.
+
+one armless-signpost | shrine | 2 | Signpost With No Arms
+  do A signpost stands where three goat paths meet. All its arms have fallen off and lie in the heather.
+  find lore | Someone has chalked on the bare post: YOU ARE HERE. It is the most accurate sign for twenty miles.
+
+one dry-well | stone | 3 | The Dry Well
+  rod 3
+  hint A well with a stone lip, bone dry. Something glints at the bottom, too far down to reach by hand.
+  do You lower your line down the dry well and fish blind in the dark until the hook catches.
+  find coins:30 | Up comes a bucket handle, and hung on it a purse of coins, dropped by someone drawing the last water.
+
+one burnt-gorse | campfire | 3 | Burnt Gorse
+  do A ring of scrub is burned black where a heath fire once stopped. Green shoots are coming up through it.
+  find tal+ | In the ash at the centre, where the fire must have started, sits a carved charm, untouched.
+
+one knappers-floor | stone | 2 | Knapper's Floor
+  do A patch of bare ground glitters with flint chips, thousands of them, where someone sat knapping for years.
+  find keep:Flint Scraper | A perfect little scraper, left behind on the last day. It still fits a hand exactly.
+
+one green-lizard | burrow | 2 | Fat Green Lizard
+  feed cricket
+  hint A fat green lizard watches you from its crevice and does not trust you. It looks hungry for something that hops.
+  do You toss a cricket onto the rock. The lizard is on it before it lands, then looks at you with new respect.
+  find tal | It goes back into its crevice and nudges something out with its nose: a charm, scratched all over by claws.
+
+one tinkers-pack | crate | 3 | Tinker's Pack
+  do A canvas pack lies under a thorn bush, straps rotted, pots and pans spilling out of it in a slow landslide.
+  find keep:Tinker's Solder Spoon | A little iron spoon for melting solder. The tinker fixed every pot in the valley, once. Nobody fixes pots now.
+
+one stone-trough | stone | 2 | Stone Trough
+  when rain
+  hint A stone trough on the scrub, cracked and dry. Rain would fill it.
+  do Rain has filled the old stone trough to the brim. Something small and silver is flicking about in it.
+  find bait:minnow:3 | Minnows, in a trough, on a dry hill. Nobody knows how. You take three before they leave the way they came.
+
+one dowsers-fork | boot | 3 | Dowser's Hazel Fork
+  do A forked hazel stick lies across the path, worn shiny at the two handles. You pick it up and it twitches.
+  find keep:Dowser's Hazel Fork | It pulls toward water, every time. Out here, that once made someone the most important person in the valley.
+
+one old-barrow | burrow | 4 | The Old Barrow
+  do A long low mound lies across the scrub, older than any path. A slab at one end has slipped. You look into the gap.
+  find tal+ | On a stone shelf just inside sits a charm, placed with care by people whose names went before ours.
+
+one sandy-boot | boot | 2 | Boot Full of Sand
+  do A single herder's boot stands in the scrub, filled to the ankle with blown sand. You tip it out.
+  find coins:6 | Out with the sand come six coins. Herders kept their money in their boots. This one kept the boot here.
+
+one besom | boot | 2 | Abandoned Besom
+  do A besom broom leans against a juniper, heather head worn down to a stub, handle polished by palms.
+  find wood:3 | The handle is good ash and the heather is tinder dry. It will sweep one more thing: the chill off your evening.
+
+one moth-bush | mushrooms | 3 | Moth Bush
+  when night
+  hint A pale-flowered bush on the scrub, ordinary by day. Something visits it after dark.
+  do At night the pale flowers of the bush are crowded with big grey moths, wings shivering. You cup your hands.
+  find bait:midnight-moth:4 | Four midnight moths settle in your hands as if they had been waiting to be asked.
+
+one wind-harp | shrine | 4 | The Wind Harp
+  when wind
+  hint A frame of wood strung with wire stands on the ridge, silent. It needs a wind to wake it.
+  do The wind comes over the ridge and the harp starts to sing, three notes, then five. You stand and listen.
+  find buff:bite:12:25 | You go away humming the tune. Later, at the water, the fish seem to know it too.
+
+one cracked-glasses | boot | 2 | Cracked Reading Glasses
+  do A pair of reading glasses sits folded on a rock, as if their owner just went to look at something up close.
+  find keep:Cracked Reading Glasses | One lens is cracked. Through the good one, the heather is sharp as an engraving.
+
+one goat-queen | bones | 5 | The Goat Queen
+  do On a high rock sits the skull of an enormous goat, horns spiralling three times round, crowned with dried flowers.
+  find tal+ | Between the horns, where a crown would sit, is a carved charm. Some of the flowers are fresh. Someone still visits her.
+
+one salt-lick | stone | 4 | Salt Lick
+  do A grey block sits in the scrub, licked into a smooth saddle by generations of goats. You touch it to your tongue. Salt.
+  find keep:Lump of Lick Salt | You break off a lump and wrap it carefully. Real salt, clean of the sea's sulfur. It is worth more than coins.
+
+one smugglers-cache | crate | 5 | Smuggler's Cache
+  do Under a gorse bush, a flat stone has an iron ring set into it. You heave it up. A box sits in a dry pit below.
+  find coins:150 | Packed in straw: coins, a great many of them, from a smuggling run nobody came back to collect.
+
+one star-stone | stone | 5 | Fallen Star Stone
+  when night,midnight
+  hint A black, pitted stone lies in a scorched hollow. By day it is just a rock. At night, people say, it remembers.
+  do At night the black stone in the hollow gives off a faint blue glow, like the sky it fell from. You pick it up. Warm.
+  find tal+ | The stone splits clean along a seam. Inside, as if it grew there, sits a carved charm the colour of night.
+
+one chair-on-the-hill | shrine | 3 | A Chair on the Hill
+  do A kitchen chair stands alone on the rise, facing the sea, its legs sunk into the sand. You sit in it.
+  find none | There is nothing here except the view. That was the point. Someone carried this chair a long way for it.
+
+one note-under-stone | feather | 4 | Note Under a Stone
+  wait A note under a stone on the path asks: HAVE YOU SEEN MY GOATS? 9 OF THEM. You write NO, BUT I WILL LOOK.
+  do You come back. The note has been answered, and there is something tucked under the stone with it.
+  find keep:Herder's Thank-You Note | FOUND 7. THANK YOU FOR LOOKING. NOBODY HAS LOOKED FOR ANYTHING IN A WHILE. A pressed heather sprig is folded inside.
+
+one gate-in-the-open | shrine | 2 | Gate in the Open
+  wait A gate stands on its own in the scrub with no fence on either side. It is open. You close it, out of habit.
+  do You come back to the gate with no fence. It is open again. Something is hanging on the latch.
+  find coins:10 | A little bag of coins and a tag: FOR CLOSING IT. EVERYONE ELSE WALKS ROUND.
+
+one boxing-hares | burrow | 4 | Boxing Hares
+  when spring
+  hint A pair of hares crouch in the scrub, ignoring each other. In spring they are said to put on a show.
+  do Two hares rear up in the heather and box, fast as rain, ears flying. You crouch down and watch the whole bout.
+  find buff:walk:15:20 | One of them wins. You never find out which. You leave with springs in your legs, as if you won too.
+
+one herders-ring | cairn | 5 | The Herders' Ring
+  do On the highest point of the scrub stands a ring of small cairns, one for each herder who ever walked these hills.
+  find buff:luck:15:30 | You count them. Forty-four. You add a stone to the last and smallest, and the hills seem to settle round you.
+
+one anglers-tin | boot | 2 | Angler's Bait Tin
+  do A tobacco tin is wedged in the heather, labelled in pencil: WORMS. DO NOT EAT. A herder who fished, then.
+  find bait:earthworm:5 | Somehow the worms in the damp moss inside are alive and well, and keen to see a river.

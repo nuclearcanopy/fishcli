@@ -1,0 +1,333 @@
+# swamp: boggy floodplain woods. peat, mushrooms, bog oak, witches' bundles.
+
+site swamp
+
+arch peat-stack | log | 1 | Peat Stack
+  do A stack of cut peat turves dries under a skin of bracken. You lift the top few off.
+  do You knock on the peat stack. It answers like a loaf, and the brown dust rises.
+  do Someone stacked these turves in a neat herringbone and never came back for them. You pull one loose.
+  do The peat stack has slumped on its south side. You dig a hand into the soft heart of it.
+  find wood:3 | Three turves are dry right through, light as cork and ready for a fire.
+  find bait:earthworm:4 | Red worms knot together in the wet bottom layer, glad of the dark.
+  find keep:Peat Cutter's Tally Stick | Pushed between two turves: a hazel stick notched forty times, then once more, crooked.
+  find coins:5 | A little purse of coins someone dried along with the peat, which seems sensible.
+  find tal | Pressed into one turf like a seal in wax: a small dark charm, smelling of smoke.
+  find none | A frog sits on the bottom turf, wearing the expression of a landlord. You put the peat back.
+
+arch bog-oak | log | 1 | Bog Oak Stump
+  do A black oak stump juts from the mire, hard as iron after a thousand years underwater. You scrape at its roots.
+  do You climb onto the bog oak to keep your feet dry. Something rattles in a split under your weight.
+  do The bog oak is so dark it looks burnt. You run your fingers along a crack in its grain.
+  do Peat cutters dug round this old black stump and gave up. You finish the job with a stick.
+  find keep:Bog Oak Button | A button carved from the same black wood, polished by someone's thumb for years.
+  find tal | Grown right into the grain is a small carved thing, the wood closed round it like a fist.
+  find wood:2 | A dry splinter of bog oak comes away, black and heavy. It will burn for hours.
+  find lore | Someone cut a line of names into the stump, deep and careful. The last few are shallower, done in a hurry.
+  find buff:luck:8:15 | Old wood like this has seen worse than you. You lean on it for a minute and come away steadier.
+  find bait:cricket:3 | Crickets have made a dry little world in the crack. You borrow three.
+
+arch toadstool-ring | mushrooms | 1 | Toadstool Ring
+  when night,midnight
+  hint Pale toadstools stand in a ring under the alders. By day they are just mushrooms.
+  do The toadstool ring glows a faint green in the dark. You step carefully over the edge.
+  do You kneel at the edge of the ring. The caps light up one by one, as if someone is counting.
+  do The glowing ring sits in a hollow of moss. You part the stems at the centre.
+  do A fairy ring, soft green under the alders. You know better than to dance in it, so you just look.
+  find bait:glowfly:3 | Glowflies drift up from the gills like sparks from a pipe. You catch three.
+  find tal | In the exact centre, where nothing grows, lies a little charm, cold and damp.
+  find buff:rare:10:20 | You stand in the ring for a moment. Nothing happens, loudly. Something has shifted all the same.
+  find keep:Mushroom Gatherer's Knife | A short curved knife, its handle wrapped in green thread, left in the moss.
+  find bait:fey-lure:1 | A lure made of something that is not quite feather sits under the largest cap.
+  find none | The glow fades as you watch. You have the strong impression you were being polite.
+
+arch witch-bundle | shrine | 3 | Witch's Bundle
+  do A bundle of twigs, bones and red thread hangs from an alder branch. You unhook it, gently.
+  do You find a witch's bundle tied to a stake in the mud, turning slowly in no wind at all.
+  do Someone has bound rowan, hair and a snail shell into a neat little package and nailed it to a willow. You loosen the nail.
+  do A bundle of bog myrtle and knotted string sits in a fork of a tree. You untie it one knot at a time.
+  find tal | At the heart of the bundle sits the reason for it: a small charm, still warm.
+  find keep:Knotted Red Thread | A loop of red thread tied in a knot nobody taught you. You keep it, just in case.
+  find lore | A scrap of bark inside reads: FOR MAGS, WHO WENT INTO THE BOG AND CAME OUT. SHE DID COME OUT.
+  find buff:luck:10:15 | Nothing inside but herbs. They smell like someone's kitchen. You walk off lighter.
+  find coins:8 | Coins, bent in half, which is how you pay someone who might not be human.
+  find wear:bone-bead-bracelet | The bundle's binding is a bracelet of bone beads. Whoever made it is not coming back for it.
+
+arch sunken-boardwalk | log | 1 | Sunken Boardwalk
+  do Old planks lead off into the bog and sink, one by one, under the black water. You test the first.
+  do You pry up a loose board of the sunken walkway. The mud underneath sighs.
+  do A boardwalk the peat cutters laid long ago dips under the water. You fish about between the planks.
+  do The boardwalk is green with moss and soft as bread. You crouch and look underneath.
+  find wood:4 | Four planks come free, still sound in the middle. Someone built this well.
+  find keep:Bent Hobnail | A hobnail from a boot, bent from the weight of a lot of walking out here.
+  find coins:4 | A few coins in the crack between two boards, dropped by someone paying a toll to the bog.
+  find bait:minnow:2 | Two minnows are trapped in a puddle on the planks. They will do better on a hook.
+  find none | Underneath is a lot of mud, very evenly spread. You admire it and move on.
+
+arch mire-boot | boot | 1 | Boot in the Mire
+  do A single boot stands in the mire, sucked in to the ankle. You pull, and the bog pulls back.
+  do You spot a boot half buried in moss, laces still tied. You work it loose with both hands.
+  do A boot pokes out of the black mud like the bog is wearing it. You tug it free with a pop.
+  do The mire has swallowed someone's boot up to the top. You fish around inside it.
+  find bait:earthworm:3 | The boot is full of wet peat and three very content worms.
+  find keep:Cobbler's Brass Tag | Nailed inside the heel: a brass tag stamped with a cobbler's mark from a town that is gone.
+  find wear:moss-patched-breeches | Rolled up inside, dry somehow: breeches patched with moss and green felt.
+  find coins:6 | Someone hid their savings in their boot, then lost the boot. It happens.
+  find none | The boot is empty. A newt peers out of the toe, thinks about it, and goes back in.
+
+arch moss-bottle | bottle | 2 | Bottle in the Moss
+  do A brown bottle lies in the sphagnum, corked and wrapped in string. You lift it out.
+  do You find a bottle stuck neck-down in the moss like someone planted it. You pull it up.
+  do Sunlight catches a bottle tangled in a hummock of moss. You wipe the green off the glass.
+  do The moss has grown over a stoppered bottle until only the cork shows. You dig it out.
+  find lore | A note inside: THE WATER HERE IS SAFER THAN THE SEA. STILL BOIL IT. STILL COUNT YOUR CHILDREN.
+  find keep:Swamp Remedy Bottle | A tonic of bog myrtle and something sharp. The label says FOR MIDGES AND REGRETS.
+  find buff:stamina_regen:10:20 | Cold tea, still good. You drink it before you can think about it. It helps.
+  find tal | Rolling in the bottom of the glass: a small charm that clinks like a bell.
+  find coins:12 | Coins rolled in oilcloth inside the bottle. A bank only the bog knows about.
+  find bait:midnight-moth:2 | Two moths have been living in the bottle. They are delighted to leave.
+
+arch shelf-fungus | mushrooms | 2 | Shelf Fungus Tree
+  do A dead birch is stacked with shelf fungus like steps. You test the lowest one with your weight.
+  do Bracket fungus fans out from a rotten alder in brown and cream frills. You break off a piece.
+  do You knock on the trunk under the shelf fungus. It is hollow, and something shifts.
+  do Shelf fungus grows on this stump in rings, like the wood is counting years. You reach up behind the top shelf.
+  find keep:Tinder Fungus | A dry shelf of tinder fungus, the kind people once carried to light fires in the wet.
+  find tal | On the highest shelf, where only a heron could reach, sits a little charm.
+  find wood:2 | The dead birch gives up two dry limbs with barely a protest.
+  find buff:stamina_regen:8:15 | You sit on the lowest bracket like a stool. It holds. A good rest.
+  find bait:cricket:2 | Two crickets have been living under the shelves. You evict them.
+  find lore | Someone carved a tally of winters into the bark. The fungus has grown over the latest ones.
+
+arch charcoal-pit | campfire | 2 | Charcoal Burner's Pit
+  do A ring of blackened turf marks where charcoal burners worked. You scrape through the cold ash.
+  do You find a charcoal pit on a dry island in the swamp, its earth cover fallen in. You poke at the middle.
+  do The charcoal burners' pit is long cold, but it still smells of smoke. You crouch by the rim.
+  do A circle of scorched earth and a broken shovel handle. You turn the black soil over with your heel.
+  find wood:5 | Charcoal, good and hard, sorted out from the ash. It will burn hot.
+  find keep:Charcoal Burner's Whistle | A clay whistle the burners used to call each other through smoke and fog.
+  find coins:10 | A tin of coins buried by the rim. Charcoal must have paid better than you thought.
+  find buff:walk:8:15 | The ground here is dry and firm, for once. You stamp your feet warm and stride off.
+  find lore | A stick in the ash is burnt with the words: SIX OF US. THEN FOUR. THEN JUST ME AND THE DOG.
+
+arch bog-bones | bones | 3 | Bones in the Peat
+  do Pale bones show through the peat where the bank has slumped. You brush the moss away.
+  do You find the bones of something large lying neatly in the bog, as if laid to rest. You kneel.
+  do The peat has given up a skull, brown as tea. You look at it, and it looks at the trees.
+  do A rib cage curves out of the mire like the frame of a small boat. You reach between the bones.
+  find tal+ | The bog kept something with these bones: a charm, perfectly preserved, darker than the peat.
+  find keep:Antler Comb | A comb carved from antler, its teeth still sharp. Someone combed their hair here, once.
+  find lore | It is an elk. There are no elk now. The bog remembers more animals than the world does.
+  find coins:30 | A small heap of very old coins, the kind with a face on them nobody recognises.
+  find wear:old-silver-bangle | A silver bangle sits around one bone, too small to slip off. The bog has made it shine.
+  find none | They are just cow bones. The kneeling was a bit much, in hindsight.
+
+arch vole-hole | burrow | 1 | Water Vole Hole
+  do A neat round hole opens in the bank above the water. You lie on your stomach and look in.
+  do You find a water vole burrow, its doorway trimmed short like a lawn. You reach in carefully.
+  do Something has dug a tidy hole into a peat bank. You clear the grass from the entrance.
+  do A burrow under an alder root, with a heap of chewed reed outside. You knock politely first.
+  find bait:earthworm:2 | Two worms in the doorway, set aside like a guest's gift.
+  find keep:Vole-Gnawed Pencil | A pencil stub, gnawed to a point by very small teeth. It still writes.
+  find coins:3 | Three coins in the vole's larder. It must have thought they were seeds.
+  find none | The vole comes to the door, sees you, and shuts it with a heap of moss.
+  find tal | Tucked in the side chamber, among the reed stems: a small charm, dragged home for reasons.
+
+arch hornet-nest | hive | 2 | Hornets' Paper Nest
+  feed honey-bait
+  hint Hornets pour out of the grey paper nest in the alder. You would need something sweet to distract them.
+  do You smear honey on a stump downwind. The hornets lift off the paper nest and follow the smell.
+  do The great paper nest hangs from an alder. You leave honey on a leaf and step back as the hornets go for it.
+  do You hold out a dab of honey on a stick. The hornets swing off the nest toward it like a loose rope.
+  do The hornets' nest hums like a kettle. You tempt them off with honey and reach up quick.
+  find tal | Built into the papery wall, layer after layer, is a little charm the hornets found and kept.
+  find keep:Hornet Paper Scrap | A curl of hornet paper, grey and fine as a page. Someone could write on it.
+  find bait:honey-bait:2 | They have been stealing from someone's hive. You steal some of it back.
+  find coins:9 | The nest is built around a hanging purse. The hornets do not need coins, so you take them.
+  find buff:fish_speed:10:15 | You escape unstung and very quick. The quickness lasts a while.
+
+arch gin-trap | trap | 2 | Trapper's Snare
+  wait You reset the trapper's snare on its stake and tie a fresh loop. Come back another day.
+  do A snare of brass wire hangs sprung between two alders. You reset it, the way the trapper would have.
+  do You find a trapper's snare set over an otter path, rusted half through. You check the loop.
+  do An old snare lies coiled in the moss, staked to a root. You untangle it and look along the path.
+  do Someone's snare line runs through the swamp, marked with rags. You inspect the nearest one.
+  find bait:minnow:3 | Nothing caught but a tin of minnows someone tied to the stake. A trapper's lunch, maybe.
+  find keep:Trapper's Rag Marker | A strip of red rag that marked the snare line. The rest of the line is gone.
+  find coins:7 | A trade token clipped to the stake. Trappers left them to say: this run is mine.
+  find wear:fox-fur-cuffs | Caught in the loop, of all things: a pair of fur cuffs. Someone escaped and left these.
+  find none | The snare is empty. The fox who sprang it left a neat pile of droppings, as commentary.
+
+arch peat-barrow | wheel | 2 | Peat Barrow
+  do A wooden barrow lies tipped in the bog, its wheel buried. You heave it upright.
+  do You find a peat cutter's barrow sinking slowly into the mire. You look in the tray.
+  do An old barrow with a broken handle leans on a stump. You spin the wheel and it squeals.
+  do The peat barrow is overgrown with sundew, tiny red hands catching flies. You reach under it.
+  find wood:3 | The barrow's sides come away as good dry boards.
+  find keep:Peat Spade Blade | A narrow peat spade, its blade worn to a crescent by years of cutting.
+  find coins:11 | A pay packet slipped under the tray, never opened, never collected.
+  find lore | Painted on the barrow in white: PROPERTY OF THE TURBARY. RETURN IT. The turbary no longer exists.
+  find buff:stamina_regen:8:20 | You sit in the barrow like a chair. It rocks, and you have a short, excellent rest.
+  find bait:earthworm:5 | The tray is full of rotten peat and worms enough for a morning.
+
+arch bog-stone | stone | 3 | Standing Stone in the Bog
+  do A tall stone leans out of the bog, green with lichen. You put your palm against it.
+  do You wade out to a standing stone in the mire. Its base is wrapped in old offerings of string.
+  do A stone stands where nothing should stand, upright in the soft ground. You walk round it twice.
+  do The stone is carved with spirals worn almost flat. You trace one with a finger.
+  find tal+ | Wedged at the foot of the stone, where generations left gifts: a charm, better than the rest.
+  find lore | The spirals are not decoration. They are a map of the river, before it moved.
+  find buff:rare:12:20 | You lean on the stone and the bog goes quiet around you. Your luck tilts.
+  find keep:Lichen-Stained Ring | A ring left at the stone, so stained by lichen it looks like it grew there.
+  find coins:25 | Coins in the cracks, left as payment by people who wanted safe passage.
+
+arch sunk-coffer | crate | 4 | Sunken Coffer
+  rod 4
+  hint A coffer lies under the bog pool, its handle just visible. You would need a stronger rod to hook it.
+  do An iron-bound coffer sits on the floor of a bog pool. You hook the handle and haul.
+  do Your line catches something heavy under the black water: a strongbox, furred with weed. You drag it ashore.
+  do A small chest rises from the peat pool on your hook, streaming brown water. You prise the lid.
+  do You snag a coffer from the bog by its iron ring and pull until the bog lets go.
+  find tal+ | Inside, dry in a nest of oiled wool: a charm of black oak and silver.
+  find coins:120 | Coins, packed tight in waxed cloth. Somebody's whole life savings, sunk on purpose.
+  find wear:drowned-kings-spectacles | A pair of spectacles in a velvet case. The case is stamped with a crown, half worn away.
+  find keep:Sealed Swamp Letters | A bundle of letters sealed in wax, addressed to the same person over and over.
+  find lore | It holds a deed to land that is now bog. The family name on it is in the village graveyard, many times.
+  find buff:sell:15:30 | Inside is a ledger of honest prices from long ago. You memorise a few. They will help.
+
+one mags-ladle | boot | 3 | Mags's Ladle
+  do A long iron ladle sticks out of the moss, its bowl blackened by years of fires.
+  find keep:Mags's Ladle | Scratched on the handle: MAGS. IF FOUND, DO NOT RETURN. SHE IS BETTER OFF WITHOUT SOUP.
+
+one hag-stone | stone | 3 | Hag Stone on a String
+  do A stone with a hole worn through it hangs on a string from a dead branch, turning in the breeze.
+  find tal+ | You look through the hole, as you are supposed to. The swamp looks the same. The stone comes off in your hand.
+
+one witch-kettle | campfire | 4 | The Witch's Kettle
+  when fog
+  hint A black kettle sits on cold stones. Locals say it only boils in a fog.
+  do The fog thickens, and the kettle on the cold hearth starts to steam on its own. You lift the lid.
+  find buff:luck:15:30 | It is tea. It is the best tea you have ever had. You drink it all, and the fog seems kinder.
+
+one peat-diary | crate | 2 | The Turf Cutter's Diary
+  do A tin box sits on a stack of turves, its lid held down with a stone.
+  find lore | A diary: MONDAY CUT. TUESDAY CUT. WEDNESDAY CUT, SAW A HARE. THURSDAY CUT. FRIDAY MISSED THE HARE.
+
+one sleeping-bog-man | bones | 5 | The Sleeper in the Peat
+  do A face lies in the peat, brown and calm, eyes closed. The bog has kept him two thousand years.
+  find lore | A cord is round his neck and his hands are soft. He was not a worker. Someone loved him, or feared him, and laid him here.
+
+one boot-garden | boot | 2 | Boot Planter
+  do An old boot is planted with a sprig of sundew, set out carefully on a stump like a window box.
+  find keep:Sundew in a Boot | You take the whole thing. Someone loved this ridiculous plant. You will water it.
+
+one hedge-wizard-hat | feather | 3 | Hat on a Hawthorn
+  do A tall pointed hat is snagged high on a hawthorn, bent at the tip, feather drooping in the damp.
+  find tal | You knock it down with a stick. Sewn into the brim, where a hatband should be, is a small charm.
+
+one cauldron | boot | 3 | Cracked Cauldron
+  feed wood:2
+  hint A cracked iron cauldron squats over a fire pit with no fuel. It looks expectant.
+  do You set two lengths of wood under the cauldron and light them. The iron ticks as it warms.
+  find tal | Something rises from the bottom of the old pot as the water stirs: a small, smoky charm.
+
+one willow-wife | shrine | 2 | Willow Wife
+  do A doll of plaited willow stands in a stump, wearing a dress made from a sack.
+  find bait:cricket:4 | Her apron pocket is full of crickets. You suspect this was intentional.
+
+one bog-myrtle | mushrooms | 2 | Bog Myrtle Bush
+  do A bush of bog myrtle smells of resin and summer. Every midge in the swamp is avoiding it.
+  find buff:walk:10:20 | You crush a leaf and rub it on your neck. The midges hate you now. You walk freely.
+
+one frog-chorus | burrow | 2 | Frog Chorus
+  when rain
+  hint A hole under the roots is silent and dry. In the rain, it might have more to say.
+  do Rain hits the swamp and the hole under the roots erupts with frogs, croaking like a council meeting.
+  find none | They are debating something. It is going badly. You leave before you are asked to vote.
+
+one owl-pellet | bones | 2 | Owl Pellets
+  do A little heap of grey owl pellets lies under a dead alder. Somebody up there eats well.
+  find keep:Shrew Skull | Inside a pellet: a shrew skull, perfect and tiny, white as chalk.
+
+one ghost-light | feather | 4 | The Corpse Candle
+  when night,midnight
+  hint Locals say a light walks here after dark, where a man drowned. In daylight it is just mist.
+  do A blue light hovers over the mire, waist high, waiting. When you step forward, it steps back.
+  find tal+ | It leads you to dry ground and goes out. Where it stood, a charm lies in the grass.
+
+one mushroom-basket | crate | 2 | Forager's Basket
+  do A willow basket sits on a log, full of chanterelles going soft. Someone got distracted.
+  find bait:earthworm:6 | The mushrooms are past saving, but the worms that came for them are not.
+
+one bone-whistle | bones | 3 | Bone Whistle
+  do A hollow bone with three holes lies on a stone, as if put down mid-tune.
+  find keep:Bone Whistle | You blow it. Every frog in the swamp goes silent, then laughs. You keep it anyway.
+
+one drowned-church-bell | stone | 5 | The Bell Under the Bog
+  rod 6
+  hint Something hums deep under a black pool, too heavy for this rod.
+  do Your line catches on something huge in the pool. You haul, and a green bronze bell rises, ringing.
+  find lore | The bell is cast with the names of a village. The bog took it whole. Nobody living remembers it was there.
+
+one hermits-door | crate | 3 | The Hermit's Door
+  wait You knock on a door set into the hill, no house behind it. Nobody answers. You leave a note under the stone.
+  do A wooden door stands upright in the hillside under the alders. There is a stone on the step.
+  find coins:40 | Your note is gone. In its place, a pile of coins and a reply: THANK YOU FOR KNOCKING. NOBODY KNOCKS.
+
+one mushroom-king | mushrooms | 5 | The Mushroom King
+  do A single toadstool the size of a cartwheel stands alone in a clearing, scarlet, spotted white.
+  find tal+ | Underneath, at the stem, the ground has been swept clean. There lies a charm and nothing else.
+
+one heron-in-alder | nest | 3 | Heron's Nest in the Alder
+  rod 3
+  hint A big rough nest sits high in an alder. You would need a better rod to reach it.
+  do You hook the edge of a heron's nest high in the alder and tip it gently down.
+  find keep:Heron's Hoard Button | The heron had collected buttons. Twelve of them. You take one. It glares.
+
+one moss-crown | feather | 2 | Moss Crown
+  do A crown woven from moss and fern sits on a stump, slightly squashed, as if someone sat on it.
+  find wear:moss-patched-breeches | Behind the stump, folded: breeches patched with moss. The crown was a disguise.
+
+one witchs-ledger | crate | 4 | The Witch's Ledger
+  do A book bound in green leather lies on a stump in the rain, but the pages are perfectly dry.
+  find lore | Lists of names and what they needed: SLEEP. RAIN. A SON HOME. The last page says: ME. I NEED REST.
+
+one lost-goose | nest | 2 | Lost Goose's Nest
+  feed cricket
+  hint A goose hisses from a nest of reeds. It might accept a bribe.
+  do You set down a cricket. The goose eats it, considers you, and shuffles off the nest.
+  find keep:Goose Down Pillow Tuft | A handful of down, softer than anything. The goose watches you take it.
+
+one rusted-axe | boot | 2 | Rusted Axe Head
+  do An axe head lies in the moss beside a stump with half a notch in it. The work stopped mid-swing.
+  find wood:3 | You finish the job with your hands and a lot of swearing. Three good logs.
+
+one bog-coins | stone | 3 | Coins in the Spring
+  do A spring bubbles up through the peat, rusty red, coins glinting at the bottom.
+  find coins:45 | Wishes, all of them. You take a few and wish for nothing in return. That seems fair.
+
+one charcoal-letter | log | 3 | Burnt Letter
+  do A half-burnt letter is pinned to a tree with a thorn, the edges brown and curling.
+  find lore | WE ARE LEAVING FOR THE COAST. THE SWAMP IS SAFER BUT THE SEA HAS FOOD. FORGIVE US. KEEP THE FIRE.
+
+one mire-dog | bones | 5 | The Bog Hound's Collar
+  do A leather collar lies on a mossy mound, brass tag still bright. The mound is shaped like a sleeping dog.
+  find keep:Old Brin's Collar | The tag says BRIN. GOOD DOG. SAVED THREE. Someone kept polishing it after.
+
+one frog-prince | shrine | 5 | Frog on a Throne
+  when fullmoon
+  hint A tiny chair of twigs sits on a stump, empty. Something important sits there on full moons.
+  do Under the full moon, a large green frog sits on a twig throne, wearing a ring around its middle.
+  find wear:old-silver-bangle | The frog hops off and leaves the ring. Up close, it is a silver bangle. You do not kiss anything.
+
+one bundle-of-letters | feather | 3 | Letters in a Hollow
+  do A bundle of letters tied with ribbon is stuffed into a hollow alder, out of the rain.
+  find tal | Every letter is unsent. Tucked between them: a small charm, perhaps meant to go with one.
+
+one sphagnum-pillow | burrow | 3 | Moss Bed
+  do A hollow in deep sphagnum moss is shaped exactly like a person curled up, still faintly warm.
+  find buff:stamina_regen:15:30 | You lie down to see how it fits. It fits. You wake up an hour later, wonderfully rested.
+
+one hollow-peat-house | crate | 5 | The Peat House
+  wait You find a house built of turf, door open, table laid for two. You close the door and bank the fire.
+  do A house of cut turves sits on a dry island, a thin line of smoke from the chimney.
+  find wear:lantern-hook-belt | You come back and the fire is still going. On the table, a belt with a lantern hook, and a note: FOR KEEPING IT.

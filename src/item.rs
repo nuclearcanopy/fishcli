@@ -7,6 +7,8 @@ pub enum Category {
     Plant,
     Mineral,
     Misc,
+    /// Found at a discovery: kept for the story, not sold.
+    Keepsake,
 }
 
 impl Category {
@@ -17,6 +19,7 @@ impl Category {
             Category::Plant => "Plants",
             Category::Mineral => "Minerals",
             Category::Misc => "Misc",
+            Category::Keepsake => "Keepsakes",
         }
     }
 }

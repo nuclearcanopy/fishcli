@@ -740,7 +740,7 @@ pub fn total<'a>(
 
 // ---- text form --------------------------------------------------------
 
-fn parse_cond(tok: &str) -> Result<Cond, String> {
+pub(crate) fn parse_cond(tok: &str) -> Result<Cond, String> {
     use crate::gametime::Season as S;
     use crate::gametime::TimeOfDay as T;
     use crate::world::Biome as B;

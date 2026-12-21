@@ -246,9 +246,13 @@ pub struct SaveData {
     /// older save) is migrated on load: see `App::migrate_equipment`.
     #[serde(default)]
     pub equipment_v: u32,
-    /// Curios already searched for a talisman.
-    #[serde(default)]
+    /// Curios searched, from saves before discoveries. Read on load and
+    /// folded into `discoveries.spent`; never written.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub curios_searched: Vec<(Dimension, i32, i32)>,
+    /// Discoveries taken and found, curios searched, boosts running.
+    #[serde(default)]
+    pub discoveries: crate::discoveries::Ledger,
 }
 
 fn default_stamina() -> f32 {
