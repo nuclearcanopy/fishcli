@@ -10839,12 +10839,14 @@ pub fn render_into(
             // Flat ground only. Water does not stand on a bank, and a
             // bright pool draped down a cliff face was the first thing
             // this got wrong.
-            pud = smoothab(0.54, 0.33, n1) * smoothab(0.86, 0.98, nrm.y);
+            // Pools, not sheets: only the lowest of the bare patches
+            // hold water, and the ground shows through it.
+            pud = smoothab(0.40, 0.27, n1) * smoothab(0.86, 0.98, nrm.y);
             let l = luma(cc);
             for k in 0..3 {
                 let wet_c = (cc[k] + (cc[k] - l) * 0.55) * 0.62;
                 cc[k] += (wet_c - cc[k]) * soak;
-                cc[k] += (SKY_RIM[k] * 0.45 - cc[k]) * pud * soak * 0.55;
+                cc[k] += (SKY_RIM[k] * 0.30 - cc[k]) * pud * soak * 0.45;
             }
         }
         let cc = jit(cc, player.0 * SUB + i, player.1 * SUB + j, 0x4411, 0.05);
@@ -10876,9 +10878,9 @@ pub fn render_into(
             let glint = s16 * open * pud;
             for k in 0..3 {
                 lit[k] += sun_col[k] * (sheen * 0.20 + glint * 1.10);
-                // The sky the puddle is returning, which is there
-                // whether or not the sun is.
-                lit[k] += (SKY_RIM[k] - lit[k]) * pud * soak * 0.40;
+                // The sky the puddle is returning: a rain sky, and a
+                // dark one after sunset, never the clear noon blue.
+                lit[k] += (SKY_RIM[k] * (0.22 + 0.38 * sun_up) - lit[k]) * pud * soak * 0.22;
             }
         }
         t.quad(
@@ -21740,7 +21742,10 @@ mod tests {
         let v: Vec<f64> = spec.split(',').map(|t| t.trim().parse().unwrap()).collect();
         let (w, h) = (1500, 1000);
         let marks = Marks { hover: None, focus: None, hover_obj: None, target: None, cast: None, slide: (0.0, 0.0) };
-        let c = render(&world, (v[0] as i32, v[1] as i32), w, h, (1.0, 0.97, 0.92), v[2] as f32, v[3], Air::wind(0.3), marks);
+        // FISHCLI_WET=0..1 soaks the ground and rains to match.
+        let wet: f32 = std::env::var("FISHCLI_WET").ok().and_then(|s| s.parse().ok()).unwrap_or(0.0);
+        let air = Air { wet, rain: wet * 0.6, ..Air::wind(0.3) };
+        let c = render(&world, (v[0] as i32, v[1] as i32), w, h, (1.0, 0.97, 0.92), v[2] as f32, v[3], air, marks);
         let dir = std::env::var("FISHCLI_DUMP").unwrap_or_else(|_| "/tmp".into());
         let name = std::env::var("FISHCLI_NAME").unwrap_or_else(|_| "view".into());
         let mut out = format!("P6\n{w} {h}\n255\n").into_bytes();
