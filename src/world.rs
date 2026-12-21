@@ -20,15 +20,22 @@ const CACHE_BITS: u32 = 17;
 const CACHE_SIZE: usize = 1 << CACHE_BITS;
 const CACHE_MASK: usize = CACHE_SIZE - 1;
 
+// Every slot carries the seed it was computed for. Keyed on the cell
+// alone, a thread that had served one world answered the next one's
+// queries with the old world's biomes and water: a test sweeping several
+// seeds read lakes from the wrong map, and so would a second save loaded
+// into the same process.
 #[derive(Clone, Copy)]
 struct BiomeSlot {
     key: u64,
+    seed: u32,
     biome: Biome,
 }
 
 #[derive(Clone, Copy)]
 struct WaterSlot {
     key: u64,
+    seed: u32,
     info: CellWaterInfo,
 }
 
@@ -38,10 +45,10 @@ const EMPTY_KEY: u64 = u64::MAX;
 
 thread_local! {
     static BIOME_CACHE: RefCell<Vec<BiomeSlot>> = RefCell::new(
-        vec![BiomeSlot { key: EMPTY_KEY, biome: Biome::Meadow }; CACHE_SIZE]
+        vec![BiomeSlot { key: EMPTY_KEY, seed: 0, biome: Biome::Meadow }; CACHE_SIZE]
     );
     static WATER_CACHE: RefCell<Vec<WaterSlot>> = RefCell::new(
-        vec![WaterSlot { key: EMPTY_KEY, info: CellWaterInfo {
+        vec![WaterSlot { key: EMPTY_KEY, seed: 0, info: CellWaterInfo {
             in_water: false, island_grass: false, island_sand: false,
             in_ring: false, in_shore: false,
         } }; CACHE_SIZE]
@@ -96,11 +103,11 @@ pub fn cached_biome_at(x: i32, y: i32, seed: u32) -> Biome {
     BIOME_CACHE.with(|c| {
         let mut c = c.borrow_mut();
         let slot = &c[idx];
-        if slot.key == key {
+        if slot.key == key && slot.seed == seed {
             return slot.biome;
         }
         let biome = biome_at(x, y, seed);
-        c[idx] = BiomeSlot { key, biome };
+        c[idx] = BiomeSlot { key, seed, biome };
         biome
     })
 }
@@ -111,14 +118,14 @@ fn cached_water_info(x: i32, y: i32, seed: u32) -> CellWaterInfo {
     WATER_CACHE.with(|c| {
         let mut c = c.borrow_mut();
         let slot = &c[idx];
-        if slot.key == key {
+        if slot.key == key && slot.seed == seed {
             return slot.info;
         }
         let info = {
             let _s = crate::perf::AddScope::new(&crate::perf::WORLD_WATER_INFO_NS);
             compute_water_info(x, y, seed)
         };
-        c[idx] = WaterSlot { key, info };
+        c[idx] = WaterSlot { key, seed, info };
         info
     })
 }
@@ -4932,11 +4939,12 @@ fn is_mine_entrance_anchor(x: i32, y: i32, seed: u32) -> bool {
 #[derive(Clone, Copy)]
 struct DepthSlot {
     key: u64,
+    seed: u32,
     depth: u32,
 }
 thread_local! {
     static DEPTH_CACHE: std::cell::RefCell<Vec<DepthSlot>> = std::cell::RefCell::new(
-        vec![DepthSlot { key: EMPTY_KEY, depth: 0 }; CACHE_SIZE]
+        vec![DepthSlot { key: EMPTY_KEY, seed: 0, depth: 0 }; CACHE_SIZE]
     );
 }
 
@@ -4947,7 +4955,7 @@ pub fn ocean_depth_at(world: &World, x: i32, y: i32) -> u32 {
     if let Some(d) = DEPTH_CACHE.with(|c| {
         let c = c.borrow();
         let slot = c[idx];
-        if slot.key == key {
+        if slot.key == key && slot.seed == world.seed {
             Some(slot.depth)
         } else {
             None
@@ -4957,7 +4965,7 @@ pub fn ocean_depth_at(world: &World, x: i32, y: i32) -> u32 {
     }
     let depth = ocean_depth_compute(world, x, y);
     DEPTH_CACHE.with(|c| {
-        c.borrow_mut()[idx] = DepthSlot { key, depth };
+        c.borrow_mut()[idx] = DepthSlot { key, seed: world.seed, depth };
     });
     depth
 }
