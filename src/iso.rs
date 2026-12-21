@@ -4180,26 +4180,26 @@ where
 
     /// The stepped courses of a pyramid: (half-width, bottom, top), over
     /// a square `2*PYR_HW+1` cells across centred `PYR_DEPTH/2` cells
-    /// north of the anchor. The base course is tall for the doorway and
-    /// the last three taper to a point, because a capstone as wide as a
-    /// course reads as a flat top.
+    /// north of the anchor. The base course is tall for the doorway;
+    /// every course above it has the same rise and the same tread, right
+    /// up to the last, which carries the pointed capstone.
     fn pyramid_courses() -> Vec<(f32, f32, f32)> {
         let base = crate::world::PYR_HW as f32 + 0.5;
         let mut v = Vec::new();
         let sill = 1.7;
-        const N: usize = 13;
-        let step = (base - 1.2) / N as f32;
+        const N: usize = 14;
+        let step = (base - Self::PYR_CAP) / N as f32;
         v.push((base, 0.0, sill));
-        for k in 1..N {
-            let y0 = sill + 0.5 * (k - 1) as f32;
-            v.push((base - step * k as f32, y0, y0 + 0.5));
-        }
-        let top = sill + 0.5 * (N - 1) as f32;
-        for (i, hw) in [0.55f32, 0.34, 0.16].into_iter().enumerate() {
-            v.push((hw, top + 0.3 * i as f32, top + 0.3 * (i + 1) as f32));
+        for k in 1..=N {
+            let y0 = sill + Self::PYR_RISE * (k - 1) as f32;
+            v.push((base - step * k as f32, y0, y0 + Self::PYR_RISE));
         }
         v
     }
+
+    /// Half-width of the top course, and the rise of every course.
+    const PYR_CAP: f32 = 0.42;
+    const PYR_RISE: f32 = 0.5;
 
     /// One cell of the pyramid body: every course's slice of this cell.
     /// A cell builds only itself, so the monument is still there when
@@ -4234,7 +4234,6 @@ where
             // One colour per course, not per cell: a jitter keyed on the
             // cell made a checkerboard of separate blocks.
             let c = jit(sand, 0, k as i32, 0xD502, 0.04);
-            let c = if k >= courses.len() - 3 { [0.80, 0.72, 0.48] } else { c };
             if k == 0 && dx == 0 && dy == 0 {
                 self.bx_door(t, [x0, y0, z0], [x1, y1, z1], 0.46, c);
                 continue;
@@ -4272,6 +4271,23 @@ where
             // there are no seams across the body.
             if k == 0 && (edge_x || edge_z || x0 + ex <= -hw + 1e-3 || z0 + ez <= cz - hw + 1e-3) {
                 self.slab_shadow(sh, x0, z0, x1, z1, y1);
+            }
+        }
+        // The capstone: a gilded point on the top course, which sits
+        // whole inside the centre cell.
+        if dx == 0 && dy as f32 == cz {
+            let (hw, _, y) = *courses.last().unwrap();
+            let (r, h, gold) = (hw * 0.82, 0.62, [0.92, 0.78, 0.40]);
+            let apex = [0.0, y + h, 0.0];
+            // Each side as a quad with its top edge pinched to the apex.
+            for (sx, sz) in [(1.0f32, 0.0f32), (0.0, 1.0), (-1.0, 0.0), (0.0, -1.0)] {
+                let (a, b) = if sx != 0.0 {
+                    ([sx * r, y, -sx * r], [sx * r, y, sx * r])
+                } else {
+                    ([sz * r, y, sz * r], [-sz * r, y, sz * r])
+                };
+                let n = V3::new(sx * h, r, sz * h);
+                self.face(t, [a, b, apex, apex], n, gold, true);
             }
         }
         if (dx, dy) == (0, 0) {
@@ -22042,6 +22058,29 @@ mod tests {
     /// night at one phase, then four frames a quarter second apart, so
     /// the swirl can be checked for motion. Cropped round the portal to
     /// `FISHCLI_DUMP/portal-<dim>-<shot>.ppm`.
+    /// Where the nearest pyramids are, for `dump_view`.
+    #[test]
+    #[ignore]
+    fn find_pyramids() {
+        let seed = 0xDEAD_BEEF;
+        let mut n = 0;
+        'scan: for r in 0..3000i32 {
+            for y in (-r..=r).filter(|y| *y < 4) {
+                for x in [-r, r] {
+                    for (x, y) in [(x, y), (y, x)] {
+                        if y < 4 && crate::world::dim_portal_for(x, y, seed) == Some(Dimension::Pyramid) {
+                            println!("pyramid at {x},{y}");
+                            n += 1;
+                            if n == 3 {
+                                break 'scan;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     #[ignore]
     fn dump_portals() {
