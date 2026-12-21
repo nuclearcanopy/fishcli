@@ -33,6 +33,7 @@ use crate::world::{Biome, BuildKind, Tile, WallPart, WallTier, World};
 use rayon::prelude::*;
 
 mod bridge;
+mod fauna;
 
 // ---- camera -----------------------------------------------------------
 
@@ -10683,6 +10684,28 @@ pub fn render_into(
         }
     };
 
+    // ---- wildlife ------------------------------------------------------
+    //
+    // Who is where and who has just been scared off, settled before the
+    // props because a tree a flock has left shakes. Drawn after them.
+    let fenv = fauna::Env {
+        cam: &cam,
+        player,
+        eye: (0.5 + slx, 0.5 + slz),
+        radius,
+        seed: world.seed,
+        phase,
+        hour,
+        rain: air.rain.max(0.0),
+        tiles,
+        flow,
+        dist,
+        at: &at,
+        fresh,
+    };
+    let surface = world.dim == Dimension::Surface;
+    let shakes = if surface { fauna::plan(&fenv) } else { Vec::new() };
+
     // `mut` because the prop builders are generic over the sink and the
     // call sites pass `&mut t`, which needs a mutable binding to reborrow.
     //
@@ -16716,7 +16739,9 @@ pub fn render_into(
             let rs = 0.82 + 0.44 * r01(wx, wy, 0x6006);
             let la = r01(wx, wy, 0x6007) * TAU;
             let lean = 0.10 + 0.16 * r01(wx, wy, 0x6008);
-            let (lx, lz) = (la.cos() * lean, la.sin() * lean);
+            // A flock that has just left it sets it rocking.
+            let (kx, kz) = shakes.iter().find(|s| s.0 == wx && s.1 == wy).map_or((0.0, 0.0), |s| s.2);
+            let (lx, lz) = (la.cos() * lean + kx, la.sin() * lean + kz);
             let hue = (r01(wx, wy, 0x6104) - 0.5) * 0.11;
             // Stunted by the cold: half height in the tundra.
             let tall = hs
@@ -17342,6 +17367,25 @@ pub fn render_into(
     }
 
     lap("objects");
+    if surface {
+        let bobber = marks.cast.and_then(|cv| {
+            let age = phase - cv.flew_at - FLIGHT;
+            (cv.charge.is_none() && age >= 0.0).then(|| {
+                (
+                    (cv.bobber.0 - player.0) as f32 + 0.5,
+                    (cv.bobber.1 - player.1) as f32 + 0.5,
+                    age,
+                )
+            })
+        });
+        let look = fauna::Look {
+            ground: &|x, z| ground(x, z).0,
+            light: shade(V3::new(0.35, 0.8, 0.45).norm(), [1.0; 3], 0.0),
+            bobber,
+        };
+        fauna::draw(&fenv, &mut t, &look);
+        lap("fauna");
+    }
     // ---- rod, line and bobber -----------------------------------------
     //
     // The cast used to live entirely in a text panel. Putting the tackle
@@ -21231,6 +21275,88 @@ mod tests {
             let tip = shadow_alpha(st, 1.0);
             assert!(shadow_alpha(st, 0.0) == st);
             assert!(tip >= st * 0.89 && tip < st, "tip {tip} of {st}");
+        }
+    }
+
+    fn fauna_frame(world: &World, p: (i32, i32), phase: f64) -> Canvas {
+        render(world, p, 1500, 1000, (1.0, 0.97, 0.92), 13.0, phase, Air::wind(0.3), Marks::default())
+    }
+
+    /// Wildlife is placed from the world, not from the window: a pad seen
+    /// from one tile is in the same place seen from the next.
+    #[test]
+    fn lily_pads_stay_put_as_the_window_moves() {
+        let world = World::new(0xDEAD_BEEF);
+        let near = |p: (f32, f32), c: (i32, i32)| (p.0 - c.0 as f32).abs() < 30.0 && (p.1 - c.1 as f32).abs() < 30.0;
+        let (a, b) = ((-72, -373), (-69, -371));
+        fauna_frame(&world, a, 7.0);
+        let mut pa: Vec<_> = fauna::pads_now().into_iter().filter(|&p| near(p, a) && near(p, b)).collect();
+        fauna_frame(&world, b, 7.0);
+        let mut pb: Vec<_> = fauna::pads_now().into_iter().filter(|&p| near(p, a) && near(p, b)).collect();
+        let key = |p: &(f32, f32)| ((p.0 * 100.0) as i64, (p.1 * 100.0) as i64);
+        pa.sort_by_key(key);
+        pb.sort_by_key(key);
+        assert!(!pa.is_empty(), "no pads at the lake to compare");
+        assert_eq!(pa, pb);
+    }
+
+    /// Walking up to a flock scares it off; it comes back once the
+    /// player has gone and some time has passed.
+    #[test]
+    fn a_flock_flies_off_and_comes_back() {
+        let world = World::new(0xDEAD_BEEF);
+        let home = (-72, -373);
+        fauna_frame(&world, home, 0.0);
+        let flocks = fauna::flocks_now();
+        let &(wx, wy, _, scared) = flocks
+            .iter()
+            .find(|f| (f.0 - home.0).abs().max((f.1 - home.1).abs()) > 8 && (f.0 - home.0).abs().max((f.1 - home.1).abs()) < 14)
+            .expect("a flock near the river");
+        assert!(!scared);
+        let state = |p| fauna::flocks_now().into_iter().find(|f| f.0 == wx && f.1 == wy).map(|f| f.3).unwrap_or_else(|| panic!("flock lost from {p:?}"));
+        fauna_frame(&world, (wx, wy), 10.0);
+        assert!(state((wx, wy)), "standing on it did not scare it");
+        fauna_frame(&world, home, 400.0);
+        assert!(state(home), "back far too soon");
+        // Long enough for any flock to start back, then to land.
+        fauna_frame(&world, home, 2000.0);
+        fauna_frame(&world, home, 2200.0);
+        assert!(!state(home), "never came back");
+    }
+
+    /// The same view with the player far from a flock and then beside
+    /// it, at a few moments of the flight, for looking at.
+    /// `FISHCLI_VIEW=x,y,hour,phase` is where to look from; the player
+    /// then walks up to the nearest flock of `FISHCLI_BIRD` (Song by
+    /// default) and stands a tile off it.
+    #[test]
+    #[ignore]
+    fn dump_fauna_flush() {
+        let world = World::new(0xDEAD_BEEF);
+        let spec = std::env::var("FISHCLI_VIEW").unwrap_or_else(|_| "-72,-373,13,7".into());
+        let v: Vec<f64> = spec.split(',').map(|t| t.trim().parse().unwrap()).collect();
+        let bird = std::env::var("FISHCLI_BIRD").unwrap_or_else(|_| "Song".into());
+        let dir = std::env::var("FISHCLI_DUMP").unwrap_or_else(|_| "/tmp".into());
+        let (w, h) = (1500, 1000);
+        let shot = |p: (i32, i32), ph: f64, name: &str| {
+            let c = render(&world, p, w, h, (1.0, 0.97, 0.92), v[2] as f32, ph, Air::wind(0.3), Marks::default());
+            let mut out = format!("P6\n{w} {h}\n255\n").into_bytes();
+            out.extend(c.px.chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]]));
+            std::fs::write(format!("{dir}/{name}.ppm"), out).unwrap();
+        };
+        let far = (v[0] as i32, v[1] as i32);
+        shot(far, v[3], "flush_far");
+        let fl = fauna::flocks_now();
+        let &(wx, wy, _, _) = fl
+            .iter()
+            .filter(|f| format!("{:?}", f.2) == bird && (f.0 - far.0).abs().max((f.1 - far.1).abs()) > 4)
+            .min_by_key(|f| (f.0 - far.0).abs() + (f.1 - far.1).abs())
+            .expect("no such flock in view");
+        eprintln!("flock at {wx},{wy}");
+        let near = (wx + 1, wy + 1);
+        shot(near, v[3], "flush_near0");
+        for (k, dt) in [4.0, 15.0, 40.0, 90.0].into_iter().enumerate() {
+            shot(near, v[3] + dt, &format!("flush_near{}", k + 1));
         }
     }
 }

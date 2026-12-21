@@ -1,0 +1,1652 @@
+//! Ambient wildlife: lilypads, fish under the surface, birds that flush,
+//! insects, ducks, herons, frogs and rabbits.
+//!
+//! Where a creature lives is a pure function of world position and seed,
+//! found once per tile window. How it moves is a function of the clock.
+//! The one piece of state is what the player has scared off, kept in
+//! `SCARED` and keyed by world tile, so a flock that has flown stays gone
+//! while the window slides and comes back on its own once left alone.
+//!
+//! Everything is a handful of pixels at the render's resolution, so it is
+//! written straight into the framebuffer with a depth test rather than
+//! built as triangles: a sparrow is six pixels and a lily pad a dozen,
+//! and the setup of a triangle that small costs more than its fill.
+
+use super::{h2, r01, smoothab, tree_kind, Cam, Target, Tree, TAU, V3};
+use crate::hydro::HTile;
+use crate::world::{Biome, Tile};
+use std::cell::RefCell;
+use std::collections::HashMap;
+
+/// What the renderer hands over: the tile window and the clock.
+pub(super) struct Env<'a> {
+    pub cam: &'a Cam,
+    pub player: (i32, i32),
+    /// Where the player visually is, in local tile coordinates.
+    pub eye: (f32, f32),
+    pub radius: i32,
+    pub seed: u32,
+    pub phase: f64,
+    pub hour: f32,
+    pub rain: f32,
+    pub tiles: &'a [Tile],
+    pub flow: &'a [HTile],
+    /// Distance to dry land per tile, as `render_into` keeps it.
+    pub dist: &'a [f32],
+    pub at: &'a dyn Fn(i32, i32) -> usize,
+    /// The tile window was rebuilt this frame.
+    pub fresh: bool,
+}
+
+/// What the draw pass needs on top of `Env`, available once the props
+/// are down.
+pub(super) struct Look<'a> {
+    /// Live surface height at a local point, water included.
+    pub ground: &'a dyn Fn(f32, f32) -> f32,
+    /// Multiplier the scene's lighting gives a surface facing the
+    /// camera, so a crow at dusk is a dusk crow.
+    pub light: [f32; 3],
+    /// Bobber on the water, local, and ticks since it landed.
+    pub bobber: Option<(f32, f32, f64)>,
+}
+
+// ---- sites ------------------------------------------------------------
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Bird {
+    Song,
+    Crow,
+    Gull,
+    Pigeon,
+    Heron,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Perch {
+    /// Top of a tree crown.
+    Tree,
+    /// Ridge of a roof or the top of a wall.
+    Top,
+    /// One rail of a bridge; true when the deck runs east-west.
+    Rail(bool),
+    /// A pier's deck.
+    Deck,
+    /// The ground or the water itself.
+    Floor,
+}
+
+#[derive(Clone, Copy)]
+struct Flock {
+    wx: i32,
+    wy: i32,
+    bird: Bird,
+    perch: Perch,
+    n: u8,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Pad {
+    pub x: f32,
+    pub z: f32,
+    r: f32,
+    notch: f32,
+    tone: f32,
+    /// 0 none, 1 white, 2 pink.
+    flower: u8,
+    frog: bool,
+    wx: i32,
+    wy: i32,
+}
+
+#[derive(Clone, Copy)]
+struct RiverFish {
+    x: f32,
+    z: f32,
+    /// Downstream unit vector.
+    dx: f32,
+    dz: f32,
+    h: u32,
+}
+
+/// A loop of water something circles on: a shoal, or a family of ducks.
+#[derive(Clone, Copy)]
+struct Ring {
+    x: f32,
+    z: f32,
+    r: f32,
+    n: u8,
+    h: u32,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Fly {
+    Butterfly,
+    Dragonfly,
+    Firefly,
+    Bat,
+}
+
+#[derive(Clone, Copy)]
+struct Flier {
+    x: f32,
+    z: f32,
+    kind: Fly,
+    h: u32,
+}
+
+#[derive(Clone, Copy)]
+struct Rabbit {
+    wx: i32,
+    wy: i32,
+    white: bool,
+}
+
+#[derive(Default)]
+struct Sites {
+    key: Option<((i32, i32), i32, u32)>,
+    pads: Vec<Pad>,
+    rfish: Vec<RiverFish>,
+    shoals: Vec<Ring>,
+    ducks: Vec<Ring>,
+    flocks: Vec<Flock>,
+    fliers: Vec<Flier>,
+    rabbits: Vec<Rabbit>,
+    /// Where each bird of a flock sits, in world coordinates, once the
+    /// depth buffer has been asked. Kept across window rebuilds: the
+    /// answer only changes if the roof does.
+    seats: HashMap<(i32, i32), Vec<[f32; 3]>>,
+}
+
+/// Something the player has scared off.
+#[derive(Clone, Copy)]
+struct Scare {
+    wx: i32,
+    wy: i32,
+    what: u8,
+    t0: f64,
+    /// When the way back began, or NaN while still away.
+    back: f64,
+    /// Plan direction it left in.
+    dir: (f32, f32),
+    tree: bool,
+}
+
+const FLOCK: u8 = 0;
+const FROG: u8 = 1;
+const RABBIT: u8 = 2;
+
+/// Ticks a flushed flock is drawn leaving, and gliding back in.
+const FLY: f64 = 300.0;
+const LAND: f64 = 110.0;
+/// Ticks before something scared comes back, give or take a third.
+const AWAY: f64 = 900.0;
+/// Ticks a frog takes to land in the water, and a rabbit to reach cover.
+const HOP: f64 = 14.0;
+const BOLT: f64 = 34.0;
+
+thread_local! {
+    static SITES: RefCell<Sites> = RefCell::new(Sites::default());
+    static SCARED: RefCell<Vec<Scare>> = const { RefCell::new(Vec::new()) };
+}
+
+impl Env<'_> {
+    fn tile(&self, dx: i32, dy: i32) -> Tile {
+        self.tiles[(self.at)(dx, dy)]
+    }
+    fn wet(&self, lx: f32, lz: f32) -> bool {
+        self.tile(lx.floor() as i32, lz.floor() as i32) == Tile::Water
+    }
+    /// Plan position of a world point, local.
+    fn local(&self, x: f32, z: f32) -> (f32, f32) {
+        (x - self.player.0 as f32, z - self.player.1 as f32)
+    }
+    fn eye_world(&self) -> (f32, f32) {
+        (self.player.0 as f32 + self.eye.0, self.player.1 as f32 + self.eye.1)
+    }
+}
+
+/// Lakes and ponds: open water that is neither a river nor the sea. The
+/// world puts the coast at y = 5 and nothing inland reaches it.
+fn still_water(t: Tile, f: &HTile, wy: i32) -> bool {
+    t == Tile::Water && !f.river() && wy < 5
+}
+
+fn coastal(env: &Env, dx: i32, dy: i32) -> bool {
+    let wy = env.player.1 + dy;
+    if wy < -14 {
+        return false;
+    }
+    [(0, 3), (0, 6), (3, 4), (-3, 4), (0, 10), (5, 8), (-5, 8)]
+        .iter()
+        .any(|&(a, b)| wy + b >= 5 && env.tile(dx + a, dy + b) == Tile::Water)
+}
+
+fn build(env: &Env, s: &mut Sites) {
+    let (px, py) = env.player;
+    let r = env.radius - 3;
+    let seed = env.seed;
+    s.pads.clear();
+    s.rfish.clear();
+    s.shoals.clear();
+    s.ducks.clear();
+    s.flocks.clear();
+    s.fliers.clear();
+    s.rabbits.clear();
+    s.seats.retain(|&(x, y), _| (x - px).abs() <= r + 8 && (y - py).abs() <= r + 8);
+
+    // Per tile: what lives on a particular kind of ground.
+    for dy in -r..=r {
+        for dx in -r..=r {
+            let k = (env.at)(dx, dy);
+            let tl = env.tiles[k];
+            let (wx, wy) = (px + dx, py + dy);
+            match tl {
+                Tile::Water => {
+                    let f = &env.flow[k];
+                    let d = env.dist[k];
+                    if f.river() {
+                        let v = (f.vx * f.vx + f.vz * f.vz).sqrt();
+                        if r01(wx, wy, seed ^ 0xF15A) < 0.13 && d >= 1.0 {
+                            let (ux, uz) = if v > 1e-3 {
+                                (f.vx / v, f.vz / v)
+                            } else {
+                                let a = r01(wx, wy, 0xF15B) * TAU;
+                                (a.cos(), a.sin())
+                            };
+                            s.rfish.push(RiverFish {
+                                x: wx as f32 + 0.3 + 0.4 * r01(wx, wy, 0xF15C),
+                                z: wy as f32 + 0.3 + 0.4 * r01(wx, wy, 0xF15D),
+                                dx: ux,
+                                dz: uz,
+                                h: h2(wx, wy, seed ^ 0xF15E),
+                            });
+                        }
+                    } else if wy < 5 {
+                        // Pads crowd the margins and the sheltered coves,
+                        // so the chance falls off from the bank and a
+                        // coarse noise bunches them into beds.
+                        let marsh = f.still() || f.marsh > 90;
+                        let reach = if marsh { 3.6 } else { 2.6 };
+                        if d <= reach {
+                            let near = 1.0 - ((d - 1.0) / (reach - 1.0)).clamp(0.0, 1.0);
+                            let bed = r01(wx.div_euclid(5), wy.div_euclid(5), seed ^ 0x11A0);
+                            let p = 0.55 * near * (0.15 + 1.5 * bed) * if marsh { 1.4 } else { 1.0 };
+                            if r01(wx, wy, seed ^ 0x11A1) < p {
+                                let n = 1 + h2(wx, wy, 0x11A2) % 3;
+                                for i in 0..n as i32 {
+                                    let hk = h2(wx * 4 + i, wy, seed ^ 0x11A3);
+                                    let q = |s: u32| ((hk >> s) & 0xFF) as f32 / 255.0;
+                                    s.pads.push(Pad {
+                                        x: wx as f32 + 0.15 + 0.7 * q(0),
+                                        z: wy as f32 + 0.15 + 0.7 * q(8),
+                                        r: 0.16 + 0.12 * q(16),
+                                        notch: q(24) * TAU,
+                                        tone: q(4),
+                                        flower: match hk % 23 {
+                                            0..=1 => 1,
+                                            2..=3 => 2,
+                                            _ => 0,
+                                        },
+                                        frog: hk % 29 == 7,
+                                        wx,
+                                        wy: wy * 4 + i,
+                                    });
+                                }
+                            }
+                            if d <= 1.5 && r01(wx, wy, seed ^ 0xD4A6) < if marsh { 0.10 } else { 0.04 } {
+                                s.fliers.push(Flier {
+                                    x: wx as f32 + 0.5,
+                                    z: wy as f32 + 0.5,
+                                    kind: Fly::Dragonfly,
+                                    h: h2(wx, wy, 0xD4A7),
+                                });
+                            }
+                        }
+                    }
+                }
+                Tile::Flower => {
+                    if r01(wx, wy, seed ^ 0xB077) < 0.30 {
+                        s.fliers.push(Flier {
+                            x: wx as f32 + 0.5,
+                            z: wy as f32 + 0.5,
+                            kind: Fly::Butterfly,
+                            h: h2(wx, wy, 0xB078),
+                        });
+                    }
+                }
+                Tile::Grass if env.flow[k].marsh > 150 => {
+                    if r01(wx, wy, seed ^ 0xD4A6) < 0.03 {
+                        s.fliers.push(Flier {
+                            x: wx as f32 + 0.5,
+                            z: wy as f32 + 0.5,
+                            kind: Fly::Dragonfly,
+                            h: h2(wx, wy, 0xD4A7),
+                        });
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    // Per coarse cell: groups, one at most per cell, placed on a hashed
+    // tile of the cell so the grid never shows.
+    let cells = |size: i32, f: &mut dyn FnMut(i32, i32)| {
+        for cy in (py - r).div_euclid(size)..=(py + r).div_euclid(size) {
+            for cx in (px - r).div_euclid(size)..=(px + r).div_euclid(size) {
+                f(cx, cy);
+            }
+        }
+    };
+    let inside = |wx: i32, wy: i32| (wx - px).abs() <= r && (wy - py).abs() <= r;
+    let pick = |cx: i32, cy: i32, size: i32, salt: u32| {
+        let h = h2(cx, cy, seed ^ salt);
+        (
+            cx * size + (h % size as u32) as i32,
+            cy * size + ((h >> 8) % size as u32) as i32,
+        )
+    };
+
+    // Flocks.
+    cells(6, &mut |cx, cy| {
+        let hc = h2(cx, cy, seed ^ 0xB1D5);
+        if hc % 100 >= 62 {
+            return;
+        }
+        for tries in 0..6u32 {
+            let (wx, wy) = pick(cx, cy, 6, 0xB1D6 + tries * 0x101);
+            if !inside(wx, wy) {
+                continue;
+            }
+            if let Some(f) = perch_at(env, wx, wy, hc >> 8) {
+                s.flocks.push(f);
+                break;
+            }
+        }
+    });
+
+    // Shoals and ducks on still water with room to circle.
+    let open = |wx: i32, wy: i32, need: f32| -> Option<f32> {
+        let k = (env.at)(wx - px, wy - py);
+        (still_water(env.tiles[k], &env.flow[k], wy) && env.dist[k] >= need).then_some(env.dist[k])
+    };
+    cells(7, &mut |cx, cy| {
+        let (wx, wy) = pick(cx, cy, 7, 0x5A01);
+        if !inside(wx, wy) || r01(cx, cy, seed ^ 0x5A02) > 0.6 {
+            return;
+        }
+        if let Some(d) = open(wx, wy, 2.0) {
+            let h = h2(cx, cy, seed ^ 0x5A03);
+            s.shoals.push(Ring {
+                x: wx as f32 + 0.5,
+                z: wy as f32 + 0.5,
+                r: (0.6 + 0.9 * r01(cx, cy, 0x5A04)).min(d - 1.1),
+                n: 3 + (h % 3) as u8,
+                h,
+            });
+        }
+    });
+    cells(13, &mut |cx, cy| {
+        let (wx, wy) = pick(cx, cy, 13, 0xD0C1);
+        if !inside(wx, wy) || r01(cx, cy, seed ^ 0xD0C2) > 0.45 {
+            return;
+        }
+        if let Some(d) = open(wx, wy, 2.0) {
+            let h = h2(cx, cy, seed ^ 0xD0C3);
+            s.ducks.push(Ring {
+                x: wx as f32 + 0.5,
+                z: wy as f32 + 0.5,
+                r: (1.0 + 1.4 * r01(cx, cy, 0xD0C4)).min(d - 0.9),
+                n: 1 + (h % 4) as u8,
+                h,
+            });
+        }
+    });
+
+    // Fireflies and bats by biome; butterflies over meadow grass.
+    cells(4, &mut |cx, cy| {
+        let (wx, wy) = pick(cx, cy, 4, 0xF1F1);
+        if !inside(wx, wy) {
+            return;
+        }
+        let b = crate::world::cached_biome_at(wx, wy, seed);
+        let k = (env.at)(wx - px, wy - py);
+        let marsh = env.flow[k].marsh > 100 || env.flow[k].still();
+        let p = match b {
+            Biome::Swamp => 0.85,
+            Biome::Forest => 0.45,
+            Biome::Meadow => 0.12,
+            _ => 0.0,
+        } + if marsh { 0.4 } else { 0.0 };
+        let h = h2(cx, cy, seed ^ 0xF1F2);
+        if r01(cx, cy, seed ^ 0xF1F3) < p {
+            for i in 0..1 + h % 3 {
+                s.fliers.push(Flier {
+                    x: wx as f32 + 0.5,
+                    z: wy as f32 + 0.5,
+                    kind: Fly::Firefly,
+                    h: h2(cx * 4 + i as i32, cy, 0xF1F4),
+                });
+            }
+        }
+        if b == Biome::Meadow
+            && env.tiles[k] == Tile::Grass
+            && r01(cx, cy, seed ^ 0xB079) < 0.22
+        {
+            s.fliers.push(Flier {
+                x: wx as f32 + 0.5,
+                z: wy as f32 + 0.5,
+                kind: Fly::Butterfly,
+                h: h2(wx, wy, 0xB07A),
+            });
+        }
+    });
+    cells(11, &mut |cx, cy| {
+        let (wx, wy) = pick(cx, cy, 11, 0xBA71);
+        if !inside(wx, wy) || r01(cx, cy, seed ^ 0xBA72) > 0.35 {
+            return;
+        }
+        let b = crate::world::cached_biome_at(wx, wy, seed);
+        if matches!(b, Biome::Forest | Biome::Swamp | Biome::Meadow) {
+            s.fliers.push(Flier {
+                x: wx as f32 + 0.5,
+                z: wy as f32 + 0.5,
+                kind: Fly::Bat,
+                h: h2(cx, cy, 0xBA73),
+            });
+        }
+    });
+
+    // Rabbits on open grass.
+    cells(8, &mut |cx, cy| {
+        let (wx, wy) = pick(cx, cy, 8, 0x4AB1);
+        if !inside(wx, wy) || r01(cx, cy, seed ^ 0x4AB2) > 0.38 {
+            return;
+        }
+        if !matches!(env.tile(wx - px, wy - py), Tile::Grass | Tile::Flower) {
+            return;
+        }
+        let b = crate::world::cached_biome_at(wx, wy, seed);
+        if matches!(b, Biome::Meadow | Biome::Forest | Biome::Tundra | Biome::Scrub) {
+            s.rabbits.push(Rabbit { wx, wy, white: b == Biome::Tundra });
+        }
+    });
+}
+
+/// Which birds, if any, would sit on this tile.
+fn perch_at(env: &Env, wx: i32, wy: i32, h: u32) -> Option<Flock> {
+    let (dx, dy) = (wx - env.player.0, wy - env.player.1);
+    let k = (env.at)(dx, dy);
+    let tl = env.tiles[k];
+    let roll = h % 100;
+    let few = |lo: u32, hi: u32| (lo + (h >> 7) % (hi - lo + 1)) as u8;
+    let flock = |bird, perch, n| Some(Flock { wx, wy, bird, perch, n });
+    let biome = || crate::world::cached_biome_at(wx, wy, env.seed);
+    match tl {
+        Tile::TreeTrunk => {
+            // The same reading of the neighbourhood the tree itself
+            // makes, so crows pick the snags.
+            let (mut sandy, mut cold) = (false, false);
+            for (a, b) in [(-2i32, 0i32), (2, 0), (0, -2), (0, 2), (-1, -1), (1, 1)] {
+                match env.tile(dx + a, dy + b) {
+                    Tile::Sand | Tile::Seabed => sandy = true,
+                    Tile::Mountain | Tile::MountainSnow => cold = true,
+                    _ => {}
+                }
+            }
+            let bm = biome();
+            let kind = tree_kind(wx, wy, sandy, cold, bm == Biome::Tundra);
+            match kind {
+                Tree::Bush => None,
+                Tree::Dead => flock(Bird::Crow, Perch::Tree, few(1, 3)),
+                Tree::Palm => flock(Bird::Gull, Perch::Tree, few(1, 2)),
+                _ if matches!(bm, Biome::Desert | Biome::Scrub | Biome::Rocky) || roll < 18 => {
+                    flock(Bird::Crow, Perch::Tree, few(1, 2))
+                }
+                _ => flock(Bird::Song, Perch::Tree, few(3, 6)),
+            }
+        }
+        Tile::Wall | Tile::LandmarkWall | Tile::Roof => {
+            if coastal(env, dx, dy) && roll < 70 {
+                flock(Bird::Gull, Perch::Top, few(1, 3))
+            } else if roll < 45 {
+                flock(Bird::Pigeon, Perch::Top, few(2, 5))
+            } else if roll < 75 {
+                flock(Bird::Crow, Perch::Top, few(1, 2))
+            } else {
+                flock(Bird::Song, Perch::Top, few(2, 4))
+            }
+        }
+        Tile::Dock => {
+            let f = &env.flow[k];
+            if f.deck() {
+                let ew = f.bridge & crate::hydro::BRIDGE_EW != 0;
+                if roll < 35 {
+                    flock(Bird::Crow, Perch::Rail(ew), few(1, 2))
+                } else {
+                    flock(Bird::Song, Perch::Rail(ew), few(2, 4))
+                }
+            } else {
+                flock(Bird::Gull, Perch::Deck, few(2, 4))
+            }
+        }
+        Tile::Sand if wy >= 2 && coastal(env, dx, dy) => flock(Bird::Gull, Perch::Floor, few(2, 5)),
+        Tile::Grass | Tile::Sand | Tile::Pebble => {
+            let bm = biome();
+            if matches!(bm, Biome::Scrub | Biome::Desert | Biome::Rocky) && roll < 20 {
+                flock(Bird::Crow, Perch::Floor, few(1, 2))
+            } else {
+                None
+            }
+        }
+        Tile::Water if roll < 30 && env.dist[k] <= 1.0 && wy < 5 => {
+            // Wading depth: right at the bank, where the shallows are.
+            let bm = biome();
+            if matches!(bm, Biome::Desert | Biome::Tundra) {
+                None
+            } else {
+                flock(Bird::Heron, Perch::Floor, 1)
+            }
+        }
+        _ => None,
+    }
+}
+
+// ---- the scare --------------------------------------------------------
+
+/// How close the player gets before each bird goes.
+fn nerve(b: Bird) -> f32 {
+    match b {
+        Bird::Song => 3.0,
+        Bird::Pigeon => 2.6,
+        Bird::Gull => 2.4,
+        Bird::Crow => 3.6,
+        Bird::Heron => 4.5,
+    }
+}
+
+fn away(wx: i32, wy: i32) -> f64 {
+    AWAY * (0.7 + 0.6 * r01(wx, wy, 0xA3A7) as f64)
+}
+
+/// Decide what the player has scared this frame and how far the trees
+/// they left are still swaying. Returns `(wx, wy, shake)` per tree.
+pub(super) fn plan(env: &Env) -> Vec<(i32, i32, (f32, f32))> {
+    SITES.with(|c| {
+        let mut s = c.borrow_mut();
+        let key = Some((env.player, env.radius, env.seed));
+        if env.fresh || s.key != key {
+            build(env, &mut s);
+            s.key = key;
+        }
+        let (ex, ez) = env.eye_world();
+        let phase = env.phase;
+        let r = env.radius as f32 + 8.0;
+        SCARED.with(|sc| {
+            let mut sc = sc.borrow_mut();
+            sc.retain_mut(|e| {
+                let (cx, cz) = (e.wx as f32 + 0.5, e.wy as f32 + 0.5);
+                let d = ((cx - ex).powi(2) + (cz - ez).powi(2)).sqrt();
+                if phase < e.t0 - 1.0 || d > r {
+                    return false;
+                }
+                if e.back.is_nan() {
+                    // Back once the coast is clear, not while the
+                    // player still stands there.
+                    if phase - e.t0 > away(e.wx, e.wy) && d > 6.0 {
+                        e.back = phase;
+                    }
+                    true
+                } else {
+                    phase - e.back < LAND
+                }
+            });
+            let scared = |sc: &Vec<Scare>, wx, wy, what| {
+                sc.iter().any(|e| e.wx == wx && e.wy == wy && e.what == what)
+            };
+            let flee = |sc: &mut Vec<Scare>, wx: i32, wy: i32, what: u8, reach: f32, tree: bool| {
+                let (cx, cz) = (wx as f32 + 0.5, wy as f32 + 0.5);
+                let (ox, oz) = (cx - ex, cz - ez);
+                let d = (ox * ox + oz * oz).sqrt();
+                if d >= reach || scared(sc, wx, wy, what) {
+                    return;
+                }
+                // Away from the player, give or take, and never straight
+                // at the camera: from it a bird leaving reads as a bird
+                // standing still.
+                let base = if d > 0.05 { oz.atan2(ox) } else { r01(wx, wy, 0xD1E0) * TAU };
+                let a = base + (r01(wx, wy, 0xD1E1) - 0.5) * 1.1;
+                sc.push(Scare {
+                    wx,
+                    wy,
+                    what,
+                    t0: phase,
+                    back: f64::NAN,
+                    dir: (a.cos(), a.sin()),
+                    tree,
+                });
+            };
+            for f in &s.flocks {
+                flee(&mut sc, f.wx, f.wy, FLOCK, nerve(f.bird), f.perch == Perch::Tree);
+            }
+            for p in s.pads.iter().filter(|p| p.frog) {
+                flee(&mut sc, p.wx, p.wy, FROG, 2.4, false);
+            }
+            for rb in &s.rabbits {
+                flee(&mut sc, rb.wx, rb.wy, RABBIT, 3.8, false);
+            }
+            sc.iter()
+                .filter(|e| e.tree && e.what == FLOCK && phase - e.t0 < 50.0)
+                .map(|e| {
+                    let dt = (phase - e.t0) as f32;
+                    let a = 0.22 * (-dt / 14.0).exp() * (dt * 0.75).sin();
+                    (e.wx, e.wy, (e.dir.0 * a, e.dir.1 * a))
+                })
+                .collect()
+        })
+    })
+}
+
+// ---- pixels -----------------------------------------------------------
+
+#[inline]
+fn put(t: &mut Target, x: i32, y: i32, d: f32, c: [f32; 3]) {
+    if x < 0 || y < 0 || x >= t.w || y >= t.h {
+        return;
+    }
+    let i = (y * t.w + x) as usize;
+    if d < t.depth[i] {
+        t.depth[i] = d;
+        t.col[i] = c;
+    }
+}
+
+#[inline]
+fn mix(t: &mut Target, x: i32, y: i32, d: f32, c: [f32; 3], a: f32) {
+    if x < 0 || y < 0 || x >= t.w || y >= t.h || a <= 0.0 {
+        return;
+    }
+    let i = (y * t.w + x) as usize;
+    if d <= t.depth[i] {
+        let p = &mut t.col[i];
+        for k in 0..3 {
+            p[k] += (c[k] - p[k]) * a;
+        }
+    }
+}
+
+fn lit(c: [f32; 3], l: [f32; 3]) -> [f32; 3] {
+    [c[0] * l[0], c[1] * l[1], c[2] * l[2]]
+}
+
+/// A tiny bitmap, rows top to bottom, anchored at `(ax, ay)` and drawn
+/// facing right, or mirrored. `pal` maps a byte to a colour; `.` is
+/// clear.
+fn sprite(
+    t: &mut Target,
+    sx: f32,
+    sy: f32,
+    d: f32,
+    rows: &[&[u8]],
+    anchor: (i32, i32),
+    left: bool,
+    pal: &dyn Fn(u8) -> [f32; 3],
+) {
+    let (x0, y0) = (sx.round() as i32, sy.round() as i32);
+    for (j, row) in rows.iter().enumerate() {
+        for (i, &ch) in row.iter().enumerate() {
+            if ch == b'.' {
+                continue;
+            }
+            let ox = i as i32 - anchor.0;
+            let x = if left { x0 - ox } else { x0 + ox };
+            put(t, x, y0 + j as i32 - anchor.1, d, pal(ch));
+        }
+    }
+}
+
+/// Spread wings: a bar of pixels whose tips rise and fall with `lift`
+/// in -1..1, which is all a bird twenty tiles off is.
+#[allow(clippy::too_many_arguments)]
+fn wings(t: &mut Target, sx: f32, sy: f32, d: f32, half: i32, lift: f32, wing: [f32; 3], tip: [f32; 3], body: [f32; 3]) {
+    let (x0, y0) = (sx.round() as i32, sy.round() as i32);
+    for x in -half..=half {
+        let dy = (-lift * x.abs() as f32 * 1.7 / half as f32).round() as i32;
+        let c = match x.abs() {
+            0 => body,
+            a if a == half => tip,
+            _ => wing,
+        };
+        put(t, x0 + x, y0 + dy, d, c);
+    }
+}
+
+/// Size of a horizontal circle of radius one on screen: (across, down).
+fn plan_px(cam: &Cam) -> (f32, f32) {
+    let kx = (cam.rx.x * cam.rx.x + cam.rx.z * cam.rx.z).sqrt();
+    let ky = (cam.ry.x * cam.ry.x + cam.ry.z * cam.ry.z).sqrt();
+    (kx, ky)
+}
+
+/// Height of the first solid surface below `hi` at a local plan point,
+/// read back out of the depth buffer: a roof ridge, the top of a wall,
+/// the crown of a tree. None when it is off screen or nothing is there.
+fn probe(t: &Target, cam: &Cam, x: f32, z: f32, lo: f32, hi: f32) -> Option<f32> {
+    let clear = |y: f32| -> Option<bool> {
+        let (sx, sy, d) = cam.project(V3::new(x, y, z));
+        let (ix, iy) = (sx.floor() as i32, sy.floor() as i32);
+        if ix < 0 || iy < 0 || ix >= t.w || iy >= t.h {
+            return None;
+        }
+        Some(d < t.depth[(iy * t.w + ix) as usize] - 0.03)
+    };
+    if !clear(hi)? {
+        return None;
+    }
+    let mut y = hi;
+    let step = 0.12;
+    while y > lo {
+        let n = y - step;
+        if !clear(n)? {
+            let (mut a, mut b) = (n, y);
+            for _ in 0..5 {
+                let m = 0.5 * (a + b);
+                if clear(m)? {
+                    b = m;
+                } else {
+                    a = m;
+                }
+            }
+            // Only if what stopped the column is the surface itself. A
+            // nearer roof or crown passing in front also stops it, and
+            // a bird seated there would sit behind that, out of sight.
+            let (sx, sy, d) = cam.project(V3::new(x, a, z));
+            let i = (sy.floor() as i32 * t.w + sx.floor() as i32) as usize;
+            let flush = t.depth.get(i).is_some_and(|&g| g > d - 0.35);
+            return (b >= lo && flush).then_some(b);
+        }
+        y = n;
+    }
+    None
+}
+
+// ---- drawing ----------------------------------------------------------
+
+/// Draw everything alive. Call once the props are down, so the depth
+/// buffer can say where a roof is.
+pub(super) fn draw(env: &Env, t: &mut Target, look: &Look) {
+    SITES.with(|c| {
+        let mut s = c.borrow_mut();
+        SCARED.with(|sc| {
+            let sc = sc.borrow();
+            let pass = Pass { env, look, sc: &sc, kp: plan_px(env.cam) };
+            pass.water(t, &s);
+            pass.pads(t, &s);
+            pass.ducks(t, &s);
+            pass.flocks(t, &mut s);
+            pass.rabbits(t, &s);
+            pass.fliers(t, &s);
+            pass.skein(t);
+        })
+    })
+}
+
+struct Pass<'a> {
+    env: &'a Env<'a>,
+    look: &'a Look<'a>,
+    sc: &'a [Scare],
+    kp: (f32, f32),
+}
+
+/// Off-screen test with a margin, in render pixels.
+fn off(t: &Target, sx: f32, sy: f32, m: f32) -> bool {
+    sx < -m || sy < -m || sx > t.w as f32 + m || sy > t.h as f32 + m
+}
+
+impl Pass<'_> {
+    fn scare(&self, wx: i32, wy: i32, what: u8) -> Option<&Scare> {
+        self.sc.iter().find(|e| e.wx == wx && e.wy == wy && e.what == what)
+    }
+
+    fn proj(&self, x: f32, y: f32, z: f32) -> (f32, f32, f32) {
+        self.env.cam.project(V3::new(x, y, z))
+    }
+
+    /// Where fish and ducks are pushed to by what frightens them:
+    /// the player at the bank and the float as it lands.
+    fn threats(&self) -> [(f32, f32, f32); 2] {
+        let e = self.env;
+        let b = match self.look.bobber {
+            Some((x, z, age)) => (x, z, if age < 40.0 { 2.6 } else { 1.5 }),
+            None => (0.0, 0.0, 0.0),
+        };
+        [(e.eye.0, e.eye.1, 2.2), b]
+    }
+
+    fn shy(&self, x: &mut f32, z: &mut f32, hx: &mut f32, hz: &mut f32, scale: f32) {
+        for (qx, qz, rr) in self.threats() {
+            let rr = rr * scale;
+            let (ox, oz) = (*x - qx, *z - qz);
+            let d = (ox * ox + oz * oz).sqrt();
+            if d < rr && d > 1e-3 {
+                let (ux, uz) = (ox / d, oz / d);
+                *x = qx + ux * rr;
+                *z = qz + uz * rr;
+                let w = (1.0 - d / rr).min(1.0);
+                *hx += (ux - *hx) * w;
+                *hz += (uz - *hz) * w;
+                let l = (*hx * *hx + *hz * *hz).sqrt().max(1e-4);
+                *hx /= l;
+                *hz /= l;
+            }
+        }
+    }
+
+    /// A soft dark fish shape on the water, `len` tiles nose to tail.
+    #[allow(clippy::too_many_arguments)]
+    fn fish(&self, t: &mut Target, x: f32, z: f32, hx: f32, hz: f32, len: f32, alpha: f32, wig: f32) {
+        let y = (self.look.ground)(x, z) + 0.05;
+        let (cx, cy, d) = self.proj(x, y, z);
+        if off(t, cx, cy, 8.0) {
+            return;
+        }
+        let (fx, fy, _) = self.proj(x + hx * len * 0.5, y, z + hz * len * 0.5);
+        let (ux, uy) = (fx - cx, fy - cy);
+        let a = (ux * ux + uy * uy).sqrt().max(0.6);
+        let (ux, uy) = (ux / a, uy / a);
+        let b = (len * 0.21 * self.kp.0).max(1.3);
+        let reach = (a * 1.7).ceil() as i32 + 1;
+        let shade = [0.0, 0.03, 0.05];
+        for py in -reach..=reach {
+            for px in -reach..=reach {
+                let (ox, oy) = (px as f32 + 0.5 - (cx - cx.floor()), py as f32 + 0.5 - (cy - cy.floor()));
+                let s = ox * ux + oy * uy;
+                let q = -ox * uy + oy * ux - wig * (-s / a).max(0.0).powi(2) * b;
+                let k = if s >= -a {
+                    let taper = 1.0 - 0.45 * (-s / a).max(0.0);
+                    let e = (s / a).powi(2) + (q / (b * taper)).powi(2);
+                    ((1.0 - e).max(0.0).sqrt() * 1.6).min(1.0)
+                } else if s >= -a * 1.55 {
+                    let hw = b * 1.1 * (-s - a) / (0.55 * a);
+                    if q.abs() < hw { 0.55 } else { 0.0 }
+                } else {
+                    0.0
+                };
+                if k > 0.0 {
+                    mix(t, cx.floor() as i32 + px, cy.floor() as i32 + py, d - 0.25, shade, alpha * k.min(1.0));
+                }
+            }
+        }
+    }
+
+    fn ripple(&self, t: &mut Target, x: f32, z: f32, u: f32, strength: f32) {
+        if !(0.0..1.0).contains(&u) {
+            return;
+        }
+        let y = (self.look.ground)(x, z) + 0.04;
+        let (cx, cy, d) = self.proj(x, y, z);
+        if off(t, cx, cy, 16.0) {
+            return;
+        }
+        let r = 0.06 + 0.42 * u.sqrt();
+        let c = lit([0.86, 0.92, 0.98], self.look.light);
+        t.whole().ring(cx, cy, r * self.kp.0, r * self.kp.1, d - 0.25, c, strength * (1.0 - u) * 0.55, 1.0);
+    }
+
+    /// Fish shadows in rivers and lakes, and the rings where they rise.
+    fn water(&self, t: &mut Target, s: &Sites) {
+        let e = self.env;
+        let ph = e.phase as f32;
+        for f in &s.rfish {
+            let (bx, bz) = e.local(f.x, f.z);
+            let (sx, sy, _) = self.proj(bx, 0.0, bz);
+            if off(t, sx, sy, 40.0) {
+                continue;
+            }
+            let hq = |k: u32| ((f.h >> k) & 0xFF) as f32 / 255.0;
+            let per = 180.0 + 260.0 * hq(0);
+            let cyc = ((ph / per) + hq(8)).fract();
+            // Two in three hold station: a slow slide downstream, then a
+            // dart back up to where they started. The rest let the
+            // current carry them through and fade out as they go deep.
+            let (along, alpha, wig) = if f.h % 3 != 0 {
+                let a = if cyc < 0.95 { cyc / 0.95 } else { 1.0 - (cyc - 0.95) / 0.05 };
+                (-0.3 + 0.6 * a, 0.72, if cyc >= 0.95 { 1.0 } else { 0.3 })
+            } else {
+                (-1.4 + 2.8 * cyc, 0.68 * smoothab(0.0, 0.15, cyc) * (1.0 - smoothab(0.85, 1.0, cyc)), 0.2)
+            };
+            let side = 0.08 * (ph * 0.05 + hq(16) * TAU).sin();
+            let (mut x, mut z) = (bx + f.dx * along - f.dz * side, bz + f.dz * along + f.dx * side);
+            let (mut hx, mut hz) = (-f.dx, -f.dz);
+            self.shy(&mut x, &mut z, &mut hx, &mut hz, 1.0);
+            if !e.wet(x, z) {
+                continue;
+            }
+            let w = wig * (ph * if wig > 0.5 { 1.4 } else { 0.35 } + hq(24) * TAU).sin();
+            self.fish(t, x, z, hx, hz, 0.62 + 0.18 * hq(4), alpha, w);
+        }
+        for sh in &s.shoals {
+            let (cx, cz) = e.local(sh.x, sh.z);
+            let (sx, sy, _) = self.proj(cx, 0.0, cz);
+            if off(t, sx, sy, 50.0) {
+                continue;
+            }
+            let hq = |k: u32| ((sh.h >> k) & 0xFF) as f32 / 255.0;
+            let dir = if sh.h & 1 == 0 { 1.0 } else { -1.0 };
+            let w = TAU / (500.0 + 500.0 * hq(8));
+            let (ccx, ccz) = (cx + 0.3 * (ph * 0.004 + hq(16) * TAU).sin(), cz + 0.3 * (ph * 0.003 + hq(24) * TAU).cos());
+            for i in 0..sh.n as i32 {
+                let hi = h2(sh.h as i32, i, 0x5A05);
+                let qi = |k: u32| ((hi >> k) & 0xFF) as f32 / 255.0;
+                let th = dir * w * ph + i as f32 * 0.5 + qi(0) * 0.3;
+                let rr = sh.r * (0.8 + 0.35 * qi(8)) + 0.06 * (ph * 0.03 + qi(16) * TAU).sin();
+                let (mut x, mut z) = (ccx + rr * th.cos(), ccz + rr * th.sin());
+                let (mut hx, mut hz) = (-dir * th.sin(), dir * th.cos());
+                self.shy(&mut x, &mut z, &mut hx, &mut hz, 1.0);
+                if !e.wet(x, z) {
+                    continue;
+                }
+                let wg = 0.35 * (ph * 0.4 + qi(24) * TAU).sin();
+                self.fish(t, x, z, hx, hz, 0.46 + 0.12 * qi(4), 0.62, wg);
+            }
+            // Now and then one comes up for something on the surface.
+            let per = 150.0 + 220.0 * hq(4);
+            let k = ((ph + hq(12) * per) / per).floor();
+            if r01(sh.h as i32, k as i32, 0x5A06) < 0.6 {
+                let u = ((ph + hq(12) * per) / per - k) * per / 40.0;
+                let a = r01(sh.h as i32, k as i32, 0x5A07) * TAU;
+                let rr = sh.r * r01(sh.h as i32, k as i32, 0x5A08);
+                let (x, z) = (ccx + rr * a.cos(), ccz + rr * a.sin());
+                if e.wet(x, z) {
+                    self.ripple(t, x, z, u, 1.0);
+                }
+            }
+        }
+    }
+
+    fn pads(&self, t: &mut Target, s: &Sites) {
+        let e = self.env;
+        let ph = e.phase as f32;
+        let (kx, ky) = self.kp;
+        let l = self.look.light;
+        for p in &s.pads {
+            let (x, z) = e.local(p.x, p.z);
+            // Culled flat first: the live surface is the dear part.
+            let (fx, fy, _) = self.proj(x, 0.1, z);
+            if off(t, fx, fy, 12.0) {
+                continue;
+            }
+            let y = (self.look.ground)(x, z) + 0.03;
+            let (cx, cy, d) = self.proj(x, y, z);
+            if off(t, cx, cy, 6.0) {
+                continue;
+            }
+            let (rx, ry) = (p.r * kx, p.r * ky);
+            let base = [0.20 + 0.08 * p.tone, 0.40 + 0.08 * p.tone, 0.15];
+            let (dark, pale) = (lit([base[0] * 0.72, base[1] * 0.75, base[2] * 0.8], l), lit(base, l));
+            // Pads turn slowly on the water.
+            let notch = p.notch + 0.15 * (ph * 0.004 + p.tone * 9.0).sin();
+            let (x0, x1) = ((cx - rx).floor() as i32, (cx + rx).ceil() as i32);
+            let (y0, y1) = ((cy - ry).floor() as i32, (cy + ry).ceil() as i32);
+            for py in y0..=y1 {
+                for px in x0..=x1 {
+                    let (u, v) = ((px as f32 + 0.5 - cx) / rx, (py as f32 + 0.5 - cy) / ry);
+                    let rr = u * u + v * v;
+                    if rr > 1.0 {
+                        continue;
+                    }
+                    let a = v.atan2(u) - notch;
+                    let a = (a + TAU * 1.5).rem_euclid(TAU) - std::f32::consts::PI;
+                    if a.abs() < 0.32 && rr > 0.05 {
+                        continue;
+                    }
+                    // Rim darker, and the side away from the light.
+                    let c = if rr > 0.6 || u + v > 0.9 { dark } else { pale };
+                    put(t, px, py, d - 0.04, c);
+                }
+            }
+            if p.flower > 0 {
+                let petal = if p.flower == 1 { [0.95, 0.93, 0.88] } else { [0.95, 0.62, 0.74] };
+                let (fx, fy) = (cx.round() as i32, (cy - 1.0).round() as i32);
+                for (ox, oy) in [(-1, 0), (1, 0), (0, -1)] {
+                    put(t, fx + ox, fy + oy, d - 0.12, lit(petal, l));
+                }
+                put(t, fx, fy, d - 0.13, lit([0.95, 0.80, 0.25], l));
+            }
+            if p.frog {
+                self.frog(t, p, x, y, z);
+            }
+        }
+    }
+
+    fn frog(&self, t: &mut Target, p: &Pad, x: f32, y: f32, z: f32) {
+        let e = self.env;
+        let l = self.look.light;
+        let pal = |c: u8| match c {
+            b'e' => lit([0.75, 0.70, 0.25], l),
+            _ => lit([0.22, 0.44, 0.16], l),
+        };
+        let rows: [&[u8]; 2] = [b"e.e", b"fff"];
+        match self.scare(p.wx, p.wy, FROG) {
+            None => {
+                let (sx, sy, d) = self.proj(x, y + 0.01, z);
+                sprite(t, sx, sy, d - 0.15, &rows, (1, 1), false, &pal);
+            }
+            Some(sc) if sc.back.is_nan() => {
+                let dt = e.phase - sc.t0;
+                let u = (dt / HOP) as f32;
+                let (tx, tz) = (x + sc.dir.0 * 0.7, z + sc.dir.1 * 0.7);
+                if u < 1.0 {
+                    let (hx, hz) = (x + (tx - x) * u, z + (tz - z) * u);
+                    let hy = y + (1.0 - (2.0 * u - 1.0).powi(2)) * 0.35;
+                    let (sx, sy, d) = self.proj(hx, hy, hz);
+                    sprite(t, sx, sy, d - 0.15, &rows, (1, 1), sc.dir.0 < 0.0, &pal);
+                } else if e.wet(tx, tz) {
+                    self.ripple(t, tx, tz, ((dt - HOP) / 30.0) as f32, 1.2);
+                }
+            }
+            // Back on the pad once the bank is quiet again.
+            Some(_) => {}
+        }
+    }
+
+    fn ducks(&self, t: &mut Target, s: &Sites) {
+        let e = self.env;
+        let ph = e.phase as f32;
+        let l = self.look.light;
+        for dk in &s.ducks {
+            let (cx, cz) = e.local(dk.x, dk.z);
+            let (sx, sy, _) = self.proj(cx, 0.0, cz);
+            if off(t, sx, sy, 60.0) {
+                continue;
+            }
+            let hq = |k: u32| ((dk.h >> k) & 0xFF) as f32 / 255.0;
+            let dir = if dk.h & 2 == 0 { 1.0 } else { -1.0 };
+            let w = TAU / (1400.0 + 900.0 * hq(8));
+            let drake = dk.h & 4 == 0;
+            for i in 0..dk.n as i32 {
+                // Mother first, the young strung out behind her.
+                let th = dir * (w * ph + hq(16) * TAU) - i as f32 * 0.22 / dk.r.max(0.5);
+                let rr = dk.r * (1.0 + 0.12 * (th * 2.0 + hq(24) * TAU).sin());
+                let (mut x, mut z) = (cx + rr * th.cos(), cz + rr * th.sin());
+                let (mut hx, mut hz) = (-dir * th.sin(), dir * th.cos());
+                self.shy(&mut x, &mut z, &mut hx, &mut hz, 1.3);
+                if !e.wet(x, z) {
+                    continue;
+                }
+                let y = (self.look.ground)(x, z) + 0.02;
+                let (px, py, d) = self.proj(x, y, z);
+                let (qx, _, _) = self.proj(x + hx, y, z + hz);
+                let left = qx < px;
+                let bob = if (ph * 0.05 + i as f32).sin() > 0.7 { 1.0 } else { 0.0 };
+                if i == 0 {
+                    let pal = |c: u8| match c {
+                        b'h' if drake => lit([0.10, 0.35, 0.18], l),
+                        b'h' => lit([0.42, 0.32, 0.20], l),
+                        b'k' => lit([0.90, 0.70, 0.20], l),
+                        b'w' => lit([0.92, 0.90, 0.86], l),
+                        b't' => lit([0.25, 0.22, 0.20], l),
+                        _ if drake => lit([0.55, 0.52, 0.48], l),
+                        _ => lit([0.50, 0.38, 0.24], l),
+                    };
+                    let rows: [&[u8]; 3] = [b"...hk", b"t..h.", b"bbbw."];
+                    sprite(t, px, py - bob, d - 0.08, &rows, (2, 2), left, &pal);
+                } else {
+                    let pal = |c: u8| match c {
+                        b'h' => lit([0.55, 0.45, 0.20], l),
+                        _ => lit([0.80, 0.70, 0.35], l),
+                    };
+                    let rows: [&[u8]; 2] = [b".h", b"bb"];
+                    sprite(t, px, py, d - 0.08, &rows, (0, 1), left, &pal);
+                }
+                // A wake: two pale pixels trailing off behind.
+                let (wx, wy, wd) = self.proj(x - hx * 0.22, y, z - hz * 0.22);
+                mix(t, wx.round() as i32 - 1, wy.round() as i32 + 1, wd - 0.05, lit([0.85, 0.9, 0.95], l), 0.35);
+                mix(t, wx.round() as i32 + 1, wy.round() as i32 + 1, wd - 0.05, lit([0.85, 0.9, 0.95], l), 0.35);
+            }
+        }
+    }
+
+    /// Seats for a flock, worked out once from the depth buffer.
+    fn seats(&self, t: &Target, f: &Flock) -> Option<Vec<[f32; 3]>> {
+        let e = self.env;
+        let (x0, z0) = ((f.wx - e.player.0) as f32, (f.wy - e.player.1) as f32);
+        let g = |x: f32, z: f32| (self.look.ground)(x, z);
+        let hb = |i: i32, s: u32| r01(f.wx * 8 + i, f.wy, s);
+        let n = f.n as i32;
+        let (sx, sy, _) = self.proj(x0 + 0.5, g(x0 + 0.5, z0 + 0.5), z0 + 0.5);
+        if off(t, sx, sy, -12.0) {
+            return None;
+        }
+        let mut out = Vec::with_capacity(n as usize);
+        let mut seat = |x: f32, z: f32, lo: f32, hi: f32| {
+            let y = probe(t, e.cam, x, z, lo, hi).unwrap_or(f32::NAN);
+            out.push([x + e.player.0 as f32, y, z + e.player.1 as f32]);
+        };
+        match f.perch {
+            Perch::Tree => {
+                // Over the trunk, where the tree puts it, and over the
+                // lean, which is where its crown went.
+                let cx = x0 + 0.5 + (r01(f.wx, f.wy, 0x6001) - 0.5) * 0.42;
+                let cz = z0 + 0.5 + (r01(f.wx, f.wy, 0x6002) - 0.5) * 0.42;
+                let la = r01(f.wx, f.wy, 0x6007) * TAU;
+                let lean = 0.10 + 0.16 * r01(f.wx, f.wy, 0x6008);
+                let (cx, cz) = (cx + la.cos() * lean * 0.6, cz + la.sin() * lean * 0.6);
+                let gy = g(cx, cz);
+                // The highest of a dozen points on the crown, so the
+                // birds sit out on top rather than down in the leaves.
+                let mut top: Vec<(f32, f32, f32)> = (0..12)
+                    .filter_map(|i| {
+                        let a = hb(i, 0x5EA1) * TAU;
+                        let rr = 0.05 + 0.40 * hb(i, 0x5EA2);
+                        let (x, z) = (cx + rr * a.cos(), cz + rr * a.sin());
+                        probe(t, e.cam, x, z, gy + 0.5, gy + 4.5).map(|y| (y, x, z))
+                    })
+                    .collect();
+                top.sort_by(|a, b| b.0.total_cmp(&a.0));
+                // Spaced out along the top, or three birds are one blob.
+                let mut took: Vec<(f32, f32, f32)> = Vec::new();
+                for &(y, x, z) in &top {
+                    if took.len() < n as usize && took.iter().all(|q| (q.1 - x).powi(2) + (q.2 - z).powi(2) > 0.04) {
+                        took.push((y, x, z));
+                    }
+                }
+                for (y, x, z) in took {
+                    out.push([x + e.player.0 as f32, y, z + e.player.1 as f32]);
+                }
+            }
+            Perch::Top => {
+                // The highest of a few points on the tile is the ridge
+                // or the coping, and the way the height holds up either
+                // side of it is the way the ridge runs.
+                let gy = g(x0 + 0.5, z0 + 0.5);
+                let mut best = (f32::MIN, 0.5, 0.5);
+                for (u, v) in [(0.5, 0.5), (0.25, 0.25), (0.75, 0.25), (0.25, 0.75), (0.75, 0.75), (0.5, 0.2), (0.5, 0.8), (0.2, 0.5), (0.8, 0.5)] {
+                    if let Some(y) = probe(t, e.cam, x0 + u, z0 + v, gy + 0.3, gy + 6.0) {
+                        if y > best.0 + 0.02 {
+                            best = (y, u, v);
+                        }
+                    }
+                }
+                if best.0 == f32::MIN {
+                    return Some(vec![[0.0, f32::NAN, 0.0]; n as usize]);
+                }
+                let (bx, bz) = (x0 + best.1, z0 + best.2);
+                let hold = |ax: f32, az: f32| {
+                    let a = probe(t, e.cam, bx + ax, bz + az, gy + 0.3, gy + 6.0).unwrap_or(-9.0);
+                    let b = probe(t, e.cam, bx - ax, bz - az, gy + 0.3, gy + 6.0).unwrap_or(-9.0);
+                    a.min(b)
+                };
+                let (ax, az) = if hold(0.3, 0.0) >= hold(0.0, 0.3) { (1.0, 0.0) } else { (0.0, 1.0) };
+                for i in 0..n {
+                    let o = (i as f32 - (n - 1) as f32 * 0.5) * 0.2 + (hb(i, 0x5EA3) - 0.5) * 0.06;
+                    seat(bx + ax * o, bz + az * o, gy + 0.3, gy + 6.0);
+                }
+            }
+            Perch::Rail(ew) => {
+                let side = if (f.wx ^ f.wy) & 1 == 0 { 0.40 } else { -0.40 };
+                let gy = g(x0 + 0.5, z0 + 0.5);
+                for i in 0..n {
+                    let o = (i as f32 - (n - 1) as f32 * 0.5) * 0.22 + (hb(i, 0x5EA4) - 0.5) * 0.06;
+                    let (x, z) = if ew { (x0 + 0.5 + o, z0 + 0.5 + side) } else { (x0 + 0.5 + side, z0 + 0.5 + o) };
+                    seat(x, z, gy - 0.3, gy + 3.0);
+                }
+            }
+            Perch::Deck => {
+                let gy = g(x0 + 0.5, z0 + 0.5);
+                for i in 0..n {
+                    seat(x0 + 0.15 + 0.7 * hb(i, 0x5EA5), z0 + 0.15 + 0.7 * hb(i, 0x5EA6), gy - 0.3, gy + 3.0);
+                }
+            }
+            Perch::Floor => unreachable!(),
+        }
+        Some(out)
+    }
+
+    fn flocks(&self, t: &mut Target, s: &mut Sites) {
+        let e = self.env;
+        let ph = e.phase;
+        let l = self.look.light;
+        let flocks = std::mem::take(&mut s.flocks);
+        for f in &flocks {
+            let sc = self.scare(f.wx, f.wy, FLOCK).copied();
+            // Ticks into the flight, counting down to zero on the way
+            // back in; None when perched, and skip when away.
+            let flight = match sc {
+                None => None,
+                Some(c) if c.back.is_nan() => {
+                    if ph - c.t0 < FLY {
+                        Some((ph - c.t0) as f32)
+                    } else {
+                        continue;
+                    }
+                }
+                Some(c) => Some((LAND - (ph - c.back)).max(0.0) as f32),
+            };
+            let (x0, z0) = ((f.wx - e.player.0) as f32, (f.wy - e.player.1) as f32);
+            if flight.is_none() {
+                let (sx, sy, _) = self.proj(x0 + 0.5, 1.0, z0 + 0.5);
+                if off(t, sx, sy, 40.0) {
+                    continue;
+                }
+            }
+            let seats: Vec<[f32; 3]> = if f.perch == Perch::Floor {
+                (0..f.n as i32)
+                    .map(|i| {
+                        let (x, z) = if f.n == 1 {
+                            (x0 + 0.5, z0 + 0.5)
+                        } else {
+                            (x0 + 0.1 + 0.8 * r01(f.wx * 8 + i, f.wy, 0x5EA7), z0 + 0.1 + 0.8 * r01(f.wx * 8 + i, f.wy, 0x5EA8))
+                        };
+                        [x + e.player.0 as f32, f32::NAN, z + e.player.1 as f32]
+                    })
+                    .collect()
+            } else {
+                match s.seats.get(&(f.wx, f.wy)) {
+                    Some(v) => v.clone(),
+                    None => match self.seats(t, f) {
+                        Some(v) => {
+                            s.seats.insert((f.wx, f.wy), v.clone());
+                            v
+                        }
+                        None => continue,
+                    },
+                }
+            };
+            let dir = sc.map(|c| c.dir).unwrap_or((1.0, 0.0));
+            for (i, st) in seats.iter().enumerate() {
+                let i = i as i32;
+                let (mut x, mut z) = e.local(st[0], st[2]);
+                let hb = |s: u32| r01(f.wx * 8 + i, f.wy, s);
+                let mut y = st[1];
+                if f.perch == Perch::Floor {
+                    // Ground birds pace about.
+                    if f.bird != Bird::Heron {
+                        x += 0.14 * (ph as f32 * 0.011 + hb(0x7A01) * TAU).sin();
+                        z += 0.10 * (ph as f32 * 0.009 + hb(0x7A02) * TAU).cos();
+                    }
+                    y = (self.look.ground)(x, z);
+                }
+                if y.is_nan() {
+                    continue;
+                }
+                let delay = 7.0 * hb(0x7A03);
+                match flight {
+                    Some(u) if u - delay > 0.0 => {
+                        let u = u - delay;
+                        let a = (hb(0x7A04) - 0.5) * 0.5;
+                        let (ca, sa) = (a.cos(), a.sin());
+                        let (dx, dz) = (dir.0 * ca - dir.1 * sa, dir.0 * sa + dir.1 * ca);
+                        let (speed, climb) = match f.bird {
+                            Bird::Heron => (0.07, 0.018),
+                            Bird::Gull => (0.11, 0.030),
+                            Bird::Crow => (0.12, 0.034),
+                            _ => (0.15, 0.040),
+                        };
+                        let run = speed * u * (u / 12.0).min(1.0);
+                        let (fx, fz) = (x + dx * run, z + dz * run);
+                        let fy = y + 0.6 * (1.0 - (-u / 6.0).exp()) + climb * u;
+                        let (sx, sy, d) = self.proj(fx, fy, fz);
+                        if off(t, sx, sy, 10.0) {
+                            continue;
+                        }
+                        let rate = match f.bird {
+                            Bird::Heron => 0.16,
+                            Bird::Gull => 0.28,
+                            Bird::Crow => 0.38,
+                            _ => 0.75,
+                        };
+                        let mut lift = (ph as f32 * rate + hb(0x7A05) * TAU).sin();
+                        // Gulls glide between beats.
+                        if f.bird == Bird::Gull && (ph as f32 * 0.05 + hb(0x7A06) * TAU).sin() > 0.2 {
+                            lift = 0.25;
+                        }
+                        let (half, wing, tip, body) = fly_look(f.bird, l);
+                        // In the air over everything near it: at its own
+                        // depth a bird leaving a wood flies into the wood.
+                        wings(t, sx, sy, d - 3.0, half, lift, wing, tip, body);
+                    }
+                    _ => self.perched(t, f, i, x, y, z, flight.is_some()),
+                }
+            }
+        }
+        s.flocks = flocks;
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn perched(&self, t: &mut Target, f: &Flock, i: i32, x: f32, y: f32, z: f32, alert: bool) {
+        let e = self.env;
+        let ph = e.phase;
+        let l = self.look.light;
+        let (sx, sy, d) = self.proj(x, y, z);
+        if off(t, sx, sy, 8.0) {
+            return;
+        }
+        let hb = |s: u32| r01(f.wx * 8 + i, f.wy, s);
+        // Each bird turns about on its own clock.
+        let per = 70.0 + 90.0 * hb(0x7B01) as f64;
+        let slot = ((ph + hb(0x7B02) as f64 * per) / per).floor() as i32;
+        let left = h2(f.wx * 8 + i, f.wy + slot * 131, 0x7B03) & 1 == 0;
+        let busy = !alert && h2(f.wx * 8 + i, f.wy + slot * 131, 0x7B04) % 3 == 0;
+        let hop = f.bird == Bird::Song && busy && ((ph + hb(0x7B02) as f64 * per) % per) < 5.0;
+        let sy = if hop { sy - 1.0 } else { sy };
+        // Well forward: a bird a few pixels wide sits on a lumpy crown or
+        // a crenellated wall, and at its own depth half of it would be
+        // inside the leaves.
+        let d = d - match f.perch {
+            Perch::Floor => 0.1,
+            Perch::Tree => 0.6,
+            _ => 0.45,
+        };
+        let song = (h2(f.wx, f.wy, 0x50E6) % 4) as usize;
+        let pal = |c: u8| -> [f32; 3] {
+            let base = match (f.bird, c) {
+                // Four kinds of small bird, one per flock: sparrow,
+                // robin, finch, tit. Brown alone vanished into the bark.
+                (Bird::Song, b'b') => [[0.50, 0.36, 0.24], [0.42, 0.34, 0.26], [0.85, 0.72, 0.20], [0.30, 0.42, 0.62]][song],
+                (Bird::Song, b'w') => [[0.80, 0.72, 0.58], [0.92, 0.42, 0.18], [0.95, 0.88, 0.40], [0.92, 0.85, 0.40]][song],
+                (Bird::Song, b'h') => [[0.35, 0.25, 0.18], [0.36, 0.28, 0.22], [0.20, 0.18, 0.14], [0.12, 0.12, 0.16]][song],
+                (Bird::Song, b'k') => [0.80, 0.62, 0.30],
+                (Bird::Song, _) => [0.26, 0.20, 0.15],
+                (Bird::Crow, b'k') => [0.20, 0.20, 0.22],
+                (Bird::Crow, b'h') => [0.10, 0.10, 0.14],
+                (Bird::Crow, _) => [0.06, 0.06, 0.08],
+                (Bird::Gull, b'w') => [0.55, 0.58, 0.63],
+                (Bird::Gull, b'k') => [0.92, 0.75, 0.25],
+                (Bird::Gull, b'l') => [0.80, 0.55, 0.32],
+                (Bird::Gull, _) => [0.93, 0.93, 0.91],
+                (Bird::Pigeon, b'h') => [0.33, 0.36, 0.45],
+                (Bird::Pigeon, b'w') => [0.42, 0.44, 0.50],
+                (Bird::Pigeon, b'l') => [0.72, 0.42, 0.42],
+                (Bird::Pigeon, _) => [0.58, 0.60, 0.66],
+                (Bird::Heron, b'h') => [0.85, 0.85, 0.86],
+                (Bird::Heron, b'n') => [0.78, 0.79, 0.82],
+                (Bird::Heron, b'k') => [0.85, 0.70, 0.30],
+                (Bird::Heron, b'w') => [0.36, 0.38, 0.44],
+                (Bird::Heron, b'l') => [0.40, 0.36, 0.28],
+                (Bird::Heron, b'c') => [0.10, 0.10, 0.12],
+                (Bird::Heron, _) => [0.56, 0.59, 0.65],
+            };
+            lit(base, l)
+        };
+        let peck = busy && f.perch == Perch::Floor;
+        match f.bird {
+            Bird::Song => {
+                let rows: [&[u8]; 2] = [b"..hk", b"tbw."];
+                sprite(t, sx, sy, d, &rows, (1, 2), left, &pal);
+            }
+            Bird::Crow if peck => {
+                let rows: [&[u8]; 3] = [b".....", b"tbbbh", b"..l.k"];
+                sprite(t, sx, sy, d, &rows, (2, 3), left, &pal);
+            }
+            Bird::Crow => {
+                let rows: [&[u8]; 3] = [b"...hk", b"tbbb.", b"..l.."];
+                sprite(t, sx, sy, d, &rows, (2, 3), left, &pal);
+            }
+            Bird::Gull if peck => {
+                let rows: [&[u8]; 3] = [b".....", b"wwbbh", b"..l.k"];
+                sprite(t, sx, sy, d, &rows, (2, 3), left, &pal);
+            }
+            Bird::Gull => {
+                let rows: [&[u8]; 3] = [b"...hk", b"wwbb.", b"..l.."];
+                sprite(t, sx, sy, d, &rows, (2, 3), left, &pal);
+            }
+            Bird::Pigeon => {
+                let rows: [&[u8]; 2] = [b"..h", b"wbb"];
+                sprite(t, sx, sy, d, &rows, (1, 2), left, &pal);
+            }
+            Bird::Heron => {
+                // Stands in the shallows, and now and then strikes.
+                let rows: [&[u8]; 8] = if busy && ((ph + hb(0x7B02) as f64 * per) % per) < 12.0 {
+                    [b".....", b".....", b".....", b".bb..", b"wbbnh", b"..l.k", b"..l..", b"..l.."]
+                } else {
+                    [b"..chk", b"..n..", b".n...", b".bb..", b"wbbb.", b"..l..", b"..l..", b"..l.."]
+                };
+                sprite(t, sx, sy, d, &rows, (2, 6), left, &pal);
+            }
+        }
+    }
+
+    fn rabbits(&self, t: &mut Target, s: &Sites) {
+        let e = self.env;
+        let ph = e.phase;
+        if !(5.0..21.5).contains(&e.hour) {
+            return;
+        }
+        let l = self.look.light;
+        for rb in &s.rabbits {
+            let (x0, z0) = ((rb.wx - e.player.0) as f32 + 0.5, (rb.wy - e.player.1) as f32 + 0.5);
+            let hb = |s: u32| r01(rb.wx, rb.wy, s);
+            // Nibbles in one place, then a hop or two to the next.
+            let per = 160.0 + 160.0 * hb(0x4AB3) as f64;
+            let tt = ph + hb(0x4AB4) as f64 * per;
+            let slot = (tt / per).floor() as i32;
+            let spot = |k: i32| {
+                (
+                    x0 + 0.6 * (r01(rb.wx + k * 7, rb.wy, 0x4AB5) - 0.5),
+                    z0 + 0.6 * (r01(rb.wx, rb.wy + k * 7, 0x4AB6) - 0.5),
+                )
+            };
+            let (ax, az) = spot(slot - 1);
+            let (bx, bz) = spot(slot);
+            let u = ((tt - slot as f64 * per) / 10.0).min(1.0) as f32;
+            let (mut x, mut z) = (ax + (bx - ax) * u, az + (bz - az) * u);
+            let mut lift = if u < 1.0 { (u * std::f32::consts::PI).sin() * 0.12 } else { 0.0 };
+            let mut left = bx < ax;
+            let mut run = u < 1.0;
+            match self.scare(rb.wx, rb.wy, RABBIT) {
+                Some(sc) if sc.back.is_nan() => {
+                    let dt = (ph - sc.t0) as f32;
+                    if dt > BOLT as f32 {
+                        continue;
+                    }
+                    let go = dt * 0.17;
+                    x += sc.dir.0 * go;
+                    z += sc.dir.1 * go;
+                    lift = (dt * 0.55).sin().abs() * 0.18;
+                    let (p0, _, _) = self.proj(0.0, 0.0, 0.0);
+                    let (p1, _, _) = self.proj(sc.dir.0, 0.0, sc.dir.1);
+                    left = p1 < p0;
+                    run = true;
+                }
+                Some(_) => continue,
+                None => {}
+            }
+            if e.tile(x.floor() as i32, z.floor() as i32) == Tile::Water {
+                continue;
+            }
+            let y = (self.look.ground)(x, z) + lift;
+            let (sx, sy, d) = self.proj(x, y, z);
+            if off(t, sx, sy, 8.0) {
+                continue;
+            }
+            let fur = if rb.white { [0.88, 0.88, 0.86] } else { [0.52, 0.42, 0.30] };
+            let pal = |c: u8| match c {
+                b't' => lit([0.95, 0.95, 0.93], l),
+                b'e' => lit([fur[0] * 0.85, fur[1] * 0.8, fur[2] * 0.8], l),
+                _ => lit(fur, l),
+            };
+            let rows: [&[u8]; 3] = if run { [b"...e", b"tbbh", b"...."] } else { [b"..e.", b".bbh", b"tbb."] };
+            sprite(t, sx, sy, d - 0.06, &rows, (1, 3), left, &pal);
+        }
+    }
+
+    fn fliers(&self, t: &mut Target, s: &Sites) {
+        let e = self.env;
+        let ph = e.phase as f32;
+        let h = e.hour;
+        let day = smoothab(7.0, 8.5, h) * (1.0 - smoothab(18.0, 19.5, h)) * (1.0 - smoothab(0.2, 0.5, e.rain));
+        let night = (smoothab(20.0, 21.5, h) + 1.0 - smoothab(4.0, 5.5, h)).min(1.0) * (1.0 - smoothab(0.4, 0.8, e.rain));
+        let dusk = (smoothab(18.8, 19.6, h) * (1.0 - smoothab(22.0, 23.0, h))).max(smoothab(4.2, 4.8, h) * (1.0 - smoothab(5.6, 6.2, h)));
+        let l = self.look.light;
+        for f in &s.fliers {
+            let on = match f.kind {
+                Fly::Butterfly | Fly::Dragonfly => day,
+                Fly::Firefly => night,
+                Fly::Bat => dusk,
+            };
+            // A ragged edge to the hour, so they do not all appear at once.
+            if on < 0.05 || ((f.h >> 20) & 0xFF) as f32 / 255.0 > on {
+                continue;
+            }
+            let (bx, bz) = e.local(f.x, f.z);
+            let (sx0, sy0, _) = self.proj(bx, 0.0, bz);
+            if off(t, sx0, sy0, 50.0) {
+                continue;
+            }
+            let hq = |k: u32| ((f.h >> k) & 0xFF) as f32 / 255.0;
+            match f.kind {
+                Fly::Butterfly => {
+                    let a = ph * (0.010 + 0.006 * hq(0)) + hq(8) * TAU;
+                    let x = bx + 0.55 * a.sin() + 0.2 * (a * 2.3).sin();
+                    let z = bz + 0.45 * (a * 1.3).cos() + 0.2 * (a * 3.1).sin();
+                    let y = (self.look.ground)(x, z) + 0.25 + 0.18 * (ph * 0.09 + hq(16) * TAU).sin().abs();
+                    let (sx, sy, d) = self.proj(x, y, z);
+                    let col = match f.h % 5 {
+                        0 | 1 => [0.96, 0.95, 0.90],
+                        2 => [0.96, 0.84, 0.30],
+                        3 => [0.95, 0.55, 0.18],
+                        _ => [0.50, 0.65, 0.98],
+                    };
+                    let (x0, y0) = (sx.round() as i32, sy.round() as i32);
+                    if (ph * 0.9 + hq(24) * 6.0).sin() > 0.0 {
+                        put(t, x0 - 1, y0, d - 0.1, col);
+                        put(t, x0 + 1, y0, d - 0.1, col);
+                        put(t, x0, y0, d - 0.1, lit([0.2, 0.18, 0.15], l));
+                    } else {
+                        put(t, x0, y0 - 1, d - 0.1, col);
+                        put(t, x0, y0, d - 0.1, [col[0] * 0.7, col[1] * 0.7, col[2] * 0.7]);
+                    }
+                }
+                Fly::Dragonfly => {
+                    // Hangs in the air, then darts to the next spot.
+                    let per = 26.0 + 20.0 * hq(0);
+                    let tt = ph + hq(8) * per;
+                    let k = (tt / per).floor() as i32;
+                    let spot = |k: i32| {
+                        (
+                            bx + 1.2 * (r01(f.h as i32, k, 0xD4A8) - 0.5),
+                            bz + 1.2 * (r01(f.h as i32, k, 0xD4A9) - 0.5),
+                            0.3 + 0.25 * r01(f.h as i32, k, 0xD4AA),
+                        )
+                    };
+                    let (a, b) = (spot(k - 1), spot(k));
+                    let u = smoothab(0.0, 1.0, (tt - k as f32 * per) / 4.0);
+                    let (x, z) = (a.0 + (b.0 - a.0) * u, a.1 + (b.1 - a.1) * u);
+                    let y = (self.look.ground)(x, z) + a.2 + (b.2 - a.2) * u + 0.02 * (ph * 0.7).sin();
+                    let (sx, sy, d) = self.proj(x, y, z);
+                    let (x0, y0) = (sx.round() as i32, sy.round() as i32);
+                    let body = if f.h & 1 == 0 { [0.18, 0.62, 0.72] } else { [0.70, 0.28, 0.20] };
+                    let left = b.0 < a.0;
+                    let s = if left { -1 } else { 1 };
+                    put(t, x0, y0, d - 0.1, lit(body, l));
+                    put(t, x0 - s, y0, d - 0.1, lit(body, l));
+                    put(t, x0 - 2 * s, y0, d - 0.1, lit([body[0] * 0.7, body[1] * 0.7, body[2] * 0.7], l));
+                    let wy = if (ph * 1.7 + hq(16) * 6.0).sin() > 0.0 { -1 } else { 1 };
+                    mix(t, x0, y0 + wy, d - 0.1, [0.92, 0.95, 1.0], 0.55);
+                    mix(t, x0 - s, y0 + wy, d - 0.1, [0.92, 0.95, 1.0], 0.45);
+                }
+                Fly::Firefly => {
+                    let a = ph * (0.004 + 0.003 * hq(0)) + hq(8) * TAU;
+                    let x = bx + 1.1 * a.sin() + 0.3 * (a * 2.7).cos();
+                    let z = bz + 0.9 * (a * 1.4).cos() + 0.3 * (a * 3.3).sin();
+                    let y = (self.look.ground)(x, z) + 0.3 + 0.6 * hq(16) + 0.15 * (a * 5.0).sin();
+                    // Lit for a moment every few seconds, each on its own beat.
+                    let beat = ((ph / (50.0 + 40.0 * hq(24)) + hq(4)).fract() * TAU).sin().max(0.0).powi(6);
+                    if beat < 0.02 {
+                        continue;
+                    }
+                    let (sx, sy, d) = self.proj(x, y, z);
+                    let (x0, y0) = (sx.round() as i32, sy.round() as i32);
+                    let glow = [0.80, 1.0, 0.42];
+                    mix(t, x0, y0, d - 0.1, [1.0, 1.0, 0.75], 0.95 * beat * on);
+                    for (ox, oy) in [(-1, 0), (1, 0), (0, -1), (0, 1)] {
+                        mix(t, x0 + ox, y0 + oy, d - 0.1, glow, 0.35 * beat * on);
+                    }
+                }
+                Fly::Bat => {
+                    let a = ph * 0.035 + hq(8) * TAU;
+                    let x = bx + 2.2 * a.sin() + 0.6 * (a * 3.7).sin();
+                    let z = bz + 1.8 * (a * 1.3).cos() + 0.6 * (a * 2.9).cos();
+                    let y = (self.look.ground)(bx, bz) + 1.8 + 0.5 * (a * 2.1).sin();
+                    let (sx, sy, d) = self.proj(x, y, z);
+                    let c = lit([0.16, 0.13, 0.12], [l[0].max(0.35), l[1].max(0.35), l[2].max(0.35)]);
+                    wings(t, sx, sy, d - 0.1, 2, (ph * 1.3 + hq(16) * TAU).sin(), c, c, c);
+                }
+            }
+        }
+    }
+
+    /// A skein passing over now and then, by day: nothing to do with
+    /// the ground, just a reminder that there is more world than this.
+    fn skein(&self, t: &mut Target) {
+        let e = self.env;
+        if !(7.0..19.0).contains(&e.hour) {
+            return;
+        }
+        const PER: f64 = 2400.0;
+        const RUN: f32 = 420.0;
+        let slot = (e.phase / PER).floor() as i32;
+        let seed = e.seed as i32;
+        if r01(slot, seed, 0x5CE1) > 0.45 {
+            return;
+        }
+        let u = (e.phase - slot as f64 * PER) as f32;
+        if u > RUN {
+            return;
+        }
+        let a = r01(slot, seed, 0x5CE2) * TAU;
+        let (dx, dz) = (a.cos(), a.sin());
+        let off_side = (r01(slot, seed, 0x5CE3) - 0.5) * 14.0;
+        let along = -36.0 + 72.0 * u / RUN;
+        let (cx, cz) = (e.eye.0 + dx * along - dz * off_side, e.eye.1 + dz * along + dx * off_side);
+        let l = self.look.light;
+        let c = lit([0.20, 0.19, 0.18], l);
+        let pale = lit([0.55, 0.52, 0.48], l);
+        let n = 5 + (h2(slot, seed, 0x5CE4) % 5) as i32;
+        for i in 0..n {
+            // A loose V: alternate sides, each a step further back.
+            let rank = ((i + 1) / 2) as f32;
+            let side = if i % 2 == 0 { 1.0 } else { -1.0 };
+            let (bx, bz) = (cx - dx * rank * 0.7 - dz * side * rank * 0.6, cz - dz * rank * 0.7 + dx * side * rank * 0.6);
+            let (sx, sy, d) = self.proj(bx, 7.5 + 0.2 * r01(slot, i, 0x5CE5), bz);
+            if off(t, sx, sy, 6.0) {
+                continue;
+            }
+            let lift = (e.phase as f32 * 0.22 + i as f32 * 0.9).sin();
+            wings(t, sx, sy, d - 1.0, 3, lift, c, c, pale);
+        }
+    }
+}
+
+fn fly_look(b: Bird, l: [f32; 3]) -> (i32, [f32; 3], [f32; 3], [f32; 3]) {
+    let (half, w, tip, body) = match b {
+        Bird::Song => (2, [0.24, 0.19, 0.15], [0.16, 0.13, 0.11], [0.30, 0.24, 0.18]),
+        Bird::Crow => (3, [0.07, 0.07, 0.09], [0.05, 0.05, 0.06], [0.10, 0.10, 0.13]),
+        Bird::Gull => (3, [0.90, 0.90, 0.90], [0.20, 0.20, 0.22], [0.95, 0.95, 0.93]),
+        Bird::Pigeon => (2, [0.50, 0.52, 0.58], [0.30, 0.31, 0.36], [0.45, 0.47, 0.55]),
+        Bird::Heron => (4, [0.55, 0.58, 0.64], [0.30, 0.31, 0.36], [0.80, 0.80, 0.82]),
+    };
+    (half, lit(w, l), lit(tip, l), lit(body, l))
+}
+
+/// Every pad in the current window, in world coordinates, for tests.
+#[cfg(test)]
+pub(super) fn pads_now() -> Vec<(f32, f32)> {
+    SITES.with(|c| c.borrow().pads.iter().map(|p| (p.x, p.z)).collect())
+}
+
+/// Flocks in the window and whether each is currently scared off.
+#[cfg(test)]
+pub(super) fn flocks_now() -> Vec<(i32, i32, Bird, bool)> {
+    SITES.with(|c| {
+        SCARED.with(|sc| {
+            let sc = sc.borrow();
+            c.borrow()
+                .flocks
+                .iter()
+                .map(|f| (f.wx, f.wy, f.bird, sc.iter().any(|e| e.wx == f.wx && e.wy == f.wy && e.what == FLOCK)))
+                .collect()
+        })
+    })
+}
