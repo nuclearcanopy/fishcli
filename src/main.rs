@@ -203,6 +203,18 @@ struct Done {
     shown: Shown,
 }
 
+/// What wakes the main loop: something typed or clicked, or a frame the
+/// render thread has finished. One queue for both, so the loop sleeps
+/// until there is something to do and is woken the instant there is.
+/// Polling the terminal with a 1 ms timeout while a frame drew left each
+/// finished frame waiting half a millisecond on average to go up.
+enum Wake {
+    Input(Event),
+    Frame(Done),
+    /// The terminal could not be read any more.
+    Lost(std::io::Error),
+}
+
 /// Draw world frames off the input thread.
 ///
 /// A frame costs from about 8 ms on a small window to over 20 ms full
@@ -213,9 +225,8 @@ struct Done {
 /// layer, sends the finished bitmap and moves the sprite. Jobs that pile
 /// up while one is drawing are dropped for the newest: a stale frame is
 /// never worth drawing.
-fn spawn_renderer() -> (std::sync::mpsc::Sender<Job>, std::sync::mpsc::Receiver<Done>) {
+fn spawn_renderer(wake_tx: std::sync::mpsc::Sender<Wake>) -> std::sync::mpsc::Sender<Job> {
     let (job_tx, job_rx) = std::sync::mpsc::channel::<Job>();
-    let (done_tx, done_rx) = std::sync::mpsc::channel::<Done>();
     std::thread::Builder::new()
         .name("render".into())
         .spawn(move || {
@@ -247,27 +258,216 @@ fn spawn_renderer() -> (std::sync::mpsc::Sender<Job>, std::sync::mpsc::Receiver<
                         }
                     }
                 });
-                if done_tx.send(Done { slot, shown: s }).is_err() {
+                if wake_tx.send(Wake::Frame(Done { slot, shown: s })).is_err() {
                     break;
                 }
             }
         })
         .expect("spawn render thread");
-    (job_tx, done_rx)
+    job_tx
+}
+
+/// Read the terminal on a thread of its own and queue what it says.
+/// Nothing else in the process reads events, which is what makes this
+/// safe: crossterm's reader is a single shared one.
+fn spawn_input(wake_tx: std::sync::mpsc::Sender<Wake>) {
+    std::thread::Builder::new()
+        .name("input".into())
+        .spawn(move || loop {
+            let msg = match event::read() {
+                Ok(e) => Wake::Input(e),
+                Err(e) => Wake::Lost(e),
+            };
+            let lost = matches!(msg, Wake::Lost(_));
+            if wake_tx.send(msg).is_err() || lost {
+                break;
+            }
+        })
+        .expect("spawn input thread");
+}
+
+/// The presentation clock: when the overworld was last asked to move on
+/// a frame, and how many times it has been.
+struct Clock {
+    last_frame: Instant,
+    /// Counts redraws the presentation clock has asked for. The ambient
+    /// animation advances continuously, so this is what tells the scene
+    /// fingerprint that the picture has moved even though nothing in the
+    /// simulation has.
+    anim_frame: u64,
+    was_sliding: bool,
+}
+
+impl Clock {
+    /// Time left before the next frame is due.
+    fn remaining(&self, app: &App) -> Duration {
+        app.settings
+            .frame_interval()
+            .checked_sub(self.last_frame.elapsed())
+            .unwrap_or(Duration::ZERO)
+    }
+
+    /// Whether the overworld has anything to animate. It is never still
+    /// while it is on screen: the swell, the surf and the chimney smoke
+    /// all move. A full-screen menu hides it, and there is nothing else
+    /// in the game that animates between ticks.
+    fn wanted(&self, app: &App, surface_live: bool) -> bool {
+        surface_live || app.view_slide() != (0.0, 0.0) || self.was_sliding
+    }
+
+    /// Move the animation on a frame if one is due. True if it did.
+    fn beat(&mut self, app: &App, surface_live: bool) -> bool {
+        if self.remaining(app) > Duration::ZERO {
+            return false;
+        }
+        self.last_frame = Instant::now();
+        let wanted = self.wanted(app, surface_live);
+        if wanted {
+            self.anim_frame = self.anim_frame.wrapping_add(1);
+        }
+        self.was_sliding = app.view_slide() != (0.0, 0.0);
+        wanted
+    }
+}
+
+/// Ask the render thread for the scene as it stands, unless it is the
+/// one last asked for or a frame is still drawing.
+///
+/// A frame is megabytes of texture for the GPU to swallow, so the
+/// surface is only rebuilt when something it depends on actually moved.
+/// One of those things is the animation clock itself: `anim_frame`
+/// ticks once per redraw the presentation clock asks for, which is what
+/// lets the swell move at the refresh rate instead of at the
+/// simulation's. The plain hover ring is a sprite over the world
+/// (`kitty::paint_cursor`), not part of the frame, so moving the mouse
+/// does not render the world again.
+fn request_frame(
+    app: &App,
+    job_tx: &std::sync::mpsc::Sender<Job>,
+    last_scene: &mut u64,
+    in_flight: &mut bool,
+    anim_frame: u64,
+    last_tick: Instant,
+) {
+    if *in_flight {
+        return;
+    }
+    let (ox, oy, cw, chh) = kitty::world_rect();
+    let (cpw, cph) = kitty::cell_px();
+    let pw = cw as i32 * cpw;
+    let ph = chh as i32 * cph;
+    if pw <= 0 || ph <= 0 {
+        return;
+    }
+    let mut marks = app.marks();
+    marks.hover = None;
+    // The outlines are part of the picture, so moving the cursor onto
+    // something usable has to count as the scene changing.
+    let mark_key = |m: Option<(i32, i32)>| match m {
+        Some((x, y)) => (x as u64 & 0xFFFF) << 16 | (y as u64 & 0xFFFF) | 1 << 32,
+        None => 0,
+    };
+    // Hour of the game clock, fractional. The renderer puts the sun
+    // where this says, so it is part of the scene: dawn and dusk nearly
+    // match in colour but throw their shadows opposite ways.
+    let hour = crate::gametime::hour_f(app.total_play_secs());
+    // What the weather is doing, as the numbers the renderer draws
+    // from: see `iso::Air`. Part of the scene because the weather can
+    // change under a player who is standing still, and the picture has
+    // to follow it.
+    let air = app.air_now();
+    let scene_key = (app.player.x as u64 & 0xFFFF)
+        | ((app.player.y as u64 & 0xFFFF) << 16)
+        | ((cw as u64 & 0xFF) << 32)
+        | ((chh as u64 & 0xFF) << 40)
+        | ((crate::world::light_tag() & 0xFF) << 48)
+        | ((anim_frame & 0xFF) << 56)
+        ^ mark_key(marks.target).wrapping_mul(0x85EB_CA6B)
+        ^ mark_key(marks.focus).wrapping_mul(0xD6E8_FEB8)
+        ^ mark_key(marks.hover_obj).wrapping_mul(0x9E37_79B9)
+        // Quantised finer than an output pixel of glide: a tile step is
+        // about 44 output pixels across.
+        ^ (((marks.slide.0 * 96.0) as i64 as u64 & 0xFFFF) << 8).wrapping_mul(0x27D4_EB2D)
+        ^ (((marks.slide.1 * 96.0) as i64 as u64 & 0xFFFF) << 24).wrapping_mul(0x1656_67B1)
+        ^ marks
+            .cast
+            .map_or(0, |c| mark_key(Some(c.bobber)) ^ (c.biting as u64) << 40)
+            .wrapping_mul(0xC2B2_AE35)
+        // Quantised to the game minute, which is as fine as the clock
+        // itself moves.
+        ^ ((hour * 60.0) as u64).wrapping_mul(0x9E37_79B1)
+        ^ ((air.wind * 100.0) as u64).wrapping_mul(0x2545_F491)
+        ^ ((air.rain * 100.0) as u64).wrapping_mul(0x1656_67B1)
+        ^ ((air.snow * 100.0) as u64).wrapping_mul(0x9E37_79B9)
+        ^ ((air.haze * 100.0) as u64).wrapping_mul(0x27D4_EB2D)
+        ^ ((air.wet * 100.0) as u64).wrapping_mul(0x85EB_CA77);
+    if scene_key == *last_scene {
+        return;
+    }
+    *last_scene = scene_key;
+    // Animation time, in ticks but continuous: the tick we are on plus
+    // how far through it we are. Taken from the simulation clock rather
+    // than from the wall, so the motion stays locked to game time.
+    let phase = app.anim_tick as f64
+        + (last_tick.elapsed().as_secs_f64() / TICK_RATE.as_secs_f64()).clamp(0.0, 1.0);
+    let job = Job {
+        world: app.world.snapshot(),
+        shown: Shown {
+            player: (app.player.x, app.player.y),
+            slide: marks.slide,
+            pw,
+            ph,
+            ox,
+            oy,
+        },
+        tint: crate::world::light_mul_f32(),
+        hour,
+        phase,
+        air,
+        marks,
+    };
+    *in_flight = job_tx.send(job).is_ok();
+}
+
+/// Put the hover sprite where the mouse is, through the camera of the
+/// frame it sits on. Does nothing if it is already there.
+fn paint_hover(
+    app: &App,
+    shown: Option<Shown>,
+    spans: &[kitty::Span],
+    last_cursor: &mut Option<(Option<(i32, i32)>, Shown)>,
+) {
+    let Some(s) = shown else {
+        return;
+    };
+    let hover = app.marks().hover;
+    let ckey = (hover, s);
+    if *last_cursor != Some(ckey) {
+        *last_cursor = Some(ckey);
+        let sprite = hover.and_then(|t| iso::hover_sprite(&app.world, s.player, s.pw, s.ph, s.slide, t));
+        kitty::paint_cursor(sprite.as_ref(), s.ox, s.oy, spans);
+    }
 }
 
 fn run(terminal: &mut ratatui::DefaultTerminal) -> Result<()> {
     let mut app = App::new();
-    let (job_tx, done_rx) = spawn_renderer();
+    let (wake_tx, wake_rx) = std::sync::mpsc::channel::<Wake>();
+    let job_tx = spawn_renderer(wake_tx.clone());
+    spawn_input(wake_tx);
     let mut last_tick = Instant::now();
-    let mut last_frame = Instant::now();
-    let mut was_sliding = false;
+    let mut clock = Clock {
+        last_frame: Instant::now(),
+        anim_frame: 0,
+        was_sliding: false,
+    };
     let mut dirty = true; // render at least once on startup
     // Scene fingerprint of the last frame asked for.
     let mut last_scene = u64::MAX;
     // A frame is being drawn. One at a time: the renderer already uses
     // every core, so a second job would only slow the first.
     let mut in_flight = false;
+    // Frames the render thread has finished and the loop has yet to put up.
+    let mut landed: Vec<Done> = Vec::new();
     // The frame on screen, and the surface cells it was clipped to.
     let mut shown: Option<Shown> = None;
     let mut spans: Vec<kitty::Span> = Vec::new();
@@ -276,11 +476,6 @@ fn run(terminal: &mut ratatui::DefaultTerminal) -> Result<()> {
     let mut mouse_at: Option<(u16, u16)> = None;
     // What the hover sprite was last drawn for.
     let mut last_cursor: Option<(Option<(i32, i32)>, Shown)> = None;
-    // Counts redraws the presentation clock has asked for. The ambient
-    // animation advances continuously now, so this is what tells the
-    // fingerprint that the picture has moved even though nothing in the
-    // simulation has.
-    let mut anim_frame: u64 = 0;
     // Whether the world bitmap was actually on screen last frame. A
     // full-screen menu covers it, and animating a surface nobody can see
     // is the one thing a 60Hz redraw must not do.
@@ -289,7 +484,7 @@ fn run(terminal: &mut ratatui::DefaultTerminal) -> Result<()> {
         // A finished frame goes up the moment it lands, and the hover is
         // re-resolved through its camera: the world under a still
         // pointer has moved.
-        while let Ok(done) = done_rx.try_recv() {
+        for done in landed.drain(..) {
             in_flight = false;
             let (ox, oy, cw, chh) = kitty::world_rect();
             let (cpw, cph) = kitty::cell_px();
@@ -303,6 +498,18 @@ fn run(terminal: &mut ratatui::DefaultTerminal) -> Result<()> {
                 continue;
             }
             let s = done.shown;
+            if let Some((c, r)) = mouse_at {
+                if app.menu.is_none() {
+                    let tile = tile_under(&app, Some(s), c, r);
+                    app.set_hover(tile);
+                }
+            }
+            // The next frame is asked for before this one is put up, so
+            // the renderer is drawing again while the terminal is told
+            // about the last one. The text layer has not changed for a
+            // frame landing, so it is not composed again either.
+            clock.beat(&app, surface_live);
+            request_frame(&app, &job_tx, &mut last_scene, &mut in_flight, clock.anim_frame, last_tick);
             let Some(slot) = done.slot else {
                 continue;
             };
@@ -312,14 +519,7 @@ fn run(terminal: &mut ratatui::DefaultTerminal) -> Result<()> {
                 eprintln!("  show: {:.2} ms", pt.elapsed().as_secs_f64() * 1000.0);
             }
             shown = Some(s);
-            if let Some((c, r)) = mouse_at {
-                if app.menu.is_none() {
-                    let tile = tile_under(&app, shown, c, r);
-                    app.set_hover(tile);
-                }
-            }
-            // The next frame can go as soon as this one is up.
-            dirty = true;
+            paint_hover(&app, shown, &spans, &mut last_cursor);
         }
 
         // Render only when something changed or the tick fired. Without
@@ -343,102 +543,9 @@ fn run(terminal: &mut ratatui::DefaultTerminal) -> Result<()> {
                 last_cursor = None;
                 shown = None;
             } else {
-                let (ox, oy, cw, chh) = kitty::world_rect();
-                let (cpw, cph) = kitty::cell_px();
-                let pw = cw as i32 * cpw;
-                let ph = chh as i32 * cph;
-                // A frame is megabytes of texture for the GPU to
-                // swallow, so the surface is only rebuilt when
-                // something it depends on actually moved. One of
-                // those things is the animation clock itself:
-                // `anim_frame` ticks once per redraw the presentation
-                // clock asks for, which is what lets the swell move
-                // at the refresh rate instead of at the simulation's.
-                // The plain hover ring is a sprite over the world
-                // (`kitty::paint_cursor`), not part of the frame, so
-                // moving the mouse does not render the world again.
-                let mut marks = app.marks();
-                let hover = marks.hover.take();
-                // The outlines are part of the picture, so moving the
-                // cursor onto something usable has to count as the
-                // scene changing.
-                let mark_key = |m: Option<(i32, i32)>| match m {
-                    Some((x, y)) => (x as u64 & 0xFFFF) << 16 | (y as u64 & 0xFFFF) | 1 << 32,
-                    None => 0,
-                };
-                // Hour of the game clock, fractional. The renderer puts
-                // the sun where this says, so it is part of the scene:
-                // dawn and dusk nearly match in colour but throw their
-                // shadows opposite ways.
-                let hour = crate::gametime::hour_f(app.total_play_secs());
-                // What the weather is doing, as the numbers the renderer
-                // draws from: see `iso::Air`. Part of the scene because
-                // the weather can change under a player who is standing
-                // still, and the picture has to follow it.
-                let air = app.air_now();
-                let scene_key = (app.player.x as u64 & 0xFFFF)
-                    | ((app.player.y as u64 & 0xFFFF) << 16)
-                    | ((cw as u64 & 0xFF) << 32)
-                    | ((chh as u64 & 0xFF) << 40)
-                    | ((crate::world::light_tag() & 0xFF) << 48)
-                    | ((anim_frame & 0xFF) << 56)
-                    ^ mark_key(marks.target).wrapping_mul(0x85EB_CA6B)
-                    ^ mark_key(marks.focus).wrapping_mul(0xD6E8_FEB8)
-                    ^ mark_key(marks.hover_obj).wrapping_mul(0x9E37_79B9)
-                    // Quantised finer than an output pixel of glide: a
-                    // tile step is about 44 output pixels across.
-                    ^ (((marks.slide.0 * 96.0) as i64 as u64 & 0xFFFF) << 8)
-                        .wrapping_mul(0x27D4_EB2D)
-                    ^ (((marks.slide.1 * 96.0) as i64 as u64 & 0xFFFF) << 24)
-                        .wrapping_mul(0x1656_67B1)
-                    ^ marks
-                        .cast
-                        .map_or(0, |c| mark_key(Some(c.bobber)) ^ (c.biting as u64) << 40)
-                        .wrapping_mul(0xC2B2_AE35)
-                    // Quantised to the game minute, which is as fine as
-                    // the clock itself moves.
-                    ^ ((hour * 60.0) as u64).wrapping_mul(0x9E37_79B1)
-                    ^ ((air.wind * 100.0) as u64).wrapping_mul(0x2545_F491)
-                    ^ ((air.rain * 100.0) as u64).wrapping_mul(0x1656_67B1)
-                    ^ ((air.snow * 100.0) as u64).wrapping_mul(0x9E37_79B9)
-                    ^ ((air.haze * 100.0) as u64).wrapping_mul(0x27D4_EB2D)
-                    ^ ((air.wet * 100.0) as u64).wrapping_mul(0x85EB_CA77);
-                if scene_key != last_scene && !in_flight && pw > 0 && ph > 0 {
-                    last_scene = scene_key;
-                    // Animation time, in ticks but continuous: the tick
-                    // we are on plus how far through it we are. Taken
-                    // from the simulation clock rather than from the
-                    // wall, so the motion stays locked to game time.
-                    let phase = app.anim_tick as f64
-                        + (last_tick.elapsed().as_secs_f64() / TICK_RATE.as_secs_f64()).clamp(0.0, 1.0);
-                    let job = Job {
-                        world: app.world.snapshot(),
-                        shown: Shown {
-                            player: (app.player.x, app.player.y),
-                            slide: marks.slide,
-                            pw,
-                            ph,
-                            ox,
-                            oy,
-                        },
-                        tint: crate::world::light_mul_f32(),
-                        hour,
-                        phase,
-                        air,
-                        marks,
-                    };
-                    in_flight = job_tx.send(job).is_ok();
-                }
-                // The cursor follows the mouse at once, through the
-                // camera of the frame it sits on.
-                if let Some(s) = shown {
-                    let ckey = (hover, s);
-                    if last_cursor != Some(ckey) {
-                        last_cursor = Some(ckey);
-                        let sprite = hover.and_then(|t| iso::hover_sprite(&app.world, s.player, s.pw, s.ph, s.slide, t));
-                        kitty::paint_cursor(sprite.as_ref(), s.ox, s.oy, &spans);
-                    }
-                }
+                request_frame(&app, &job_tx, &mut last_scene, &mut in_flight, clock.anim_frame, last_tick);
+                // The cursor follows the mouse at once.
+                paint_hover(&app, shown, &spans, &mut last_cursor);
             }
             dirty = false;
         }
@@ -448,18 +555,13 @@ fn run(terminal: &mut ratatui::DefaultTerminal) -> Result<()> {
         // ticks; the picture is redrawn at whatever rate the player asked
         // for, which is the only one of the two that is a preference.
         //
-        // Read fresh every pass, so changing the setting takes effect on
-        // the next frame rather than on the next launch.
-        let frame_rate = app.settings.frame_interval();
-        let now = Instant::now();
-        let mut timeout = TICK_RATE
-            .checked_sub(now - last_tick)
-            .unwrap_or(Duration::ZERO)
-            .min(frame_rate.checked_sub(now - last_frame).unwrap_or(Duration::ZERO));
-        // While a frame is drawing, wake often enough to put it up the
-        // moment it is done.
-        if in_flight {
-            timeout = timeout.min(Duration::from_millis(1));
+        // The frame clock only counts while a frame could be asked for:
+        // not while one is drawing, since its landing wakes the loop,
+        // and not while the overworld is hidden. Uncapped, the interval
+        // is zero, and waiting on it regardless would spin.
+        let mut timeout = TICK_RATE.checked_sub(last_tick.elapsed()).unwrap_or(Duration::ZERO);
+        if !in_flight && clock.wanted(&app, surface_live) {
+            timeout = timeout.min(clock.remaining(&app));
         }
         // Drain the whole queue before drawing, not one event per redraw.
         //
@@ -471,14 +573,28 @@ fn run(terminal: &mut ratatui::DefaultTerminal) -> Result<()> {
         // stops a pointer being waved around from starving the loop.
         const MAX_DRAIN: u32 = 256;
         let mut drained = 0;
-        while drained < MAX_DRAIN && event::poll(if drained == 0 { timeout } else { Duration::ZERO })? {
+        while drained < MAX_DRAIN {
+            let wake = if drained == 0 {
+                match wake_rx.recv_timeout(timeout) {
+                    Ok(w) => w,
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => break,
+                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                        anyhow::bail!("input and render threads are gone")
+                    }
+                }
+            } else {
+                match wake_rx.try_recv() {
+                    Ok(w) => w,
+                    Err(_) => break,
+                }
+            };
             drained += 1;
-            match event::read()? {
-                Event::Key(key) => {
+            match wake {
+                Wake::Input(Event::Key(key)) => {
                     app.handle_key(key);
                     dirty = true;
                 }
-                Event::Mouse(m) => {
+                Wake::Input(Event::Mouse(m)) => {
                     if matches!(
                         m.kind,
                         MouseEventKind::Moved | MouseEventKind::Drag(_) | MouseEventKind::Down(_)
@@ -487,7 +603,10 @@ fn run(terminal: &mut ratatui::DefaultTerminal) -> Result<()> {
                     }
                     dirty |= handle_mouse(&mut app, shown, m);
                 }
-                _ => {}
+                Wake::Input(Event::Resize(..)) => dirty = true,
+                Wake::Input(_) => {}
+                Wake::Frame(done) => landed.push(done),
+                Wake::Lost(e) => return Err(e.into()),
             }
         }
         if last_tick.elapsed() >= TICK_RATE {
@@ -495,20 +614,14 @@ fn run(terminal: &mut ratatui::DefaultTerminal) -> Result<()> {
             last_tick = Instant::now();
             dirty = true;
         }
-        if last_frame.elapsed() >= frame_rate {
-            last_frame = Instant::now();
-            let slide = app.view_slide();
-            // The overworld is never still: the swell, the surf and the
-            // chimney smoke all move, so the presentation clock drives a
-            // redraw whether or not the player is doing anything. It is
-            // gated on the bitmap actually being on screen, because a
-            // full-screen menu hides it and there is nothing else in the
-            // game that animates between ticks.
-            if surface_live || slide != (0.0, 0.0) || was_sliding {
+        // A frame falling due asks for the world alone. The text layer is
+        // composed on ticks and input, which is as often as it changes.
+        if !in_flight && landed.is_empty() && clock.beat(&app, surface_live) {
+            if surface_live {
+                request_frame(&app, &job_tx, &mut last_scene, &mut in_flight, clock.anim_frame, last_tick);
+            } else {
                 dirty = true;
-                anim_frame = anim_frame.wrapping_add(1);
             }
-            was_sliding = slide != (0.0, 0.0);
         }
     }
     Ok(())
