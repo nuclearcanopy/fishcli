@@ -5492,6 +5492,8 @@ where
             Fitting::Grave => self.grave(t, sh),
             Fitting::Chest => self.chest(t, sh),
             Fitting::Curio => self.curio(t, sh),
+            // Drawn by `road_prop`, which can see the world.
+            Fitting::Fence => self.road_fence(t, sh, &[]),
         }
     }
 
@@ -6804,6 +6806,7 @@ enum Fitting {
     Grave,
     Chest,
     Curio,
+    Fence,
 }
 
 fn fitting_at(t: Tile) -> Option<Fitting> {
@@ -6819,6 +6822,7 @@ fn fitting_at(t: Tile) -> Option<Fitting> {
         Tile::Tombstone => Some(Fitting::Grave),
         Tile::Chest => Some(Fitting::Chest),
         Tile::Curio => Some(Fitting::Curio),
+        Tile::RoadFence => Some(Fitting::Fence),
         _ => None,
     }
 }
@@ -6872,6 +6876,58 @@ fn country_wear(c: [f32; 3], tl: Tile, world: &World, player: (i32, i32), lx: f3
     let crown = (1.0 - (d / 0.22).min(1.0)) * tr.s;
     let v = (1.0 - 0.36 * rut) * (1.0 - 0.12 * crown);
     [c[0] * v * (1.0 + 0.05 * rut), c[1] * v, c[2] * v * (1.0 - 0.08 * rut)]
+}
+
+impl<SH, G> Site<'_, SH, G>
+where
+    SH: Fn(V3, [f32; 3], f32) -> [f32; 3],
+    G: Fn(f32, f32) -> f32,
+{
+    /// The road props, which need to see their neighbours or their
+    /// sign. False for anything else.
+    fn road_prop(&self, t: &mut Mesh, sh: &mut Mesh, f: Fitting, world: &World) -> bool {
+        match f {
+            Fitting::Fence => {
+                let at = |dx: i32, dy: i32| world.get_cached(self.wx + dx, self.wy + dy);
+                let rail = |dx: i32, dy: i32| matches!(at(dx, dy), Tile::RoadFence | Tile::Lamppost);
+                let mut ends: Vec<(f32, f32, f32)> = Vec::new();
+                for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (1, -1), (-1, 1), (-1, -1)] {
+                    if !rail(dx, dy) {
+                        continue;
+                    }
+                    // A diagonal is only railed where no square step
+                    // already joins the two, or a stair makes a triangle.
+                    if dx != 0 && dy != 0 && (rail(dx, 0) || rail(0, dy)) {
+                        continue;
+                    }
+                    // Halfway to a fence post, all the way to a lamp's.
+                    let k = if at(dx, dy) == Tile::Lamppost { 0.94 } else { 0.5 };
+                    ends.push((dx as f32 * k, dy as f32 * k, k));
+                }
+                self.road_fence(t, sh, &ends);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// A post of split-rail fence, railed toward each of `ends`.
+    fn road_fence(&self, t: &mut Mesh, sh: &mut Mesh, ends: &[(f32, f32, f32)]) {
+        let wood = jit([0.50, 0.41, 0.30], self.wx, self.wy, 0xF5A1, 0.10);
+        let h = 0.58 + self.r(0x51) * 0.08;
+        let post = [wood[0] * 0.80, wood[1] * 0.78, wood[2] * 0.78];
+        self.bx(t, [-0.065, 0.0, -0.065], [0.065, h, 0.065], post);
+        self.bx(t, [-0.075, h, -0.075], [0.075, h + 0.03, 0.075], [post[0] * 1.1, post[1] * 1.1, post[2] * 1.1]);
+        for (k, &(x, z, _)) in ends.iter().enumerate() {
+            let sag = (self.r(0x52 + k as u32) - 0.5) * 0.05;
+            for y in [0.24, 0.46] {
+                let y1 = y + sag + self.g(x, z) * 0.5;
+                self.pole(t, [0.0, y, 0.0], [x, y1, z], 0.040, 0.036, jit(wood, self.wx + k as i32, self.wy, 0xF5A2, 0.08));
+            }
+            self.lozenge(sh, x * 0.5, z * 0.5, 0.05, 0.46, 0.04, 0.35);
+        }
+        self.lozenge(sh, 0.0, 0.0, 0.08, h, 0.07, 0.6);
+    }
 }
 
 // ---- world sampling ---------------------------------------------------
@@ -11691,6 +11747,9 @@ pub fn render_into(
                 shadow,
                 turn: SOUTH,
             };
+            if site.road_prop(&mut *t, sh, f, world) {
+                return;
+            }
             site.fit(&mut *t, sh, f);
             return;
         }
