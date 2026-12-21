@@ -9876,7 +9876,10 @@ pub fn render_into(
             // under them are not riding.
             ground_still(lx, lz).0 + DECK_RISE
         } else {
-            ground(lx, lz).0
+            bridge::off_end(lx - tx as f32, lz - tz as f32, ground(lx, lz).0, |ex, ez| {
+                let n = &flow[at(tx + ex, tz + ez)];
+                (n.deck() && matches!(tiles[at(tx + ex, tz + ez)], Tile::Dock)).then_some(*n)
+            })
         }
     };
 

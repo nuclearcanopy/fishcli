@@ -3386,9 +3386,13 @@ impl App {
             return;
         }
         let reach = (here.0 - obj.0).abs().max((here.1 - obj.1).abs());
-        let path = path_bfs_any(here, path_window(reach), |x, y| self.can_walk(x, y), |x, y| {
-            sides.contains(&(x, y))
-        });
+        let path = path_bfs_any(
+            here,
+            path_window(reach),
+            |x, y| self.can_walk(x, y),
+            |x, y, dx, dy| self.step_ok(x, y, dx, dy),
+            |x, y| sides.contains(&(x, y)),
+        );
         if let Some(path) = path.filter(|p| !p.is_empty()) {
             self.walk_to = path.last().copied();
             self.walk_path = path.into();
@@ -3589,7 +3593,13 @@ impl App {
     fn path_to(&self, goal: (i32, i32)) -> Option<Vec<(i32, i32)>> {
         let start = (self.player.x, self.player.y);
         let reach = (goal.0 - start.0).abs().max((goal.1 - start.1).abs());
-        path_bfs(start, goal, path_window(reach), |x, y| self.can_walk(x, y))
+        path_bfs_with(start, goal, path_window(reach), |x, y| self.can_walk(x, y), |x, y, dx, dy| self.step_ok(x, y, dx, dy))
+    }
+
+    /// Whether a step between two standable tiles is allowed: no
+    /// boarding a bridge over its rails.
+    fn step_ok(&self, x: i32, y: i32, dx: i32, dy: i32) -> bool {
+        crate::world::bridge_step_ok(&self.world, x, y, dx, dy)
     }
 
     /// Whether the player can stand on a tile, for route planning.
@@ -5867,6 +5877,10 @@ impl App {
             if !open(side_x) || !open(side_y) {
                 return;
             }
+        }
+        // A bridge deck is boarded at its ends only, not over the rails.
+        if !crate::world::bridge_step_ok(&self.world, self.player.x, self.player.y, dx, dy) {
+            return;
         }
         // Hull-tier depth gate: the boat won't push past the depth your
         // hull is rated for. Each tier opens deeper water; tier 6 reaches
@@ -10290,11 +10304,23 @@ fn path_window(reach: i32) -> i32 {
 /// passes between: otherwise a route would squeeze through the touching
 /// corners of two buildings, or between two rocks, which reads as walking
 /// through a wall.
+#[cfg(test)]
 fn path_bfs(
     start: (i32, i32),
     goal: (i32, i32),
     r: i32,
     passable: impl Fn(i32, i32) -> bool,
+) -> Option<Vec<(i32, i32)>> {
+    path_bfs_with(start, goal, r, passable, |_, _, _, _| true)
+}
+
+/// `path_bfs` that also asks `step(x, y, dx, dy)` of every move.
+fn path_bfs_with(
+    start: (i32, i32),
+    goal: (i32, i32),
+    r: i32,
+    passable: impl Fn(i32, i32) -> bool,
+    step: impl Fn(i32, i32, i32, i32) -> bool,
 ) -> Option<Vec<(i32, i32)>> {
     if goal == start {
         return None;
@@ -10305,7 +10331,7 @@ fn path_bfs(
     if !passable(goal.0, goal.1) {
         return None;
     }
-    path_bfs_any(start, r, passable, |x, y| (x, y) == goal)
+    path_bfs_any(start, r, passable, step, |x, y| (x, y) == goal)
 }
 
 /// `path_bfs` to the nearest tile `is_goal` accepts: one search for
@@ -10314,6 +10340,7 @@ fn path_bfs_any(
     start: (i32, i32),
     r: i32,
     passable: impl Fn(i32, i32) -> bool,
+    step: impl Fn(i32, i32, i32, i32) -> bool,
     is_goal: impl Fn(i32, i32) -> bool,
 ) -> Option<Vec<(i32, i32)>> {
     let span = (r * 2 + 1) as usize;
@@ -10366,6 +10393,9 @@ fn path_bfs_any(
             // (nx, y) and (x, ny) each pair an in-window coordinate with
             // an in-window one.
             if dx != 0 && dy != 0 && (!open(&mut cache, nx, y) || !open(&mut cache, x, ny)) {
+                continue;
+            }
+            if !step(x, y, dx, dy) {
                 continue;
             }
             prev[k] = idx(x, y) as u32;
@@ -12797,6 +12827,59 @@ mod tests {
     /// Right-clicking something usable walks to the tile beside it and
     /// uses it on arrival, with the yellow focus on the object (not on
     /// the tile walked to) the whole way.
+    /// A click across a river routes over the bridge, on at one end and
+    /// off at the other, and a step at the deck from beside an end, which
+    /// used to lift the player onto the arch, goes nowhere.
+    #[test]
+    fn a_route_crosses_a_bridge_end_to_end() {
+        let mut app = App::fresh();
+        let mut crossed = 0;
+        let mut sides = 0;
+        for y in -800..0 {
+            for x in -500..500 {
+                let h = crate::world::hydro_at(x, y, app.world.seed);
+                if !(h.deck() && h.bk == 0 && h.bj == 0) || crossed >= 4 {
+                    continue;
+                }
+                let (ax, ay) = if h.bridge & crate::hydro::BRIDGE_EW != 0 { (1, 0) } else { (0, 1) };
+                let n = h.bhl as i32 + 1;
+                let (a, b) = ((x - ax * n, y - ay * n), (x + ax * n, y + ay * n));
+                if !app.world.get_cached(a.0, a.1).walkable() || !app.world.get_cached(b.0, b.1).walkable() {
+                    continue;
+                }
+                (app.player.x, app.player.y) = a;
+                app.player.on_boat = false;
+                let path = app.path_to(b).unwrap_or_else(|| panic!("no route over the bridge at ({x}, {y})"));
+                assert!(path.contains(&(x, y)), "went round the bridge at ({x}, {y}): {path:?}");
+                let mut at = a;
+                for &p in &path {
+                    let (dx, dy) = (p.0 - at.0, p.1 - at.1);
+                    assert!(crate::world::bridge_step_ok(&app.world, at.0, at.1, dx, dy), "{at:?} to {p:?} over a rail");
+                    at = p;
+                }
+                crossed += 1;
+                // Beside the near end, stepping across onto it.
+                let end = (x - ax * (n - 1), y - ay * (n - 1));
+                let side = (end.0 - ay, end.1 - ax);
+                if app.world.get_cached(side.0, side.1).walkable() && crate::world::deck_at(&app.world, side.0, side.1).is_none() {
+                    (app.player.x, app.player.y) = side;
+                    app.step_tick = None;
+                    app.step(ay, ax);
+                    assert_eq!((app.player.x, app.player.y), side, "climbed onto ({x}, {y}) over the rail");
+                    // And diagonally from beside the approach.
+                    let off = (side.0 - ax, side.1 - ay);
+                    if app.world.get_cached(off.0, off.1).walkable() {
+                        (app.player.x, app.player.y) = off;
+                        app.step(ay + ax, ax + ay);
+                        assert_eq!((app.player.x, app.player.y), off, "cut the corner onto ({x}, {y})");
+                    }
+                    sides += 1;
+                }
+            }
+        }
+        assert!(crossed >= 4 && sides > 0, "crossed {crossed}, tried {sides} sides");
+    }
+
     #[test]
     fn a_right_clicked_object_is_walked_to_and_used() {
         let mut app = App::fresh();

@@ -9,7 +9,7 @@
 //! height. Both orientations then share one model.
 
 use super::{jit, r01, Cam, Mesh, V3, DECK_RISE, PX, WRIGHT};
-use crate::hydro::{HTile, BRIDGE_END, BRIDGE_EW, BRIDGE_GAP, BRIDGE_KIND, BRIDGE_LOG, BRIDGE_TIMBER};
+use crate::hydro::{HTile, BRIDGE_END, BRIDGE_EW, BRIDGE_GAP, BRIDGE_KIND, BRIDGE_LOG, BRIDGE_STONE, BRIDGE_TIMBER};
 
 /// The water a bridge stands in: `tile_h` of a deck tile.
 pub(super) const WATER: f32 = 0.08;
@@ -36,6 +36,29 @@ pub(super) fn deck_rise(h: &HTile, fx: f32, fz: f32) -> f32 {
     }
     let a = if h.bridge & BRIDGE_EW != 0 { fx } else { fz };
     rise(kind, h.bhl, h.bk as f32 + a - 0.5)
+}
+
+/// Height to stand at `(fx, fz)` on a tile past the end of a deck, over
+/// ground `g`: a ramp from the deck's lip to the ground, so stepping on or
+/// off a span never pops. `nb(ex, ez)` is the deck tile on that side.
+pub(super) fn off_end(fx: f32, fz: f32, g: f32, nb: impl Fn(i32, i32) -> Option<HTile>) -> f32 {
+    for (ex, ez) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+        let Some(h) = nb(ex, ez) else { continue };
+        let ew = h.bridge & BRIDGE_EW != 0;
+        let along = if ew { ex } else { ez };
+        // In line with the span, off the end it runs out of.
+        if h.bridge & BRIDGE_END == 0 || along == 0 || (h.bhl != 0 && -along != (h.bk as i32).signum()) {
+            continue;
+        }
+        let f = if ew { fx } else { fz };
+        let d = if along > 0 { 1.0 - f } else { f };
+        let a = if along > 0 { 0.0 } else { 1.0 };
+        let lip = WATER + deck_rise(&h, a, a);
+        // Stone runs onto its flagstones; timber and logs just meet the bank.
+        let len = if h.bridge & BRIDGE_KIND == BRIDGE_STONE { 1.1 } else { 0.5 };
+        return lip + (g - lip) * (d / len).min(1.0);
+    }
+    g
 }
 
 /// Masonry openings of a stone span, as (centre, half-width) in `u`.
@@ -974,5 +997,57 @@ impl Span<'_> {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::world::{hydro_at, Tile, World};
+
+    /// Walking a span from bank to bank, what the feet stand on never
+    /// jumps: up the ramp, over the arch, down the far side. `stand` in
+    /// the object pass is this, over the live ground.
+    #[test]
+    fn the_lift_is_continuous_along_a_crossing() {
+        let w = World::new(0xDEAD_BEEF);
+        let ground = |x: f32, z: f32| 0.6 + 0.04 * (x * 0.7).sin() + 0.04 * (z * 0.9).cos();
+        let deck = |x: i32, y: i32| {
+            let h = hydro_at(x, y, w.seed);
+            (h.deck() && w.get_cached(x, y) == Tile::Dock).then_some(h)
+        };
+        let stand = |x: f32, z: f32| {
+            let (tx, tz) = (x.floor() as i32, z.floor() as i32);
+            let (fx, fz) = (x - tx as f32, z - tz as f32);
+            match deck(tx, tz) {
+                Some(h) => WATER + deck_rise(&h, fx, fz),
+                None => off_end(fx, fz, ground(x, z), |ex, ez| deck(tx + ex, tz + ez)),
+            }
+        };
+        let mut kinds = std::collections::HashSet::new();
+        for y in -800..0 {
+            for x in -500..500 {
+                let h = hydro_at(x, y, w.seed);
+                if !(h.deck() && h.bk == 0 && h.bj == 0) || !kinds.insert(h.bridge & BRIDGE_KIND) {
+                    continue;
+                }
+                let ew = h.bridge & BRIDGE_EW != 0;
+                let reach = h.bhl as f32 + 3.0;
+                let (mut last, mut worst, mut top) = (None::<f32>, 0.0f32, 0.0f32);
+                for i in 0..=(reach * 200.0) as i32 {
+                    let s = -reach + i as f32 * 0.01;
+                    let (px, pz) = if ew { (x as f32 + 0.5 + s, y as f32 + 0.5) } else { (x as f32 + 0.5, y as f32 + 0.5 + s) };
+                    let v = stand(px, pz);
+                    if let Some(l) = last {
+                        worst = worst.max((v - l).abs());
+                    }
+                    top = top.max(v);
+                    last = Some(v);
+                }
+                assert!(worst < 0.03, "kind {} at ({x}, {y}) jumps {worst:.3} in 0.01 tile", h.bridge & BRIDGE_KIND);
+                assert!(top > 0.6, "never got onto the deck at ({x}, {y})");
+            }
+        }
+        assert_eq!(kinds.len(), 3, "a bridge of each kind");
     }
 }

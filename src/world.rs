@@ -1934,6 +1934,72 @@ pub fn hydro_at(x: i32, y: i32, seed: u32) -> crate::hydro::HTile {
     t
 }
 
+/// A bridge deck tile as movement sees it: where it sits on its span.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Deck {
+    ew: bool,
+    k: i32,
+    hl: i32,
+    /// The span's centre on lane 0: one key per bridge.
+    key: (i32, i32),
+}
+
+impl Deck {
+    /// Whether a step of (dx, dy) off this tile leaves through the end of
+    /// the span rather than over a rail.
+    fn exits(&self, dx: i32, dy: i32) -> bool {
+        let (along, across) = if self.ew { (dx, dy) } else { (dy, dx) };
+        across == 0 && along != 0 && self.k.abs() == self.hl && (self.hl == 0 || along == self.k.signum())
+    }
+}
+
+/// The deck under (x, y), if the player would stand on one there.
+pub fn deck_at(w: &World, x: i32, y: i32) -> Option<Deck> {
+    if w.dim != Dimension::Surface || w.get_cached(x, y) != Tile::Dock {
+        return None;
+    }
+    let h = hydro_at(x, y, w.seed);
+    if !h.deck() {
+        return None;
+    }
+    let ew = h.bridge & crate::hydro::BRIDGE_EW != 0;
+    let (k, j) = (h.bk as i32, h.bj as i32);
+    let key = if ew { (x - k, y - j) } else { (x - j, y - k) };
+    Some(Deck { ew, k, hl: h.bhl as i32, key })
+}
+
+/// One orthogonal step between two tiles, as far as bridges care: deck
+/// to deck of the same span, or on and off through an end.
+fn deck_edge_ok(a: Option<Deck>, b: Option<Deck>, dx: i32, dy: i32) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(a), Some(b)) => a.key == b.key && a.ew == b.ew,
+        (Some(a), None) => a.exits(dx, dy),
+        (None, Some(b)) => b.exits(-dx, -dy),
+    }
+}
+
+/// Whether a step of (dx, dy) from (x, y) keeps to a bridge's rails: a
+/// deck is entered and left only at its ends, never over the side, and a
+/// diagonal has to be both of its orthogonal halves either way round.
+/// Walkability is the caller's; this only adds the rails.
+pub fn bridge_step_ok(w: &World, x: i32, y: i32, dx: i32, dy: i32) -> bool {
+    let (nx, ny) = (x + dx, y + dy);
+    // Fast path: decks are rare, and every deck is a Dock tile.
+    if w.dim != Dimension::Surface || (w.get_cached(x, y) != Tile::Dock && w.get_cached(nx, ny) != Tile::Dock) {
+        return true;
+    }
+    let (a, b) = (deck_at(w, x, y), deck_at(w, nx, ny));
+    if dx == 0 || dy == 0 {
+        return deck_edge_ok(a, b, dx, dy);
+    }
+    if a.is_none() && b.is_none() {
+        return true;
+    }
+    let (c1, c2) = (deck_at(w, nx, y), deck_at(w, x, ny));
+    deck_edge_ok(a, c1, dx, 0) && deck_edge_ok(c1, b, 0, dy) && deck_edge_ok(a, c2, 0, dy) && deck_edge_ok(c2, b, dx, 0)
+}
+
 /// True when (x, y) is flowing river water.
 pub fn river_at(x: i32, y: i32, seed: u32) -> Option<RiverHit> {
     hydro_at(x, y, seed).river().then_some(RiverHit)
@@ -7739,6 +7805,99 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Deck tiles in a sampled window that has every bridge kind in it.
+    fn sample_decks(w: &World) -> Vec<(i32, i32, Deck)> {
+        let mut out = Vec::new();
+        for y in -800..0 {
+            for x in -500..500 {
+                if hydro_at(x, y, w.seed).deck() {
+                    if let Some(d) = deck_at(w, x, y) {
+                        out.push((x, y, d));
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn no_step_boards_a_bridge_over_its_rails() {
+        use crate::hydro::*;
+        let w = World::new(0xDEAD_BEEF);
+        let decks = sample_decks(&w);
+        let mut spans = std::collections::HashSet::new();
+        let mut kinds = std::collections::HashSet::new();
+        let mut ends = 0;
+        for &(x, y, d) in &decks {
+            let h = hydro_at(x, y, w.seed);
+            spans.insert(d.key);
+            kinds.insert(h.bridge & BRIDGE_KIND);
+            let wide = if h.bridge & BRIDGE_KIND == BRIDGE_LOG { 1 } else { 2 };
+            for (dx, dy) in [(0, -1), (0, 1), (-1, 0), (1, 0), (-1, -1), (1, -1), (-1, 1), (1, 1)] {
+                let (nx, ny) = (x + dx, y + dy);
+                if deck_at(&w, nx, ny).is_some_and(|n| n.key == d.key) {
+                    continue;
+                }
+                let (along, across) = if d.ew { (dx, dy) } else { (dy, dx) };
+                let out = d.k.abs() == d.hl && along != 0 && (d.hl == 0 || along == d.k.signum());
+                // Off the end and in line with one of its lanes.
+                let legal = out && (0..wide).contains(&(h.bj as i32 + across));
+                for (ok, how) in [(bridge_step_ok(&w, x, y, dx, dy), "off"), (bridge_step_ok(&w, nx, ny, -dx, -dy), "onto")] {
+                    assert!(!ok || legal, "stepped {how} the deck at ({x}, {y}) over its side via ({nx}, {ny})");
+                }
+                if out && across == 0 {
+                    assert!(bridge_step_ok(&w, x, y, dx, dy) && bridge_step_ok(&w, nx, ny, -dx, -dy), "end of ({x}, {y}) shut");
+                    ends += 1;
+                }
+            }
+        }
+        assert!(spans.len() >= 10 && kinds.len() == 3, "{} bridges, {} kinds", spans.len(), kinds.len());
+        assert!(ends >= spans.len() * 2, "{ends} ends for {} bridges", spans.len());
+    }
+
+    /// The rails are only ever a wall at the side: from every deck tile the
+    /// player can still walk off through an end, broken spans included.
+    #[test]
+    fn nobody_is_stranded_on_a_deck() {
+        let w = World::new(0xDEAD_BEEF);
+        let decks = sample_decks(&w);
+        let mut stranded = Vec::new();
+        for &(x, y, d) in &decks {
+            let mut seen = std::collections::HashSet::from([(x, y)]);
+            let mut q = vec![(x, y)];
+            let mut free = false;
+            'bfs: while let Some((cx, cy)) = q.pop() {
+                for (dx, dy) in [(0, -1), (0, 1), (-1, 0), (1, 0)] {
+                    let (nx, ny) = (cx + dx, cy + dy);
+                    if !w.get_cached(nx, ny).walkable() || !bridge_step_ok(&w, cx, cy, dx, dy) {
+                        continue;
+                    }
+                    match deck_at(&w, nx, ny) {
+                        Some(n) if n.key == d.key => {
+                            if seen.insert((nx, ny)) {
+                                q.push((nx, ny));
+                            }
+                        }
+                        _ => {
+                            free = true;
+                            break 'bfs;
+                        }
+                    }
+                }
+            }
+            if !free {
+                stranded.push((x, y));
+            }
+        }
+        assert!(stranded.is_empty(), "no way off the deck from {stranded:?}");
+        // Broken spans are in the sample, and their halves are what the
+        // check above walked off.
+        let broken = (-800..0).flat_map(|y| (-500..500).map(move |x| (x, y))).any(|(x, y)| {
+            hydro_at(x, y, w.seed).bridge & crate::hydro::BRIDGE_GAP != 0
+        });
+        assert!(broken, "no broken bridge sampled");
     }
 
     /// Every bridge in a window, by kind, for finding one to look at.
