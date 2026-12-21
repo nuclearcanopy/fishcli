@@ -12793,7 +12793,6 @@ pub fn render_into(
                     // pixel: a corrugation at half a pixel is not a
                     // fine corrugation, it is a scatter of dots that
                     // crawls as the camera slides.
-                    let span = if along_x { rx1 - rx0 } else { rz1 - rz0 };
                     let slant = (half * (1.0 + slope * slope).sqrt()).max(0.3);
                     //
                     // Each skin is only cut fine in the direction its
@@ -12812,39 +12811,46 @@ pub fn render_into(
                         // ridge to eave and has no course at all.
                         Skin::Sheet | Skin::Rust => (PX_WALL * 1.15, 2.20, 1),
                     };
-                    let nu = ((span / wu) as i32).clamp(3, 72);
                     let nv = ((slant / wv) as i32).clamp(vmin, 5);
+                    // The planes the roof is made of, each cut on its own
+                    // grid: eave `ea`..`eb`, ridge `ra`..`rb`, and the
+                    // way it faces in plan. A gable is two of them; a
+                    // hip or a dome adds the two ends, whose ridge is a
+                    // single point. Cutting one grid per plane keeps
+                    // every cell on one plane: a single grid from ridge
+                    // to eave across the whole length folded the hip
+                    // ends inside its cells, laid the end courses and
+                    // their laps and risers across the slope instead of
+                    // down it, and left a two-toned seam at every hip.
+                    let cut = if hip { half } else { 0.0 };
+                    let faces: [((f32, f32), (f32, f32), (f32, f32), (f32, f32), (f32, f32)); 4] = if along_x {
+                        let (ra, rb) = ((rx0 + cut, mz), (rx1 - cut, mz));
+                        [
+                            ((rx0, rz0), (rx1, rz0), ra, rb, (0.0, -1.0)),
+                            ((rx0, rz1), (rx1, rz1), ra, rb, (0.0, 1.0)),
+                            ((rx0, rz0), (rx0, rz1), ra, ra, (-1.0, 0.0)),
+                            ((rx1, rz0), (rx1, rz1), rb, rb, (1.0, 0.0)),
+                        ]
+                    } else {
+                        let (ra, rb) = ((mx, rz0 + cut), (mx, rz1 - cut));
+                        [
+                            ((rx0, rz0), (rx0, rz1), ra, rb, (-1.0, 0.0)),
+                            ((rx1, rz0), (rx1, rz1), ra, rb, (1.0, 0.0)),
+                            ((rx0, rz0), (rx1, rz0), ra, ra, (0.0, -1.0)),
+                            ((rx0, rz1), (rx1, rz1), rb, rb, (0.0, 1.0)),
+                        ]
+                    };
                     // A hip or a dome stands on all four walls at one
-                    // height, `roof_y` on the wall line. A grid line
-                    // that misses the wall line cuts a chord under the
+                    // height, `roof_y` on the wall line, and every plane
+                    // has its wall line a fixed `over` in from its eave.
+                    // A grid row that misses it cuts a chord under the
                     // surface there, far under a dome's steep skirt, and
-                    // the wall showed through it as a band round the
-                    // roof. So the grid gets a line on the wall plate
-                    // both ways: the oversail is its own row and its own
-                    // end columns.
-                    let (eu, ev) = if hip {
-                        let ue = ((over / span.max(1e-3) * nu as f32).round() as i32).clamp(1, (nu - 1) / 2);
-                        (ue, 1)
-                    } else {
-                        (0, 0)
-                    };
-                    let reach = if along_x { rz1 - rz0 } else { rx1 - rx0 } * 0.5;
-                    let (uw, vw) = if hip {
-                        ((over / span.max(1e-3)).clamp(0.0, 0.5), (1.0 - over / reach.max(1e-3)).clamp(0.0, 1.0))
-                    } else {
-                        (0.0, 1.0)
-                    };
-                    // Grid line `k` along the ridge, and row `k`
-                    // from the ridge out to the eave.
-                    let gu = |k: i32| -> f32 {
-                        if k <= eu {
-                            uw * k as f32 / eu.max(1) as f32
-                        } else if k >= nu - eu {
-                            1.0 - uw * (nu - k) as f32 / eu.max(1) as f32
-                        } else {
-                            uw + (1.0 - 2.0 * uw) * (k - eu) as f32 / (nu - 2 * eu) as f32
-                        }
-                    };
+                    // the wall shows through as a band round the roof. So
+                    // the oversail is its own row. Along a plane the
+                    // surface is level, so no column needs placing.
+                    let ev = if hip { 1 } else { 0 };
+                    let vw = if hip { (1.0 - over / half.max(1e-3)).clamp(0.0, 1.0) } else { 1.0 };
+                    // Row `k` from the ridge out to the eave.
                     let gv = |k: i32| -> f32 {
                         if k <= nv {
                             vw * k as f32 / nv as f32
@@ -12858,25 +12864,59 @@ pub fn render_into(
                     // reads as tiled: it tilts every course a little
                     // shallower than the pitch and leaves a riser at
                     // its tail for the sun to miss.
-                    let lap = if m.skin == Skin::Tile { 0.15 } else { 0.0 };
-                    for side in [0i32, 1] {
+                    let lap: f32 = if m.skin == Skin::Tile { 0.15 } else { 0.0 };
+                    let nf = if hip { 4 } else { 2 };
+                    for (side, &(ea, eb, ra, rb, out)) in faces[..nf].iter().enumerate() {
+                        let side = side as i32;
                         // v runs from the ridge out to the eave, u
-                        // along it.
-                        let rp = |u: f32, v: f32| -> (f32, f32, f32) {
-                            let (x, z) = if along_x {
-                                let e = if side == 0 { rz0 } else { rz1 };
-                                (rx0 + u * (rx1 - rx0), mz + v * (e - mz))
+                        // along it, as a fraction of the eave. The
+                        // columns stay square to the eave and are cut
+                        // off where a row meets the hip, rather than
+                        // fanning in to the ridge: a fan turned a sheet
+                        // roof's corrugations into a sunburst.
+                        // Every eave runs along x or along z.
+                        let span = (eb.0 - ea.0).abs() + (eb.1 - ea.1).abs();
+                        if span < 1e-3 {
+                            continue;
+                        }
+                        let at = |q: (f32, f32)| {
+                            if eb.0 != ea.0 {
+                                (q.0 - ea.0) / (eb.0 - ea.0)
                             } else {
-                                let e = if side == 0 { rx0 } else { rx1 };
-                                (mx + v * (e - mx), rz0 + u * (rz1 - rz0))
-                            };
+                                (q.1 - ea.1) / (eb.1 - ea.1)
+                            }
+                        };
+                        let (fa, fb) = (at(ra), at(rb));
+                        let row = |v: f32| (fa * (1.0 - v), fb * (1.0 - v) + v);
+                        let rp = |u: f32, v: f32| -> (f32, f32, f32) {
+                            let (lo, hi) = row(v);
+                            let t = if hi - lo > 1e-5 { (u.clamp(lo, hi) - lo) / (hi - lo) } else { 0.0 };
+                            let (r0, r1) = (ra.0 + t * (rb.0 - ra.0), ra.1 + t * (rb.1 - ra.1));
+                            let (e0, e1) = (ea.0 + t * (eb.0 - ea.0), ea.1 + t * (eb.1 - ea.1));
+                            let (x, z) = (r0 + v * (e0 - r0), r1 + v * (e1 - r1));
                             (x, roof_y(x, z), z)
                         };
+                        let nu = ((span / wu) as i32).clamp(3, 72);
                         let lift = |q: (f32, f32, f32), dy: f32| (q.0, q.1 + dy, q.2);
+                        // The lap of one course, never more than half
+                        // of what that course drops. A dome's crown is
+                        // nearly level, and a full lap there stood each
+                        // course up as a terrace with a black riser.
+                        let lapk = |iv: i32| -> f32 {
+                            let drop = rp(0.5, gv(iv)).1 - rp(0.5, gv(iv + 1)).1;
+                            lap.min(0.5 * drop.max(0.0))
+                        };
                         for iv in 0..nv {
                             let (v0, v1) = (gv(iv), gv(iv + 1));
+                            let (r0, r1) = (row(v0), row(v1));
+                            let lap = lapk(iv);
                             for iu in 0..nu {
-                                let (u0, u1) = (gu(iu), gu(iu + 1));
+                                let (u0, u1) = (iu as f32 / nu as f32, (iu + 1) as f32 / nu as f32);
+                                // Wholly past the hip at both rows: no
+                                // area, and no normal to shade it by.
+                                if u1 <= r0.0.min(r1.0) + 1e-5 || u0 >= r0.1.max(r1.1) - 1e-5 {
+                                    continue;
+                                }
                                 let a = rp(u0, v0);
                                 let b = rp(u1, v0);
                                 let c = lift(rp(u1, v1), lap);
@@ -12885,16 +12925,20 @@ pub fn render_into(
                                 // course darkens by its row, a
                                 // corrugation by its column, and
                                 // thatch by neither: it is combed, so
-                                // it gets a faint column and a lot of
-                                // jitter instead.
+                                // it gets a faint column and a little
+                                // jitter instead. The jitter is kept
+                                // small: a cell is most of a tile
+                                // across, and at more than a few
+                                // percent it reads as a patchwork of
+                                // different roofs, not as weathering.
                                 let (band, c0) = match m.skin {
                                     Skin::Tile => (
                                         if iv % 2 == 0 { 1.0 } else { 0.94 },
-                                        jit(roofc, kx * 17 + iu, kz * 17 + iv + side * 5, 0x9130, 0.12),
+                                        jit(roofc, kx * 17 + iu, kz * 17 + iv + side * 5, 0x9130, 0.05),
                                     ),
                                     Skin::Thatch => (
                                         if iu % 2 == 0 { 1.0 } else { 0.96 },
-                                        jit(roofc, kx * 17 + iu, kz * 17 + iv + side * 5, 0x9130, 0.16),
+                                        jit(roofc, kx * 17 + iu, kz * 17 + iv + side * 5, 0x9130, 0.06),
                                     ),
                                     // Sheet is pressed, so the ridge
                                     // and the valley are the same
@@ -12940,9 +12984,20 @@ pub fn render_into(
                                         (v, pc0)
                                     }
                                 };
-                                let e1 = V3::new(b.0 - a.0, b.1 - a.1, b.2 - a.2);
-                                let e2 = V3::new(d.0 - a.0, d.1 - a.1, d.2 - a.2);
-                                let nrm = e2.cross(e1).norm();
+                                // Off the diagonals, so the cell at the
+                                // apex of a hip end, whose top edge is a
+                                // point, still has a normal; and turned
+                                // up, because which way round a plane's
+                                // u and v run says nothing about which
+                                // side of it is the outside. Taken off
+                                // the edges at one corner, every far
+                                // plane came out facing the ground and
+                                // was lit by bounce alone, a dark brown
+                                // roof behind every ridge.
+                                let n1 = V3::new(c.0 - a.0, c.1 - a.1, c.2 - a.2);
+                                let n2 = V3::new(d.0 - b.0, d.1 - b.1, d.2 - b.2);
+                                let nrm = n1.cross(n2).norm();
+                                let nrm = if nrm.y < 0.0 { V3::new(-nrm.x, -nrm.y, -nrm.z) } else { nrm };
                                 t.quad(
                                     [
                                         p(a.0, a.1, a.2),
@@ -12967,11 +13022,7 @@ pub fn render_into(
                                 // and is drawn up to the lap.
                                 if lap > 0.0 && iv + 1 < nv {
                                     let (e, f) = (rp(u0, v1), rp(u1, v1));
-                                    let rn = if along_x {
-                                        V3::new(0.0, 0.25, if side == 0 { -1.0 } else { 1.0 })
-                                    } else {
-                                        V3::new(if side == 0 { -1.0 } else { 1.0 }, 0.25, 0.0)
-                                    };
+                                    let rn = V3::new(out.0, 0.25, out.1);
                                     t.quad(
                                         [
                                             p(d.0, d.1, d.2),
@@ -12988,6 +13039,9 @@ pub fn render_into(
                                 }
                             }
                         }
+                        if side >= 2 {
+                            continue;
+                        }
                         // Fascia under the eave, so the overhang has
                         // thickness and throws a line of shade onto the
                         // wall below it. Thatch is a foot of packed
@@ -13001,11 +13055,8 @@ pub fn render_into(
                         };
                         let fa = [roofc[0] * 0.46, roofc[1] * 0.43, roofc[2] * 0.40];
                         let (ea, eb) = (rp(0.0, 1.0), rp(1.0, 1.0));
-                        let fn2 = if along_x {
-                            V3::new(0.0, 0.0, if side == 0 { -1.0 } else { 1.0 })
-                        } else {
-                            V3::new(if side == 0 { -1.0 } else { 1.0 }, 0.0, 0.0)
-                        };
+                        let lap = lapk(nv - 1);
+                        let fn2 = V3::new(out.0, 0.0, out.1);
                         t.quad(
                             [
                                 p(ea.0, ea.1 + lap, ea.2),
