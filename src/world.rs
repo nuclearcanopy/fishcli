@@ -3144,7 +3144,7 @@ fn town_half_extents(vhash: u32) -> (i32, i32) {
     // 5 size buckets · tuned so the largest comfortably hosts 15-20
     // procedural houses while staying inside the village radius gate.
     // Sized to the slot grid rather than to round numbers. A footprint
-    // sits inside a 10x7 slot and needs a cell of doorstep in front of
+    // sits inside a 9x9 slot and needs a cell of doorstep in front of
     // it, so a town less than about sixteen by ten has rows and columns
     // of slots that nothing can stand in, and the smallest bucket used
     // to come out with one or two houses in it or none at all.
@@ -3152,21 +3152,23 @@ fn town_half_extents(vhash: u32) -> (i32, i32) {
     // Square, at the old areas. They were near twice as wide as tall
     // (44 by 23 at the top) so they would look square in glyphs twice
     // as tall as wide; on square ground that is a long thin town.
+    // Each radius is the smallest that gives its bucket one more column
+    // of usable 9x9 slots: 8, 15, 24, 35 and 48 slots.
     let r = match (vhash >> 18) % 5 {
-        0 => 13, // small
+        0 => 14, // small
         1 => 17,
-        2 => 21, // medium
+        2 => 23, // medium
         3 => 26,
-        _ => 32, // huge
+        _ => 33, // huge
     };
     (r, r)
 }
 
 /// House slot grid for procedural settlements. Slot dimensions chosen so
-/// the largest footprint (8x5) fits with a one-cell gap on each side,
-/// leaving room for paths.
-const HOUSE_SLOT_W: i32 = 10;
-const HOUSE_SLOT_H: i32 = 7;
+/// the largest footprint (7x7) fits with a one-cell gap on each side,
+/// leaving room for paths. Square; it was 10x7 for 2:1 glyphs.
+const HOUSE_SLOT_W: i32 = 9;
+const HOUSE_SLOT_H: i32 = 9;
 
 // ---- settlement buildings --------------------------------------------
 //
@@ -3270,30 +3272,33 @@ impl BuildKind {
     fn foots(self) -> &'static [(i32, i32)] {
         use BuildKind::*;
         match self {
-            Cottage => &[(8, 5), (7, 4), (6, 4), (5, 3), (4, 3)],
-            LHouse => &[(8, 5), (7, 5), (6, 4)],
-            TwoStorey => &[(6, 4), (5, 4), (5, 3), (4, 3)],
-            DirtHut => &[(4, 3), (3, 3)],
+            // Square or nearly, at about the old areas. They were all
+            // wider than deep (8x5 at the top) for 2:1 glyphs. A long
+            // store or a boat shed is long by design and stays so.
+            Cottage => &[(7, 6), (6, 6), (6, 5), (5, 4), (4, 4)],
+            LHouse => &[(7, 7), (7, 6), (6, 6)],
+            TwoStorey => &[(5, 5), (5, 4), (4, 4), (4, 3)],
+            DirtHut => &[(4, 4), (4, 3), (3, 3)],
             // The courtyard needs a clear column from the street
             // entrance to the house door plus room for the bath beside
             // it, which does not fit under seven cells of width.
-            Roman => &[(8, 5), (7, 5)],
-            Blacksmith => &[(6, 4), (5, 3)],
+            Roman => &[(7, 7), (7, 6)],
+            Blacksmith => &[(5, 5), (5, 4)],
             FishersHut => &[(3, 3)],
-            Church => &[(8, 5), (7, 4)],
-            Prison => &[(7, 5), (6, 4)],
+            Church => &[(7, 7), (7, 6)],
+            Prison => &[(6, 6), (5, 5)],
             Lighthouse => &[(3, 3)],
-            Warehouse => &[(8, 4), (7, 4), (6, 3)],
-            MarketHall => &[(8, 5), (7, 4)],
+            Warehouse => &[(7, 5), (7, 4), (6, 4)],
+            MarketHall => &[(7, 7), (7, 6)],
             Watchtower => &[(3, 3)],
             Mill => &[(4, 4), (3, 3)],
             Boathouse => &[(6, 4), (5, 3)],
-            Tavern => &[(7, 4), (6, 4), (5, 3)],
+            Tavern => &[(6, 6), (6, 5), (5, 5)],
             Shrine => &[(3, 3)],
-            RodShop => &[(7, 5), (6, 4), (5, 3)],
+            RodShop => &[(6, 6), (6, 5), (5, 5)],
             // The rod on the ridge is as long as the ridge, so the
             // school needs a roof worth standing one on.
-            FishingSchool => &[(8, 5), (7, 5), (6, 4)],
+            FishingSchool => &[(7, 7), (7, 6), (6, 6)],
         }
     }
 }
@@ -3973,9 +3978,10 @@ const HAMLET_RING: i32 = 16;
 
 /// Hut anchors for a hamlet. All five sit in a quadrant: a hut over
 /// either axis would stand on the cross-path and the gate behind it
-/// would be unreachable. One in each quarter, then a fifth north-east,
-/// south of the second across the lane its door opens on.
-const HAMLET_HUTS: &[(i32, i32)] = &[(-13, -12), (3, -12), (-13, 3), (3, 3), (3, -6)];
+/// would be unreachable. One in each quarter, then a small fifth in the
+/// north-east corner by the cross-path, east of the second: with square
+/// footprints the second is too deep to leave room south of it.
+const HAMLET_HUTS: &[(i32, i32)] = &[(-13, -12), (3, -12), (-13, 3), (3, 3), (11, -6)];
 
 /// A planned settlement: every building in it, indexed by the slot it
 /// stands in so a tile query is a lookup and not a scan.
@@ -4330,7 +4336,7 @@ fn plan_town(ax: i32, ay: i32, vhash: u32, seed: u32) -> TownPlan {
     if hut_cap > 0 {
         let mut sites: Vec<(i32, i32)> = Vec::new();
         'sweep: for y in (-in_hh..=in_hh - 4).step_by(2) {
-            for x in (-in_hw..=in_hw - 4).step_by(3) {
+            for x in (-in_hw..=in_hw - 4).step_by(2) {
                 // A hut wants three by three of open water with dry
                 // land a short walk south of its door, so the jetty is
                 // a jetty and not a causeway.
