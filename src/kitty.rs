@@ -54,6 +54,44 @@ pub fn supported() -> bool {
         || std::env::var("TERM").map(|t| t.contains("kitty")).unwrap_or(false)
 }
 
+/// `,N=1` for a terminal that knows the transient usage hint, else
+/// nothing.
+///
+/// Every world frame is a new image that is on screen for a few
+/// milliseconds. Without the hint kitty files each one in its disk cache
+/// all the same, which is megabytes copied, obfuscated and written per
+/// frame for data nobody will read back. The hint came in with kitty
+/// 0.48, and an older kitty throws out the whole command over a key it
+/// does not know, so it is only sent to a kitty that says it is new
+/// enough. `FISHCLI_KITTY_TRANSIENT=1` or `=0` overrides the guess.
+fn transient() -> &'static str {
+    static T: OnceLock<bool> = OnceLock::new();
+    let on = *T.get_or_init(|| {
+        if let Ok(v) = std::env::var("FISHCLI_KITTY_TRANSIENT") {
+            return v != "0" && !v.is_empty();
+        }
+        // Only a kitty on this machine can be asked; over ssh the
+        // binary on PATH, if any, is not the one drawing.
+        if std::env::var_os("KITTY_PID").is_none() {
+            return false;
+        }
+        let Ok(out) = std::process::Command::new("kitty").arg("--version").output() else {
+            return false;
+        };
+        // "kitty 0.51.1 created by Kovid Goyal"
+        let text = String::from_utf8_lossy(&out.stdout);
+        let mut nums = text
+            .split_whitespace()
+            .nth(1)
+            .unwrap_or("")
+            .split('.')
+            .map(|n| n.parse::<u32>().unwrap_or(0));
+        let (major, minor) = (nums.next().unwrap_or(0), nums.next().unwrap_or(0));
+        (major, minor) >= (0, 48)
+    });
+    if on { ",N=1" } else { "" }
+}
+
 fn b64(src: &[u8]) -> String {
     const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(src.len().div_ceil(3) * 4);
@@ -342,7 +380,8 @@ pub fn show_frame(i: usize, w: i32, h: i32, ox: u16, oy: u16, spans: &[Span]) {
     out.push_str("\x1b7");
     out.push_str(&format!("\x1b[{};{}H", oy + 1, ox + 1));
     out.push_str(&format!(
-        "\x1b_Ga=T,f=32,s={w},v={h},i={IMAGE_ID},t=f,c={cols},r={rows},z=-2,C=1,q=2;{}\x1b\\",
+        "\x1b_Ga=T,f=32,s={w},v={h},i={IMAGE_ID},t=f,c={cols},r={rows},z=-2,C=1,q=2{};{}\x1b\\",
+        transient(),
         b64(path.as_bytes())
     ));
     out.push_str("\x1b8");
