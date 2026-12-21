@@ -759,7 +759,12 @@ impl Target {
 /// between their vertices and no closer. Too tight and a shadow breaks
 /// up into holes over rough ground; too loose and it climbs the front of
 /// anything short standing in it.
-const SHADOW_SLACK: f32 = 0.16;
+///
+/// Loose enough to take in a grass tuft. Only the ground and the scatter
+/// are down when shadows are drawn, and a tuft standing in a shadow is in
+/// it: at the tighter figure the tall ones stayed sunlit, as bright green
+/// specks across every shadow in a field.
+const SHADOW_SLACK: f32 = 0.34;
 
 /// `dst.copy_from_slice(src)`, but with non-temporal stores where it can.
 /// The frame goes to shared memory for the terminal to read later, from
@@ -2298,7 +2303,9 @@ fn footprint<G: Fn(f32, f32) -> f32>(
     // Penumbra, carried as a pad on the radius. It widens with the
     // length of the shadow because a real one does: the further the
     // floor is from the thing blocking the light, the softer the edge.
-    let pad = 0.10 + 0.085 * len;
+    let pad = (0.10 + 0.085 * len) * (1.0 + 3.2 * throw.soft);
+    // A blurred shadow has less of a core as well as more of an edge.
+    let strength = strength * (1.0 - 0.30 * throw.soft);
     // Rim points at even angles, with the centre they are measured from
     // sliding between the foot and the crown as the angle sweeps. At
     // zero that is the crown's far side, at a half turn the foot's near
@@ -2346,22 +2353,22 @@ fn footprint<G: Fn(f32, f32) -> f32>(
         // to write it and costs the whole area of the shadow over
         // again, for a result the max throws away everywhere except the
         // rim.
-        m.tri_blend(
-            pr(ins[i]),
-            pr(out[i]),
-            pr(out[j]),
-            [0.0; 3],
-            strength * 0.40,
-            false,
-        );
-        m.tri_blend(
-            pr(ins[i]),
-            pr(out[j]),
-            pr(ins[j]),
-            [0.0; 3],
-            strength * 0.40,
-            false,
-        );
+        if throw.soft < 0.05 {
+            m.tri_blend(pr(ins[i]), pr(out[i]), pr(out[j]), [0.0; 3], strength * 0.40, false);
+            m.tri_blend(pr(ins[i]), pr(out[j]), pr(ins[j]), [0.0; 3], strength * 0.40, false);
+        } else {
+            // A wide penumbra in one flat band is a second, paler shadow
+            // with an edge of its own. Stepped down in three it is a blur.
+            let at = |p: (f32, f32, f32), q: (f32, f32, f32), f: f32| {
+                (p.0 + (q.0 - p.0) * f, p.1 + (q.1 - p.1) * f, p.2 + (q.2 - p.2) * f)
+            };
+            for (f0, f1, a) in [(0.0, 0.33, 0.68), (0.33, 0.66, 0.40), (0.66, 1.0, 0.16)] {
+                let (a0, a1) = (pr(at(ins[i], out[i], f0)), pr(at(ins[i], out[i], f1)));
+                let (b0, b1) = (pr(at(ins[j], out[j], f0)), pr(at(ins[j], out[j], f1)));
+                m.tri_blend(a0, a1, b1, [0.0; 3], strength * a, false);
+                m.tri_blend(a0, b1, b0, [0.0; 3], strength * a, false);
+            }
+        }
     }
 }
 
@@ -8116,8 +8123,12 @@ fn sun_arc(hour: f32) -> (V3, f32) {
             SUN_EL_LOW,
         )
     };
+    // The evening keeps its shadows well past sunset and loses them
+    // slowly. Fading them out over the last hour of daylight left a long
+    // dusk that was lit like noon with nothing casting, which reads as
+    // flat rather than as late. They go soft as they go: see `Throw`.
     let up =
-        smoothab(SUN_RISE - 0.3, SUN_RISE + 1.3, h).min(smoothab(SUN_SET + 0.3, SUN_SET - 1.3, h));
+        smoothab(SUN_RISE - 0.3, SUN_RISE + 1.3, h).min(smoothab(SUN_SET + 2.4, SUN_SET + 0.5, h));
     let (se, ce) = el.sin_cos();
     (V3::new(az.cos() * ce, se, az.sin() * ce), up)
 }
@@ -8135,10 +8146,19 @@ struct Throw {
     /// How much longer than it is wide the shadow of a sphere comes out,
     /// `1/sin(elevation)`.
     stretch: f32,
+    /// How blurred the edge of a shadow is, 0 in full day to 1 at the end
+    /// of dusk. A low sun through a lot of air is a wide, weak source.
+    soft: f32,
 }
 
 impl Throw {
     fn new(sun_dir: V3) -> Self {
+        Self::at(sun_dir, 12.0)
+    }
+
+    fn at(sun_dir: V3, hour: f32) -> Self {
+        let h = hour.rem_euclid(24.0);
+        let soft = smoothab(SUN_SET - 2.2, SUN_SET + 1.4, h).max(smoothab(SUN_RISE + 1.6, SUN_RISE - 0.2, h) * 0.6);
         let horiz = (sun_dir.x * sun_dir.x + sun_dir.z * sun_dir.z)
             .sqrt()
             .max(1e-3);
@@ -8152,6 +8172,7 @@ impl Throw {
             dz: -sun_dir.z / horiz,
             reach,
             stretch: (1.0 + reach * reach).sqrt(),
+            soft,
         }
     }
 }
@@ -9051,7 +9072,7 @@ pub fn render_into(
     // Sun. Low in the sky, which is what makes the relief read, and in a
     // different place every hour: see `sun_arc`.
     let (sun_dir, sun_up) = sun_arc(hour);
-    let throw = Throw::new(sun_dir);
+    let throw = Throw::at(sun_dir, hour);
     let sun_col = [sun.0 * 1.70, sun.1 * 1.42, sun.2 * 1.00];
     let amb = [
         0.09 * sun.0 + 0.05,
@@ -10325,7 +10346,16 @@ pub fn render_into(
             sb.sd = shore(fx, fz);
             sb.stone = st > 0.12 && roll < st * 0.85;
             sb.bush = gra > 0.25 && bio.arid > 0.25 && roll < bio.arid * 0.0048;
-            sb.tuft = gra > 0.25 && roll < (0.14 + gra * 0.42) * bio.veg;
+            // Grass grows where the ground is drawn as grass. The ground
+            // pass turns the turf to bare earth, and in rain to puddles,
+            // where this same noise runs low, and a tuft standing on
+            // either is a green speck on a brown or grey patch.
+            let turf = smoothab(
+                0.40,
+                0.62,
+                fbm((player.0 as f32 + fx) * 0.30, (player.1 as f32 + fz) * 0.30, 0x33, 2),
+            );
+            sb.tuft = gra > 0.25 && roll < (0.14 + gra * 0.42) * bio.veg * turf * turf;
             (sb.h, sb.wet, sb.arid) = (h, wet, bio.arid);
             if sb.stone || sb.bush || sb.tuft || sb.sd < 5.0 {
                 // Scatter takes the road's wear with it, or the gravel in
