@@ -10,6 +10,7 @@ use crossterm::{
 use std::io::stdout;
 use std::time::{Duration, Instant};
 
+mod accessories;
 mod achievements;
 mod app;
 mod bait;
@@ -19,6 +20,8 @@ mod bug_catch;
 mod bugs;
 mod chop;
 mod daily;
+mod effects;
+mod equipment;
 mod fish;
 mod forage;
 mod gametime;

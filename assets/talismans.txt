@@ -1,0 +1,382 @@
+# Hand-written talismans. One per line:
+#   id | name | rarity | effects | flavor
+# id: 1..=9999, never reused or renumbered (saves store it).
+# rarity: C U R E L; a trailing * keeps it out of random drops.
+# effects: ';'-separated. `stat+N [if cond & cond] [after ev>ev [for day|Nh|Ncatches]]`.
+#   stats: fish_speed bite rare sell stamina_max stamina_regen walk chop mine luck xp double bait_saver scales wood
+#   conds: morning day evening dusk night midnight clear cloudy rain snow storm fog wind heat sand
+#          spring summer autumn winter meadow forest rocky scrub desert tundra swamp
+#          ocean lake river well pool lava deep underground surface bridge boat dock
+#          newmoon waxing fullmoon waning stamina=0 stamina=max stamina<N stamina>N
+#          streak>=N today:EV>=N none:EV last:EV purse<N purse>N basket=0 basket>=N monthday=N
+#   events: catch escape cast chop mine sell cook forage bug chest rare_catch junk smelt forge dawn
+#   reveal:weather reveal:season mark an instrument. @biome ~water add drop affinity.
+
+# ---- instruments (quest, shop and workbench only) ----
+1 | Storm Glass | U* | reveal:weather | A sealed vial of camphor crystals that cloud over a day before the rain does.
+2 | Brass Barometer | R* | reveal:weather ; bite+4 if storm ; luck+3 if rain | The needle twitches before the sky does. Fish feel the drop too.
+3 | Pocket Astrolabe | U* | reveal:season | Gilt rings for reading the moon and the turning of the year. The angler's little golden tool.
+4 | Golden Armillary | E* | reveal:season ; rare+5 if fullmoon ; rare+5 if newmoon | Nested golden hoops that turn by themselves when the moon is full or gone.
+
+# ---- workbench talismans ----
+10 | Whittled Bobber | C* | bite+3 | Carved from scrap pine on a slow afternoon.
+11 | Copper Wire Charm | C* | fish_speed+3 | A twist of copper bent into a fish shape. Conducts luck, apparently.
+12 | Smith's Rivet | U* | mine+8 ; chop+4 | Left over from a forge job. Still warm somehow.
+13 | Scale Rosary | U* | scales+3 ; xp+2 | Fish scales threaded on gut line, counted like prayers.
+14 | Glowfly Lantern | R* | rare+6 if night ; rare+6 if midnight | A tiny silver cage. The glowflies inside never seem to die.
+15 | Gilded Ledger | R* | sell+8 ; sell+8 if none:sell | Every sale written in gold leaf. The first sale of the day is the best one.
+16 | Heartwood Idol | R* | wood+20 ; chop+10 | Carved from the heart of a hundred trees and bound in iron.
+17 | Diamond Hook | E* | fish_speed+12 ; rare+4 | A hook ground from a single diamond. It never dulls.
+18 | Moth Queen's Crown | E* | bite+15 if night ; xp+10 if midnight | Amethyst set in moth wing. The moths of the night bow to it.
+19 | Triple Gem Compass | E* | walk+10 ; luck+10 ; mine+15 | Ruby, sapphire and emerald needles that point three ways and are always right.
+
+# ---- quest rewards ----
+20 | Old Angler's Spare Hook | C* | fish_speed+2 ; bite+2 | He has a tackle box full of these. He says you need it more.
+21 | Trout School Ring | U* | xp+5 if river | A ring with a rainbow trout etched inside the band.
+22 | Desert Walker's Bead | U* | walk+8 if desert ; walk+6 if heat | A bead of fused sand, hot at noon and cold at night.
+23 | Kelp Garland | R* | bite+8 if deep ; rare+4 if deep | Woven by divers in the drowned city. Still wet.
+24 | Well-Diver's Token | R* | rare+10 if well | Proof you fell down a well and kept fishing.
+25 | Cinder Locket | E* | fish_speed+12 if lava ; stamina_regen+15 if underground | Holds a coal that never goes out.
+
+# ---- drop pool: everyday trinkets ----
+100 | Lucky Pebble | C | luck+2 | Round, grey, and smug about it.
+101 | Frayed Line Knot | C | fish_speed+1 ; bite+1 | A knot nobody could untie, so it got promoted to charm.
+102 | Gull Feather | C | walk+3 if wind | Light as gossip.
+103 | Bent Nail | C | chop+3 | Pulled from a fence that fell in a storm.
+104 | Rusted Spoon Lure | C | bite+3 if lake | It still catches the light, sort of.
+105 | Pocket Lint Charm | C | luck+1 ; sell+1 | Nobody knows why it works. It just does.
+106 | Barnacle Button | C | sell+3 if ocean ; @scrub | Crusted with barnacles. The fishmongers trust it.
+107 | Pinecone Doll | C | wood+5 ; @forest | A child's toy with moss for hair.
+108 | Cracked Snail Shell | C | stamina_regen+5 | Slow and steady.
+109 | Twig Whistle | C | bite+2 if morning | The fish answer it at sunrise.
+110 | Clay Fish | C | xp+2 | Lumpy. Made with love.
+111 | Waxed Thread | C | bait_saver+3 | Keeps the worm on the hook a little longer.
+112 | Muddy Boot Lace | C | walk+4 if swamp ; @swamp | Smells like the fen. Always will.
+113 | Robin's Egg Shard | C | rare+2 if spring | Pale blue. A promise of better weather.
+114 | Snowmelt Vial | C | stamina_regen+8 if winter | Cold enough to wake you up.
+115 | Chewed Cork | C | bite+4 if river | Something bit it. Something will bite again.
+116 | Iron Filings Pouch | C | mine+5 | Rattles when you walk past a vein.
+117 | Burnt Match | C | xp+4 if night | Struck once, kept forever.
+118 | Dandelion Clock | C | luck+3 if meadow ; @meadow | Make a wish. Blow.
+119 | Tin Soldier | C | stamina_max+3 | Missing a leg. Still standing guard.
+120 | Wishbone | C | luck+4 if autumn | You won the pull.
+121 | Moth Wing | C | rare+2 if dusk | Dusty, pale, and faintly patterned like an eye.
+122 | Bottle Cap | C | sell+2 | Somebody used these as money once.
+123 | Sea Glass Bead | C | scales+2 if ocean ; ~ocean | Tumbled smooth by a thousand tides.
+124 | Cactus Spine | C | walk+4 if desert ; @desert | Pin it to your hat. Very fashionable in the dunes.
+125 | Tundra Moss Tuft | C | stamina_regen+6 if tundra ; @tundra | Grows in a ring. Nobody planted it.
+126 | Rock Candy | C | stamina_max+2 ; mine+3 if rocky ; @rocky | Too pretty to eat. Too sticky to keep.
+127 | Hollow Reed | C | bite+3 if swamp | Breathe through it. Hear the fish through it.
+128 | Fishbone Comb | C | scales+3 | Teeth made of the fish you already caught.
+129 | Copper Penny | C | sell+2 if purse<100 | It turns up when you need it.
+130 | Raindrop Pendant | C | fish_speed+4 if rain | A bead of glass that never dries.
+131 | Fog Bell | C | bite+4 if fog | Rung by lost sailors. Answered by fish.
+132 | Sun Bleached Bone | C | xp+3 if heat | Picked clean, picked white.
+133 | Little Lantern | C | walk+3 if night | A wick no longer than a fingernail.
+134 | Woodcutter's Chip | C | chop+5 after chop for 2h | The first chip of the day, kept for the rest.
+135 | Miner's Pebble | C | mine+5 after mine for 2h | Swings come easier once you've started.
+136 | Gutting Knife Charm | C | double+1 | Tiny, ceremonial, sharp.
+137 | Straw Doll | C | stamina_regen+4 ; luck+1 | Stuffed with harvest straw. Wears a hat.
+138 | Duck Decoy | C | bite+3 if dock | Wooden duck. Fooled the fish, at least.
+139 | Rope Bracelet | C | walk+2 ; stamina_max+1 | A sailor's knot, worn smooth.
+140 | Driftwood Totem | C | wood+4 if ocean | Faces carved on all four sides. One is smiling.
+141 | Shrimp Whisker | C | bite+2 ; bait_saver+2 | Long, twitchy, and oddly reassuring.
+142 | Bramble Ring | C | luck+3 if forest ; wood+2 | Picked from a hedge. Scratched you on the way.
+143 | Ember Beetle Shell | C | xp+3 if summer | Iridescent red, warm in the hand.
+144 | Frost Spider Silk | C | bite+4 if snow | Fine as breath, strong as wire.
+145 | Clam Hinge | C | double+2 if ocean | Two halves that always come back together.
+146 | Dented Thimble | C | bait_saver+4 if dusk | Keeps your fingers safe and your bait whole.
+147 | Fishmonger's Tab | C | sell+4 after catch>sell for 2h | Paid on time. He remembers.
+148 | Splinter of Oar | C | walk+4 if boat | A piece of your first boat. Or someone's.
+149 | Broken Compass | C | luck+2 ; walk+1 | Points somewhere. Not north.
+150 | Worm Jar | C | bait_saver+5 if rain | Rain brings the worms up. The jar keeps them.
+
+# ---- drop pool: uncommon ----
+200 | Rainmaker's Coin | U | fish_speed+6 if rain ; sell+4 if rain | Minted in a town that prayed for storms.
+201 | Dawn Chorus Whistle | U | bite+6 if morning ; xp+4 if morning | Every bird answers it. So does every trout.
+202 | Woodsman's Thumb Ring | U | chop+10 ; wood+6 | Ground smooth by ten thousand swings.
+203 | Prospector's Pan | U | mine+8 ; sell+5 after mine>sell for 2h | Gold dust still caught in the seam.
+204 | Night Heron Plume | U | rare+5 if night | The heron fishes in the dark. So can you.
+205 | Pier Rat's Lucky Coin | U | luck+6 if dock ; bite+3 if dock | Bitten in half once to check it. Still lucky.
+206 | Bridge Troll Tooth | U | fish_speed+8 if bridge ; rare+3 if bridge | Paid as a toll, kept as a trophy.
+207 | Second Wind Ribbon | U | stamina_regen+25 if stamina<20 | Tied around the wrist when you can't go on. You go on.
+208 | Exhaustion Idol | U | fish_speed+20 if stamina=0 | Carved by someone who fished until they fell asleep. They caught a lot.
+209 | Early Bird Pin | U | xp+10 if none:catch | First catch of the day is always the sweetest.
+210 | Clockwork Minnow | U | bite+5 ; fish_speed+3 if lake | Wind it up and it swims in circles. Fish come to look.
+211 | Hearth Brick | U | stamina_max+8 ; stamina_regen+5 if winter | Taken from an old village oven. Holds the heat.
+212 | Tide Table Scrap | U | bite+6 if ocean & dusk | The page for tonight is the only one still legible.
+213 | Fen Lantern | U | rare+6 if swamp & fog | Will-o-wisps follow it home.
+214 | Mountain Goat Bell | U | walk+8 if rocky ; stamina_max+4 | Clangs on every step. Sure-footed.
+215 | Sandglass Vial | U | fish_speed+8 if desert ; walk+5 if sand | The sand falls up when nobody is looking.
+216 | Ice Fisher's Auger Bit | U | bite+8 if tundra ; bite+5 if snow | Drilled through a frozen lake and lived.
+217 | Moonlit Scale | U | scales+4 if night ; rare+3 if fullmoon | Shines silver under the moon, grey under the sun.
+218 | Rapids Rider Charm | U | fish_speed+7 if river ; walk+3 if river | The current carries luck downstream.
+219 | Woodpile Rune | U | wood+12 if today:chop>=5 | The more you cut, the more you find.
+220 | Hammer and Hook | U | fish_speed+10 after mine>catch for 2h | A miner's knuckle on a fisher's line.
+221 | Axe and Ore | U | mine+12 after chop>mine for 2h | One swing teaches the other.
+222 | Fish and Fire | U | xp+10 after catch>cook for 3h | Eating what you caught is its own lesson.
+223 | Brine Pouch | U | sell+6 if basket>=20 | Keeps a heavy basket fresh for market.
+224 | Empty Creel Charm | U | bite+10 if basket=0 | The emptier the basket, the hungrier the fish.
+225 | Escape Artist's Knot | U | fish_speed+15 after escape for 1catches | One got away. The next one will not.
+226 | Spinning Top | U | luck+5 ; walk+3 | Spins forever if you let it.
+227 | Old Captain's Pipe | U | stamina_regen+10 if boat ; bite+4 if boat | Still smells of black tobacco and sea spray.
+228 | Hedge Witch's Sachet | U | luck+4 if forest ; bait_saver+4 if forest | Lavender, rosemary, and something you can't name.
+229 | Shard of Storm Glass | U | fish_speed+8 if storm | The glass broke when the lightning struck. Its luck didn't.
+230 | Wintering Seed | U | xp+6 if winter ; wood+6 if winter | Buried in frost, waiting.
+231 | Harvest Moon Penny | U | sell+8 if autumn & fullmoon ; sell+3 if autumn | Paid out by the moon itself.
+232 | Spring Thaw Charm | U | bite+6 if spring & river | The rivers wake hungry.
+233 | Summer Lull Bell | U | stamina_regen+12 if summer & day | Rings softly in the heat.
+234 | Glass Eye of a Pike | U | rare+5 | It watches the water for you.
+235 | Kettle Charm | U | stamina_regen+15 after cook for 3h | A warm meal goes a long way.
+236 | Chestkey Charm | U | luck+10 after chest for day | The first lock opens the next one.
+237 | Quickdraw Reel Bead | U | fish_speed+5 ; bite+2 | Spins smoother than any bearing.
+238 | Bug Jar Pendant | U | bait_saver+6 after bug for 3h | Something buzzes inside. You'd rather not look.
+239 | Forager's Basket Weave | U | luck+6 after forage>forage>forage for 2h | Three good finds make a habit.
+240 | Thrifty Purse | U | sell+10 if purse<100 | It knows hard times. It wants you out of them.
+241 | Overflowing Purse | U | luck+4 if purse>50000 | Money calls to money.
+242 | Half Moon Locket | U | double+3 if waxing ; double+3 if waning | Two halves, never whole, always enough.
+243 | Lamplighter's Wick | U | walk+6 if evening ; walk+6 if dusk | Lit at the same hour every evening for forty years.
+244 | Midnight Oil | U | xp+12 if midnight | Burned at both ends.
+245 | Noon Sundial Chip | U | fish_speed+5 if day & clear | Casts no shadow at noon. Neither should you.
+
+# ---- drop pool: rare ----
+300 | Fisher's Rosary | R | fish_speed+15 after catch>chop>mine for day | Fish, fell, dig. The old order of things, kept on beads.
+301 | Hunter-Gatherer Totem | R | luck+12 after forage>bug>catch for day | The oldest life there is: gather, hunt, fish.
+302 | Merchant's Circuit | R | sell+15 after catch>sell>catch>sell for day | Catch, sell, catch, sell. The market loves rhythm.
+303 | Smith's Apprentice Tag | R | mine+20 after mine>smelt>forge for day | Dig it, melt it, shape it. You've learned the trade.
+304 | Woodland Cycle | R | wood+25 after chop>forage>chop for day | Take from the tree, take from its roots, take from the tree.
+305 | Tidewalker's Anklet | R | walk+12 if ocean ; walk+12 if dock ; ~ocean | Walk where the sea was an hour ago.
+306 | Drowned Bell | R | rare+10 if deep ; bite+6 if deep ; ~deep | Rings once a year from the bottom of the sea.
+307 | Lantern of the Long Night | R | rare+8 if night ; rare+12 if midnight | Burns brightest when the dark is deepest.
+308 | Hollow Stone | R | fish_speed+25 if stamina=0 ; stamina_regen+10 if stamina<20 | Empty, like you. The fish cannot resist.
+309 | Unbroken Line Pendant | R | fish_speed+10 if streak>=10 ; rare+6 if streak>=25 | Each catch tightens the knot.
+310 | Bridgekeeper's Key | R | rare+12 if bridge ; double+5 if bridge | Opens no gate. Opens the river.
+311 | Ferryman's Coin | R | sell+12 if boat ; luck+6 if boat | Pay the ferryman and he will row you to better water.
+312 | Gallows Rope Charm | R | rare+15 if newmoon & night | Grim, but the fish do not mind.
+313 | Wolfsbane Sprig | R | fish_speed+15 if fullmoon & night ; @forest | Hang it over the water when the moon is round.
+314 | Storm Chaser's Compass | R | fish_speed+12 if storm ; bite+10 if storm ; xp+6 if storm | The needle points at the lightning.
+315 | Blizzard Ward | R | stamina_max+15 if snow ; bite+8 if snow ; @tundra | Snow does not settle on the one who carries it.
+316 | Mirage Prism | R | rare+12 if heat ; sell+6 if desert ; @desert | Shows water where there is none. Sometimes there is.
+317 | Bog Body Ring | R | double+8 if swamp ; @swamp | Pulled from a hand in the peat. The hand did not mind.
+318 | Scree Runner's Spur | R | walk+15 if rocky ; mine+10 if rocky ; @rocky | Rattles down a mountain faster than the rocks do.
+319 | Meadowlark's Song | R | xp+10 if meadow ; stamina_regen+10 if meadow ; @meadow | Bottled at sunrise in midsummer.
+320 | Scrubland Spirit Mask | R | luck+10 if scrub ; bite+6 if scrub ; @scrub | Carved by people who lived where nothing grows.
+321 | Inkwell of the Archivist | R | xp+12 ; xp+8 if today:catch>=10 | Every catch written down is a lesson kept.
+322 | Twin Moons Mirror | R | double+6 ; double+6 if fullmoon | Reflects two of everything.
+323 | Breakfast Charm | R | fish_speed+10 after dawn>cook for 4h | Start the day with a hot meal and the line runs fast.
+324 | Hangman's Luck | R | rare+20 after escape>escape for 3catches | Lose two. Win big.
+325 | Butterfingers Charm | R | bite+20 after junk for 2catches | Pulled up a boot? Something better is coming.
+326 | Rare Catch Shrine | R | rare+8 after rare_catch for 4h | Rare fish swim in schools. Probably.
+327 | Lumberjack's Prayer | R | chop+20 ; wood+10 if last:chop | Speak it before every swing.
+328 | Geode Heart | R | mine+20 ; luck+8 if underground | Split it open and it is full of tiny mountains.
+329 | Iron Lung Amulet | R | stamina_max+20 | Breathe deep. Work longer.
+330 | Wellspring Medal | R | stamina_regen+20 ; stamina_regen+20 if pool | Struck from mineral spring silver.
+331 | Weighmaster's Seal | R | sell+12 | Official. Slightly forged.
+332 | Saltwater Rosary | R | scales+8 if ocean ; xp+6 if ocean ; ~ocean | Each bead a different sea.
+333 | Riverstone Chain | R | scales+8 if river ; double+4 if river ; ~river | Linked stones from a riverbed, each with a hole worn through.
+334 | Lakeglass Monocle | R | rare+8 if lake ; bite+6 if lake ; ~lake | See to the bottom of any still water.
+335 | Wishing Well Coin | R | luck+15 if well ; rare+10 if well ; ~well | Someone's wish came true. The coin came back.
+336 | Pumice Float | R | fish_speed+15 if lava ; bite+10 if lava ; ~lava | Floats on rock. Floats on fire.
+337 | Rested Angler's Pillow | R | fish_speed+10 if stamina=max ; xp+5 if stamina=max | A good night's sleep is the best tackle.
+338 | Sunday Best Brooch | R | sell+20 if monthday=7 ; sell+20 if monthday=14 ; sell+20 if monthday=21 ; sell+20 if monthday=28 | Worn on market days. The buyers notice.
+339 | First of the Month Medallion | R | luck+25 if monthday=1 | Fresh month, fresh luck.
+340 | Fullmoon Reel | R | fish_speed+20 if fullmoon | Spins only under a round moon.
+341 | Newmoon Sinker | R | bite+20 if newmoon | Drops into the dark and comes back heavy.
+342 | Clean Slate Token | R | xp+15 if basket=0 & none:catch | Nothing caught, nothing owed. Begin.
+343 | Heavy Creel Strap | R | stamina_max+10 if basket>=30 ; walk+8 if basket>=30 | A full basket is a light heart.
+344 | Rainy Day Fund | R | sell+15 if rain ; sell+10 if storm | Sell when the others stay indoors.
+345 | Fog Horn Charm | R | rare+12 if fog ; walk+5 if fog | Answered by something large in the mist.
+346 | Spindrift Feather | R | walk+12 if wind ; bite+6 if wind | Caught in the air above a breaking wave.
+347 | Cloud Spinner | R | fish_speed+8 if cloudy ; luck+6 if cloudy | Grey days, quiet water, busy fish.
+348 | Clear Water Lens | R | rare+8 if clear ; scales+4 if clear | When the sky is clear, so is the lake.
+349 | Pilgrim's Shell | R | walk+10 ; stamina_regen+10 after dawn for 6h | Carried on a long road by many feet.
+350 | Mariner's Astrolabe Gear | R | luck+8 if boat ; walk+8 if boat | A single gear from a broken astrolabe. Still turns with the stars.
+
+# ---- drop pool: epic ----
+400 | Leviathan's Eyelash | E | rare+20 if deep ; double+10 if deep ; ~deep | It blinked once. The sea moved.
+401 | Ouroboros Ring | E | fish_speed+20 after catch>catch>catch>catch>catch for day | The fish that eats its tail never stops.
+402 | Grand Circuit Medal | E | luck+20 after catch>chop>mine>forage>sell for day | Do everything once and the world opens up.
+403 | Midnight Ferry Ticket | E | rare+25 if midnight & boat | One way. No return date.
+404 | Last Breath Pendant | E | fish_speed+50 if stamina=0 ; rare+15 if stamina=0 | When you have nothing left, the water gives back.
+405 | Monsoon Crown | E | fish_speed+25 if storm ; double+12 if rain | Worn by a rain king who drowned smiling.
+406 | Frostbitten Heart | E | stamina_max+30 if winter ; bite+12 if winter | Beats slower in the cold. Lasts longer.
+407 | Sunstone | E | xp+20 if summer & day ; fish_speed+10 if heat | Holds a noon that never ends.
+408 | Autumn King's Leaf | E | sell+20 if autumn ; wood+25 if autumn | Gold on the branch, gold in the purse.
+409 | Spring Maiden's Comb | E | bite+15 if spring ; rare+10 if spring & rain | Combs the rain out of the river.
+410 | Bridge Spirit's Lantern | E | fish_speed+25 if bridge ; rare+15 if bridge & night | A light seen under bridges on the darkest nights.
+411 | Abyssal Compass | E | rare+15 if underground ; mine+25 if underground | Points down.
+412 | Cinderheart | E | fish_speed+30 if lava ; stamina_regen+20 if lava ; ~lava | Still beating, still burning.
+413 | Kraken Beak | E | double+15 if ocean & storm ; ~ocean | Cracks ships and luck alike.
+414 | Hermit's Patience | E | bite+30 if basket=0 ; xp+15 if none:catch | Waited a lifetime for one fish. Caught it.
+415 | Ten Thousand Casts | E | fish_speed+15 if today:cast>=50 ; bite+15 if today:cast>=50 | The fiftieth cast of the day finds the rhythm.
+416 | Duelist's Glove | E | fish_speed+30 after escape>catch for 4h | Lose once, win back, and the water fears you.
+417 | Forge-Blessed Hook | E | fish_speed+20 after forge for day ; rare+10 after smelt>forge for day | Quenched in a smith's barrel after the first forging.
+418 | Wandering Star | E | walk+25 ; luck+10 if night | Never in the same sky twice.
+419 | Fishmonger's Grudge | E | sell+30 if today:sell>=10 | He'll pay anything to stop seeing you.
+420 | Golden Gills | E | sell+25 ; scales+10 | Whatever fish wore these was worth a fortune.
+421 | The Patient Heron | E | rare+25 if morning & none:catch ; bite+10 if fog | Still as a post, sharp as a needle.
+422 | Moonwell Chalice | E | rare+20 if well & fullmoon ; luck+20 if well ; ~well | Drink from it under a full moon. Don't.
+423 | Pirate's Black Pearl | E | sell+25 if boat ; luck+15 if ocean ; ~ocean | Taken from a captain who took it from a king.
+424 | Swamp Witch's Eye | E | rare+20 if swamp ; bite+15 if swamp & fog ; @swamp | Floats in a jar. Turns to follow you.
+425 | Desert Mirage Crown | E | rare+25 if desert & heat ; walk+15 if desert ; @desert | Seen on a dune, never on a head.
+426 | Glacier Heart | E | bite+20 if tundra ; stamina_max+25 if tundra ; @tundra | Ice from the oldest glacier, still not melting.
+427 | Treant Seed | E | wood+40 ; chop+25 if forest ; @forest | Plant it and a forest grows. Keep it and you are the forest.
+428 | Mountain's Root | E | mine+40 if rocky ; stamina_max+15 ; @rocky | Snapped from the bottom of a mountain.
+429 | Meadow Queen's Garland | E | luck+20 if meadow & spring ; xp+12 if meadow ; @meadow | Every flower in it is a different month.
+430 | Thousand Scale Mail | E | scales+20 ; xp+8 | Each scale from a different fish, each one earned.
+
+# ---- drop pool: legendary ----
+500 | Heart of the Sea | L | fish_speed+25 ; rare+15 ; luck+15 | The sea gave it up once. It will not again.
+501 | The Seventh Wave | L | double+25 after catch>catch>catch>catch>catch>catch>catch for day | Six waves come and go. The seventh brings everything.
+502 | Crown of Seasons | L | xp+25 if spring ; sell+25 if summer ; wood+50 if autumn ; stamina_max+50 if winter | Four circlets, one for each turning of the year.
+503 | Eclipse Shard | L | rare+50 if newmoon & midnight | A splinter of the moon's shadow.
+504 | Phoenix Feather | L | fish_speed+75 if stamina=0 ; stamina_regen+50 if stamina<10 | Burns brightest at the very end.
+505 | The Long Game | L | xp+40 if streak>=50 ; fish_speed+20 if streak>=20 | Played over a lifetime. Won by a single cast.
+506 | Worldwalker's Map | L | walk+40 ; luck+20 after forage>chop>mine>catch>bug>cook for day | Shows every road. You have to walk them all.
+507 | Tidecaller's Conch | L | bite+40 if ocean ; double+20 if ocean & fullmoon ; ~ocean | Blow it and the tide turns to listen.
+508 | Stormheart | L | fish_speed+50 if storm ; rare+25 if storm | A storm sealed in a pearl.
+509 | Ancestor's Rod Ferrule | L | fish_speed+20 ; bite+20 ; xp+20 | From the first rod ever made. It remembers every fish.
+510 | Golden Ledger of Kings | L | sell+50 if purse>100000 ; sell+20 | Kings kept their accounts in this. They never lost.
+511 | Bottomless Creel | L | double+30 if basket>=50 ; stamina_max+30 | Holds as much as you need it to.
+512 | Lantern of the Drowned | L | rare+40 if deep & night ; ~deep | The lights of the drowned city, kept in glass.
+513 | Infernal Hook | L | fish_speed+60 if lava ; rare+30 if lava ; ~lava | Forged in the Fallen Fish's own fire.
+514 | The Quiet Hour | L | bite+50 if midnight ; rare+25 if midnight | At midnight even the wind stops to listen.
+
+# ---- more common oddments ----
+600 | Grandpa's Fishing License | C | xp+3 ; sell+1 | Expired forty years ago. Still valid in spirit.
+601 | Lucky Sock | C | luck+3 ; walk+1 | Unwashed since the big catch.
+602 | Smooth Worry Stone | C | stamina_regen+5 ; stamina_max+1 | Your thumb has worn a groove in it.
+603 | Chipped Teacup Handle | C | stamina_regen+6 if morning | Morning tea, morning fish.
+604 | Weathervane Rooster | C | walk+3 if wind ; luck+2 if wind | Always facing the wrong way.
+605 | Frog Statuette | C | bite+3 if swamp ; bite+2 if rain | Ribbits when it rains. You are almost sure.
+606 | Tangled Fly | C | bite+2 if river ; xp+1 | A fly lure, mostly knot.
+607 | Corn Husk Angel | C | stamina_regen+5 if autumn | Made for the harvest festival.
+608 | Ice Chip in a Bottle | C | bite+3 if winter | Melts slowly. Never quite.
+609 | Sunflower Seed | C | xp+3 if day & summer | Turns toward the sun even in your pocket.
+610 | Badger Tooth | C | mine+4 ; chop+2 | Good diggers, badgers.
+611 | Wooden Spoon | C | stamina_regen+8 after cook for 2h | Stirred a thousand stews.
+612 | Ticket Stub | C | luck+3 if boat | Admit one. To the sea.
+613 | Pressed Flower | C | xp+2 ; luck+1 if meadow | Between the pages of a book you never finished.
+614 | Owl Pellet | C | rare+2 if night ; xp+2 if night | The owl knows what lives here.
+615 | Crow's Button | C | luck+3 ; sell+1 | Crows steal shiny things. This one gave it back.
+616 | Pebble with a Hole | C | luck+4 if river | Look through it and see the fairies. Or the fish.
+617 | Old Boot Eyelet | C | walk+2 ; bite+2 after junk for 1catches | The rest of the boot is somewhere in the lake.
+618 | Salted Herring Tail | C | bait_saver+3 if ocean | Snack for the bait, or for you.
+619 | Burr in a Bag | C | luck+2 ; wood+2 | It stuck to you. Now it is yours.
+620 | Bent Fork | C | double+1 ; sell+1 | For eating the fish. Or for luck.
+621 | Lump of Coal | C | stamina_max+2 if winter ; mine+3 | Somebody thought you were naughty.
+622 | Hazelnut | C | wood+3 ; luck+1 if forest | The squirrel will want it back.
+623 | Morning Dew Bead | C | fish_speed+3 if morning | Collected before the sun burned it off.
+624 | Glow Worm in Amber | C | rare+2 if underground | Still glowing, a thousand years later.
+625 | Cart Wheel Spoke | C | walk+3 ; stamina_max+1 | Rolled a long way before it broke.
+626 | Pond Skater Leg | C | fish_speed+2 if lake | Walks on water. Lends some of that to you.
+627 | Tiny Bell | C | bite+2 ; bite+2 if dusk | Ties to the rod tip. Rings when they bite.
+628 | Cat's Whisker | C | luck+2 ; rare+1 | The village cat gave it up willingly. Ish.
+629 | Copper Bracelet | C | stamina_regen+3 ; chop+2 | Good for the joints, says the Old Angler.
+630 | Paper Boat | C | luck+2 if dock ; walk+2 if boat | Folded from a page of the fish almanac.
+631 | Snail Trail Glass | C | stamina_regen+5 if rain | Shimmers after rain.
+632 | Bit of Hull Tar | C | bait_saver+2 ; walk+1 if boat | Sticky, smelly, waterproof.
+633 | Wren Feather | C | walk+2 ; xp+1 | Small bird, big voice.
+634 | Weed Knot | C | bite+3 if swamp | Knotted from pondweed. Strong enough.
+635 | Lost Earring | C | sell+3 ; luck+1 | Somebody will miss it. Not you.
+636 | Scuffed Marble | C | luck+3 ; rare+1 if clear | Cats eye blue.
+637 | Fishhook Earring | C | bite+2 ; xp+1 | A statement.
+638 | Sawdust Pouch | C | chop+4 if last:chop | Fresh from the last tree.
+639 | Gravel Pouch | C | mine+4 if last:mine | Fresh from the last vein.
+640 | Sardine Tin Key | C | double+1 ; sell+2 if ocean | Opens tins. Opens fortunes.
+
+# ---- more uncommon ----
+700 | Ferry Bell | U | walk+8 if boat ; bite+4 if boat | Rang twice at every landing.
+701 | Pearl Diver's Knife | U | rare+5 if ocean ; double+3 if ocean | Short, sharp, and salt-pitted.
+702 | Swallow Charm | U | walk+8 if spring ; walk+5 if clear | Swallows come back. So will you.
+703 | Ember in Glass | U | stamina_regen+10 if winter ; xp+4 if winter | A coal kept alive in a sealed jar.
+704 | Mossback Turtle Scute | U | stamina_max+10 ; walk-2 | Slow, sturdy, ancient.
+705 | Hare's Foot | U | walk+10 ; luck+3 | Not lucky for the hare.
+706 | Cartographer's Pin | U | walk+6 ; xp+3 | Marks the spot. Any spot.
+707 | Tinker's Spring | U | fish_speed+6 ; chop+4 | Boing.
+708 | Fen Firefly Jar | U | rare+5 if swamp & night | They blink in a pattern. It might be a map.
+709 | Coal Miner's Canary Bell | U | mine+10 if underground ; stamina_max+5 if underground | It never stopped singing. Good sign.
+710 | Smelter's Slag Charm | U | mine+8 after smelt for 3h | The leftovers of a good smelt.
+711 | Cook's Ladle Charm | U | stamina_regen+12 if last:cook | Smells like stew. Always.
+712 | Lucky Horseshoe Nail | U | luck+6 ; sell+3 | Pulled from a shoe that won a race.
+713 | Fisherman's Friend | U | stamina_regen+8 ; bite+3 | A lozenge. Strong enough to wake the dead.
+714 | Market Bell | U | sell+8 if morning | First stall open gets the best price.
+715 | Night Market Lantern | U | sell+8 if night | Some buyers only come out after dark.
+716 | Spawn Run Charm | U | bite+10 if spring & river ; double+3 if spring | The fish run upriver. Meet them.
+717 | Hot Spring Pebble | U | stamina_regen+15 if pool ; ~pool | Warm from the inside.
+718 | Wellrope Fibre | U | bite+8 if well ; ~well | Hauled up a thousand buckets.
+719 | Drift Net Float | U | double+4 if boat ; double+3 if ocean | Glass ball in a net jacket.
+720 | Weir Stake | U | double+5 if river ; ~river | An old fish trap's last post.
+721 | Reed Bed Flute | U | bite+6 if lake & evening ; ~lake | Plays one note. The right one.
+722 | Thunderstone | U | fish_speed+10 if storm ; luck+4 if storm | Fell from a clear sky. Nobody believes you.
+723 | Weeping Willow Twig | U | luck+6 if rain & forest | Cried for you so you didn't have to.
+724 | Cliff Swift Nest | U | walk+8 if wind ; luck+3 if rocky | Glued to a cliff with spit and stubbornness.
+725 | Fishwife's Apron String | U | sell+10 after catch>catch>sell for 3h | She'd sell ice to the tundra.
+726 | Rookie's Mistake | U | xp+15 after escape for 2catches | Lessons stick when they hurt.
+727 | Hoarder's Knot | U | luck+6 if basket>=40 | Never sell, never tell.
+728 | Glimmering Lure | U | rare+4 ; bite+3 if clear | Catches the sun and throws it.
+729 | Rope Ladder Rung | U | walk+5 ; stamina_regen+5 if dock | Climb aboard.
+730 | Twilight Tea Tin | U | stamina_regen+10 if evening ; xp+3 if evening | Brewed for the hour between.
+
+# ---- more rare ----
+800 | Lighthouse Keeper's Key | R | rare+10 if night & ocean ; walk+6 if night | Keeps the light, keeps the watch, keeps the fish.
+801 | Sleepwalker's Charm | R | walk+20 if stamina=0 | Your legs know the way.
+802 | Spent Cartridge | R | fish_speed+20 if stamina<10 | One shot left. Make it count.
+803 | Bargain Hunter's Lens | R | sell+18 if none:sell & morning | Spot the best buyer before the crowd.
+804 | Three Rivers Token | R | rare+12 after catch>catch>catch for 3h if river | Fish three bends of the same river and it opens up.
+805 | Mason's Plumb Bob | R | mine+18 ; mine+12 if today:mine>=10 | Straight down, every time.
+806 | Lumber Baron's Seal | R | wood+20 ; sell+10 after chop>sell for 3h | Every log a coin.
+807 | Wayfarer's Staff Ring | R | walk+15 ; stamina_max+8 | Topped a walking stick that crossed the continent.
+808 | Swamp Lantern | R | rare+10 if swamp ; walk+10 if swamp & night | Follow it out of the fen. Or in.
+809 | Sandstorm Veil | R | rare+15 if sand ; walk+10 if sand ; @desert | See through the storm.
+810 | Aurora Shard | R | rare+12 if tundra & night ; xp+8 if tundra | Pulled from the sky over the ice.
+811 | Hearthkeeper's Ember | R | stamina_max+12 ; stamina_regen+15 if last:cook | Never let the fire die.
+812 | Bonfire Ash | R | stamina_regen+20 after chop>cook for 4h | Cut the wood, cook the fish, warm the bones.
+813 | Pocket Sundial | R | xp+10 if day ; fish_speed+5 if clear | Useless indoors. Perfect on the water.
+814 | Pickled Eel Eye | R | rare+10 if last:escape ; bite+15 after escape for 1catches | Never blinks. Never forgives.
+815 | Angler's Almanac Page | R | luck+10 ; xp+5 if today:catch>=5 | Torn from a book about the best days to fish.
+816 | Salvager's Hook | R | luck+15 after junk>junk for day | Two pieces of junk means treasure is near.
+817 | Gambler's Die | R | luck+20 if purse<500 ; sell+10 if purse<500 | Roll it. You have nothing to lose.
+818 | Coin of the Realm | R | sell+10 if purse>10000 ; luck+5 | Heavy with the king's face.
+819 | Weightless Feather | R | walk+18 if clear ; walk+10 if wind | Fell from a bird nobody has seen.
+820 | Morning Star Bead | R | rare+15 if morning & none:catch | The first fish of the day is often the strangest.
+821 | Evening Star Bead | R | rare+15 if evening & today:catch>=10 | The last good fish of a long day.
+822 | Heron's Patience | R | bite+15 if stamina=max | Stand still. Wait. Strike.
+823 | Dock Master's Whistle | R | bite+10 if dock ; sell+10 if dock | Blow it and the boats come in.
+824 | Boatwright's Plane | R | wood+15 if boat ; chop+12 | Shaved the hull of your first boat.
+825 | Bluegill Totem | R | double+8 if lake ; xp+5 if lake | Small fish, big family.
+826 | Pike Fang Necklace | R | fish_speed+12 if river ; fish_speed+8 if lake | Bit through three lines before it was caught.
+827 | Coral Crown | R | rare+10 if ocean ; scales+6 if ocean | Grown, not made.
+828 | Turtle Shell Shield | R | stamina_max+20 if boat ; stamina_max+10 | Something the sea can't break.
+829 | Pocket Watch Gear | R | fish_speed+8 if today:catch>=20 | The day's catches keep it wound.
+830 | Spelunker's Rope | R | walk+12 if underground ; mine+10 if underground | Tied off at the mouth of every cave.
+
+# ---- more epic ----
+900 | Sea Witch's Bargain | E | rare+30 if stamina<20 ; stamina_regen-10 | Everything has a price. She always collects.
+901 | Hydra Scale | E | double+20 after catch>catch>catch for 3catches | Catch three and three more follow.
+902 | Riverking's Signet | E | rare+20 if river ; sell+15 if river ; ~river | Sealed the river's laws in wax.
+903 | Lakelord's Crown | E | rare+20 if lake ; bite+15 if lake ; ~lake | No lake is too still for it.
+904 | Ironwood Heart | E | chop+30 ; wood+30 ; stamina_max+10 | Too hard to carve. Somebody did anyway.
+905 | Deepvein Compass | E | mine+35 ; luck+10 if underground | Points to the richest seam.
+906 | Moonlit Ferryman's Oar | E | fish_speed+25 if boat & night ; walk+15 if boat | Rows silently through silver water.
+907 | Three-Day Beard | E | fish_speed+20 if today:catch>=30 ; stamina_regen+15 if today:catch>=30 | Proof you have not left the dock in days.
+908 | Quartermaster's Ledger | E | sell+30 after catch>chop>mine>sell for day | Diversified. Profitable.
+909 | Woodland Crown | E | luck+20 after forage>forage>forage>forage>forage for day ; @forest | The forest crowns its own.
+910 | Starfall Fragment | E | rare+20 if clear & night ; luck+15 if clear & midnight | Still warm from the fall.
+911 | Rain Dancer's Bells | E | fish_speed+15 if rain ; bite+15 if rain ; luck+10 if rain | Dance and the clouds come.
+912 | Fogbound Spyglass | E | rare+25 if fog ; walk+10 if fog | Sees through anything but the truth.
+913 | Gale Rider's Kite | E | walk+30 if wind ; luck+10 if wind | Pulls you along. Sometimes up.
+914 | Furnace Heart | E | stamina_max+25 if heat ; mine+25 if heat | Hotter inside than out.
+915 | Blood Moon Locket | E | rare+30 if fullmoon & midnight | Open it only once a month.
+
+# ---- more legendary ----
+950 | Angler's Apotheosis | L | fish_speed+30 after rare_catch>rare_catch>rare_catch for day ; rare+20 | Three rare fish in a day and you are something else.
+951 | The First Hook | L | bite+30 ; fish_speed+15 ; luck+10 | Bent from bone before anyone had a word for fish.
+952 | Everspring | L | stamina_regen+60 ; stamina_max+40 | A spring that rises in your chest.
+953 | Midas Gill | L | sell+40 ; double+10 | Every fish it touches is worth its weight.
+954 | Chronos Reel | L | fish_speed+40 if morning ; fish_speed+40 if dusk ; fish_speed+20 | Turns time on its spool.
+955 | Polestar | L | walk+50 ; luck+25 if clear & night | Never moves. Everything else does.
+956 | Root of the World Tree | L | wood+80 ; chop+40 ; @forest | Every forest grew from it.
+957 | Heart of the Mountain | L | mine+80 ; stamina_max+30 ; @rocky | The mountain gave it up. The mountain is smaller now.
+958 | Twin Tide Pearl | L | double+40 if ocean & newmoon ; double+40 if ocean & fullmoon ; ~ocean | Two tides, one pearl.
+959 | Leviathan's Heart | L | fish_speed+40 if deep ; rare+40 if deep ; ~deep | Still beating at the bottom of the sea.

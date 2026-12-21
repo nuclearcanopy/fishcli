@@ -8,7 +8,7 @@ use std::sync::OnceLock;
 
 const TACKLE_JSON: &str = include_str!("../assets/tackle.json");
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Slot {
     Hat,
@@ -112,6 +112,12 @@ pub struct EquippedTackle {
     pub reel: u32,
     #[serde(default)]
     pub float: u32,
+    /// Highest tier bought per slot, indexed like `Slot::ALL`. Lets a
+    /// slot be emptied or worn at a lower tier without losing what was
+    /// bought. Saves from before this read as zeros; `owned` takes the
+    /// equipped tier as a floor, so nothing is lost.
+    #[serde(default)]
+    pub owned_max: [u32; 6],
 }
 
 impl EquippedTackle {
@@ -125,7 +131,15 @@ impl EquippedTackle {
             Slot::Float => self.float,
         }
     }
+    /// Highest tier owned in a slot.
+    pub fn owned(&self, slot: Slot) -> u32 {
+        let i = Slot::ALL.iter().position(|s| *s == slot).unwrap_or(0);
+        self.owned_max[i].max(self.tier(slot))
+    }
+
     pub fn set_tier(&mut self, slot: Slot, tier: u32) {
+        let i = Slot::ALL.iter().position(|s| *s == slot).unwrap_or(0);
+        self.owned_max[i] = self.owned(slot).max(tier);
         match slot {
             Slot::Hat => self.hat = tier,
             Slot::Vest => self.vest = tier,
