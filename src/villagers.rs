@@ -285,26 +285,67 @@ pub struct Villagers {
     lag: HashMap<u64, u64>,
     stuck: HashMap<u64, u32>,
     pub now: Vec<Walker>,
+    /// Survey on a worker thread instead of in `step` (the game does;
+    /// tests step synchronously).
+    behind: bool,
+    pending: Option<((i32, i32, u32), std::sync::mpsc::Receiver<Vec<Arc<Town>>>)>,
+}
+
+/// The settlements round `player`, reusing the towns in `old`.
+fn survey_near(world: &World, player: (i32, i32), old: &[Arc<Town>]) -> Vec<Arc<Town>> {
+    let near = crate::world::settlements_near(player.0, player.1, REACH, world.seed);
+    let mut keep: Vec<Arc<Town>> = Vec::new();
+    for (id, bounds) in near {
+        match old.iter().find(|t| t.id == id) {
+            Some(t) => keep.push(t.clone()),
+            None => {
+                let _sp = crate::spike::scope("villagers survey", 2.0);
+                keep.push(Arc::new(Town::survey(world, id, bounds)));
+            }
+        }
+    }
+    keep
 }
 
 impl Villagers {
+    /// One that gathers on a worker thread, as the game wants.
+    pub fn behind() -> Self {
+        Self { behind: true, ..Default::default() }
+    }
+
     fn gather(&mut self, world: &World, player: (i32, i32)) {
         let block = (player.0.div_euclid(24), player.1.div_euclid(24), world.seed);
-        if self.block == Some(block) {
-            return;
-        }
-        self.block = Some(block);
-        let near = crate::world::settlements_near(player.0, player.1, REACH, world.seed);
-        let mut keep: Vec<Arc<Town>> = Vec::new();
-        for (id, bounds) in near {
-            match self.towns.iter().find(|t| t.id == id) {
-                Some(t) => keep.push(t.clone()),
-                None => {
-                    let _sp = crate::spike::scope("villagers survey", 2.0);
-                    keep.push(Arc::new(Town::survey(world, id, bounds)));
+        if let Some((b, rx)) = &self.pending {
+            match rx.try_recv() {
+                Ok(keep) => {
+                    let b = *b;
+                    self.pending = None;
+                    self.adopt(b, keep);
                 }
+                Err(std::sync::mpsc::TryRecvError::Empty) if *b == block => return,
+                Err(_) => self.pending = None,
             }
         }
+        if self.block == Some(block) || self.pending.is_some() {
+            return;
+        }
+        if !self.behind {
+            let keep = survey_near(world, player, &self.towns);
+            self.adopt(block, keep);
+            return;
+        }
+        // Surveyed off the game thread; the old towns go on until the
+        // new ones land.
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (snap, old) = (world.snapshot(), self.towns.clone());
+        std::thread::spawn(move || {
+            let _ = tx.send(survey_near(&snap, player, &old));
+        });
+        self.pending = Some((block, rx));
+    }
+
+    fn adopt(&mut self, block: (i32, i32, u32), keep: Vec<Arc<Town>>) {
+        self.block = Some(block);
         let live: HashSet<u64> = keep.iter().flat_map(|t| t.residents.iter().map(|r| r.who)).collect();
         self.lag.retain(|w, _| live.contains(w));
         self.stuck.retain(|w, _| live.contains(w));

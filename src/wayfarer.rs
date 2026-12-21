@@ -307,34 +307,77 @@ pub struct Wayfarers {
     stuck: HashMap<u64, u32>,
     /// Who is out on the roads at the current tick.
     pub now: Vec<Walker>,
+    /// Gather on a worker thread instead of in `step` (the game does;
+    /// tests step synchronously).
+    behind: bool,
+    pending: Option<((i32, i32, u32), std::sync::mpsc::Receiver<Vec<(Arc<Track>, Vec<Regular>)>>)>,
+}
+
+type Tracks = Vec<(Arc<Track>, Vec<Regular>)>;
+
+/// The tracks round `block`, reusing those in `old` already sampled.
+fn collect(world: &World, block: (i32, i32, u32), old: &[(Arc<Track>, Vec<Regular>)]) -> Tracks {
+    let _sp = crate::spike::scope("wayfarer roads", 2.0);
+    let (cx, cy) = (block.0 * BLOCK + BLOCK / 2, block.1 * BLOCK + BLOCK / 2);
+    let ways = crate::roads::ways_near(cx - REACH, cy - REACH, cx + REACH, cy + REACH, world.seed);
+    let mut keep: Tracks = Vec::new();
+    for w in &ways {
+        // Tracks already sampled keep their samples: the road has not
+        // moved.
+        let had: Vec<_> = old.iter().filter(|(t, _)| same_way(t.id, w.id)).cloned().collect();
+        if !had.is_empty() {
+            keep.extend(had);
+            continue;
+        }
+        for t in tracks_of(world, w) {
+            let regs = t.regulars(world.seed);
+            keep.push((Arc::new(t), regs));
+        }
+    }
+    keep.sort_by_key(|(t, _)| t.id);
+    keep.dedup_by_key(|(t, _)| t.id);
+    keep
 }
 
 impl Wayfarers {
+    /// One that gathers on a worker thread, as the game wants.
+    pub fn behind() -> Self {
+        Self { behind: true, ..Default::default() }
+    }
+
     fn gather(&mut self, world: &World, player: (i32, i32)) {
         let block = (player.0.div_euclid(BLOCK), player.1.div_euclid(BLOCK), world.seed);
-        if self.block == Some(block) {
+        if let Some((b, rx)) = &self.pending {
+            match rx.try_recv() {
+                Ok(keep) => {
+                    let b = *b;
+                    self.pending = None;
+                    self.adopt(b, keep);
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) if *b == block => return,
+                Err(_) => self.pending = None,
+            }
+        }
+        if self.block == Some(block) || self.pending.is_some() {
             return;
         }
-        self.block = Some(block);
-        let _sp = crate::spike::scope("wayfarer roads", 2.0);
-        let (cx, cy) = (block.0 * BLOCK + BLOCK / 2, block.1 * BLOCK + BLOCK / 2);
-        let ways = crate::roads::ways_near(cx - REACH, cy - REACH, cx + REACH, cy + REACH, world.seed);
-        let mut keep: Vec<(Arc<Track>, Vec<Regular>)> = Vec::new();
-        for w in &ways {
-            // Tracks already sampled keep their samples: the road has
-            // not moved.
-            let old: Vec<_> = self.tracks.iter().filter(|(t, _)| same_way(t.id, w.id)).cloned().collect();
-            if !old.is_empty() {
-                keep.extend(old);
-                continue;
-            }
-            for t in tracks_of(world, w) {
-                let regs = t.regulars(world.seed);
-                keep.push((Arc::new(t), regs));
-            }
+        if !self.behind {
+            let keep = collect(world, block, &self.tracks);
+            self.adopt(block, keep);
+            return;
         }
-        keep.sort_by_key(|(t, _)| t.id);
-        keep.dedup_by_key(|(t, _)| t.id);
+        // The roads are surveyed off the game thread; the old tracks go
+        // on being walked until the new ones land.
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (snap, old) = (world.snapshot(), self.tracks.clone());
+        std::thread::spawn(move || {
+            let _ = tx.send(collect(&snap, block, &old));
+        });
+        self.pending = Some((block, rx));
+    }
+
+    fn adopt(&mut self, block: (i32, i32, u32), keep: Tracks) {
+        self.block = Some(block);
         let live: std::collections::HashSet<u64> = keep.iter().flat_map(|(_, r)| r.iter().map(|r| r.who)).collect();
         self.lag.retain(|w, _| live.contains(w));
         self.stuck.retain(|w, _| live.contains(w));
