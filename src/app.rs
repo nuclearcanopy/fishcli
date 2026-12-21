@@ -7728,16 +7728,10 @@ impl App {
                     .current_location
                     .clone()
                     .unwrap_or_else(|| self.world.dim.label().to_string());
-                let biome_now = self.current_biome.map(|b| b.label()).unwrap_or("");
+                // The biome lives in the status bar; keep it out of here.
                 let block = crate::theme::panel_hint(
                     where_now,
-                    format!(
-                        "{}{}{},{}",
-                        biome_now,
-                        if biome_now.is_empty() { "" } else { "  ·  " },
-                        self.player.x,
-                        self.player.y
-                    ),
+                    format!("{},{}", self.player.x, self.player.y),
                 );
                 let inner = block.inner(area);
                 frame.render_widget(block, area);
