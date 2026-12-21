@@ -23,6 +23,7 @@ use std::time::{Duration, Instant};
 
 mod finds;
 mod trinkets;
+mod wayfarers;
 
 /// A headline event surfaced at the top of the viewport. Each kind picks
 /// its own border colour and prefix; the body is a plain string the
@@ -298,6 +299,9 @@ pub enum Scene {
     /// the active bait. q/esc leaves.
     BaitShop {
         cursor: usize,
+        /// A travelling merchant's pack rather than the village shop:
+        /// the party selling, whose wares are `wayfarer::wares`.
+        from: Option<u64>,
     },
     /// Shipwright hull-upgrade menu: cursor over the next available tier.
     /// Enter pays valu + wood, bumps `hull_tier` (and grants `has_boat` on
@@ -791,6 +795,14 @@ pub struct App {
     stamina_trail_hold: u8,
     /// Discoveries taken, found and begun; also the curios searched.
     pub finds: crate::discoveries::Ledger,
+    /// People on the roads and in the villages: see `wayfarer`.
+    pub wayfarers: crate::wayfarer::Wayfarers,
+    /// The party the player has hailed and until which tick it waits.
+    wf_hail: Option<(u64, u64)>,
+    /// A trade put to the player and not yet taken: who offered it.
+    wf_offer: Option<u64>,
+    /// Parties that have given their gift or made their trade. Saved.
+    pub wf_dealt: std::collections::BTreeSet<u64>,
 }
 
 pub const TUTORIAL_STEPS: u32 = 10;
@@ -999,6 +1011,10 @@ impl App {
             stamina_trail: STAMINA_BASE_MAX,
             stamina_trail_hold: TRAIL_IDLE,
             finds: Default::default(),
+            wayfarers: Default::default(),
+            wf_hail: None,
+            wf_offer: None,
+            wf_dealt: Default::default(),
         }
     }
 
@@ -1253,6 +1269,7 @@ impl App {
         self.player.accessories = data.accessories.clone();
         self.player.wardrobe = data.wardrobe.clone();
         self.finds = data.discoveries.clone();
+        self.wf_dealt = data.wayfarers_dealt.iter().copied().collect();
         for &(dim, x, y) in &data.curios_searched {
             self.finds.spent.insert(crate::discoveries::pack(dim, x, y));
         }
@@ -1424,6 +1441,7 @@ impl App {
             equipment_v: trinkets::EQUIPMENT_V,
             discoveries: self.finds.clone(),
             curios_searched: Vec::new(),
+            wayfarers_dealt: self.wf_dealt.iter().copied().collect(),
         }
     }
 
@@ -2976,6 +2994,7 @@ impl App {
         } else {
             self.cancel_walk();
         }
+        self.tick_people();
 
         if let Scene::Fishing(g) = &mut self.scene {
             g.tick();
@@ -3406,6 +3425,9 @@ impl App {
         self.pending_click = Some(tile);
         if self.interactable_at(tile.0, tile.1) {
             self.interact_at = Some(tile);
+            // Somebody walking stops for the player at once, before the
+            // next tick can carry them off the tile that was clicked.
+            self.hail_at(tile);
         } else {
             self.interact_at = None;
             self.walk_to = Some(tile);
@@ -3451,7 +3473,7 @@ impl App {
             return false;
         }
         let dim = self.world.dim;
-        if npc::npc_at_dim(x, y, dim, self.world.seed).is_some() {
+        if self.person_at(x, y).is_some() {
             return true;
         }
         if dim == crate::world::Dimension::Mines && self.faceless.contains(&(x, y)) {
@@ -3546,7 +3568,7 @@ impl App {
         if self.interactable_at(x, y) {
             v.push(ObjAction::Interact);
         }
-        if npc::npc_at_dim(x, y, self.world.dim, self.world.seed).is_some() {
+        if self.person_at(x, y).is_some() {
             v.push(ObjAction::TalkTo);
         }
         v.push(ObjAction::Inspect);
@@ -3569,7 +3591,9 @@ impl App {
             self.cancel_input();
             return;
         }
-        let title = match npc::npc_at_dim(tile.0, tile.1, self.world.dim, self.world.seed) {
+        // A wayfarer waits while the player makes up their mind.
+        self.hail_at(tile);
+        let title = match self.person_at(tile.0, tile.1) {
             Some(n) => n.name.clone(),
             None if self.find_at(tile.0, tile.1).is_some() => self.find_name(tile.0, tile.1),
             // The tile's own name, "BaitBench" read as "Bait bench".
@@ -3657,6 +3681,9 @@ impl App {
     /// Plain conversation, whatever else the person does.
     fn talk_to(&mut self, at: (i32, i32)) {
         let Some(npc) = npc::npc_at_dim(at.0, at.1, self.world.dim, self.world.seed) else {
+            if let Some(w) = self.walker_at(at.0, at.1) {
+                self.talk_walker(w);
+            }
             return;
         };
         self.narrator.say(format!("You greet {}.", npc.name));
@@ -3690,7 +3717,7 @@ impl App {
         if self.faceless.iter().any(|&(fx, fy)| fx == x && fy == y) {
             return crate::inspect_text::get("faceless:inspect").to_string();
         }
-        if let Some(npc) = npc::npc_at_dim(x, y, self.world.dim, self.world.seed) {
+        if let Some(npc) = self.person_at(x, y) {
             return format!("{}. Right-click to talk.", npc.name);
         }
         if let Some(line) = self.find_look(x, y) {
@@ -4435,14 +4462,28 @@ impl App {
         }
     }
 
-    fn handle_bait_key(&mut self, code: KeyCode) {
+    /// What a bait counter lists: every bait the village shop sells or
+    /// the player owns, or a travelling merchant's pack. The price is
+    /// `None` for a wild bait the counter does not sell.
+    fn bait_rows(&self, from: Option<u64>) -> Vec<(&'static crate::bait::BaitDef, Option<u64>)> {
+        if let Some(who) = from {
+            return crate::wayfarer::wares(who);
+        }
         let stock = &self.player.bait;
-        let defs: Vec<&'static crate::bait::BaitDef> = crate::bait::defs()
+        crate::bait::defs()
             .iter()
             .filter(|d| d.cost > 0 || stock.count(&d.id) > 0)
-            .collect();
+            .map(|d| (d, (!crate::bait::is_wild(&d.id)).then_some(d.cost)))
+            .collect()
+    }
+
+    fn handle_bait_key(&mut self, code: KeyCode) {
+        let Scene::BaitShop { from, .. } = self.scene else {
+            return;
+        };
+        let defs = self.bait_rows(from);
         let n = defs.len();
-        let Scene::BaitShop { cursor } = &mut self.scene else {
+        let Scene::BaitShop { cursor, .. } = &mut self.scene else {
             return;
         };
         match code {
@@ -4458,12 +4499,12 @@ impl App {
                 *cursor = cursor.saturating_sub(1);
             }
             KeyCode::Enter | KeyCode::Char(' ') => {
-                if let Some(d) = defs.get(*cursor) {
-                    if crate::bait::is_wild(&d.id) {
+                if let Some(&(d, price)) = defs.get(*cursor) {
+                    let Some(cost) = price else {
                         self.narrator
                             .say(format!("{} is wild, not sold here.", d.name));
                         return;
-                    }
+                    };
                     let gate = d.min_rod_tier();
                     if self.player.rods.max_owned < gate {
                         self.narrator.say(format!(
@@ -4472,22 +4513,22 @@ impl App {
                         ));
                         return;
                     }
-                    if self.player.valu < d.cost {
+                    if self.player.valu < cost {
                         self.narrator.say(format!(
                             "Need {}$V for one {}. You have {}$V.",
-                            d.cost, d.name, self.player.valu
+                            cost, d.name, self.player.valu
                         ));
                         return;
                     }
-                    self.player.valu -= d.cost;
+                    self.player.valu -= cost;
                     self.player.bait.add(&d.id, 1);
                     self.narrator
-                        .say(format!("Bought 1 {} ({}$V).", d.name, d.cost));
+                        .say(format!("Bought 1 {} ({}$V).", d.name, cost));
                 }
             }
             KeyCode::Char('e') => {
                 // Equip the bait under the cursor (if owned).
-                if let Some(d) = defs.get(*cursor) {
+                if let Some(&(d, _)) = defs.get(*cursor) {
                     if self.player.bait.count(&d.id) > 0 {
                         self.player.bait.active = Some(d.id.clone());
                         self.narrator.say(format!("Equipped {}.", d.name));
@@ -5236,7 +5277,7 @@ impl App {
                 self.mode = Mode::Insert;
             }
             "bait" | "b" => {
-                self.scene = Scene::BaitShop { cursor: 0 };
+                self.scene = Scene::BaitShop { cursor: 0, from: None };
                 self.mode = Mode::Insert;
             }
             "a" | "achievements" => {
@@ -5969,7 +6010,7 @@ impl App {
                 .say(crate::inspect_text::get("faceless:inspect"));
             return;
         }
-        if let Some(npc) = npc::npc_at_dim(tx, ty, self.world.dim, self.world.seed) {
+        if let Some(npc) = self.person_at(tx, ty) {
             self.narrator.say(format!("{}: click to talk.", npc.name));
             return;
         }
@@ -6149,6 +6190,13 @@ impl App {
         let ny = self.player.y + dy;
         if self.try_interact_faceless(nx, ny) {
             return;
+        }
+        // Somebody standing there comes before whatever is at their feet.
+        if npc::npc_at_dim(nx, ny, self.world.dim, self.world.seed).is_none() {
+            if let Some(w) = self.walker_at(nx, ny) {
+                self.meet_walker(w);
+                return;
+            }
         }
         if self.try_catch_bug_at(nx, ny) {
             return;
@@ -8135,8 +8183,11 @@ impl App {
                     self.player.valu,
                 );
             }
-            Scene::BaitShop { cursor } => {
-                render_bait_shop(frame, *cursor, &self.player.bait, self.player.valu);
+            Scene::BaitShop { cursor, from } => {
+                let (cursor, from) = (*cursor, *from);
+                let rows = self.bait_rows(from);
+                let who = from.map(|_| crate::wayfarer::Kind::Merchant.npc().name.as_str());
+                render_bait_shop(frame, cursor, &rows, who, &self.player.bait, self.player.valu);
             }
             Scene::Shipwright { cursor } => {
                 render_shipwright(
@@ -11304,20 +11355,26 @@ fn render_shipwright(frame: &mut Frame, cursor: usize, hull_tier: u32, valu: u64
     );
 }
 
-fn render_bait_shop(frame: &mut Frame, cursor: usize, stock: &crate::bait::BaitStock, valu: u64) {
+/// The bait counter: the village shop, or a merchant's pack when `who`
+/// names the merchant. `rows` is `App::bait_rows`.
+fn render_bait_shop(
+    frame: &mut Frame,
+    cursor: usize,
+    rows: &[(&'static crate::bait::BaitDef, Option<u64>)],
+    who: Option<&str>,
+    stock: &crate::bait::BaitStock,
+    valu: u64,
+) {
     use ratatui::widgets::Paragraph;
     let area = viewport(frame);
     let title = format!(
-        " bait  j/k pick  enter buy  e equip  u unequip  q close  |  {} valu ",
+        " {}  j/k pick  enter buy  e equip  u unequip  q close  |  {} valu ",
+        who.unwrap_or("bait"),
         valu
     );
     let block = crate::theme::panel(title);
     let inner = block.inner(area);
     frame.render_widget(block, area);
-    let defs: Vec<&'static crate::bait::BaitDef> = crate::bait::defs()
-        .iter()
-        .filter(|d| d.cost > 0 || stock.count(&d.id) > 0)
-        .collect();
     let mut lines: Vec<ratatui::text::Line> = Vec::new();
     let active_label = stock
         .active
@@ -11330,7 +11387,7 @@ fn render_bait_shop(frame: &mut Frame, cursor: usize, stock: &crate::bait::BaitS
         Style::default().fg(Color::LightGreen),
     )));
     lines.push(ratatui::text::Line::from(""));
-    for (i, d) in defs.iter().enumerate() {
+    for (i, &(d, price)) in rows.iter().enumerate() {
         let owned = stock.count(&d.id);
         let selected = i == cursor;
         let prefix = if selected { "\u{258c} " } else { "  " };
@@ -11339,10 +11396,9 @@ fn render_bait_shop(frame: &mut Frame, cursor: usize, stock: &crate::bait::BaitS
         } else {
             Style::default().fg(crate::theme::TEXT)
         };
-        let cost_label = if crate::bait::is_wild(&d.id) {
-            "wild".to_string()
-        } else {
-            format!("{}$V", d.cost)
+        let cost_label = match price {
+            None => "wild".to_string(),
+            Some(c) => format!("{c}$V"),
         };
         let line = format!(
             "{prefix}{} - {}  (own {}) +{:.0}% {}",

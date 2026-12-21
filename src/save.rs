@@ -253,6 +253,10 @@ pub struct SaveData {
     /// Discoveries taken and found, curios searched, boosts running.
     #[serde(default)]
     pub discoveries: crate::discoveries::Ledger,
+    /// Wayfarers and villagers who have already given their gift or
+    /// made their one trade, by party: see `wayfarer`.
+    #[serde(default)]
+    pub wayfarers_dealt: Vec<u64>,
 }
 
 fn default_stamina() -> f32 {
@@ -613,14 +617,26 @@ mod tests {
     fn a_save_predating_equipment_still_loads() {
         let mut v = serde_json::to_value(SaveData::default()).unwrap();
         let o = v.as_object_mut().unwrap();
-        for k in ["accessories", "wardrobe", "equipment_v", "curios_searched"] {
+        for k in ["accessories", "wardrobe", "equipment_v", "curios_searched", "wayfarers_dealt"] {
             o.remove(k);
         }
         v["tackle"].as_object_mut().unwrap().remove("owned_max");
         v["tackle"]["vest"] = serde_json::json!(3);
         let back: SaveData = serde_json::from_str(&v.to_string()).unwrap();
         assert_eq!(back.equipment_v, 0);
+        assert!(back.wayfarers_dealt.is_empty());
         assert!(back.accessories.bag.is_empty());
         assert_eq!(back.tackle.owned(crate::tackle::Slot::Vest), 3);
+    }
+
+    /// A save from before the wayfarers loads with nobody owing the
+    /// player anything, and the record round-trips once written.
+    #[test]
+    fn a_save_predating_wayfarers_still_loads() {
+        let mut v = serde_json::to_value(SaveData { wayfarers_dealt: vec![7, 9], ..SaveData::default() }).unwrap();
+        assert_eq!(serde_json::from_value::<SaveData>(v.clone()).unwrap().wayfarers_dealt, vec![7, 9]);
+        v.as_object_mut().unwrap().remove("wayfarers_dealt");
+        let back: SaveData = serde_json::from_str(&v.to_string()).unwrap();
+        assert!(back.wayfarers_dealt.is_empty());
     }
 }

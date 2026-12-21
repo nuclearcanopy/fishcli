@@ -60,6 +60,7 @@ mod spike;
 mod stats;
 mod tackle;
 mod theme;
+mod wayfarer;
 mod world;
 
 use app::App;

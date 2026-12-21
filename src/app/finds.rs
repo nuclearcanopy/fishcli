@@ -122,16 +122,33 @@ impl App {
     /// or `None` when the reward announces itself (talismans, wear) or
     /// there is nothing.
     fn grant_find(&mut self, e: &Entry, spot: &Spot) -> Option<String> {
-        let from = e.arch.name.as_str();
-        match e.reward {
-            Reward::Talisman(lean) => {
+        let reward = e.reward.clone();
+        let lean = (e.arch.rarity as f32 - 1.0) * 12.0;
+        let biome = spot.site.water().is_none().then(|| self.world.biome(spot.x, spot.y));
+        self.grant_find_reward(&reward, &e.arch.name, &e.text, lean, biome, spot.site.water(), (spot.x, spot.y))
+    }
+
+    /// Hand over one reward from `from`. `note` is a keepsake's
+    /// description, `lean` extra rarity for a talisman, which is rolled
+    /// for `biome` and `water` and salted with the cell it came from.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn grant_find_reward(
+        &mut self,
+        reward: &Reward,
+        from: &str,
+        note: &str,
+        lean: f32,
+        biome: Option<crate::world::Biome>,
+        water: Option<crate::effects::Water>,
+        at: (i32, i32),
+    ) -> Option<String> {
+        match reward {
+            Reward::Talisman(base) => {
                 let luck = self.tal(Stat::Luck) + self.buffs.luck_bonus * 100.0;
                 let u = crate::fish::next_rand_f32(&mut self.rng_state);
-                let lean = lean + (e.arch.rarity as f32 - 1.0) * 12.0;
-                let rarity = crate::accessories::roll_rarity(u, luck + lean);
-                let biome = spot.site.water().is_none().then(|| self.world.biome(spot.x, spot.y));
-                let seed = self.rng_state ^ (spot.x as u32).rotate_left(7) ^ (spot.y as u32).rotate_left(19);
-                let id = crate::accessories::roll_in(biome, spot.site.water(), rarity, seed);
+                let rarity = crate::accessories::roll_rarity(u, luck + base + lean);
+                let seed = self.rng_state ^ (at.0 as u32).rotate_left(7) ^ (at.1 as u32).rotate_left(19);
+                let id = crate::accessories::roll_in(biome, water, rarity, seed);
                 self.grant_talisman(id, from);
                 None
             }
@@ -143,7 +160,7 @@ impl App {
                 self.player.items.push(Item {
                     name: name.clone(),
                     category: Category::Keepsake,
-                    description: e.text.to_string(),
+                    description: note.to_string(),
                 });
                 Some(format!("kept: {name}"))
             }

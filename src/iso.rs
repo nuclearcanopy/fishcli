@@ -3141,6 +3141,61 @@ fn stroller_at(t: Tile, quay: bool, wx: i32, wy: i32, dim: Dimension) -> Option<
     })
 }
 
+/// A person from `World::people`, as drawn from the cell they are on.
+///
+/// Where they stand comes from the app, which has already decided which
+/// tile they are on; this only dresses them. Dress is by calling, so a
+/// merchant reads as one from across a valley: the pack and the crate,
+/// the pilgrim's staff, the angler's rod. The face and the hair are the
+/// party's own, hashed off who they are, so the same person looks the
+/// same each time they are met.
+fn walker_folk(w: &crate::wayfarer::Walker, wx: i32, wy: i32) -> Folk {
+    use crate::wayfarer::Kind;
+    let key = (w.who as i32) ^ (w.fig as i32).wrapping_mul(0x2F1);
+    let kk = |s: u32| r01(key, (w.who >> 32) as i32, s);
+    let tall = FOLK_H * (0.93 + 0.10 * kk(0x9D01));
+    let off = (w.pos.0 - (wx as f32 + 0.5), w.pos.1 - (wy as f32 + 0.5));
+    let (tunic, pack, hat, kit): ([f32; 3], Option<([f32; 3], [f32; 3])>, Option<[f32; 3]>, Kit) = match w.kind {
+        Kind::Merchant if w.fig == 0 => ([0.50, 0.27, 0.20], Some(([0.36, 0.25, 0.15], [0.58, 0.50, 0.37])), Some([0.30, 0.20, 0.14]), Kit::Load),
+        Kind::Merchant => ([0.40, 0.34, 0.24], Some(([0.34, 0.26, 0.17], [0.47, 0.35, 0.30])), None, Kit::None),
+        Kind::Pilgrim => ([0.60, 0.56, 0.46], Some(([0.46, 0.40, 0.28], [0.37, 0.42, 0.39])), Some([0.60, 0.52, 0.30]), Kit::Spear),
+        Kind::Tinker => ([0.36, 0.37, 0.40], Some(([0.27, 0.24, 0.21], [0.52, 0.50, 0.46])), None, Kit::None),
+        Kind::Peddler => ([0.46, 0.27, 0.44], Some(([0.34, 0.26, 0.17], [0.47, 0.35, 0.30])), Some([0.28, 0.16, 0.26]), Kit::None),
+        Kind::Courier => ([0.24, 0.34, 0.58], None, Some([0.16, 0.22, 0.38]), Kit::None),
+        Kind::Angler => ([0.30, 0.42, 0.28], Some(([0.30, 0.27, 0.20], [0.40, 0.44, 0.36])), Some([0.60, 0.52, 0.30]), Kit::Rod),
+    };
+    Folk {
+        off,
+        face: w.face,
+        step: w.walked / stride_of(tall) * TAU,
+        gait: if w.moving { 1.0 } else { 0.0 },
+        tall,
+        build: 0.88 + 0.26 * kk(0x9D02),
+        tunic,
+        trouser: [0.20 + 0.10 * kk(0x9D03), 0.18 + 0.09 * kk(0x9D04), 0.17 + 0.11 * kk(0x9D05)],
+        skin: match (kk(0x9D06) * 4.0) as u32 {
+            0 => [0.78, 0.64, 0.50],
+            1 => [0.66, 0.50, 0.36],
+            2 => [0.50, 0.36, 0.25],
+            _ => [0.71, 0.57, 0.43],
+        },
+        hair: match (kk(0x9D07) * 6.0) as u32 {
+            0 => [0.08, 0.06, 0.05],
+            1 => [0.19, 0.13, 0.09],
+            2 => [0.34, 0.22, 0.13],
+            3 => [0.46, 0.24, 0.11],
+            4 => [0.63, 0.50, 0.26],
+            _ => [0.58, 0.57, 0.54],
+        },
+        cut: 1 + (kk(0x9D08) * 4.0) as u8 % 4,
+        beard: (kk(0x9D09) * 3.0) as u8 % 3,
+        hat,
+        pack,
+        kit,
+        work: 0.0,
+    }
+}
+
 /// What the person on this cell is doing, read off what is standing
 /// next to them.
 ///
@@ -9608,6 +9663,15 @@ pub fn render_into(
     }
     let (hgt, occh, cragh, col, surf, tiles, road, folk, flow) =
         (&*hgt, &*occh, &*cragh, &*col, &*surf, &*tiles, &*road, &*folk, &*flow);
+    // The people the app has out at this tick, by the tile each is on:
+    // that tile's cell draws them, which is the cell the pick and every
+    // interaction look on. A handful, so a scan per cell would do, but
+    // the object pass asks for every cell in view.
+    let mut out_and_about: std::collections::HashMap<(i32, i32), Vec<crate::wayfarer::Walker>> = Default::default();
+    for w in world.people.iter() {
+        out_and_about.entry(w.tile).or_default().push(*w);
+    }
+    let out_and_about = &out_and_about;
 
     lap("tiles");
     // Whirlpools that can reach the view. `VR_MAX` of slack so one whose
@@ -11686,8 +11750,17 @@ pub fn render_into(
             .map(|r| (r.along_x, crate::world::road_kerbs(wx, wy, &r)))
             .filter(|(_, (a, b))| *a || *b);
         // The unnamed ones, who are only ever on paving the roster has
-        // left empty, or on the lip of the jetty.
-        let stroll = if who.is_none() && !(dx == 0 && dy == 0) {
+        // left empty, or on the lip of the jetty. Never on a bridge or a
+        // country road: those are the travellers' (`World::people`),
+        // who are going somewhere, and a stroller there is somebody
+        // loitering in the middle of nowhere.
+        let here = out_and_about.get(&(wx, wy));
+        let stroll = if who.is_none()
+            && here.is_none()
+            && !(dx == 0 && dy == 0)
+            && !is_span
+            && crate::roads::road_tile(wx, wy, world.seed).is_none()
+        {
             let quay = tl == Tile::Dock
                 && [(0, -1), (1, 0), (0, 1), (-1, 0)]
                     .iter()
@@ -11712,6 +11785,7 @@ pub fn render_into(
             && find.is_none()
             && who.is_none()
             && stroll.is_none()
+            && here.is_none()
             && kerb.is_none()
             && !(dx == 0 && dy == 0)
         {
@@ -11945,6 +12019,28 @@ pub fn render_into(
             };
             let job = chore_at(wx, wy, dx, dy, &tiles, &at, world.dim);
             site.person(&mut *t, sh, &folk_at(wx, wy, wave, tint, job));
+        }
+        // And the people out on the roads, who carry their own position
+        // within the cell: see `walker_folk`.
+        for w in here.into_iter().flatten() {
+            let walk_at = |x: f32, z: f32| stand(x, z, x.floor() as i32, z.floor() as i32);
+            let site = Site {
+                cam: &cam,
+                shade: &shade,
+                ground: &walk_at,
+                cx: x0 + 0.5,
+                cz: z0 + 0.5,
+                gy: walk_at(x0 + 0.5, z0 + 0.5),
+                wx,
+                wy,
+                occ: shadowed(&occh, &at, radius, dx, dy, gy + 0.5, sun_dir, throw.soft) * 0.45,
+                wave,
+                detail: true,
+                throw,
+                shadow,
+                turn: SOUTH,
+            };
+            site.person(&mut *t, sh, &walker_folk(w, wx, wy));
         }
 
         // ---- a dimension entrance -----------------------------------
@@ -22500,9 +22596,11 @@ mod tests {
     #[ignore]
     fn dump_view() {
         let seed = std::env::var("FISHCLI_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or(0xDEAD_BEEF);
-        let world = World::new(seed);
+        let mut world = World::new(seed);
         let spec = std::env::var("FISHCLI_VIEW").unwrap_or_else(|_| "0,2,13,7.25".into());
         let v: Vec<f64> = spec.split(',').map(|t| t.trim().parse().unwrap()).collect();
+        // The people out at that moment, the phase read as the tick.
+        world.people = std::sync::Arc::new(crate::wayfarer::sample(&world, (v[0] as i32, v[1] as i32), v[3] as u64));
         let (w, h) = (1500, 1000);
         let marks = Marks { hover: None, focus: None, hover_obj: None, target: None, cast: None, slide: (0.0, 0.0) };
         // FISHCLI_WET=0..1 soaks the ground and rains to match.

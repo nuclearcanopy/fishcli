@@ -684,6 +684,11 @@ pub struct World {
     /// the chest tile inside its ocean island. Persisted in SaveData so a
     /// reload doesn't re-arm the loot drop.
     pub opened_chests: std::collections::HashSet<(i32, i32)>,
+    /// The people out and about at the current tick: travellers on the
+    /// roads and residents about their villages. Stepped by the app,
+    /// drawn by the renderer and found by the pick from this one list,
+    /// so all three agree on who is on which tile. See `wayfarer`.
+    pub people: std::sync::Arc<Vec<crate::wayfarer::Walker>>,
     /// Zero on the live world. On a `snapshot`, the cache generation it
     /// was taken at: once the live world moves on, this copy's view of
     /// chopped trees and chests may be stale, and it stops reading and
@@ -889,8 +894,14 @@ impl World {
             dim: Dimension::Surface,
             chopped: std::collections::HashMap::new(),
             opened_chests: std::collections::HashSet::new(),
+            people: Default::default(),
             frozen: 0,
         }
+    }
+
+    /// The person standing on a tile, if any: see `people`.
+    pub fn person_on(&self, x: i32, y: i32) -> Option<crate::wayfarer::Walker> {
+        crate::wayfarer::Wayfarers::at(&self.people, x, y)
     }
 
     /// A copy for another thread to read while this one plays on. See
@@ -901,6 +912,7 @@ impl World {
             dim: self.dim,
             chopped: self.chopped.clone(),
             opened_chests: self.opened_chests.clone(),
+            people: self.people.clone(),
             frozen: GET_GEN.load(std::sync::atomic::Ordering::Relaxed) & 0xFF_FFFF,
         }
     }
@@ -2026,6 +2038,12 @@ pub fn deck_at(w: &World, x: i32, y: i32) -> Option<Deck> {
     let (k, j) = (h.bk as i32, h.bj as i32);
     let key = if ew { (x - k, y - j) } else { (x - j, y - k) };
     Some(Deck { ew, k, hl: h.bhl as i32, key })
+}
+
+/// Which bridge a deck tile belongs to: the span's centre on lane 0, one
+/// name per bridge. `None` off a deck.
+pub fn deck_key(w: &World, x: i32, y: i32) -> Option<(i32, i32)> {
+    deck_at(w, x, y).map(|d| d.key)
 }
 
 /// One orthogonal step between two tiles, as far as bridges care: deck

@@ -820,5 +820,89 @@
       "the first fisherman. he casts where every fish swims.",
       "\"i came before the village. before the rod. fish learned the rules from watching me. so did you, eventually.\""
     ]
+  },
+
+  { "_comment": "wayfarers: people on the country roads, one template per kind (see src/wayfarer.rs). Sentinel x/y never match a tile. responses: open (merchant), gift, offer/short/deal ({cost}), after." },
+  {
+    "id": "wayfarer-merchant",
+    "name": "Travelling Merchant",
+    "x": 2147483600, "y": 2147483600, "color": "lightred",
+    "dialogue": [
+      "The merchant shifts a heavy pack from one shoulder to the other.",
+      "\"Town to town, all year. The shops sell what the town wants. I sell what the town forgot it wanted.\"",
+      "\"Wild bait, mostly. Things you'd have to catch or gut yourself. I've done the gutting.\""
+    ],
+    "responses": {
+      "open": "The travelling merchant swings the pack down and undoes the straps."
+    }
+  },
+  {
+    "id": "wayfarer-pilgrim",
+    "name": "Pilgrim",
+    "x": 2147483601, "y": 2147483601, "color": "lightyellow",
+    "dialogue": [
+      "The pilgrim leans on a staff, dusty to the knee.",
+      "\"Every shrine on this road, and the next, and the one after. My feet stopped complaining two towns back.\""
+    ],
+    "responses": {
+      "gift": "The pilgrim presses a little token into your hand. \"From the last shrine. It wants to keep travelling.\"",
+      "after": "The pilgrim nods to you. \"Still carrying it? Good.\""
+    }
+  },
+  {
+    "id": "wayfarer-tinker",
+    "name": "Tinker",
+    "x": 2147483602, "y": 2147483602, "color": "gray",
+    "dialogue": [
+      "The tinker's pack clanks with every step.",
+      "\"Pots, hinges, reels. If it bends, I'll bend it back.\""
+    ],
+    "responses": {
+      "offer": "The tinker turns a little charm over in oily fingers. \"Mine for {cost}. Fuel's short on the road.\" (Click again to trade.)",
+      "short": "The tinker shakes their head. \"{cost}, friend. Come back with it.\"",
+      "deal": "The tinker takes the {cost} and hands the charm over without ceremony.",
+      "after": "The tinker taps the side of their nose. \"Treating it well?\""
+    }
+  },
+  {
+    "id": "wayfarer-peddler",
+    "name": "Peddler",
+    "x": 2147483603, "y": 2147483603, "color": "magenta",
+    "dialogue": [
+      "The peddler opens a coat lined with little pockets.",
+      "\"One of a kind, every one of them. Mostly.\""
+    ],
+    "responses": {
+      "offer": "The peddler fishes out a trinket and holds it to the light. \"Yours for {cost}. No haggling, I'm late.\" (Click again to buy.)",
+      "short": "\"{cost}. I said no haggling.\"",
+      "deal": "The peddler counts the {cost} twice and lets go of the trinket.",
+      "after": "The peddler pats a pocket. \"Sold out of the good stuff. You got it.\""
+    }
+  },
+  {
+    "id": "wayfarer-courier",
+    "name": "Courier",
+    "x": 2147483604, "y": 2147483604, "color": "lightblue",
+    "dialogue": [
+      "The courier does not slow down much.",
+      "\"Letters for the next town. Can't stop. Well, can stop a bit.\""
+    ],
+    "responses": {
+      "gift": "The courier flips you a few coins. \"For keeping the road clear. Don't tell my guild.\"",
+      "after": "The courier waves without breaking stride."
+    }
+  },
+  {
+    "id": "wayfarer-angler",
+    "name": "Wandering Angler",
+    "x": 2147483605, "y": 2147483605, "color": "green",
+    "dialogue": [
+      "A rod case is strapped across the angler's back.",
+      "\"Fished every river between here and the coast. This one's not bad.\""
+    ],
+    "responses": {
+      "gift": "The angler digs in a tin and tips some bait into your palm. \"Bit too much for one trip. Go on.\"",
+      "after": "The angler squints at the water. \"Anything biting?\""
+    }
   }
 ]
