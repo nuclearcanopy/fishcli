@@ -342,11 +342,12 @@ fn biome_params(b: Biome) -> BiomeParams {
             puddle_bonus: 0.0,
         },
         Biome::Tundra => BiomeParams {
-            tree: 0.012,
+            // Before `tundra_stand`, which bunches them into stands.
+            tree: 0.040,
             big_rock: 0.0,
             medium_rock: 0.0,
             rock: 0.0070,
-            pebble: 0.080,
+            pebble: 0.040,
             flower: 0.001,
             cactus: 0.0,
             puddle_bonus: 0.0,
@@ -1137,6 +1138,11 @@ impl World {
             if medium_rock_at(x, y, self.seed, p.medium_rock) {
                 return Tile::MediumRock;
             }
+            if biome == Biome::Tundra {
+                if let Some(t) = tundra_stone(x, y, self.seed) {
+                    return t;
+                }
+            }
             let r = hash2(x, y, self.seed.wrapping_add(0x1234_5678)) as f32 / u32::MAX as f32;
             if r < p.rock {
                 return Tile::Rock;
@@ -1789,6 +1795,38 @@ fn tree_cleared(x: i32, y: i32, seed: u32) -> bool {
     false
 }
 
+/// Tree density an anchor at (x, y) rolls against.
+fn tree_density(x: i32, y: i32, seed: u32) -> f32 {
+    let b = cached_biome_at(x, y, seed);
+    let d = biome_params(b).tree;
+    if b == Biome::Tundra {
+        d * tundra_stand(x, y, seed)
+    } else {
+        d
+    }
+}
+
+/// Tundra trees grow in loose stands with open ground between. Read once
+/// per tree grid cell, so every candidate in a cell rolls against the
+/// same density and the one-per-cell rule still holds.
+fn tundra_stand(x: i32, y: i32, seed: u32) -> f32 {
+    let (gx, gy) = (x.div_euclid(TREE_GRID_W), y.div_euclid(TREE_GRID_H));
+    let n = value_noise_2d(gx * TREE_GRID_W + 2, gy * TREE_GRID_H + 2, seed ^ 0x7D2A_5101, 0.06);
+    0.10 + 2.5 * ((n + 0.08) / 0.45).clamp(0.0, 1.0)
+}
+
+/// Loose stone on open tundra: frost-shattered fields where a coarse
+/// noise runs high, and the odd erratic boulder dropped anywhere.
+fn tundra_stone(x: i32, y: i32, seed: u32) -> Option<Tile> {
+    let r = hash2(x, y, seed.wrapping_add(0x7D2A_5102)) as f32 / u32::MAX as f32;
+    if r < 0.0024 {
+        return Some(Tile::MediumRock);
+    }
+    let field = value_noise_2d(x, y, seed ^ 0x7D2A_5103, 0.085);
+    let p = 0.10 * ((field - 0.30) / 0.40).clamp(0.0, 1.0);
+    (r < p).then_some(Tile::Rock)
+}
+
 fn tree_roll(x: i32, y: i32, seed: u32) -> f32 {
     hash2(x, y, seed.wrapping_add(0xC0DE_C0DE)) as f32 / u32::MAX as f32
 }
@@ -2380,7 +2418,7 @@ fn tree_at(x: i32, y: i32, seed: u32, density: f32) -> Option<Tile> {
             if !matches!(sp, TreeSpecies::BigOak | TreeSpecies::TallPine) {
                 continue;
             }
-            let local_density = biome_params(cached_biome_at(ax, ay, seed)).tree;
+            let local_density = tree_density(ax, ay, seed);
             if !is_tree_anchor(ax, ay, seed, local_density) {
                 continue;
             }
@@ -2406,7 +2444,7 @@ fn tree_at(x: i32, y: i32, seed: u32, density: f32) -> Option<Tile> {
                     continue;
                 }
             }
-            let local_density = biome_params(cached_biome_at(ax, ay, seed)).tree;
+            let local_density = tree_density(ax, ay, seed);
             if !is_tree_anchor(ax, ay, seed, local_density) {
                 continue;
             }
@@ -2461,7 +2499,7 @@ fn find_tree_anchor(x: i32, y: i32, seed: u32) -> Option<(i32, i32, TreeSpecies,
             if !matches!(sp, TreeSpecies::BigOak | TreeSpecies::TallPine) {
                 continue;
             }
-            let density = biome_params(cached_biome_at(ax, ay, seed)).tree;
+            let density = tree_density(ax, ay, seed);
             if !is_tree_anchor(ax, ay, seed, density) {
                 continue;
             }
@@ -2482,7 +2520,7 @@ fn find_tree_anchor(x: i32, y: i32, seed: u32) -> Option<(i32, i32, TreeSpecies,
                     continue;
                 }
             }
-            let density = biome_params(cached_biome_at(ax, ay, seed)).tree;
+            let density = tree_density(ax, ay, seed);
             if !is_tree_anchor(ax, ay, seed, density) {
                 continue;
             }
