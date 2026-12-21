@@ -1048,6 +1048,7 @@ fn cell(cx: i32, cy: i32, seed: u32) -> Arc<Cell> {
                 g.seed = seed;
                 g.edges.clear();
             }
+            let _sp = crate::spike::scope("hydro cell", 2.0).what(|| format!("({cx}, {cy})"));
             Arc::new(g.build_cell(cx, cy))
         };
         let mut map = cells().write().unwrap();

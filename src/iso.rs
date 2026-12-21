@@ -9202,9 +9202,16 @@ pub fn render_into(
     let wind = air.wind;
     let prof = std::env::var_os("FISHCLI_ISO_PROF").is_some();
     let mut t0 = std::time::Instant::now();
-    let mut lap = |name: &str| {
-        if prof {
-            eprintln!("  {name}: {:.2} ms", t0.elapsed().as_secs_f64() * 1000.0);
+    let spiking = crate::spike::on();
+    let mut lap = |name: &'static str| {
+        if prof || spiking {
+            let ms = t0.elapsed().as_secs_f64() * 1000.0;
+            if prof {
+                eprintln!("  {name}: {ms:.2} ms");
+            }
+            if spiking {
+                crate::spike::lap(name, ms as f32);
+            }
             t0 = std::time::Instant::now();
         }
     };

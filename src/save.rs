@@ -409,6 +409,7 @@ fn xor_in_place(buf: &mut [u8], mask: &[u8]) {
 }
 
 pub fn save_to_disk(data: &SaveData) -> Result<()> {
+    let _sp = crate::spike::scope("save to disk", 1.0);
     std::fs::create_dir_all(save_dir())?;
     let path = make_timestamped_path();
     let json = serde_json::to_vec(data)?;

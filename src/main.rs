@@ -55,6 +55,7 @@ mod recipes;
 mod rod;
 mod save;
 mod skill_tree;
+mod spike;
 mod stats;
 mod tackle;
 mod theme;
@@ -90,7 +91,9 @@ fn main() -> Result<()> {
         print!("\x1b[?1016h");
         let _ = std::io::Write::flush(&mut stdout());
     }
+    spike::init();
     let result = run(&mut terminal);
+    spike::finish();
     if pixel_mouse {
         print!("\x1b[?1016l");
     }
@@ -216,6 +219,8 @@ struct Job {
     phase: f64,
     air: iso::Air,
     marks: iso::Marks,
+    /// When it was asked for.
+    sent: Instant,
 }
 
 /// A drawn frame: the shared-memory slot it is in, and what it was
@@ -223,6 +228,9 @@ struct Job {
 struct Done {
     slot: Option<usize>,
     shown: Shown,
+    /// Timings for the spike recorder.
+    frame: spike::Frame,
+    at: Instant,
 }
 
 /// What wakes the main loop: something typed or clicked, or a frame the
@@ -257,6 +265,8 @@ fn spawn_renderer(wake_tx: std::sync::mpsc::Sender<Wake>) -> std::sync::mpsc::Se
                     job = newer;
                 }
                 let s = job.shown;
+                let queued_ms = job.sent.elapsed().as_secs_f32() * 1000.0;
+                let rt = Instant::now();
                 let len = (s.pw * s.ph * 4) as usize;
                 let slot = kitty::draw_frame(len, |px| {
                     iso::render_into(
@@ -280,7 +290,13 @@ fn spawn_renderer(wake_tx: std::sync::mpsc::Sender<Wake>) -> std::sync::mpsc::Se
                         }
                     }
                 });
-                if wake_tx.send(Wake::Frame(Done { slot, shown: s })).is_err() {
+                let frame = spike::Frame {
+                    queued_ms,
+                    render_ms: rt.elapsed().as_secs_f32() * 1000.0,
+                    landed_ms: 0.0,
+                    laps: spike::take_laps(),
+                };
+                if wake_tx.send(Wake::Frame(Done { slot, shown: s, frame, at: Instant::now() })).is_err() {
                     break;
                 }
             }
@@ -447,6 +463,7 @@ fn request_frame(
         phase,
         air,
         marks,
+        sent: Instant::now(),
     };
     *in_flight = job_tx.send(job).is_ok();
 }
@@ -506,8 +523,9 @@ fn run(terminal: &mut ratatui::DefaultTerminal) -> Result<()> {
         // A finished frame goes up the moment it lands, and the hover is
         // re-resolved through its camera: the world under a still
         // pointer has moved.
-        for done in landed.drain(..) {
+        for mut done in landed.drain(..) {
             in_flight = false;
+            done.frame.landed_ms = done.at.elapsed().as_secs_f32() * 1000.0;
             let (ox, oy, cw, chh) = kitty::world_rect();
             let (cpw, cph) = kitty::cell_px();
             let fits = done.shown.pw == cw as i32 * cpw
@@ -531,12 +549,15 @@ fn run(terminal: &mut ratatui::DefaultTerminal) -> Result<()> {
             // about the last one. The text layer has not changed for a
             // frame landing, so it is not composed again either.
             clock.beat(&app, surface_live);
-            request_frame(&app, &job_tx, &mut last_scene, &mut in_flight, clock.anim_frame, last_tick);
+            spike::timed("request", || {
+                request_frame(&app, &job_tx, &mut last_scene, &mut in_flight, clock.anim_frame, last_tick)
+            });
             let Some(slot) = done.slot else {
                 continue;
             };
             let pt = Instant::now();
             kitty::show_frame(slot, s.pw, s.ph, s.ox, s.oy, &spans);
+            spike::shown(&done.frame, pt.elapsed().as_secs_f32() * 1000.0);
             if std::env::var_os("FISHCLI_ISO_PROF").is_some() {
                 eprintln!("  show: {:.2} ms", pt.elapsed().as_secs_f64() * 1000.0);
             }
@@ -555,11 +576,15 @@ fn run(terminal: &mut ratatui::DefaultTerminal) -> Result<()> {
             // `scan_surface` reads the composed buffer, so whatever the
             // panels covered this frame is already excluded.
             spans = {
+                let dt = Instant::now();
                 let done = terminal.draw(|frame| app.render(frame))?;
-                kitty::scan_surface(done.buffer)
+                let spans = kitty::scan_surface(done.buffer);
+                spike::stage("text", dt.elapsed().as_secs_f32() * 1000.0);
+                spans
             };
             surface_live = !spans.is_empty();
             if spans.is_empty() {
+                spike::hidden();
                 kitty::clear();
                 last_scene = u64::MAX;
                 last_cursor = None;
@@ -613,7 +638,7 @@ fn run(terminal: &mut ratatui::DefaultTerminal) -> Result<()> {
             drained += 1;
             match wake {
                 Wake::Input(Event::Key(key)) => {
-                    app.handle_key(key);
+                    spike::timed("key", || app.handle_key(key));
                     dirty = true;
                 }
                 Wake::Input(Event::Mouse(m)) => {
@@ -623,7 +648,7 @@ fn run(terminal: &mut ratatui::DefaultTerminal) -> Result<()> {
                     ) {
                         mouse_at = Some((m.column, m.row));
                     }
-                    dirty |= handle_mouse(&mut app, shown, m);
+                    dirty |= spike::timed("mouse", || handle_mouse(&mut app, shown, m));
                 }
                 Wake::Input(Event::Resize(..)) => dirty = true,
                 Wake::Input(_) => {}
@@ -632,7 +657,17 @@ fn run(terminal: &mut ratatui::DefaultTerminal) -> Result<()> {
             }
         }
         if last_tick.elapsed() >= TICK_RATE {
-            app.tick();
+            spike::timed("tick", || app.tick());
+            spike::context(|| {
+                format!(
+                    "{:?} at ({}, {}), menu {}, anim tick {}",
+                    app.world.dim,
+                    app.player.x,
+                    app.player.y,
+                    app.menu.is_some(),
+                    app.anim_tick
+                )
+            });
             last_tick = Instant::now();
             dirty = true;
         }
