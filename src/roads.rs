@@ -1,19 +1,23 @@
-//! Country roads: gravel tracks out of every settlement gate and off
-//! both ends of every bridge and off the shore end of every lake
-//! village's causeway, joining neighbours where one is in reach.
+//! Country roads: gravel tracks joining settlements, few enough that a
+//! road means something, and one off the shore end of every lake
+//! village's causeway.
 //!
 //! Step 7 of the order set out at `world::village_roll`: roads read the
 //! settlements, the bridges and the water, and nothing upstream reads
 //! roads. Trees and rocks (step 8) read them to stand clear.
 //!
-//! The network is a Gabriel graph over settlement centres, capped at
-//! `R_LINK`: symmetric, so either end asking gets the same answer. Each
-//! link is routed once by A* over a cost field (water, mountains and
-//! walls are dear but passable, so a road meets a river at a bridge when
-//! one is near and otherwise runs to the bank and is cut there). Gates
-//! with no link and bridge ends with no gate in reach get a stub that
-//! fades into the grass. Routes are memoised globally; the tile query
-//! reads a per-cell raster of distance to the nearest centreline.
+//! The network is the minimum spanning tree of the settlement centres
+//! (links capped at `R_LINK`), plus the odd extra Gabriel link: decided
+//! per pair from the settlements round it, so either end asking gets the
+//! same answer. Each link is routed once by A* over a cost field (water,
+//! mountains and walls are dear but passable, so a road meets a river at
+//! a bridge when one is near and otherwise runs to the bank and is cut
+//! there). Shorter links are laid first, and a longer one out of the same
+//! settlement follows their track where it heads the same way. Gates with
+//! no link and every bridge end get a short apron that fades into the
+//! grass; a bridge carries a road only when a link is routed over it.
+//! Routes are memoised globally; the tile query reads a per-cell raster
+//! of distance to the nearest centreline.
 
 use crate::world::{self, PVillage, Tile, VillageKind};
 use std::collections::HashMap;
@@ -23,8 +27,10 @@ use std::sync::{Arc, Mutex, OnceLock, RwLock};
 const RC: i32 = 128;
 /// Longest road between two settlement centres.
 const R_LINK: f32 = 280.0;
-/// How far a bridge end looks for a gate to run to.
-const R_BRIDGE: f32 = 150.0;
+/// Percent of the links off the spanning tree that are made anyway.
+const EXTRA_PCT: u32 = 10;
+/// Length of the cleared apron at a gate or bridge end with no road.
+const STUB: f32 = 9.0;
 /// A* search box past the endpoints.
 const MARGIN: i32 = 40;
 /// Straight run out of a gate or off a bridge before the route takes over.
@@ -223,6 +229,53 @@ struct Plan {
 
 static PLANS: Memo<(i32, i32), Arc<Plan>> = OnceLock::new();
 
+/// Total order on links: shorter first, ties on the ends.
+fn link_order(p: &Place, q: &Place) -> (i64, (i32, i32), (i32, i32)) {
+    let (dx, dy) = ((p.x - q.x) as i64, (p.y - q.y) as i64);
+    let (a, b) = if p.id() <= q.id() { (p.id(), q.id()) } else { (q.id(), p.id()) };
+    (dx * dx + dy * dy, a, b)
+}
+
+fn link_hash(p: &Place, q: &Place, seed: u32) -> u32 {
+    let (_, a, b) = link_order(p, q);
+    world::hash2(a.0 ^ b.0.rotate_left(16), a.1 ^ b.1.rotate_left(16), seed ^ 0x3E1D_7A11)
+}
+
+/// Whether `p`-`q` is on the minimum spanning tree of the settlements:
+/// true unless the two are already joined by links that all come
+/// earlier in `link_order`. Only settlements near the pair are looked
+/// at, which can keep a link the whole tree would drop but never drops
+/// one it needs, so the network stays as connected as the full graph.
+/// Symmetric: the window is centred on the pair.
+fn in_tree(p: &Place, q: &Place, seed: u32) -> bool {
+    let key = link_order(p, q);
+    let d = (key.0 as f32).sqrt();
+    let (mx, my) = ((p.x + q.x) / 2, (p.y + q.y) / 2);
+    let r = (d * 1.25) as i32 + 20;
+    let ps = places_in(mx - r, my - r, mx + r, my + r, seed, false);
+    let n = ps.len();
+    let mut root: Vec<usize> = (0..n).collect();
+    fn find(r: &mut [usize], mut i: usize) -> usize {
+        while r[i] != i {
+            r[i] = r[r[i]];
+            i = r[i];
+        }
+        i
+    }
+    for i in 0..n {
+        for j in i + 1..n {
+            if link_order(&ps[i], &ps[j]) < key {
+                let (a, b) = (find(&mut root, i), find(&mut root, j));
+                root[a] = b;
+            }
+        }
+    }
+    let (Some(ip), Some(iq)) = (ps.iter().position(|c| c.id() == p.id()), ps.iter().position(|c| c.id() == q.id())) else {
+        return true;
+    };
+    find(&mut root, ip) != find(&mut root, iq)
+}
+
 fn plan(p: &Place, seed: u32) -> Arc<Plan> {
     let p = *p;
     memo_get(&PLANS, seed, &p.id(), 50_000, move || {
@@ -241,6 +294,10 @@ fn plan(p: &Place, seed: u32) -> Arc<Plan> {
             let m = ((p.x + q.x) as f32 * 0.5, (p.y + q.y) as f32 * 0.5);
             let rr = d * 0.5 * 0.98;
             if near.iter().any(|c| c.id() != p.id() && c.id() != q.id() && dist(fpos(c), m) < rr) {
+                continue;
+            }
+            // Sparse: the spanning tree, and now and then one more.
+            if !in_tree(&p, q, seed) && link_hash(&p, q, seed) % 100 >= EXTRA_PCT {
                 continue;
             }
             let mine = best_gate(&p, q.x as f32, q.y as f32);
@@ -266,6 +323,8 @@ struct RP {
     bonus: f32,
     /// False where the route crosses something a road cannot stand on.
     live: bool,
+    /// On a stretch laid over an earlier road, which owns its props.
+    shared: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -293,6 +352,9 @@ struct Ctx {
     boxes: Vec<(i32, i32, i32, i32)>,
     /// Mine entrances and portals, which a road goes round.
     holes: Vec<(i32, i32)>,
+    /// Tiles an earlier road already runs over, which a later one would
+    /// rather follow than lay a second track beside.
+    worn: HashMap<(i32, i32), (usize, usize, f32)>,
 }
 
 impl Ctx {
@@ -308,7 +370,7 @@ impl Ctx {
                 holes.extend(world::entrance_anchors_pub(cx, cy, seed).iter().copied());
             }
         }
-        Ctx { seed, boxes, holes }
+        Ctx { seed, boxes, holes, worn: HashMap::new() }
     }
 
     /// The axis a bridge deck here runs along: 1 east-west, 2 north-south.
@@ -357,7 +419,12 @@ impl Ctx {
         }
         // Low hills of cost, which is what makes a road wander.
         let n = world::value_noise_2d(x, y, seed ^ 0x70AD_0001, 0.022);
-        1.3 + 0.8 * n + ht.marsh as f32 / 255.0 * 1.5
+        let c = 1.3 + 0.8 * n + ht.marsh as f32 / 255.0 * 1.5;
+        // Never exactly 1: that is a deck.
+        if self.worn.contains_key(&(x, y)) {
+            return (c * 0.3).clamp(0.4, 0.95);
+        }
+        c
     }
 }
 
@@ -419,7 +486,7 @@ fn route(a: (i32, i32), b: (i32, i32), ctx: &Ctx) -> Vec<(i32, i32)> {
             }
             let cj = tc(j, nx, ny, &mut cost);
             // Onto and off a deck only along the span, as the player can.
-            if ci < 1.01 || cj < 1.01 {
+            if ci == 1.0 || cj == 1.0 {
                 let (ai, aj) = (ax(i, x, y), ax(j, nx, ny));
                 let along = |a: u8| a == 0 || (a == 1 && ey == 0) || (a == 2 && ex == 0);
                 if !along(ai) || !along(aj) {
@@ -468,12 +535,14 @@ fn apron(x: f32, y: f32, dx: f32, dy: f32, n: usize) -> Vec<(f32, f32)> {
 
 /// A whole road: the apron out of `a`, the route, and the apron into `b`
 /// (or the bare route end for a stub). `fade` ramps strength down over
-/// the far end.
+/// the far end. Where the route runs along one of `prior` it is laid on
+/// that road's own centreline, so the two read as one track.
 fn build_road(
     key: RoadKey,
     a: ((f32, f32), (f32, f32)),
     b: ((f32, f32), Option<(f32, f32)>),
     fade: Option<(f32, f32)>,
+    prior: &[Arc<Road>],
     seed: u32,
 ) -> Road {
     let ((ax, ay), (adx, ady)) = a;
@@ -488,18 +557,77 @@ fn build_road(
     let tb = tail[0];
     let (x0, y0) = (ha.0.min(tb.0) as i32, ha.1.min(tb.1) as i32);
     let (x1, y1) = (ha.0.max(tb.0) as i32, ha.1.max(tb.1) as i32);
-    let ctx = Ctx::new(x0 - MARGIN, y0 - MARGIN, x1 + MARGIN, y1 + MARGIN, seed);
+    let mut ctx = Ctx::new(x0 - MARGIN, y0 - MARGIN, x1 + MARGIN, y1 + MARGIN, seed);
+    let (bx0, by0) = ((x0 - MARGIN) as f32, (y0 - MARGIN) as f32);
+    let (bx1, by1) = ((x1 + MARGIN) as f32, (y1 + MARGIN) as f32);
+    for (ri, r) in prior.iter().enumerate() {
+        if r.bbox.0 > bx1 || r.bbox.2 < bx0 || r.bbox.1 > by1 || r.bbox.3 < by0 {
+            continue;
+        }
+        for (pi, p) in r.pts.iter().enumerate() {
+            if !p.live || p.s < 0.95 {
+                continue;
+            }
+            let (cx, cy) = (p.x.round() as i32, p.y.round() as i32);
+            for ty in cy - 1..=cy + 1 {
+                for tx in cx - 1..=cx + 1 {
+                    let d = (tx as f32 - p.x).hypot(ty as f32 - p.y);
+                    if d > 1.2 {
+                        continue;
+                    }
+                    let e = ctx.worn.entry((tx, ty)).or_insert((ri, pi, d));
+                    if d < e.2 {
+                        *e = (ri, pi, d);
+                    }
+                }
+            }
+        }
+    }
     let r = route((ha.0.round() as i32, ha.1.round() as i32), (tb.0.round() as i32, tb.1.round() as i32), &ctx);
-    let mid: Vec<(f32, f32)> = r.iter().map(|&(x, y)| (x as f32, y as f32)).collect();
+    let inner: &[(i32, i32)] = if r.len() > 2 { &r[1..r.len() - 1] } else { &[] };
+    // Runs along an earlier road take that road's own points.
+    let mut mid: Vec<(f32, f32)> = Vec::new();
+    let mut mid_shared: Vec<bool> = Vec::new();
+    let mut k = 0;
+    while k < inner.len() {
+        let w = ctx.worn.get(&inner[k]).copied();
+        let mut e = k + 1;
+        if let Some((ri, _, _)) = w {
+            while e < inner.len() && ctx.worn.get(&inner[e]).is_some_and(|v| v.0 == ri) {
+                e += 1;
+            }
+        }
+        match w {
+            Some((ri, p0, _)) if e - k >= 4 => {
+                let p1 = ctx.worn[&inner[e - 1]].1;
+                let pts = &prior[ri].pts;
+                let run: Vec<(f32, f32)> = if p0 <= p1 {
+                    pts[p0..=p1].iter().map(|p| (p.x, p.y)).collect()
+                } else {
+                    pts[p1..=p0].iter().rev().map(|p| (p.x, p.y)).collect()
+                };
+                mid_shared.extend(std::iter::repeat(true).take(run.len()));
+                mid.extend(run);
+            }
+            _ => {
+                for &(x, y) in &inner[k..e] {
+                    mid.push((x as f32, y as f32));
+                    mid_shared.push(false);
+                }
+            }
+        }
+        k = e;
+    }
     let n_head = head.len();
     let mut raw: Vec<(f32, f32)> = Vec::new();
     raw.append(&mut head);
-    if mid.len() > 2 {
-        raw.extend_from_slice(&mid[1..mid.len() - 1]);
-    }
+    let mut shared = vec![false; raw.len()];
+    raw.extend_from_slice(&mid);
+    shared.extend_from_slice(&mid_shared);
     let n_tail = tail.len();
     raw.append(&mut tail);
     let n = raw.len();
+    shared.resize(n, false);
     let blocked = |p: (f32, f32)| ctx.cost(p.0.round() as i32, p.1.round() as i32) >= BLOCK;
     let deck = |p: (f32, f32)| world::hydro_at(p.0.round() as i32, p.1.round() as i32, seed).bridge != 0;
     // Pinned: the aprons, and anything near a bridge, so the road meets
@@ -510,6 +638,9 @@ fn build_road(
             for j in i.saturating_sub(3)..(i + 4).min(n) {
                 pin[j] = true;
             }
+        }
+        if shared[i] {
+            pin[i] = true;
         }
     }
     let mut pts = raw.clone();
@@ -577,7 +708,14 @@ fn build_road(
                 None => 1.0,
             };
             let near_end = i < APRON + 2 || (bdir.is_some() && i + APRON + 2 >= n);
-            RP { x, y, s, bonus: if near_end { 2.0 } else { 0.0 }, live: ctx.standable(x.round() as i32, y.round() as i32) }
+            RP {
+                x,
+                y,
+                s,
+                bonus: if near_end { 2.0 } else { 0.0 },
+                live: ctx.standable(x.round() as i32, y.round() as i32),
+                shared: shared[i],
+            }
         })
         .collect();
     let mut bbox = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
@@ -590,7 +728,8 @@ fn build_road(
         let (nx, ny) = normal(&rp, i);
         ((rp[i].x + nx * side * off).round() as i32, (rp[i].y + ny * side * off).round() as i32)
     };
-    if n > APRON + 2 {
+    // Posts only on roads that go somewhere.
+    if n > APRON + 2 && matches!(key, RoadKey::Link(..)) {
         let side = if kh & 1 == 0 { 1.0 } else { -1.0 };
         signs.push(side_tile(4, side, 2.8));
         if bdir.is_some() {
@@ -639,7 +778,7 @@ fn fences_for(rp: &[RP], kh: u32) -> Vec<(i32, i32, bool)> {
         if i0 + len + 3 >= rp.len() - 16 {
             continue;
         }
-        if !rp[i0 - 2..i0 + len + 3].iter().all(|p| p.live && p.s > 0.95) {
+        if !rp[i0 - 2..i0 + len + 3].iter().all(|p| p.live && p.s > 0.95 && !p.shared) {
             continue;
         }
         // Only along a fairly straight stretch.
@@ -679,11 +818,23 @@ fn link_road(p: &Place, ga: usize, q: &Place, gb: usize, seed: u32) -> Arc<Road>
     memo_get(&ROADS, seed, &key, 20_000, move || {
         let a = p.gates()[ga];
         let b = q.gates()[gb];
+        // The shorter links out of either end are laid first, and this
+        // one shares their track where it runs the same way.
+        let me = link_order(&p, &q);
+        let mut prior = Vec::new();
+        for x in [p, q] {
+            for &(r, gx, gr) in &plan(&x, seed).links {
+                if link_order(&x, &r) < me {
+                    prior.push(link_road(&x, gx, &r, gr, seed));
+                }
+            }
+        }
         Arc::new(build_road(
             key,
             ((a.x as f32, a.y as f32), (a.dx as f32, a.dy as f32)),
             ((b.x as f32, b.y as f32), Some((b.dx as f32, b.dy as f32))),
             None,
+            &prior,
             seed,
         ))
     })
@@ -704,12 +855,13 @@ fn stub_road(p: &Place, gi: usize, seed: u32) -> Arc<Road> {
     memo_get(&ROADS, seed, &key, 20_000, move || {
         let g = p.gates()[gi];
         let h = key_hash(&key, seed);
-        let t = stub_target(g.x as f32, g.y as f32, g.dx as f32, g.dy as f32, h, 38.0, 34.0);
+        let t = stub_target(g.x as f32, g.y as f32, g.dx as f32, g.dy as f32, h, STUB, 2.0);
         Arc::new(build_road(
             key,
             ((g.x as f32, g.y as f32), (g.dx as f32, g.dy as f32)),
             ((t.0.round(), t.1.round()), None),
-            Some((0.45, 1.0)),
+            Some((0.3, 1.0)),
+            &[],
             seed,
         ))
     })
@@ -727,32 +879,30 @@ fn bridge_end(b: &crate::hydro::BridgeSite, side: i8) -> ((f32, f32), (f32, f32)
     }
 }
 
-/// Where a road off a bridge end goes: the nearest gate on its own side,
-/// or a stub.
+/// Where the apron off a bridge end stops. A road that crosses the
+/// bridge is a settlement link routed over the deck; this is only the
+/// clearing that keeps the ends from being shut in by trees.
 fn bridge_target(b: &crate::hydro::BridgeSite, side: i8, seed: u32) -> ((f32, f32), Option<(f32, f32)>) {
     let ((ex, ey), (dx, dy)) = bridge_end(b, side);
-    match nearest_gate(ex, ey, dx, dy, seed) {
-        Some((pos, dir)) if !b.broken => (pos, Some(dir)),
-        _ => {
-            let h = world::hash2(b.x, b.y, seed ^ 0xB21D_6E00 ^ side as u32);
-            let (lo, span) = if b.broken { (10.0, 6.0) } else { (30.0, 26.0) };
-            let t = stub_target(ex, ey, dx, dy, h, lo, span);
-            ((t.0.round(), t.1.round()), None)
-        }
-    }
+    let h = world::hash2(b.x, b.y, seed ^ 0xB21D_6E00 ^ side as u32);
+    let t = stub_target(ex, ey, dx, dy, h, STUB, 2.0);
+    ((t.0.round(), t.1.round()), None)
 }
 
-/// The gate within `R_BRIDGE` of `(ex, ey)`, ahead along `(dx, dy)`,
+/// How far a causeway landing looks for a gate to run its road to.
+const R_LANDING: f32 = 150.0;
+
+/// The gate within `R_LANDING` of `(ex, ey)`, ahead along `(dx, dy)`,
 /// that a road leaving there would run to.
 fn nearest_gate(ex: f32, ey: f32, dx: f32, dy: f32, seed: u32) -> Option<((f32, f32), (f32, f32))> {
-    let r = R_BRIDGE as i32;
+    let r = R_LANDING as i32;
     let (cx, cy) = (ex as i32, ey as i32);
     let mut best: Option<(f32, (f32, f32), (f32, f32))> = None;
     for p in places_in(cx - r - 40, cy - r - 40, cx + r + 40, cy + r + 40, seed, false) {
         for g in p.gates() {
             let (vx, vy) = (g.x as f32 - ex, g.y as f32 - ey);
             let d = vx.hypot(vy);
-            if d > R_BRIDGE || vx * dx + vy * dy < 0.3 * d {
+            if d > R_LANDING || vx * dx + vy * dy < 0.3 * d {
                 continue;
             }
             // A gate that faces the bridge beats one round the back.
@@ -773,14 +923,8 @@ fn bridge_road(b: &crate::hydro::BridgeSite, side: i8, seed: u32) -> Arc<Road> {
         let (start, dir) = bridge_end(&b, side);
         let (to, tdir) = bridge_target(&b, side, seed);
         // A broken bridge keeps an overgrown stub.
-        let fade = if tdir.is_some() {
-            None
-        } else if b.broken {
-            Some((0.0, 0.65))
-        } else {
-            Some((0.45, 1.0))
-        };
-        Arc::new(build_road(key, (start, dir), (to, tdir), fade, seed))
+        let fade = if b.broken { Some((0.0, 0.65)) } else { Some((0.3, 1.0)) };
+        Arc::new(build_road(key, (start, dir), (to, tdir), fade, &[], seed))
     })
 }
 
@@ -810,7 +954,7 @@ fn causeway_road(p: &Place, c: &world::Causeway, seed: u32) -> Arc<Road> {
         let (start, dir) = causeway_end(c);
         let (to, tdir) = causeway_target(p, c, seed);
         let fade = if tdir.is_some() { None } else { Some((0.45, 1.0)) };
-        Arc::new(build_road(key, (start, dir), (to, tdir), fade, seed))
+        Arc::new(build_road(key, (start, dir), (to, tdir), fade, &[], seed))
     })
 }
 
@@ -898,7 +1042,7 @@ fn roads_for(x0: i32, y0: i32, x1: i32, y1: i32, seed: u32) -> Vec<Arc<Road>> {
         }
         for &gi in &pl.stubs {
             let g = gates[gi];
-            if hits(g.x as f32, g.y as f32, g.x as f32, g.y as f32, pad + 80.0) {
+            if hits(g.x as f32, g.y as f32, g.x as f32, g.y as f32, pad + STUB + 4.0) {
                 out.push(stub_road(&p, gi, seed));
             }
         }
@@ -917,7 +1061,7 @@ fn roads_for(x0: i32, y0: i32, x1: i32, y1: i32, seed: u32) -> Vec<Arc<Road>> {
             out.push(causeway_road(&p, &c, seed));
         }
     }
-    let rb = R_BRIDGE as i32 + MARGIN + 16;
+    let rb = STUB as i32 + MARGIN + 16;
     for b in live_bridges(x0 - rb, y0 - rb, x1 + rb, y1 + rb, seed) {
         for side in [-1i8, 1] {
             let ((ex, ey), _) = bridge_end(&b, side);
@@ -1707,6 +1851,204 @@ mod tests {
                     _ => {}
                 }
             }
+        }
+    }
+
+    /// Roads are few: a small share of the land, and a settlement sends
+    /// out one or two, not one per neighbour and per gate.
+    #[test]
+    fn roads_are_sparse() {
+        use rayon::prelude::*;
+        for seed in SEEDS {
+            let (x0, y0, x1, y1) = AREA;
+            let (land, road) = (y0..y1)
+                .into_par_iter()
+                .step_by(3)
+                .map(|y| {
+                    let mut c = (0u64, 0u64);
+                    for x in x0..x1 {
+                        if world::cached_water_body_at(x, y, seed) || world::mountain_at(x, y, seed).is_some() {
+                            continue;
+                        }
+                        c.0 += 1;
+                        c.1 += (road_tile(x, y, seed) == Some(Tile::Path)) as u64;
+                    }
+                    c
+                })
+                .reduce(|| (0, 0), |a, b| (a.0 + b.0, a.1 + b.1));
+            let pct = road as f64 * 100.0 / land as f64;
+            // Was 4.7% and 2.8% with a road per neighbour, gate and bridge end.
+            assert!(pct < 2.5, "seed {seed:#x}: {pct:.2}% of the land is road");
+            let ps = places(seed);
+            let deg: Vec<usize> = ps.iter().map(|p| plan(p, seed).links.len()).collect();
+            let mean = deg.iter().sum::<usize>() as f32 / ps.len() as f32;
+            assert!(mean <= 2.5, "seed {seed:#x}: {mean:.2} links a settlement: {deg:?}");
+            assert!(deg.iter().all(|&d| d <= 4), "seed {seed:#x}: {deg:?}");
+        }
+    }
+
+    /// Sparse but whole: any two settlements the old graph of links in
+    /// reach could join are still joined, through other settlements if
+    /// need be. Lake villages have no gates and are left out.
+    #[test]
+    fn every_settlement_reaches_the_network() {
+        for seed in SEEDS {
+            let (x0, y0, x1, y1) = AREA;
+            // Links run out of the area; follow them a fair way.
+            let m = 2 * R_LINK as i32;
+            let ps = places_in(x0 - m, y0 - m, x1 + m, y1 + m, seed, false);
+            let n = ps.len();
+            let ix = |id: (i32, i32)| ps.iter().position(|p| p.id() == id);
+            fn find(r: &mut [usize], mut i: usize) -> usize {
+                while r[i] != i {
+                    r[i] = r[r[i]];
+                    i = r[i];
+                }
+                i
+            }
+            let mut net: Vec<usize> = (0..n).collect();
+            let mut reach: Vec<usize> = (0..n).collect();
+            for (i, p) in ps.iter().enumerate() {
+                for l in &plan(p, seed).links {
+                    if let Some(j) = ix(l.0.id()) {
+                        let (a, b) = (find(&mut net, i), find(&mut net, j));
+                        net[a] = b;
+                    }
+                }
+                for (j, q) in ps.iter().enumerate() {
+                    if dist(fpos(p), fpos(q)) <= R_LINK {
+                        let (a, b) = (find(&mut reach, i), find(&mut reach, j));
+                        reach[a] = b;
+                    }
+                }
+            }
+            let inner: Vec<usize> = (0..n).filter(|&i| (x0..=x1).contains(&ps[i].x) && (y0..=y1).contains(&ps[i].y)).collect();
+            let mut groups = std::collections::HashSet::new();
+            for &i in &inner {
+                groups.insert(find(&mut net, i));
+                for &j in &inner {
+                    if find(&mut reach, i) == find(&mut reach, j) {
+                        assert_eq!(find(&mut net, i), find(&mut net, j), "seed {seed:#x}: {:?} and {:?} are cut off", ps[i].id(), ps[j].id());
+                    }
+                }
+            }
+            eprintln!("seed {seed:#x}: {} settlements in {} networks", inner.len(), groups.len());
+        }
+    }
+
+    /// Two roads that run the same way share one track: little of any
+    /// road runs alongside another a couple of tiles off.
+    #[test]
+    fn roads_do_not_run_side_by_side() {
+        for seed in SEEDS {
+            let (x0, y0, x1, y1) = AREA;
+            let rs: Vec<Arc<Road>> = roads_for(x0, y0, x1, y1, seed).into_iter().filter(|r| r.pts.len() > 2 * STUB as usize).collect();
+            let (mut beside, mut all) = (0, 0);
+            for (i, a) in rs.iter().enumerate() {
+                for p in a.pts.iter().filter(|p| p.live) {
+                    all += 1;
+                    let alongside = rs.iter().enumerate().any(|(j, b)| {
+                        j != i && p.x >= b.bbox.0 - 4.0 && p.x <= b.bbox.2 + 4.0 && p.y >= b.bbox.1 - 4.0 && p.y <= b.bbox.3 + 4.0 && {
+                            let d = dist_to(b, p.x, p.y);
+                            d > 1.5 && d < 4.0
+                        }
+                    });
+                    beside += alongside as usize;
+                }
+            }
+            let pct = beside as f32 * 100.0 / all.max(1) as f32;
+            eprintln!("seed {seed:#x}: {beside} of {all} road points ({pct:.1}%) run beside another road");
+            assert!(pct < 3.0, "seed {seed:#x}: {pct:.1}% of road runs beside another");
+        }
+    }
+
+    /// How much of the land is road, and what each settlement sends out,
+    /// over `AREA` on both seeds. Cells are built cold, one at a time on
+    /// one thread, and timed. `-- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn road_survey() {
+        use rayon::prelude::*;
+        for seed in SEEDS {
+            let (x0, y0, x1, y1) = AREA;
+            let mut ms: Vec<f64> = Vec::new();
+            for cy in y0.div_euclid(RC)..=y1.div_euclid(RC) {
+                for cx in x0.div_euclid(RC)..=x1.div_euclid(RC) {
+                    let t = std::time::Instant::now();
+                    cell(cx, cy, seed);
+                    ms.push(t.elapsed().as_secs_f64() * 1e3);
+                }
+            }
+            let rows: Vec<[u64; 5]> = (y0..y1)
+                .into_par_iter()
+                .map(|y| {
+                    let mut c = [0u64; 5];
+                    for x in x0..x1 {
+                        if world::cached_water_body_at(x, y, seed) || world::mountain_at(x, y, seed).is_some() {
+                            continue;
+                        }
+                        c[0] += 1;
+                        match road_tile(x, y, seed) {
+                            Some(Tile::Path) => c[1] += 1,
+                            Some(Tile::RoadFence) => c[2] += 1,
+                            Some(Tile::Lamppost) => c[3] += 1,
+                            Some(Tile::Signpost) => c[4] += 1,
+                            _ => {}
+                        }
+                    }
+                    c
+                })
+                .collect();
+            let mut c = [0u64; 5];
+            for r in &rows {
+                for i in 0..5 {
+                    c[i] += r[i];
+                }
+            }
+            let ps = places(seed);
+            let links: usize = ps.iter().map(|p| plan(p, seed).links.len()).sum();
+            let stubs: usize = ps.iter().map(|p| plan(p, seed).stubs.len()).sum();
+            let n = ps.len().max(1) as f32;
+            // Centreline points by kind, for every road the area touches.
+            let mut kinds = [0usize; 3];
+            let mut counts = [0usize; 3];
+            let mut shared = 0;
+            let mut seen = std::collections::HashSet::new();
+            let rs = roads_for(x0, y0, x1, y1, seed);
+            if let Some(m) = ROADS.get() {
+                for (k, r) in m.lock().unwrap().iter() {
+                    if k.0 != seed || !rs.iter().any(|q| Arc::ptr_eq(q, r)) || !seen.insert(k.1) {
+                        continue;
+                    }
+                    let i = match k.1 {
+                        RoadKey::Link(..) => 0,
+                        RoadKey::Stub(..) => 1,
+                        RoadKey::Bridge(..) => 2,
+                    };
+                    kinds[i] += r.pts.iter().filter(|p| p.live && p.s > 0.3).count();
+                    counts[i] += 1;
+                    shared += r.pts.iter().filter(|p| p.shared).count();
+                }
+            }
+            eprintln!("  centreline tiles: links {} ({}), stubs {} ({}), bridge roads {} ({}); {shared} laid on an earlier road", kinds[0], counts[0], kinds[1], counts[1], kinds[2], counts[2]);
+            ms.sort_by(|a, b| a.total_cmp(b));
+            let total: f64 = ms.iter().sum();
+            eprintln!(
+                "seed {seed:#x}: road {:.2}% of {} land tiles ({} road); fences {} lamps {} signs {}; {} places, {:.2} links and {:.2} stubs each; {} cells cold: total {:.0} ms, median {:.0}, max {:.0}",
+                c[1] as f64 * 100.0 / c[0] as f64,
+                c[0],
+                c[1],
+                c[2],
+                c[3],
+                c[4],
+                ps.len(),
+                links as f32 / n,
+                stubs as f32 / n,
+                ms.len(),
+                total,
+                ms[ms.len() / 2],
+                ms[ms.len() - 1]
+            );
         }
     }
 
