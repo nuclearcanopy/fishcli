@@ -1,5 +1,6 @@
 //! Country roads: gravel tracks out of every settlement gate and off
-//! both ends of every bridge, joining neighbours where one is in reach.
+//! both ends of every bridge and off the shore end of every lake
+//! village's causeway, joining neighbours where one is in reach.
 //!
 //! Step 7 of the order set out at `world::village_roll`: roads read the
 //! settlements, the bridges and the water, and nothing upstream reads
@@ -272,6 +273,7 @@ enum RoadKey {
     Link((i32, i32), (i32, i32)),
     Stub((i32, i32), usize),
     Bridge((i32, i32), i8),
+    Causeway((i32, i32)),
 }
 
 pub struct Road {
@@ -605,6 +607,7 @@ fn key_hash(k: &RoadKey, seed: u32) -> u32 {
         RoadKey::Link(p, q) => (p.0 ^ q.0.rotate_left(16), p.1 ^ q.1.rotate_left(16), 1),
         RoadKey::Stub(p, g) => (p.0, p.1, 2 + g as i32 * 7),
         RoadKey::Bridge(p, s) => (p.0, p.1, 40 + s as i32),
+        RoadKey::Causeway(p) => (p.0, p.1, 60),
     };
     world::hash2(a, b, seed ^ (c as u32).wrapping_mul(0x9E37_79B9))
 }
@@ -728,6 +731,20 @@ fn bridge_end(b: &crate::hydro::BridgeSite, side: i8) -> ((f32, f32), (f32, f32)
 /// or a stub.
 fn bridge_target(b: &crate::hydro::BridgeSite, side: i8, seed: u32) -> ((f32, f32), Option<(f32, f32)>) {
     let ((ex, ey), (dx, dy)) = bridge_end(b, side);
+    match nearest_gate(ex, ey, dx, dy, seed) {
+        Some((pos, dir)) if !b.broken => (pos, Some(dir)),
+        _ => {
+            let h = world::hash2(b.x, b.y, seed ^ 0xB21D_6E00 ^ side as u32);
+            let (lo, span) = if b.broken { (10.0, 6.0) } else { (30.0, 26.0) };
+            let t = stub_target(ex, ey, dx, dy, h, lo, span);
+            ((t.0.round(), t.1.round()), None)
+        }
+    }
+}
+
+/// The gate within `R_BRIDGE` of `(ex, ey)`, ahead along `(dx, dy)`,
+/// that a road leaving there would run to.
+fn nearest_gate(ex: f32, ey: f32, dx: f32, dy: f32, seed: u32) -> Option<((f32, f32), (f32, f32))> {
     let r = R_BRIDGE as i32;
     let (cx, cy) = (ex as i32, ey as i32);
     let mut best: Option<(f32, (f32, f32), (f32, f32))> = None;
@@ -746,15 +763,7 @@ fn bridge_target(b: &crate::hydro::BridgeSite, side: i8, seed: u32) -> ((f32, f3
             }
         }
     }
-    match best {
-        Some((_, pos, dir)) if !b.broken => (pos, Some(dir)),
-        _ => {
-            let h = world::hash2(b.x, b.y, seed ^ 0xB21D_6E00 ^ side as u32);
-            let (lo, span) = if b.broken { (10.0, 6.0) } else { (30.0, 26.0) };
-            let t = stub_target(ex, ey, dx, dy, h, lo, span);
-            ((t.0.round(), t.1.round()), None)
-        }
-    }
+    best.map(|(_, pos, dir)| (pos, dir))
 }
 
 fn bridge_road(b: &crate::hydro::BridgeSite, side: i8, seed: u32) -> Arc<Road> {
@@ -773,6 +782,42 @@ fn bridge_road(b: &crate::hydro::BridgeSite, side: i8, seed: u32) -> Arc<Road> {
         };
         Arc::new(build_road(key, (start, dir), (to, tdir), fade, seed))
     })
+}
+
+/// Where a lake village's causeway comes ashore, between its two lanes,
+/// and the way a road leaves it.
+fn causeway_end(c: &world::Causeway) -> ((f32, f32), (f32, f32)) {
+    let [(ax, ay), (bx, by)] = c.land;
+    (((ax + bx) as f32 * 0.5, (ay + by) as f32 * 0.5), (c.dir.0 as f32, c.dir.1 as f32))
+}
+
+/// Where the road off a causeway goes: the nearest gate ahead, or a stub.
+fn causeway_target(p: &Place, c: &world::Causeway, seed: u32) -> ((f32, f32), Option<(f32, f32)>) {
+    let ((ex, ey), (dx, dy)) = causeway_end(c);
+    match nearest_gate(ex, ey, dx, dy, seed) {
+        Some((pos, dir)) => (pos, Some(dir)),
+        None => {
+            let h = world::hash2(p.x, p.y, seed ^ 0xCA05_E3A7);
+            let t = stub_target(ex, ey, dx, dy, h, 30.0, 26.0);
+            ((t.0.round(), t.1.round()), None)
+        }
+    }
+}
+
+fn causeway_road(p: &Place, c: &world::Causeway, seed: u32) -> Arc<Road> {
+    let key = RoadKey::Causeway(p.id());
+    memo_get(&ROADS, seed, &key, 20_000, || {
+        let (start, dir) = causeway_end(c);
+        let (to, tdir) = causeway_target(p, c, seed);
+        let fade = if tdir.is_some() { None } else { Some((0.45, 1.0)) };
+        Arc::new(build_road(key, (start, dir), (to, tdir), fade, seed))
+    })
+}
+
+/// A lake village's causeway, as the world planned it.
+fn causeway_for(p: &Place, seed: u32) -> Option<Arc<world::Causeway>> {
+    let v = PVillage { ax: p.x, ay: p.y, kind: VillageKind::Floating, hash: p.hash };
+    world::causeway_of(&v, seed)
 }
 
 /// Bridges a road may be laid off: still standing in the world, which
@@ -856,6 +901,20 @@ fn roads_for(x0: i32, y0: i32, x1: i32, y1: i32, seed: u32) -> Vec<Arc<Road>> {
             if hits(g.x as f32, g.y as f32, g.x as f32, g.y as f32, pad + 80.0) {
                 out.push(stub_road(&p, gi, seed));
             }
+        }
+    }
+    // Off the shore end of each lake village's causeway.
+    for p in places_in(x0 - reach, y0 - reach, x1 + reach, y1 + reach, seed, true) {
+        if p.kind != PlaceKind::Floating {
+            continue;
+        }
+        let Some(c) = causeway_for(&p, seed) else {
+            continue;
+        };
+        let ((ex, ey), _) = causeway_end(&c);
+        let (t, _) = causeway_target(&p, &c, seed);
+        if hits(ex.min(t.0), ey.min(t.1), ex.max(t.0), ey.max(t.1), pad) {
+            out.push(causeway_road(&p, &c, seed));
         }
     }
     let rb = R_BRIDGE as i32 + MARGIN + 16;
