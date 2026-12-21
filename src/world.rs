@@ -136,7 +136,7 @@ fn cached_water_info(x: i32, y: i32, seed: u32) -> CellWaterInfo {
     })
 }
 
-fn cached_water_body_at(x: i32, y: i32, seed: u32) -> bool {
+pub(crate) fn cached_water_body_at(x: i32, y: i32, seed: u32) -> bool {
     cached_water_info(x, y, seed).in_water
 }
 
@@ -573,6 +573,11 @@ pub enum Tile {
     /// the dark deep-water background tiles you walk on in atlantis
     DeepWater,
     Anemone,
+    /// Low wooden fence on a country road's verge. Non-walkable.
+    RoadFence,
+    /// Fingerpost at a gate, a bridge end or a fork. Non-walkable; `x`
+    /// reads where its fingers point (`roads::signpost_at`).
+    Signpost,
 }
 
 impl Tile {
@@ -655,6 +660,8 @@ impl Tile {
             Tile::Mountain => "Mountain",
             Tile::MountainSnow => "MountainSnow",
             Tile::MountainEntrance => "MountainEntrance",
+            Tile::RoadFence => "RoadFence",
+            Tile::Signpost => "Signpost",
         }
     }
 
@@ -1086,6 +1093,9 @@ impl World {
         // mine entrances anchor on rocky/rugged surface tiles; check before
         // trees/rocks so the structure wins the cell.
         if let Some(t) = mine_entrance_tile_at(x, y, self.seed) {
+            return t;
+        }
+        if let Some(t) = crate::roads::road_tile(x, y, self.seed) {
             return t;
         }
         // trees first: shoreline trees can plant their roots in the very
@@ -2473,7 +2483,7 @@ pub const WRECKAGE_PORTAL_XY: (i32, i32) = (0, 22);
 /// now. Wider than any settlement's gate, and wider than two lake
 /// villages side by side, so the neighbouring cells are all a sweep
 /// ever has to look at.
-const PV_CELL: i32 = 120;
+pub(crate) const PV_CELL: i32 = 120;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum VillageKind {
@@ -3089,7 +3099,7 @@ fn village_roll_uncached(ccx: i32, ccy: i32, seed: u32) -> Option<PVillage> {
 /// So when two settlements stand in each other, the one with the larger
 /// hash keeps its ground. The comparison is on the raw roll and never on
 /// the resolved answer, so it cannot recurse and both sides agree.
-fn village_in_cell(ccx: i32, ccy: i32, seed: u32) -> Option<PVillage> {
+pub(crate) fn village_in_cell(ccx: i32, ccy: i32, seed: u32) -> Option<PVillage> {
     let key = pack_xy(ccx, ccy);
     let idx = cache_index(key) & (VCELL_CACHE_SIZE - 1);
     VCELL_CACHE.with(|c| {
@@ -3206,7 +3216,7 @@ fn procedural_village_tile(x: i32, y: i32, seed: u32) -> Option<Tile> {
 /// hash so each town has its own size · small ones are ~24 wide, big
 /// ones up to ~70 wide. The walled rectangle uses these as the inner
 /// extent; the wall row sits one tile beyond.
-fn town_half_extents(vhash: u32) -> (i32, i32) {
+pub(crate) fn town_half_extents(vhash: u32) -> (i32, i32) {
     // 5 size buckets · tuned so the largest comfortably hosts 15-20
     // procedural houses while staying inside the village radius gate.
     // Sized to the slot grid rather than to round numbers. A footprint
@@ -4040,7 +4050,7 @@ pub fn wall_beat_at(x: i32, y: i32, seed: u32) -> Option<WallBeat> {
 /// Hamlet palisade ring, square. It was 19 by 13 with three huts in a
 /// row, laid out for glyphs twice as tall as wide. Clears every hut (the
 /// furthest reaches x -13 and y -12) and sits inside the 22-cell gate.
-const HAMLET_RING: i32 = 16;
+pub(crate) const HAMLET_RING: i32 = 16;
 
 /// Hut anchors for a hamlet. All five sit in a quadrant: a hut over
 /// either axis would stand on the cross-path and the gate behind it
@@ -5411,7 +5421,7 @@ pub fn is_lakebed_entrance_anchor(x: i32, y: i32, seed: u32) -> bool {
     true
 }
 
-fn mine_entrance_tile_at(x: i32, y: i32, seed: u32) -> Option<Tile> {
+pub(crate) fn mine_entrance_tile_at(x: i32, y: i32, seed: u32) -> Option<Tile> {
     if is_mine_entrance_anchor(x, y, seed) || is_lakebed_entrance_anchor(x, y, seed) {
         return Some(Tile::MineEntrance);
     }
@@ -8176,6 +8186,29 @@ mod tests {
         );
     }
 
+    /// Uncached surface tile cost, ns a tile, over one block: a cold
+    /// pass and then warm ones. `-- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn bench_surface_get() {
+        let seed = 0xDEAD_BEEF;
+        let w = World::new(seed);
+        let spec = std::env::var("FISHCLI_MAP").unwrap_or_else(|_| "-100,-300,200,200".into());
+        let v: Vec<i32> = spec.split(',').map(|t| t.trim().parse().unwrap()).collect();
+        let (x0, y0, bw, bh) = (v[0], v[1], v[2], v[3]);
+        for pass in 0..4 {
+            let t = std::time::Instant::now();
+            let mut k = 0u32;
+            for y in y0..y0 + bh {
+                for x in x0..x0 + bw {
+                    k = k.wrapping_add(w.get(x, y) as u32);
+                }
+            }
+            let ns = t.elapsed().as_secs_f64() * 1e9 / (bw * bh) as f64;
+            eprintln!("BENCH pass {pass}: {ns:.0} ns/tile ({k})");
+        }
+    }
+
     /// A map of the surface, one pixel a tile, for looking at the
     /// hydrography. `FISHCLI_MAP=x0,y0,w,h` picks the window and
     /// `FISHCLI_DUMP` the directory the PPM goes to.
@@ -8209,6 +8242,10 @@ mod tests {
                     Tile::TreeTrunk | Tile::TreeCanopy => [30, 95, 40],
                     Tile::Mountain => [120, 120, 125],
                     Tile::MountainSnow => [235, 235, 240],
+                    Tile::Path if crate::roads::track_at(x, y, seed).is_some() => [240, 205, 120],
+                    Tile::Lamppost if crate::roads::track_at(x, y, seed).is_some() => [255, 240, 60],
+                    Tile::RoadFence => [120, 60, 30],
+                    Tile::Signpost => [255, 40, 40],
                     Tile::Wall | Tile::Roof | Tile::Path => [150, 110, 90],
                     _ => match cached_biome_at(x, y, seed) {
                         Biome::Swamp => [70, 95, 60],

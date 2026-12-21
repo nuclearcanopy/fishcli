@@ -895,12 +895,26 @@ impl Gen {
             }
         }
         // Pools in the marsh, well back from the channel so a bridge
-        // always lands on ground.
+        // always lands on ground, and off the ground a road leaves a
+        // bridge by.
+        let mut by_bridge = vec![false; n];
+        for ty in 0..CELL {
+            for tx in 0..CELL {
+                if tiles[(ty * CELL + tx) as usize].bridge == 0 {
+                    continue;
+                }
+                for y in (ty - 3).max(0)..=(ty + 3).min(CELL - 1) {
+                    for x in (tx - 3).max(0)..=(tx + 3).min(CELL - 1) {
+                        by_bridge[(y * CELL + x) as usize] = true;
+                    }
+                }
+            }
+        }
         for ty in 0..CELL {
             for tx in 0..CELL {
                 let i = (ty * CELL + tx) as usize;
                 let t = &mut tiles[i];
-                if t.marsh < 120 || t.flags != 0 || t.bridge != 0 || margin[i] < 3.2 {
+                if t.marsh < 120 || t.flags != 0 || t.bridge != 0 || margin[i] < 3.2 || by_bridge[i] {
                     continue;
                 }
                 let (wx, wy) = (x0 + tx, y0 + ty);
@@ -1064,6 +1078,47 @@ fn cell(cx: i32, cy: i32, seed: u32) -> Arc<Cell> {
         r[0] = Some((key, c.clone()));
     });
     c
+}
+
+/// A bridge as sited, for laying roads onto it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BridgeSite {
+    pub x: i32,
+    pub y: i32,
+    pub ew: bool,
+    /// Tiles either side of the centre tile.
+    pub hl: i32,
+    pub wide: i32,
+    pub kind: u8,
+    pub broken: bool,
+}
+
+/// Every bridge whose centre lies in the rectangle, read off the
+/// courses rather than the stamped tiles, so no cell has to be built.
+/// Settlement cut-outs are not applied: check `world::hydro_at`.
+pub fn bridges_near(x0: i32, y0: i32, x1: i32, y1: i32, seed: u32) -> Vec<BridgeSite> {
+    let mut out = Vec::new();
+    let mut g = gen().lock().unwrap();
+    if g.seed != seed {
+        g.seed = seed;
+        g.edges.clear();
+    }
+    // The same node window `build_cell` stamps from.
+    for r in y0.div_euclid(CELL) - 2..=y1.div_euclid(CELL) + 1 {
+        for c in x0.div_euclid(CELL) - 2..=x1.div_euclid(CELL) + 2 {
+            let Some(e) = g.edge(c, r) else {
+                continue;
+            };
+            for b in &e.bridges {
+                if (x0..=x1).contains(&b.x) && (y0..=y1).contains(&b.y) {
+                    out.push(BridgeSite { x: b.x, y: b.y, ew: b.ew, hl: b.hl, wide: b.wide, kind: b.kind, broken: b.broken });
+                }
+            }
+        }
+    }
+    out.sort_unstable_by_key(|b| (b.x, b.y));
+    out.dedup();
+    out
 }
 
 /// The hydrography of one surface tile.

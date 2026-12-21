@@ -22,6 +22,8 @@
   "tile:Well":         "A stone well. Castable.",
   "tile:Path":         "A packed-earth path.",
   "tile:Lamppost":     "An iron lamppost.",
+  "tile:RoadFence":    "A low fence of split rails along the verge.",
+  "tile:Signpost":     "A weathered fingerpost.",
   "tile:Bench":        "A wooden bench.",
   "tile:MineEntrance": "A mineshaft entrance. Press f to descend.",
   "tile:MineFrame":    "Timber bracing at the shaft mouth.",

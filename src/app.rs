@@ -8555,6 +8555,8 @@ fn map_glyph_for(world: &World, x: i32, y: i32) -> (char, Style) {
         Tile::BigRock | Tile::MediumRock | Tile::Rock => ('#', Color::Rgb(170, 170, 170)),
         Tile::Path => ('.', Color::Rgb(195, 170, 130)),
         Tile::Lamppost => ('i', Color::Rgb(240, 215, 130)),
+        Tile::RoadFence => ('=', Color::Rgb(150, 110, 70)),
+        Tile::Signpost => ('T', Color::Rgb(200, 160, 100)),
         Tile::Bench => ('=', Color::Rgb(170, 115, 70)),
         Tile::Stall => ('n', Color::Rgb(205, 110, 80)),
         Tile::Cactus => ('Y', Color::Rgb(130, 180, 100)),
@@ -12823,6 +12825,11 @@ mod tests {
         let (px, py) = (app.player.x, app.player.y);
         // Deep water a few tiles off the spawn's pier, walkable for
         // nobody on foot.
+        // Untimed clicks build the road cells here, as pregen would.
+        for k in 0..5 {
+            app.click_tile((px - 6 - k, py + 8));
+            app.resolve_click();
+        }
         let t0 = std::time::Instant::now();
         for k in 0..40 {
             app.click_tile((px - 6 - k % 5, py + 8));

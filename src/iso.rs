@@ -6882,7 +6882,7 @@ fn tile_look(t: Tile) -> (f32, [f32; 3], Surf) {
         // --- props on open country. These take the biome, because a
         // curio in a desert stands in sand and one in a wood stands on
         // leaf mould, and a chest is only ever on a sand island.
-        Curio => PLOT,
+        Curio | RoadFence | Signpost => PLOT,
         Chest => (0.52, [0.60, 0.52, 0.35], Surf::Sand),
 
         // --- dimension entrances. The gateway, adit or cave mouth is a

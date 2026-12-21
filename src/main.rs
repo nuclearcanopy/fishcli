@@ -52,6 +52,7 @@ mod player;
 mod procedural_quests;
 mod quest;
 mod recipes;
+mod roads;
 mod rod;
 mod save;
 mod skill_tree;
