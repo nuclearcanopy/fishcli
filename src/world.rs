@@ -1056,6 +1056,9 @@ impl World {
         if let Some(t) = procedural_village_tile(x, y, self.seed) {
             return t;
         }
+        if causeway_at(x, y, self.seed) {
+            return Tile::Dock;
+        }
         // Mountains anchor at river sources west of origin. Their footprint
         // blocks movement except for the MountainEntrance cell at the base.
         if let Some(t) = mountain_at(x, y, self.seed) {
@@ -5176,6 +5179,262 @@ fn on_winding_pier(dx: i32, dy: i32, hx: i32, hy: i32, _vhash: u32) -> bool {
     trunk || run || stub
 }
 
+// ---- lake village causeways ----------------------------------------------
+//
+// A lake village stands in water it forces round itself, so without a
+// way across it can only be reached by boat. Each one gets a boardwalk
+// two planks wide, straight out from the edge of its own decking to the
+// nearest shore with walkable ground behind it, and a road off the end
+// of it (`roads::causeway_road`). Planned once per village and kept,
+// like a town plan; the tile query only looks the answer up.
+
+/// Most open water a causeway will cross.
+const CAUSEWAY_MAX: i32 = 64;
+/// Farthest a causeway tile stands from its village's anchor: the
+/// outermost decking, then the crossing. Inside a `PV_CELL`, so the
+/// neighbouring cells are all a sweep has to look at.
+const CAUSEWAY_REACH: i32 = 52 + CAUSEWAY_MAX;
+/// Lanes either side of the anchor a causeway may leave along.
+const CAUSEWAY_LANES: i32 = 50;
+
+/// A lake village's boardwalk to the shore.
+pub(crate) struct Causeway {
+    /// Plank tiles, sorted.
+    tiles: Vec<(i32, i32)>,
+    bbox: (i32, i32, i32, i32),
+    /// The first dry tile of each of the two lanes.
+    pub land: [(i32, i32); 2],
+    /// Heading from the village out to the shore.
+    pub dir: (i32, i32),
+}
+
+impl Causeway {
+    fn has(&self, x: i32, y: i32) -> bool {
+        let b = self.bbox;
+        x >= b.0 && x <= b.2 && y >= b.1 && y <= b.3 && self.tiles.binary_search(&(x, y)).is_ok()
+    }
+}
+
+/// Inside a walled settlement's footprint, or the clear ground before it.
+fn in_land_settlement(x: i32, y: i32, seed: u32) -> bool {
+    let (cx, cy) = (x.div_euclid(PV_CELL), y.div_euclid(PV_CELL));
+    for dcy in -1..=1 {
+        for dcx in -1..=1 {
+            let Some(v) = village_in_cell(cx + dcx, cy + dcy, seed) else {
+                continue;
+            };
+            if v.kind == VillageKind::Floating {
+                continue;
+            }
+            let (rx, ry) = village_extent(v.kind, v.hash);
+            if (x - v.ax).abs() <= rx + 1 + LAKE_GAP && (y - v.ay).abs() <= ry + 1 + LAKE_GAP {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Open water a plank may stand in: lake, not a river or a bridge, not
+/// an island's beach, and nobody else's building or jetty.
+fn causeway_water_ok(x: i32, y: i32, seed: u32) -> bool {
+    if y > 3 || in_village_zone(x, y) {
+        return false;
+    }
+    let w = cached_water_info(x, y, seed);
+    let ht = hydro_at(x, y, seed);
+    w.in_water
+        && !w.island_sand
+        && !w.island_grass
+        && ht.bridge == 0
+        && !ht.water()
+        && procedural_village_tile(x, y, seed).is_none()
+}
+
+/// Shore a causeway may come down on: dry mainland, off the beach, with
+/// nothing standing on it that would shut the way.
+fn causeway_land_ok(x: i32, y: i32, seed: u32) -> bool {
+    if y > 2 || in_village_zone(x, y) {
+        return false;
+    }
+    let w = cached_water_info(x, y, seed);
+    let ht = hydro_at(x, y, seed);
+    !w.in_water
+        && !w.island_sand
+        && !w.island_grass
+        && !ht.water()
+        && ht.bridge == 0
+        && mountain_at(x, y, seed).is_none()
+        && mine_entrance_tile_at(x, y, seed).is_none()
+        && procedural_village_tile(x, y, seed).is_none()
+        && dim_portal_for(x, y, seed).is_none()
+        && portal_frame_at(x, y, seed).is_none()
+        && !in_land_settlement(x, y, seed)
+}
+
+/// The shortest straight causeway from the village's decking to a shore
+/// with walkable ground behind it. Surveyed cheaply by where each lane
+/// first meets dry ground, then checked in order of length, ties to the
+/// first heading and lane, so the answer is the seed's alone.
+fn causeway_build(v: &PVillage, seed: u32) -> Option<Causeway> {
+    let _sp = crate::spike::scope("causeway", 2.0).what(|| format!("({}, {})", v.ax, v.ay));
+    const DIRS: [(i32, i32); 4] = [(0, -1), (0, 1), (-1, 0), (1, 0)];
+    let at = |d: usize, t: i32, j: i32| {
+        let (ex, ey) = DIRS[d];
+        (v.ax + ex * t + ey.abs() * j, v.ay + ey * t + ex.abs() * j)
+    };
+    let lanes = (2 * CAUSEWAY_LANES + 2) as usize;
+    // Per heading and lane: the outermost decking, if the lane ends on
+    // planks rather than on a hut, and the first dry tile past it.
+    let mut edge = vec![None; 4 * lanes];
+    let mut dry = vec![None; 4 * lanes];
+    for d in 0..4 {
+        for (k, j) in (-CAUSEWAY_LANES..=CAUSEWAY_LANES + 1).enumerate() {
+            let local = |t: i32| {
+                let (x, y) = at(d, t, j);
+                floating_tile(x - v.ax, y - v.ay, v.hash)
+            };
+            let Some(p) = (0..=village_gate(VillageKind::Floating, v.hash)).rev().find(|&t| local(t).is_some()) else {
+                continue;
+            };
+            if local(p) != Some(Tile::Dock) {
+                continue;
+            }
+            edge[d * lanes + k] = Some(p);
+            dry[d * lanes + k] = (p + 1..=p + CAUSEWAY_MAX + 2).find(|&t| {
+                let (x, y) = at(d, t, j);
+                !cached_water_body_at(x, y, seed)
+            });
+        }
+    }
+    let mut cands: Vec<(i32, usize, usize)> = Vec::new();
+    for d in 0..4 {
+        for k in 0..lanes - 1 {
+            let i = d * lanes + k;
+            if let (Some(pa), Some(pb), Some(da), Some(db)) = (edge[i], edge[i + 1], dry[i], dry[i + 1]) {
+                let len = da.max(db) - (pa.max(pb) + 1);
+                if len <= CAUSEWAY_MAX {
+                    cands.push((len, d, k));
+                }
+            }
+        }
+    }
+    cands.sort_unstable();
+    for &(_, d, k) in &cands {
+        let i = d * lanes + k;
+        let (pa, pb) = (edge[i].unwrap(), edge[i + 1].unwrap());
+        let l = k as i32 - CAUSEWAY_LANES;
+        let t0 = pa.max(pb) + 1;
+        let mut tiles = Vec::new();
+        let mut ok = (pa - pb).abs() <= 2;
+        // Square the end off where one lane's decking stops a little
+        // short; a long fill would be a second pier beside the first.
+        for (j, p) in [(l, pa), (l + 1, pb)] {
+            for t in p + 1..t0 {
+                let (x, y) = at(d, t, j);
+                ok &= causeway_water_ok(x, y, seed);
+                tiles.push((x, y));
+            }
+        }
+        let mut t = t0;
+        let mut landed = None;
+        while ok && t - t0 <= CAUSEWAY_MAX {
+            let pair = [at(d, t, l), at(d, t, l + 1)];
+            let wet = pair.map(|(x, y)| cached_water_body_at(x, y, seed));
+            if wet == [false, false] {
+                landed = Some(t);
+                break;
+            }
+            for (n, &(x, y)) in pair.iter().enumerate() {
+                if wet[n] {
+                    ok &= causeway_water_ok(x, y, seed);
+                    tiles.push((x, y));
+                } else {
+                    ok &= causeway_land_ok(x, y, seed);
+                }
+            }
+            t += 1;
+        }
+        let Some(tl) = landed.filter(|_| ok) else {
+            continue;
+        };
+        // Ground to walk on past the landing, not a strip of beach.
+        if !(tl..tl + 5).all(|t| [at(d, t, l), at(d, t, l + 1)].iter().all(|&(x, y)| causeway_land_ok(x, y, seed))) {
+            continue;
+        }
+        tiles.sort_unstable();
+        let mut bbox = (i32::MAX, i32::MAX, i32::MIN, i32::MIN);
+        for &(x, y) in &tiles {
+            bbox = (bbox.0.min(x), bbox.1.min(y), bbox.2.max(x), bbox.3.max(y));
+        }
+        return Some(Causeway { tiles, bbox, land: [at(d, tl, l), at(d, tl, l + 1)], dir: DIRS[d] });
+    }
+    None
+}
+
+type CausewayMap = std::collections::HashMap<(u32, i32, i32), Option<std::sync::Arc<Causeway>>>;
+
+thread_local! {
+    static CAUSEWAY_RECENT: RefCell<[Option<((u32, i32, i32), Option<std::sync::Arc<Causeway>>)>; 4]> =
+        const { RefCell::new([None, None, None, None]) };
+}
+
+/// A lake village's causeway, planned once and shared by every thread.
+/// `None` for a village with no shore in reach.
+pub(crate) fn causeway_of(v: &PVillage, seed: u32) -> Option<std::sync::Arc<Causeway>> {
+    use std::sync::{Mutex, OnceLock, RwLock};
+    static MAP: OnceLock<RwLock<CausewayMap>> = OnceLock::new();
+    static BUILD: OnceLock<Mutex<()>> = OnceLock::new();
+    let key = (seed, v.ax, v.ay);
+    if let Some(c) = CAUSEWAY_RECENT.with(|r| r.borrow().iter().flatten().find(|e| e.0 == key).map(|e| e.1.clone())) {
+        return c;
+    }
+    let map = MAP.get_or_init(|| RwLock::new(std::collections::HashMap::new()));
+    let look = || map.read().unwrap().get(&key).cloned();
+    let c = look().unwrap_or_else(|| {
+        // One builder at a time: every render worker asks at once.
+        let _g = BUILD.get_or_init(|| Mutex::new(())).lock().unwrap();
+        if let Some(c) = look() {
+            return c;
+        }
+        let c = causeway_build(v, seed).map(std::sync::Arc::new);
+        let mut m = map.write().unwrap();
+        if m.len() >= 4096 {
+            m.clear();
+        }
+        m.entry(key).or_insert(c).clone()
+    });
+    CAUSEWAY_RECENT.with(|r| {
+        let mut r = r.borrow_mut();
+        r.rotate_right(1);
+        r[0] = Some((key, c.clone()));
+    });
+    c
+}
+
+/// Whether a lake village's causeway crosses (x, y).
+fn causeway_at(x: i32, y: i32, seed: u32) -> bool {
+    // Planks only ever stand in water, and most of the world is dry.
+    if y > 3 || !cached_water_body_at(x, y, seed) {
+        return false;
+    }
+    let (cx, cy) = (x.div_euclid(PV_CELL), y.div_euclid(PV_CELL));
+    for dcy in -1..=1 {
+        for dcx in -1..=1 {
+            let Some(v) = village_in_cell(cx + dcx, cy + dcy, seed) else {
+                continue;
+            };
+            if v.kind != VillageKind::Floating || (x - v.ax).abs() > CAUSEWAY_REACH || (y - v.ay).abs() > CAUSEWAY_REACH {
+                continue;
+            }
+            if causeway_of(&v, seed).is_some_and(|c| c.has(x, y)) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// Tiny ocean island generator. Carves sparse 5-tile sand plus signs in
 /// deep water with a Chest at the center. Used by `surface_get` to seed
 /// chest-bearing islets the player can sail out to once they have a boat.
@@ -8500,5 +8759,125 @@ mod land_settlement_water {
                 }
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod lake_village_causeways {
+    use super::*;
+
+    fn lake_villages(seed: u32) -> Vec<PVillage> {
+        villages_in_rect(-2600, -2600, 2600, 0, seed).into_iter().filter(|v| v.kind == VillageKind::Floating).collect()
+    }
+
+    /// Walk from dry land past the causeway's shore end to the village's
+    /// plaza, over walkable tiles and as the rails allow.
+    fn walks_in(v: &PVillage, seed: u32) -> Result<(), String> {
+        let c = causeway_of(v, seed).ok_or_else(|| format!("no causeway at {:?}", (v.ax, v.ay)))?;
+        let w = World::new(seed);
+        let (ex, ey) = c.dir;
+        let start = (0..12)
+            .map(|k| (c.land[0].0 + ex * k, c.land[0].1 + ey * k))
+            .find(|&(x, y)| w.get(x, y).walkable() && !cached_water_body_at(x, y, seed))
+            .ok_or_else(|| format!("nowhere to stand off {:?}", c.land[0]))?;
+        let r = CAUSEWAY_REACH + 16;
+        let span = (2 * r + 1) as usize;
+        let idx = |x: i32, y: i32| ((y - v.ay + r) as usize) * span + (x - v.ax + r) as usize;
+        let mut seen = vec![false; span * span];
+        let mut q = std::collections::VecDeque::from([start]);
+        seen[idx(start.0, start.1)] = true;
+        while let Some((x, y)) = q.pop_front() {
+            if (x, y) == (v.ax, v.ay) {
+                return Ok(());
+            }
+            for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+                let (nx, ny) = (x + dx, y + dy);
+                if (nx - v.ax).abs() > r || (ny - v.ay).abs() > r || seen[idx(nx, ny)] {
+                    continue;
+                }
+                if !w.get(nx, ny).walkable() || !bridge_step_ok(&w, x, y, dx, dy) {
+                    continue;
+                }
+                seen[idx(nx, ny)] = true;
+                q.push_back((nx, ny));
+            }
+        }
+        Err(format!("the plaza at {:?} is out of reach from {start:?}", (v.ax, v.ay)))
+    }
+
+    /// Every lake village can be walked to from the shore.
+    #[test]
+    fn every_lake_village_is_reachable_on_foot() {
+        use rayon::prelude::*;
+        let all: Vec<(PVillage, u32)> =
+            [1u32, 42].iter().flat_map(|&s| lake_villages(s).into_iter().map(move |v| (v, s))).collect();
+        assert!(all.len() > 40, "only {} lake villages surveyed", all.len());
+        let bad: Vec<String> = all.par_iter().filter_map(|(v, s)| walks_in(v, *s).err()).collect();
+        assert!(bad.is_empty(), "{} of {}: {bad:#?}", bad.len(), all.len());
+    }
+
+    /// The planks are the seed's alone: a fresh plan, and tile queries
+    /// made in two different orders on two threads, agree.
+    #[test]
+    fn causeways_ignore_query_order() {
+        let seed = 7;
+        let vs: Vec<PVillage> = lake_villages(seed).into_iter().take(6).collect();
+        assert!(vs.len() >= 4);
+        let scan = |vs: Vec<PVillage>, rev: bool| {
+            std::thread::spawn(move || {
+                let mut out = Vec::new();
+                for v in vs {
+                    let r = CAUSEWAY_REACH;
+                    let mut ys: Vec<i32> = (v.ay - r..=v.ay + r).collect();
+                    let mut xs: Vec<i32> = (v.ax - r..=v.ax + r).collect();
+                    if rev {
+                        ys.reverse();
+                        xs.reverse();
+                    }
+                    for &y in &ys {
+                        for &x in &xs {
+                            if causeway_at(x, y, seed) {
+                                out.push((x, y));
+                            }
+                        }
+                    }
+                }
+                out.sort_unstable();
+                out.dedup();
+                out
+            })
+            .join()
+            .unwrap()
+        };
+        let a = scan(vs.clone(), false);
+        let b = scan(vs.iter().rev().copied().collect(), true);
+        assert!(!a.is_empty());
+        assert_eq!(a, b);
+        for v in &vs {
+            let fresh = causeway_build(v, seed).map(|c| c.tiles);
+            let cached = causeway_of(v, seed).map(|c| c.tiles.clone());
+            assert_eq!(fresh, cached, "causeway at {:?}", (v.ax, v.ay));
+        }
+    }
+
+    /// Where the causeways are, for `dump_view`.
+    #[test]
+    #[ignore]
+    fn list_causeways() {
+        let seed = std::env::var("FISHCLI_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or(0xDEAD_BEEF);
+        for v in lake_villages(seed).into_iter().take(12) {
+            match causeway_of(&v, seed) {
+                Some(c) => {
+                    let (lx, ly) = c.land[0];
+                    let signs: Vec<String> = (ly - 14..=ly + 14)
+                        .flat_map(|y| (lx - 14..=lx + 14).map(move |x| (x, y)))
+                        .filter_map(|(x, y)| crate::roads::signpost_at(x, y, seed))
+                        .map(|s| format!("{:?}: {}", (s.x, s.y), crate::roads::sign_lines(&s).join(" ")))
+                        .collect();
+                    println!("{:?} land {:?} dir {:?} planks {} signs {signs:?}", (v.ax, v.ay), c.land[0], c.dir, c.tiles.len())
+                }
+                None => println!("{:?} none", (v.ax, v.ay)),
+            }
+        }
     }
 }
