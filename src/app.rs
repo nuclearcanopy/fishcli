@@ -6674,7 +6674,7 @@ impl App {
         let py = self.player.y;
         for i in 0..self.faceless.len() {
             let (x, y) = self.faceless[i];
-            let far = (x - px).abs() > 18 || (y - py).abs() > 12;
+            let far = (x - px).abs() > 15 || (y - py).abs() > 15;
             if far {
                 if let Some(p) = self.random_walkable_near(px, py, 5, 14) {
                     self.faceless[i] = p;
@@ -7677,8 +7677,9 @@ impl App {
     }
 
     fn mark_seen_around_player(&mut self) {
-        const VIEW_W: i32 = 50;
-        const VIEW_H: i32 = 18;
+        // Square ground, square reveal; it was 50 by 18 for 2:1 glyphs.
+        const VIEW_W: i32 = 30;
+        const VIEW_H: i32 = 30;
         // Mapped Mind / fog_radius_bonus widens the reveal · each rank adds
         // one coarse cell on every side.
         let fog_bonus = self.skill_tree.fog_radius_bonus() as i32;
