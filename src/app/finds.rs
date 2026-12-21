@@ -36,9 +36,9 @@ impl App {
         let e = self.find_entry(&s)?;
         let key = discoveries::pack(self.world.dim, x, y);
         let tail = if self.finds.waiting.contains_key(&key) {
-            "You have been here before. Press f to see how it has done."
+            "You have been here before. Click it to see how it has done."
         } else {
-            "Something to look at closely: press f."
+            "Something to look at closely: click it."
         };
         Some(format!("{}. {tail}", e.arch.name))
     }
