@@ -2204,6 +2204,28 @@ fn lake_lobes(rx: i32, ry: i32, h: u32) -> ((i32, i32), (i32, i32), (i32, i32)) 
     )
 }
 
+/// Whether `(x, y)` lies inside a land settlement, or within `pad` tiles
+/// of its walls. Wild structures (mine heads, portals, wells) check it
+/// so that none of them turns up in somebody's street.
+fn in_settlement(x: i32, y: i32, pad: i32, seed: u32) -> bool {
+    let (cx, cy) = (x.div_euclid(PV_CELL), y.div_euclid(PV_CELL));
+    for dcy in -1..=1 {
+        for dcx in -1..=1 {
+            let Some(v) = village_in_cell(cx + dcx, cy + dcy, seed) else {
+                continue;
+            };
+            if v.kind == VillageKind::Floating {
+                continue;
+            }
+            let (rx, ry) = village_extent(v.kind, v.hash);
+            if (x - v.ax).abs() <= rx + 1 + pad && (y - v.ay).abs() <= ry + 1 + pad {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// Whether a puddle reaches a walled settlement's footprint, the clear
 /// ground in front of its walls included. Settlements are sited by
 /// `lake_bounds` and stand back from anything bigger, but a puddle is
@@ -5507,6 +5529,9 @@ fn is_mine_entrance_anchor(x: i32, y: i32, seed: u32) -> bool {
         let h = hash2(xx, yy, seed.wrapping_add(0xE17E_ED01));
         (h % 48000 == 7).then_some(h)
     };
+    if in_settlement(x, y, 6, seed) {
+        return false;
+    }
     if outranked(x, y, MINE_APART, h, rank) {
         return false;
     }
@@ -6512,6 +6537,9 @@ fn dim_portal_candidate(x: i32, y: i32, seed: u32) -> Option<Dimension> {
         let h = hash2(xx, yy, salt);
         (h % m == rem).then_some(h)
     };
+    if in_settlement(x, y, if dest == Dimension::Pyramid { 26 } else { 8 }, seed) {
+        return None;
+    }
     if outranked(x, y, PORTAL_APART, hash2(x, y, salt), rank) {
         return None;
     }
