@@ -31,7 +31,7 @@ fn h(who: u64, salt: u64) -> u64 {
 /// the same each time they are met.
 fn deal(w: &Walker) -> Option<Deal> {
     Some(match w.kind {
-        Kind::Merchant => return None,
+        Kind::Merchant | Kind::Resident => return None,
         // A token from a shrine: the one trinket on the road given away.
         Kind::Pilgrim => Deal::Gift(Reward::Talisman(10.0)),
         Kind::Courier => Deal::Gift(Reward::Coins(30 + h(w.who, 1) % 90)),
@@ -66,8 +66,14 @@ impl App {
         let held = self.wf_hail.map(|h| h.0);
         let me = (self.player.x, self.player.y);
         self.wayfarers.step(&self.world, me, now, |w| Some(w) == held, |x, y| (x, y) == me);
-        if !self.wayfarers.now.is_empty() || !self.world.people.is_empty() {
-            self.world.people = std::sync::Arc::new(self.wayfarers.now.clone());
+        // The hour at any tick near this one, off the game clock.
+        let secs = self.total_play_secs() as i64;
+        let hour_at = |t: u64| crate::gametime::hour_f((secs + (t as i64 - now as i64) / 20).max(0) as u64);
+        self.villagers.step(&self.world, me, now, &hour_at, |w| Some(w) == held, |x, y| (x, y) == me);
+        if !self.wayfarers.now.is_empty() || !self.villagers.now.is_empty() || !self.world.people.is_empty() {
+            let mut all = self.wayfarers.now.clone();
+            all.extend_from_slice(&self.villagers.now);
+            self.world.people = std::sync::Arc::new(all);
         }
     }
 
@@ -96,7 +102,13 @@ impl App {
     pub(crate) fn talk_walker(&mut self, w: Walker) {
         self.wf_hail = Some((w.who, self.anim_tick + HAIL));
         let npc = w.kind.npc();
-        self.narrator.say(format!("You greet the {}.", npc.name.to_lowercase()));
+        match w.home {
+            Some(door) => {
+                let at = crate::villagers::house_words(&self.world, door);
+                self.narrator.say(format!("You greet a villager. They live in {at}."));
+            }
+            None => self.narrator.say(format!("You greet the {}.", npc.name.to_lowercase())),
+        }
         self.scene = Scene::Dialogue { npc, line: 0 };
         self.quest_progress("talk", &npc.id);
         self.stats.npcs_talked += 1;
@@ -107,6 +119,10 @@ impl App {
     pub(crate) fn meet_walker(&mut self, w: Walker) {
         self.wf_hail = Some((w.who, self.anim_tick + HAIL));
         let npc = w.kind.npc();
+        if w.kind == Kind::Resident {
+            self.talk_walker(w);
+            return;
+        }
         if w.kind == Kind::Merchant {
             self.narrator.say(npc.response("open", &[]));
             self.scene = Scene::BaitShop { cursor: 0, from: Some(w.who) };
@@ -194,6 +210,7 @@ mod tests {
             face: (-1.0, 0.0),
             walked: 0.0,
             moving: true,
+            home: None,
         };
         app.world.people = std::sync::Arc::new(vec![w]);
         w

@@ -3081,66 +3081,6 @@ fn folk_at(wx: i32, wy: i32, wave: f32, tint: [f32; 3], job: Option<Job>) -> Fol
     }
 }
 
-/// A townsperson with no name, or `None` for a cell nobody is crossing.
-///
-/// The roster in `assets/npcs.json` is hand written: the home village
-/// has forty people in it and every procedural settlement in the world
-/// has exactly three, a smith, a monger and a digger, because those
-/// three are templates the generator stamps. A town of twenty houses
-/// with three people in it reads as abandoned, and the one thing the
-/// renderer was asked for was the people.
-///
-/// So the paving gets walkers. They are scenery: no name, no dialogue,
-/// and the player walks through them. That is a real cost and it is
-/// the reason this is one function and one call - deleting it puts the
-/// towns back to three. The alternative was to invent NPCs in
-/// `world.rs`, which is tile data the whole game reads, for the sake
-/// of a picture.
-///
-/// Surface only. The labyrinth dims spell their corridors with the
-/// same tile, and nobody lives in a pyramid.
-/// `quay` is a deck cell with open water beside it, which is the only
-/// part of a jetty anyone would be standing on with a rod.
-fn stroller_at(t: Tile, quay: bool, wx: i32, wy: i32, dim: Dimension) -> Option<[f32; 3]> {
-    if !matches!(dim, Dimension::Surface) {
-        return None;
-    }
-    if t != Tile::Path && !(t == Tile::Dock && quay) {
-        return None;
-    }
-    let h = h2(wx, wy, 0x9A11);
-    // Twice as many people on the market square as on an ordinary
-    // street. One in fifteen paving cells is about right for a lane and
-    // reads as empty across a square thirty cells wide: the thing that
-    // makes a market lively is the count, not the stalls.
-    //
-    // The jetty's edge is thinner again. Every cell of it is quayside
-    // and a rod is a long thing: at the street's density the pier came
-    // out as a picket fence of anglers.
-    let step = if t == Tile::Dock {
-        13
-    } else if crate::world::in_market_square(wx, wy) {
-        7
-    } else {
-        15
-    };
-    if h % step != 0 {
-        return None;
-    }
-    // Workaday colours, and deliberately duller than the roster's.
-    // The named NPCs wear the glyph view's bright livery, and that is
-    // what should catch the eye in a crowd: the person worth walking
-    // over to is the one in red, not the one in fustian.
-    Some(match (h >> 9) % 6 {
-        0 => [0.44, 0.36, 0.26],
-        1 => [0.33, 0.38, 0.30],
-        2 => [0.30, 0.34, 0.44],
-        3 => [0.48, 0.44, 0.38],
-        4 => [0.40, 0.30, 0.28],
-        _ => [0.36, 0.40, 0.42],
-    })
-}
-
 /// A person from `World::people`, as drawn from the cell they are on.
 ///
 /// Where they stand comes from the app, which has already decided which
@@ -3163,6 +3103,21 @@ fn walker_folk(w: &crate::wayfarer::Walker, wx: i32, wy: i32) -> Folk {
         Kind::Peddler => ([0.46, 0.27, 0.44], Some(([0.34, 0.26, 0.17], [0.47, 0.35, 0.30])), Some([0.28, 0.16, 0.26]), Kit::None),
         Kind::Courier => ([0.24, 0.34, 0.58], None, Some([0.16, 0.22, 0.38]), Kit::None),
         Kind::Angler => ([0.30, 0.42, 0.28], Some(([0.30, 0.27, 0.20], [0.40, 0.44, 0.36])), Some([0.60, 0.52, 0.30]), Kit::Rod),
+        // Villagers wear the street's workaday colours, duller than the
+        // roster's livery, and carry nothing much: they live here.
+        Kind::Resident => {
+            let tunic = match (kk(0x9D0A) * 6.0) as u32 {
+                0 => [0.44, 0.36, 0.26],
+                1 => [0.33, 0.38, 0.30],
+                2 => [0.30, 0.34, 0.44],
+                3 => [0.48, 0.44, 0.38],
+                4 => [0.40, 0.30, 0.28],
+                _ => [0.36, 0.40, 0.42],
+            };
+            let hat = (kk(0x9D0B) > 0.7).then(|| if kk(0x9D0C) > 0.5 { [0.60, 0.52, 0.30] } else { [tunic[0] * 0.55, tunic[1] * 0.55, tunic[2] * 0.58] });
+            let basket = (kk(0x9D0D) > 0.8).then_some(([0.46, 0.40, 0.28], [0.58, 0.50, 0.37]));
+            (tunic, basket, hat, Kit::None)
+        }
     };
     Folk {
         off,
@@ -11749,31 +11704,12 @@ pub fn render_into(
         let kerb = road[i]
             .map(|r| (r.along_x, crate::world::road_kerbs(wx, wy, &r)))
             .filter(|(_, (a, b))| *a || *b);
-        // The unnamed ones, who are only ever on paving the roster has
-        // left empty, or on the lip of the jetty. Never on a bridge or a
-        // country road: those are the travellers' (`World::people`),
-        // who are going somewhere, and a stroller there is somebody
-        // loitering in the middle of nowhere.
+        // Everyone else out and about: the villagers and the people on
+        // the roads (`World::people`). There used to be nameless
+        // strollers hashed on to one paving cell in fifteen, which put a
+        // town's population in its streets rather than its houses and
+        // stood anglers in a picket line along every bridge.
         let here = out_and_about.get(&(wx, wy));
-        let stroll = if who.is_none()
-            && here.is_none()
-            && !(dx == 0 && dy == 0)
-            && !is_span
-            && crate::roads::road_tile(wx, wy, world.seed).is_none()
-        {
-            let quay = tl == Tile::Dock
-                && [(0, -1), (1, 0), (0, 1), (-1, 0)]
-                    .iter()
-                    .any(|(a, b)| {
-                        matches!(
-                            tiles[at(dx + a, dy + b)],
-                            Tile::Water | Tile::DeepWater | Tile::MineralWater
-                        )
-                    });
-            stroller_at(tl, quay, wx, wy, world.dim)
-        } else {
-            None
-        };
         if !is_struct
             && !is_rock
             && !is_deck
@@ -11784,7 +11720,6 @@ pub fn render_into(
             && fitting.is_none()
             && find.is_none()
             && who.is_none()
-            && stroll.is_none()
             && here.is_none()
             && kerb.is_none()
             && !(dx == 0 && dy == 0)
@@ -11995,7 +11930,7 @@ pub fn render_into(
         // is handed to the site as its ground so the figure's feet,
         // the slope it corrects for and the shadow it throws all agree
         // about what it is standing on.
-        if let Some(tint) = who.map(|n| folk_rgb(n.render_color())).or(stroll) {
+        if let Some(tint) = who.map(|n| folk_rgb(n.render_color())) {
             let walk_at = |x: f32, z: f32| stand(x, z, x.floor() as i32, z.floor() as i32);
             let site = Site {
                 cam: &cam,
@@ -22600,7 +22535,13 @@ mod tests {
         let spec = std::env::var("FISHCLI_VIEW").unwrap_or_else(|_| "0,2,13,7.25".into());
         let v: Vec<f64> = spec.split(',').map(|t| t.trim().parse().unwrap()).collect();
         // The people out at that moment, the phase read as the tick.
-        world.people = std::sync::Arc::new(crate::wayfarer::sample(&world, (v[0] as i32, v[1] as i32), v[3] as u64));
+        let (me, tick) = ((v[0] as i32, v[1] as i32), v[3] as u64);
+        let mut people = crate::wayfarer::sample(&world, me, tick);
+        let mut town = crate::villagers::Villagers::default();
+        let hour_at = |t: u64| (v[2] as f32 + (t as f32 - tick as f32) / 7200.0).rem_euclid(24.0);
+        town.step(&world, me, tick, &hour_at, |_| false, |_, _| false);
+        people.extend_from_slice(&town.now);
+        world.people = std::sync::Arc::new(people);
         let (w, h) = (1500, 1000);
         let marks = Marks { hover: None, focus: None, hover_obj: None, target: None, cast: None, slide: (0.0, 0.0) };
         // FISHCLI_WET=0..1 soaks the ground and rains to match.

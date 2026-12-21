@@ -60,6 +60,7 @@ mod spike;
 mod stats;
 mod tackle;
 mod theme;
+mod villagers;
 mod wayfarer;
 mod world;
 

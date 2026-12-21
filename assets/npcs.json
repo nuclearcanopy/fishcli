@@ -904,5 +904,15 @@
       "gift": "The angler digs in a tin and tips some bait into your palm. \"Bit too much for one trip. Go on.\"",
       "after": "The angler squints at the water. \"Anything biting?\""
     }
+  },
+  {
+    "id": "villager",
+    "name": "Villager",
+    "x": 2147483606, "y": 2147483606, "color": "gray",
+    "dialogue": [
+      "They stop for a moment, in no particular hurry.",
+      "\"Morning. Or is it? I lose track between the well and the stalls.\"",
+      "\"If you're after fish, the folk down by the water know more than I do.\""
+    ]
   }
 ]

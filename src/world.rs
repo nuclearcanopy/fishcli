@@ -2945,6 +2945,31 @@ pub fn proc_village_merchant_id_at(x: i32, y: i32, seed: u32) -> Option<&'static
     None
 }
 
+/// Settlements whose ground comes within `reach` of `(x, y)`, for the
+/// villagers: a name every caller agrees on (the anchor; the origin for
+/// the home village) and the box their buildings and streets fill.
+pub fn settlements_near(x: i32, y: i32, reach: i32, seed: u32) -> Vec<((i32, i32), (i32, i32, i32, i32))> {
+    let near = |b: (i32, i32, i32, i32)| x >= b.0 - reach && x <= b.2 + reach && y >= b.1 - reach && y <= b.3 + reach;
+    let mut out = Vec::new();
+    // The quay and the fishers on it are the home village's too.
+    let home = (-HOME_HALF_W, HOME_Y0, HOME_HALF_W, 13);
+    if near(home) {
+        out.push(((0, 0), home));
+    }
+    let (cx, cy) = (x.div_euclid(PV_CELL), y.div_euclid(PV_CELL));
+    let r = reach / PV_CELL + 1;
+    for dcy in -r..=r {
+        for dcx in -r..=r {
+            let Some(v) = village_in_cell(cx + dcx, cy + dcy, seed) else { continue };
+            let (ex, ey) = village_extent(v.kind, v.hash);
+            let b = (v.ax - ex - 2, v.ay - ey - 2, v.ax + ex + 2, v.ay + ey + 2);
+            if near(b) {
+                out.push(((v.ax, v.ay), b));
+            }
+        }
+    }
+    out
+}
 
 /// Half-extents of the ground a settlement actually occupies, as
 /// opposed to the gate its tile query answers inside. Used to decide

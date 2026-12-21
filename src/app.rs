@@ -797,6 +797,8 @@ pub struct App {
     pub finds: crate::discoveries::Ledger,
     /// People on the roads and in the villages: see `wayfarer`.
     pub wayfarers: crate::wayfarer::Wayfarers,
+    /// The people who live in the settlements: see `villagers`.
+    pub villagers: crate::villagers::Villagers,
     /// The party the player has hailed and until which tick it waits.
     wf_hail: Option<(u64, u64)>,
     /// A trade put to the player and not yet taken: who offered it.
@@ -1012,6 +1014,7 @@ impl App {
             stamina_trail_hold: TRAIL_IDLE,
             finds: Default::default(),
             wayfarers: Default::default(),
+            villagers: Default::default(),
             wf_hail: None,
             wf_offer: None,
             wf_dealt: Default::default(),

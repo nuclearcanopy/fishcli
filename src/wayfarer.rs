@@ -43,6 +43,8 @@ pub enum Kind {
     Peddler,
     Courier,
     Angler,
+    /// Somebody who lives in a village: see `villagers`.
+    Resident,
 }
 
 impl Kind {
@@ -57,6 +59,7 @@ impl Kind {
             Kind::Peddler => "wayfarer-peddler",
             Kind::Courier => "wayfarer-courier",
             Kind::Angler => "wayfarer-angler",
+            Kind::Resident => "villager",
         }
     }
 
@@ -73,6 +76,7 @@ impl Kind {
             Kind::Peddler => 15,
             Kind::Courier => 15,
             Kind::Angler => 16,
+            Kind::Resident => 0,
         }
     }
 
@@ -81,7 +85,7 @@ impl Kind {
         match self {
             Kind::Pilgrim => 50,
             Kind::Merchant => 35,
-            Kind::Courier => 0,
+            Kind::Courier | Kind::Resident => 0,
             _ => 15,
         }
     }
@@ -105,6 +109,8 @@ pub struct Walker {
     /// Ground covered, in tiles, which turns the legs over.
     pub walked: f32,
     pub moving: bool,
+    /// A villager's front door: the house they live in.
+    pub home: Option<(i32, i32)>,
 }
 
 /// A way as sampled: a point every `D` tiles and the tile under each,
@@ -256,7 +262,7 @@ impl Track {
         // Leader a little right of the crown of the road, keeping to
         // their own side so two parties pass rather than meet; a
         // companion half a pace left and a step behind.
-        let mut put = |s: f32, fig: u8, side: f32, out: &mut Vec<Walker>| {
+        let put = |s: f32, fig: u8, side: f32, out: &mut Vec<Walker>| {
             if !(0.0..=last).contains(&s) {
                 return;
             }
@@ -281,7 +287,7 @@ impl Track {
             let mut pos = (p.0 + 0.5 + rx * side, p.1 + 0.5 + ry * side);
             pos.0 = pos.0.clamp(tile.0 as f32 + 0.02, tile.0 as f32 + 0.98);
             pos.1 = pos.1.clamp(tile.1 as f32 + 0.02, tile.1 as f32 + 0.98);
-            out.push(Walker { who: r.who, fig, kind: r.kind, tile, pos, face: (fx, fy), walked, moving: true });
+            out.push(Walker { who: r.who, fig, kind: r.kind, tile, pos, face: (fx, fy), walked, moving: true, home: None });
         };
         put(s, 0, 0.20, out);
         if r.pair {
