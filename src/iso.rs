@@ -21021,7 +21021,7 @@ mod tests {
     #[test]
     fn the_pyramid_apex_shows_without_its_anchor() {
         let world = World::new(0xDEAD_BEEF);
-        let (ax, ay) = (573, -1991);
+        let (ax, ay) = (713, -2072);
         let count = |at: (i32, i32)| {
             let c = render(
                 &world,
@@ -21049,7 +21049,7 @@ mod tests {
     #[ignore]
     fn dump_pyramid() {
         let world = World::new(0xDEAD_BEEF);
-        let (ax, ay) = (573, -1991);
+        let (ax, ay) = (713, -2072);
         assert_eq!(
             crate::world::dim_portal_for(ax, ay, world.seed),
             Some(Dimension::Pyramid)

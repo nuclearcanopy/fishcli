@@ -364,6 +364,9 @@ fn biome_params(b: Biome) -> BiomeParams {
     }
 }
 
+/// Climate noise frequency, per tile, on both axes.
+const BIOME_FREQ: f32 = 0.0248;
+
 pub fn biome_at(x: i32, y: i32, seed: u32) -> Biome {
     // Procedural villages always force their own provenance biome over
     // their footprint · so a desert town is desert throughout, never a
@@ -382,8 +385,10 @@ pub fn biome_at(x: i32, y: i32, seed: u32) -> Biome {
     }
     // Frequencies halved → biomes roughly 2x larger in each dimension
     // (~4x the area). Player crosses fewer boundaries per session.
-    let fx = x as f32 * 0.022;
-    let fy = y as f32 * 0.028;
+    // One frequency on both axes: x ran slower than y, a leftover of
+    // stretching the world for 2:1 glyphs. Same patch area as before.
+    let fx = x as f32 * BIOME_FREQ;
+    let fy = y as f32 * BIOME_FREQ;
     let s = (seed as f32) * 0.00007;
 
     let warp_x = (fx * 0.42 + fy * 0.31 + s).sin() * 3.5;
@@ -426,8 +431,8 @@ fn village_biome_override(x: i32, y: i32, seed: u32) -> Option<Biome> {
 /// Same as `biome_at` but does NOT consult the village override. Used by
 /// village placement to pick a village's provenance biome.
 pub fn biome_at_noise(x: i32, y: i32, seed: u32) -> Biome {
-    let fx = x as f32 * 0.022;
-    let fy = y as f32 * 0.028;
+    let fx = x as f32 * BIOME_FREQ;
+    let fy = y as f32 * BIOME_FREQ;
     let s = (seed as f32) * 0.00007;
     let warp_x = (fx * 0.42 + fy * 0.31 + s).sin() * 3.5;
     let warp_y = (fx * 0.33 - fy * 0.47 + s * 1.3).sin() * 3.5;
