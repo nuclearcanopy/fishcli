@@ -60,6 +60,12 @@ thread_local! {
     static VCELL_CACHE: RefCell<[VCellSlot; VCELL_CACHE_SIZE]> = const {
         RefCell::new([VCellSlot { key: EMPTY_KEY, seed: 0, v: None }; VCELL_CACHE_SIZE])
     };
+    /// The raw roll per anchor cell. Choosing a waterside reads the
+    /// lakes and the river skeleton, and every resolved cell asks for
+    /// nine of these.
+    static VROLL_CACHE: RefCell<[VCellSlot; VCELL_CACHE_SIZE]> = const {
+        RefCell::new([VCellSlot { key: EMPTY_KEY, seed: 0, v: None }; VCELL_CACHE_SIZE])
+    };
 }
 
 const VCELL_CACHE_SIZE: usize = 64;
@@ -1873,66 +1879,13 @@ fn value_noise_fractal(x: i32, y: i32, seed: u32, base_freq: f32, octaves: u32) 
     }
 }
 
-/// True when a candidate water body at (ax, ay) with radius (rx, ry)
-/// overlaps a procedural Town or Hamlet's footprint. Floating villages
-/// (lake villages) are exempt · they're meant to sit on water.
-fn lake_collides_with_village(ax: i32, ay: i32, rx: i32, ry: i32, seed: u32) -> bool {
-    // Check village anchors in the 3x3 grid of PV cells around the lake.
-    let cx = ax.div_euclid(PV_CELL);
-    let cy = ay.div_euclid(PV_CELL);
-    for dcy in -1..=1 {
-        for dcx in -1..=1 {
-            let ccx = cx + dcx;
-            let ccy = cy + dcy;
-            let h = hash2(ccx, ccy, seed.wrapping_add(0xC17F_C17F));
-            if h % 3 != 0 {
-                continue;
-            }
-            let ox = ((h >> 4) as i32).rem_euclid(PV_CELL);
-            let oy = ((h >> 12) as i32).rem_euclid(PV_CELL);
-            let vax = ccx * PV_CELL + ox;
-            let vay = ccy * PV_CELL + oy;
-            if vax.abs() < 100 && vay > -40 {
-                continue;
-            }
-            if vay > -8 {
-                continue;
-            }
-            let kind = match (h >> 24) % 10 {
-                0..=4 => VillageKind::Hamlet,
-                5..=7 => VillageKind::Town,
-                _ => VillageKind::Floating,
-            };
-            // Floating villages WANT a lake under them; everyone else
-            // pushes water away.
-            if matches!(kind, VillageKind::Floating) {
-                continue;
-            }
-            let v_radius = match kind {
-                VillageKind::Hamlet => 22,
-                VillageKind::Town => {
-                    let (hw, hh) = town_half_extents(h);
-                    hw.max(hh) + 4
-                }
-                _ => 28,
-            };
-            // sphere/sphere style overlap check using village radius +
-            // lake bounding radius.
-            let lake_reach = rx.max(ry);
-            let dx = (ax - vax).abs();
-            let dy = (ay - vay).abs();
-            if dx <= v_radius + lake_reach && dy <= v_radius + lake_reach {
-                return true;
-            }
-        }
-    }
-    // Also reject if the candidate body would overlap the home village.
+/// True when a lake would reach into the home village. The only thing a
+/// lake steps aside for: settlements choose their ground by the lakes,
+/// so a lake that also moved for them would be a cycle.
+fn lake_hits_home(ax: i32, ay: i32, rx: i32, ry: i32) -> bool {
     let home_radius = 56; // a touch beyond the outer wall (50)
     let lake_reach = rx.max(ry);
-    if ax.abs() <= home_radius + lake_reach && ay.abs() <= 20 + lake_reach {
-        return true;
-    }
-    false
+    ax.abs() <= home_radius + lake_reach && ay.abs() <= 20 + lake_reach
 }
 
 // ---- rivers -----------------------------------------------------------
@@ -1947,16 +1900,28 @@ const RIVER_BAND_H: i32 = 60;
 pub struct RiverHit;
 
 /// A river does not run through a walled settlement: the course is bent
-/// round them, and this catches what is left.
-fn river_blocked(x: i32, y: i32, seed: u32) -> bool {
-    in_village_zone(x, y)
-        || village_anchor_for(x, y, seed).is_some_and(|v| !matches!(v.kind, VillageKind::Floating))
+/// round them, and this catches what is left. Standing water is kept a
+/// few cells further off, so no marsh pool sits in a gateway.
+fn river_blocked(x: i32, y: i32, seed: u32, still: bool) -> bool {
+    if in_village_zone(x, y) {
+        return true;
+    }
+    let pad = if still { 5 } else { 2 };
+    let mut out = [None; 9];
+    let n = village_anchors_for(x, y, seed, &mut out);
+    out[..n].iter().flatten().any(|v| {
+        if v.kind == VillageKind::Floating {
+            return false;
+        }
+        let (ex, ey) = village_extent(v.kind, v.hash);
+        (x - v.ax).abs() <= ex + pad && (y - v.ay).abs() <= ey + pad
+    })
 }
 
 /// The hydrography at a surface tile, with settlements cut out of it.
 pub fn hydro_at(x: i32, y: i32, seed: u32) -> crate::hydro::HTile {
     let t = crate::hydro::tile(x, y, seed);
-    if (t.water() || t.bridge != 0) && river_blocked(x, y, seed) {
+    if (t.water() || t.bridge != 0) && river_blocked(x, y, seed, !t.river() && t.bridge == 0) {
         return crate::hydro::HTile { marsh: t.marsh, ..Default::default() };
     }
     t
@@ -1967,17 +1932,32 @@ pub fn river_at(x: i32, y: i32, seed: u32) -> Option<RiverHit> {
     hydro_at(x, y, seed).river().then_some(RiverHit)
 }
 
-/// Things a river has to go round: `(x, y, radius)`.
-pub(crate) fn hydro_obstacles(x0: i32, y0: i32, x1: i32, y1: i32, seed: u32) -> Vec<(f32, f32, f32)> {
+/// What a river goes round that is there before any river is: the home
+/// village and the mountains. The river skeleton reads only these.
+pub(crate) fn fixed_obstacles(x0: i32, y0: i32, x1: i32, y1: i32, seed: u32) -> Vec<crate::hydro::Obstacle> {
+    use crate::hydro::Obstacle;
     let mut out = Vec::new();
     // The home village.
-    let home = (0.0f32, (HOME_Y0 + HOME_Y1) as f32 * 0.5, 54.0f32);
-    if (x0 as f32) < home.0 + home.2 * 3.0
-        && (x1 as f32) > home.0 - home.2 * 3.0
-        && (y1 as f32) > home.1 - home.2 * 3.0
-    {
+    let home = Obstacle::round(0.0, (HOME_Y0 + HOME_Y1) as f32 * 0.5, 54.0);
+    if (x0 as f32) < home.x + home.r * 3.0 && (x1 as f32) > home.x - home.r * 3.0 && (y1 as f32) > home.y - home.r * 3.0 {
         out.push(home);
     }
+    for band in (y0 - 40).div_euclid(RIVER_BAND_H) - 1..=(y1 + 40).div_euclid(RIVER_BAND_H) + 1 {
+        for spine in [true, false] {
+            if let Some((ax, ay, _)) = mountain_anchor_for_band(band, 0, seed, spine) {
+                if ax >= x0 - 60 && ax <= x1 + 60 {
+                    out.push(Obstacle::round(ax as f32, (ay - MOUNTAIN_H / 2) as f32, 24.0));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Everything a river course goes round: the fixed obstacles and every
+/// walled settlement, as the box its walls stand in.
+pub(crate) fn hydro_obstacles(x0: i32, y0: i32, x1: i32, y1: i32, seed: u32) -> Vec<crate::hydro::Obstacle> {
+    let mut out = fixed_obstacles(x0, y0, x1, y1, seed);
     for ccy in (y0 - 60).div_euclid(PV_CELL)..=(y1 + 60).div_euclid(PV_CELL) {
         for ccx in (x0 - 60).div_euclid(PV_CELL)..=(x1 + 60).div_euclid(PV_CELL) {
             let Some(v) = village_in_cell(ccx, ccy, seed) else {
@@ -1986,16 +1966,8 @@ pub(crate) fn hydro_obstacles(x0: i32, y0: i32, x1: i32, y1: i32, seed: u32) -> 
             if matches!(v.kind, VillageKind::Floating) {
                 continue;
             }
-            out.push((v.ax as f32, v.ay as f32, village_gate(v.kind, v.hash) as f32 * 1.2 + 4.0));
-        }
-    }
-    for band in (y0 - 40).div_euclid(RIVER_BAND_H) - 1..=(y1 + 40).div_euclid(RIVER_BAND_H) + 1 {
-        for spine in [true, false] {
-            if let Some((ax, ay, _)) = mountain_anchor_for_band(band, 0, seed, spine) {
-                if ax >= x0 - 60 && ax <= x1 + 60 {
-                    out.push((ax as f32, (ay - MOUNTAIN_H / 2) as f32, 24.0));
-                }
-            }
+            let (ex, ey) = village_extent(v.kind, v.hash);
+            out.push(crate::hydro::Obstacle::settlement(v.ax as f32, v.ay as f32, (ex + 1) as f32, (ey + 1) as f32));
         }
     }
     out
@@ -2059,7 +2031,7 @@ pub(crate) fn lake_in_rect(x0: i32, y0: i32, x1: i32, y1: i32, seed: u32) -> Opt
             if !(x0..x1).contains(&l.ax) || !(y0..y1).contains(&l.ay) {
                 continue;
             }
-            if best.is_some_and(|b| b.2 >= l.rx) || lake_collides_with_village(l.ax, l.ay, l.rx, l.ry, seed) {
+            if best.is_some_and(|b| b.2 >= l.rx) || lake_hits_home(l.ax, l.ay, l.rx, l.ry) {
                 continue;
             }
             best = Some((l.ax, l.ay, l.rx, l.ry, rank));
@@ -2132,6 +2104,30 @@ fn compute_lake_info(x: i32, y: i32, seed: u32) -> CellWaterInfo {
             _ => {}
         }
     }
+    natural_lake_info(x, y, seed, 0, &mut info);
+    info
+}
+
+/// Radius of the lake village's forced water.
+const FLOATING_R: i32 = 54;
+
+/// A lake's two satellite ellipses: their offsets from the anchor and
+/// their radii. Offsets go with the size of the body, so a pond and a
+/// sea are lobed alike.
+#[allow(clippy::type_complexity)]
+fn lake_lobes(rx: i32, ry: i32, h: u32) -> ((i32, i32), (i32, i32), (i32, i32)) {
+    let lobe = |sh: u32, r: i32| ((((h >> sh) & 0xF) as i32) - 8) * r / 16;
+    (
+        (lobe(24, rx), lobe(4, ry)),
+        (lobe(16, rx), lobe(8, ry)),
+        ((rx * 3 / 5).max(2), (ry * 3 / 5).max(2)),
+    )
+}
+
+/// The lakes alone, without the water a settlement forces round itself.
+/// Never asks about settlements: they choose their ground by these.
+/// Bodies narrower than `min_r` are left out.
+fn natural_lake_info(x: i32, y: i32, seed: u32, min_r: i32, info: &mut CellWaterInfo) {
     let cx = x.div_euclid(WATER_CELL_W);
     let cy = y.div_euclid(WATER_CELL_H);
     // Seas are big enough to span ~5 cells; widen the candidate sweep so
@@ -2143,16 +2139,16 @@ fn compute_lake_info(x: i32, y: i32, seed: u32) -> CellWaterInfo {
             let Some(Lake { ax, ay, rx, ry, kind, h }) = lake_roll(ccx, ccy, seed) else {
                 continue;
             };
+            if rx < min_r {
+                continue;
+            }
             // Far cells can't reach this candidate · skip the heavy math.
             // Doubling the radius gives a safe bound that still rules out
             // most non-overlapping candidates.
             if (x - ax).abs() > rx * 2 || (y - ay).abs() > ry * 2 {
                 continue;
             }
-            // Town/Hamlet anchors push lakes away. Lake villages (the
-            // Floating kind) are allowed to overlap · they're literally
-            // meant to sit on water · so they're not gated here.
-            if lake_collides_with_village(ax, ay, rx, ry, seed) {
+            if lake_hits_home(ax, ay, rx, ry) {
                 continue;
             }
             // Lobed shape: main ellipse plus two satellite ellipses at
@@ -2161,11 +2157,7 @@ fn compute_lake_info(x: i32, y: i32, seed: u32) -> CellWaterInfo {
             // warp on top so the shoreline winds rather than orbits.
             // Offsets go with the size of the body, so a pond and a sea
             // are lobed alike.
-            let lobe = |sh: u32, r: i32| ((((h >> sh) & 0xF) as i32) - 8) * r / 16;
-            let (lobe1_dx, lobe1_dy) = (lobe(24, rx), lobe(4, ry));
-            let (lobe2_dx, lobe2_dy) = (lobe(16, rx), lobe(8, ry));
-            let lobe_rx = (rx * 3 / 5).max(2);
-            let lobe_ry = (ry * 3 / 5).max(2);
+            let ((lobe1_dx, lobe1_dy), (lobe2_dx, lobe2_dy), (lobe_rx, lobe_ry)) = lake_lobes(rx, ry, h);
             let dxf = (x - ax) as f32 / rx.max(1) as f32;
             let dyf = (y - ay) as f32 / ry.max(1) as f32;
             let d_main = dxf * dxf + dyf * dyf;
@@ -2239,11 +2231,7 @@ fn compute_lake_info(x: i32, y: i32, seed: u32) -> CellWaterInfo {
             }
         }
     }
-    info
 }
-
-/// Radius of the lake village's forced water.
-const FLOATING_R: i32 = 54;
 
 fn tree_at(x: i32, y: i32, seed: u32, density: f32) -> Option<Tile> {
     let _ = density;
@@ -2791,18 +2779,139 @@ fn village_extent(kind: VillageKind, h: u32) -> (i32, i32) {
     }
 }
 
+/// Clear ground a walled settlement keeps between its wall and a lake.
+const LAKE_GAP: i32 = 3;
+
+/// Bounding box of a lake's water, lobes and shore warp included.
+fn lake_bounds(l: &Lake) -> (i32, i32, i32, i32) {
+    let ((l1x, l1y), (l2x, l2y), (lrx, lry)) = lake_lobes(l.rx, l.ry, l.h);
+    let x0 = (-l.rx).min(l1x - lrx).min(l2x - lrx);
+    let x1 = l.rx.max(l1x + lrx).max(l2x + lrx);
+    let y0 = (-l.ry).min(l1y - lry).min(l2y - lry);
+    let y1 = l.ry.max(l1y + lry).max(l2y + lry);
+    // A sea's shore is warped by up to 0.3 of the normalised distance,
+    // which reaches sqrt(1.3) of the radius.
+    let k = if l.kind == LakeKind::Sea { 1.15 } else { 1.0 };
+    let f = |v: i32| (v as f32 * k).round() as i32;
+    (l.ax + f(x0) - 1, l.ay + f(y0) - 1, l.ax + f(x1) + 1, l.ay + f(y1) + 1)
+}
+
+/// Everything a settlement roll reads to choose its ground: the steps
+/// above it in the order set out at `village_roll`, and nothing below.
+struct Ground {
+    /// Bounds of every lake that could reach the cell, and whether the
+    /// body is big enough to be called a waterside.
+    lakes: Vec<((i32, i32, i32, i32), bool)>,
+    valleys: Vec<std::rc::Rc<crate::hydro::ValleyLine>>,
+    mountains: Vec<(i32, i32, i32, i32)>,
+}
+
+impl Ground {
+    fn survey(x0: i32, y0: i32, x1: i32, y1: i32, seed: u32) -> Ground {
+        let mut lakes = Vec::new();
+        // The largest body reaches 90 cells from its anchor.
+        for ccy in (y0 - 100).div_euclid(WATER_CELL_H)..=(y1 + 100).div_euclid(WATER_CELL_H) {
+            for ccx in (x0 - 100).div_euclid(WATER_CELL_W)..=(x1 + 100).div_euclid(WATER_CELL_W) {
+                let Some(l) = lake_roll(ccx, ccy, seed) else {
+                    continue;
+                };
+                if lake_hits_home(l.ax, l.ay, l.rx, l.ry) {
+                    continue;
+                }
+                let b = lake_bounds(&l);
+                if b.2 < x0 || b.0 > x1 || b.3 < y0 || b.1 > y1 {
+                    continue;
+                }
+                lakes.push((b, l.kind != LakeKind::Puddle));
+            }
+        }
+        let valleys = crate::hydro::valleys_near(x0, y0, x1, y1, seed);
+        let mut mountains = Vec::new();
+        for band in y0.div_euclid(RIVER_BAND_H) - 1..=y1.div_euclid(RIVER_BAND_H) + 1 {
+            for spine in [true, false] {
+                if let Some((ax, ay, _)) = mountain_anchor_for_band(band, 0, seed, spine) {
+                    mountains.push((ax - MOUNTAIN_HALF_W - 4, ay - MOUNTAIN_H, ax + MOUNTAIN_HALF_W + 4, ay + 1));
+                }
+            }
+        }
+        Ground { lakes, valleys, mountains }
+    }
+
+    /// Can a settlement whose walls reach `(bx, by)` either side of
+    /// `(ax, ay)` stand there?
+    fn fits(&self, ax: i32, ay: i32, bx: i32, by: i32) -> bool {
+        let hits = |b: (i32, i32, i32, i32), pad: i32| {
+            ax - bx - pad <= b.2 && ax + bx + pad >= b.0 && ay - by - pad <= b.3 && ay + by + pad >= b.1
+        };
+        // Lakes stay where they are; a settlement stands back from any
+        // big enough to drown a quarter of it. A puddle inside the
+        // walls is the layout's business, and it copes.
+        if self.lakes.iter().any(|&(b, big)| big && hits(b, LAKE_GAP)) {
+            return false;
+        }
+        if self.mountains.iter().any(|&b| hits(b, 3)) {
+            return false;
+        }
+        let (fx, fy, fbx, fby) = (ax as f32, ay as f32, bx as f32, by as f32);
+        self.valleys.iter().all(|l| {
+            l.pts.iter().all(|&(px, py, env)| {
+                let dx = ((px - fx).abs() - fbx).max(0.0);
+                let dy = ((py - fy).abs() - fby).max(0.0);
+                let d = (dx * dx + dy * dy).sqrt();
+                // Never astride a valley line: the course bends round
+                // the walls, it does not wrap them.
+                if d < 1.0 {
+                    return false;
+                }
+                // Near its nodes a reach is not yet bent round anything
+                // (its envelope is what scales the bend), so keep well
+                // clear of where it meanders freely.
+                env >= 0.95 || d >= crate::hydro::BANK + l.hw + 2.0 + 12.0 * env
+            })
+        })
+    }
+}
+
 /// The settlement rolled for anchor cell `(ccx, ccy)`, before any
 /// neighbour has a say.
+///
+/// Settlements stand beside water, the way real ones do: a roll looks
+/// for a river bank, a lake shore or the coast inside its cell before it
+/// settles for open country, and one in eight is an inland place on
+/// purpose. So settlements read the water, while lakes and rivers also
+/// make way for settlements, and the two must not chase each other. The
+/// order, upstream first; each step reads only the steps above it, so
+/// an answer never depends on which tile was asked about first:
+///
+/// 1. the coast, the home village and the mountains;
+/// 2. lakes (`lake_roll`), which step aside for the home village only;
+/// 3. the river skeleton (`hydro::valleys_near`): nodes, basins and the
+///    valley line between nodes, before any course is meandered or bent;
+/// 4. settlements: this roll, then `village_in_cell` between neighbours;
+/// 5. river courses, oxbows and bridges, which bend round step 4 and put
+///    a crossing by a riverside settlement;
+/// 6. the tile queries: `hydro_at` and `compute_lake_info`.
 fn village_roll(ccx: i32, ccy: i32, seed: u32) -> Option<PVillage> {
+    let key = pack_xy(ccx, ccy);
+    let idx = cache_index(key) & (VCELL_CACHE_SIZE - 1);
+    if let Some(v) = VROLL_CACHE.with(|c| {
+        let c = c.borrow();
+        (c[idx].key == key && c[idx].seed == seed).then_some(c[idx].v)
+    }) {
+        return v;
+    }
+    let v = village_roll_uncached(ccx, ccy, seed);
+    VROLL_CACHE.with(|c| c.borrow_mut()[idx] = VCellSlot { key, seed, v });
+    v
+}
+
+fn village_roll_uncached(ccx: i32, ccy: i32, seed: u32) -> Option<PVillage> {
     let h = hash2(ccx, ccy, seed.wrapping_add(0xC17F_C17F));
     if h % 3 != 0 {
         return None;
     }
-    let ox = ((h >> 4) as i32).rem_euclid(PV_CELL);
-    let oy = ((h >> 12) as i32).rem_euclid(PV_CELL);
-    let ax = ccx * PV_CELL + ox;
-    let ay = ccy * PV_CELL + oy;
-    if ay > -8 {
+    let (x0, y0) = (ccx * PV_CELL, ccy * PV_CELL);
+    if y0 > -8 {
         return None; // out to sea
     }
     let kind = match (h >> 24) % 10 {
@@ -2817,23 +2926,93 @@ fn village_roll(ccx: i32, ccy: i32, seed: u32) -> Option<PVillage> {
     // covering it when the village was rebuilt reaching y -62.
     const CLEAR: i32 = 14;
     let (rx, ry) = village_extent(kind, h);
-    if ax.abs() <= HOME_HALF_W + rx + CLEAR
-        && ay - ry <= HOME_Y1 + CLEAR
-        && ay + ry >= HOME_Y0 - CLEAR
-    {
-        return None;
+    let clear_of_home = |ax: i32, ay: i32| {
+        !(ax.abs() <= HOME_HALF_W + rx + CLEAR && ay - ry <= HOME_Y1 + CLEAR && ay + ry >= HOME_Y0 - CLEAR)
+    };
+    // Anchors stay in their own cell, or the neighbour sweeps would
+    // miss them.
+    let in_cell = |ax: i32, ay: i32| (x0..x0 + PV_CELL).contains(&ax) && (y0..y0 + PV_CELL).contains(&ay);
+    let make = |ax: i32, ay: i32| PVillage { ax, ay, kind, hash: h };
+    let (ox, oy) = (((h >> 4) as i32).rem_euclid(PV_CELL), ((h >> 12) as i32).rem_euclid(PV_CELL));
+    if kind == VillageKind::Floating {
+        // Makes its own water and stands on it.
+        let (ax, ay) = (x0 + ox, y0 + oy);
+        return (ay <= -8 && clear_of_home(ax, ay)).then(|| make(ax, ay));
     }
-    Some(PVillage {
-        ax,
-        ay,
-        kind,
-        hash: h,
-    })
+    // Walls and towers.
+    let (bx, by) = (rx + 1, ry + 1);
+    let ground = Ground::survey(x0 - 90, y0 - 90, x0 + PV_CELL + 90, y0 + PV_CELL + 90, seed);
+    // On dry land: the south wall well short of the beach, and the
+    // anchor north of the row the merchant lookups skip.
+    let ok = |ax: i32, ay: i32| {
+        in_cell(ax, ay) && ay <= -8 && ay + by <= 1 && clear_of_home(ax, ay) && ground.fits(ax, ay, bx, by)
+    };
+    let jit = |salt: u32, span: i32| (hash2(ccx, ccy, h ^ salt) % (2 * span.max(0) as u32 + 1)) as i32 - span.max(0);
+
+    if hash2(ccx, ccy, seed ^ 0x1A7D_0001) % 8 != 0 {
+        let mut sites: Vec<(u32, i32, i32)> = Vec::new();
+        let mut push = |ax: i32, ay: i32| {
+            if in_cell(ax, ay) {
+                sites.push((hash2(ax, ay, h ^ 0x51E5_0001), ax, ay));
+            }
+        };
+        // A river bank: the walls a bank's width and the channel's own
+        // off the valley line, either side, which is where the course
+        // ends up once it is bent round them.
+        for l in &ground.valleys {
+            let (nx, ny) = (-l.ey, l.ex);
+            let off = bx as f32 * nx.abs() + by as f32 * ny.abs() + crate::hydro::BANK + l.hw + 1.0;
+            for &(px, py, env) in l.pts.iter().step_by(3) {
+                if env < 0.95 {
+                    continue;
+                }
+                for s in [-1.0f32, 1.0] {
+                    push((px + nx * s * off).round() as i32, (py + ny * s * off).round() as i32);
+                }
+            }
+        }
+        // A lake shore, on each of its four sides.
+        for (k, &((lx0, ly0, lx1, ly1), big)) in ground.lakes.iter().enumerate() {
+            if !big {
+                continue;
+            }
+            let (cx, cy) = ((lx0 + lx1) / 2, (ly0 + ly1) / 2);
+            let k = k as u32;
+            let sy = jit(0x1A4E_0001 ^ k, ((ly1 - ly0) / 4).min(by / 2));
+            let sx = jit(0x1A4E_0002 ^ k, ((lx1 - lx0) / 4).min(bx / 2));
+            push(lx1 + LAKE_GAP + bx + 1, cy + sy);
+            push(lx0 - LAKE_GAP - bx - 1, cy + sy);
+            push(cx + sx, ly1 + LAKE_GAP + by + 1);
+            push(cx + sx, ly0 - LAKE_GAP - by - 1);
+        }
+        // The coast: the south wall a few rows above the beach.
+        let ay = 1 - by;
+        for k in 0..5 {
+            push(x0 + k * PV_CELL / 5 + (hash2(k, ccx, h ^ 0xC0A5_7001) % (PV_CELL as u32 / 5)) as i32, ay);
+        }
+        sites.sort_unstable();
+        if let Some(&(_, ax, ay)) = sites.iter().find(|&&(_, ax, ay)| ok(ax, ay)) {
+            return Some(make(ax, ay));
+        }
+    }
+    // Open country, at the roll's own spot or a few others in the cell.
+    for k in 0..16u32 {
+        let (ax, ay) = if k == 0 {
+            (x0 + ox, y0 + oy)
+        } else {
+            let g = hash2(ccx, ccy, h ^ 0x0F1E_1D00 ^ k);
+            (x0 + (g % PV_CELL as u32) as i32, y0 + ((g >> 12) % PV_CELL as u32) as i32)
+        };
+        if ok(ax, ay) {
+            return Some(make(ax, ay));
+        }
+    }
+    None
 }
 
 /// The settlement in anchor cell `(ccx, ccy)`, with overlaps resolved.
 ///
-/// Anchors are rolled anywhere inside a 120-cell square, so two in
+/// Anchors are placed anywhere inside a 120-cell square, so two in
 /// neighbouring cells can end up a handful of tiles apart, and a huge
 /// town reaches 32 cells. Before the tile query composed every
 /// settlement whose gate covered a cell, the collision was merely
@@ -2919,7 +3098,9 @@ fn village_gate(kind: VillageKind, h: u32) -> i32 {
         VillageKind::Hamlet => 22,
         VillageKind::Town => {
             let (hw, hh) = town_half_extents(h);
-            hw.max(hh) + 4
+            // Past the walls by the margin `river_blocked` keeps standing
+            // water back by.
+            hw.max(hh) + 6
         }
         VillageKind::Floating => 60,
     }
@@ -2934,7 +3115,7 @@ fn village_anchor_for(x: i32, y: i32, seed: u32) -> Option<PVillage> {
 fn procedural_village_tile(x: i32, y: i32, seed: u32) -> Option<Tile> {
     // Every settlement whose gate reaches this cell gets asked, not just
     // the first one found. Village gates overlap - a lake village has a
-    // 60-cell reach and a huge town 36 - and taking only the first match
+    // 60-cell reach and a huge town 38 - and taking only the first match
     // meant the loser's layout silently vanished inside the winner's
     // gate: a town overlapping a lake village had its whole east end
     // served as open water, buildings and rampart and all.
@@ -7552,6 +7733,254 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Open water nobody built: the sea, a river or its pools, a lake.
+    /// A settlement's own forced pond does not count.
+    /// Puddles and marsh pools are not a waterside.
+    fn natural_water(x: i32, y: i32, seed: u32) -> bool {
+        if y >= 6 || hydro_at(x, y, seed).river() {
+            return true;
+        }
+        let mut info = CellWaterInfo::default();
+        if y < 5 {
+            natural_lake_info(x, y, seed, 10, &mut info);
+        }
+        info.in_water
+    }
+
+    /// How far a settlement's footprint is from open water, in tiles past
+    /// its outermost wall, or `None` beyond `reach`.
+    fn water_gap(v: &PVillage, seed: u32, reach: i32) -> Option<i32> {
+        let (ex, ey) = village_extent(v.kind, v.hash);
+        let (ex, ey) = (ex + 1, ey + 1);
+        for k in 1..=reach {
+            let (rx, ry) = (ex + k, ey + k);
+            for y in -ry..=ry {
+                for x in -rx..=rx {
+                    if x.abs() != rx && y.abs() != ry {
+                        continue;
+                    }
+                    if natural_water(v.ax + x, v.ay + y, seed) {
+                        return Some(k);
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    /// Towns and hamlets for the waterside survey.
+    fn walled(seed: u32) -> Vec<PVillage> {
+        villages_in_rect(-1400, -1800, 1400, -60, seed)
+            .into_iter()
+            .filter(|v| v.kind != VillageKind::Floating)
+            .collect()
+    }
+
+    /// Every cell the player can reach from a settlement's well without
+    /// leaving a box 30 cells past its walls, indexed `(y + ry) * (2 rx +
+    /// 1) + x + rx` in settlement-local cells; the box's half-extents;
+    /// and how many of the walkable cells round the box's edge were
+    /// reached out of how many there are. A river with no crossing near
+    /// the gates halves the last.
+    #[allow(clippy::type_complexity)]
+    fn walk_out(v: &PVillage, seed: u32) -> (Vec<bool>, i32, i32, u32, u32) {
+        let w = World::new(seed);
+        let (ex, ey) = village_extent(v.kind, v.hash);
+        let (rx, ry) = (ex + 30, ey + 30);
+        let sw = rx * 2 + 1;
+        let idx = |x: i32, y: i32| ((y + ry) * sw + (x + rx)) as usize;
+        let mut seen = vec![false; (sw * (ry * 2 + 1)) as usize];
+        let mut q = vec![(0i32, 0i32)];
+        seen[idx(0, 0)] = true;
+        while let Some((x, y)) = q.pop() {
+            for (a, b) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+                let (nx, ny) = (x + a, y + b);
+                if nx.abs() > rx || ny.abs() > ry || seen[idx(nx, ny)] || !w.get(v.ax + nx, v.ay + ny).walkable() {
+                    continue;
+                }
+                seen[idx(nx, ny)] = true;
+                q.push((nx, ny));
+            }
+        }
+        let (mut got, mut open) = (0, 0);
+        for y in -ry..=ry {
+            for x in -rx..=rx {
+                if (x.abs() == rx || y.abs() == ry) && w.get(v.ax + x, v.ay + y).walkable() {
+                    open += 1;
+                    got += u32::from(seen[idx(x, y)]);
+                }
+            }
+        }
+        (seen, rx, ry, got, open)
+    }
+
+    /// Settlements stand beside water: most towns and hamlets have a
+    /// river, a lake or the sea within a short walk of their walls.
+    #[test]
+    fn most_settlements_stand_by_water() {
+        use rayon::prelude::*;
+        let all: Vec<(PVillage, u32)> =
+            SEEDS.iter().flat_map(|&s| walled(s).into_iter().map(move |v| (v, s))).collect();
+        let near = all
+            .par_iter()
+            .filter(|(v, s)| water_gap(v, *s, 12).is_some())
+            .count();
+        let share = near as f32 / all.len() as f32;
+        assert!(all.len() > 400, "only {} settlements surveyed", all.len());
+        assert!(share >= 0.75, "{near} of {} settlements by water ({share:.2})", all.len());
+    }
+
+    /// Where a settlement stands is a function of the seed alone: asked
+    /// cold, in the opposite order, or after the rivers round it have
+    /// been built, the answer is the same. A cycle between settlements
+    /// and the water they choose would show up here.
+    #[test]
+    fn placement_ignores_query_order() {
+        let seed = 0x5EED;
+        let cells: Vec<(i32, i32)> = (-8..0).flat_map(|cy| (-6..6).map(move |cx| (cx, cy))).collect();
+        let key = |v: Option<PVillage>| v.map(|v| (v.ax, v.ay, v.hash));
+        let fwd = {
+            let c = cells.clone();
+            std::thread::spawn(move || c.iter().map(|&(x, y)| key(village_in_cell(x, y, seed))).collect::<Vec<_>>())
+                .join()
+                .unwrap()
+        };
+        let back = {
+            let c = cells.clone();
+            std::thread::spawn(move || {
+                // Build river courses and lake water first, which ask
+                // about settlements on their own account.
+                for &(x, y) in c.iter().rev() {
+                    let _ = hydro_at(x * PV_CELL + 60, y * PV_CELL + 60, seed);
+                    let _ = lake_at(x * PV_CELL + 30, y * PV_CELL + 90, seed);
+                }
+                let mut v: Vec<_> = c.iter().rev().map(|&(x, y)| key(village_in_cell(x, y, seed))).collect();
+                v.reverse();
+                v
+            })
+            .join()
+            .unwrap()
+        };
+        assert_eq!(fwd, back);
+        assert!(fwd.iter().filter(|v| v.is_some()).count() > 10);
+    }
+
+    /// Beside the water and not in it: no building, wall or gate of a
+    /// town or hamlet is water, and the player can walk from the well
+    /// out past the walls into the country round it.
+    #[test]
+    fn settlements_are_dry_and_reachable() {
+        use rayon::prelude::*;
+        let all: Vec<(PVillage, u32)> = SEEDS[..4]
+            .iter()
+            .flat_map(|&s| walled(s).into_iter().map(move |v| (v, s)))
+            .collect();
+        assert!(all.len() > 150, "only {} settlements surveyed", all.len());
+        all.par_iter().for_each(|&(v, seed)| {
+            for b in settlement_plan(&v, seed).builds() {
+                if b.kind == BuildKind::FishersHut {
+                    continue; // stands on stilts on purpose
+                }
+                for y in b.y0..=b.y1 {
+                    for x in b.x0..=b.x1 {
+                        if build_tile(b, x, y).is_some() {
+                            assert!(!cached_water_body_at(x, y, seed), "{:?} at {:?} stands in water", b.kind, (x, y));
+                        }
+                    }
+                }
+            }
+            let (ex, ey) = village_extent(v.kind, v.hash);
+            // The whole ring: a wall broken by water is a flooded wall.
+            for y in -ey..=ey {
+                for x in -ex..=ex {
+                    if x.abs() != ex && y.abs() != ey {
+                        continue;
+                    }
+                    assert!(
+                        !natural_water(v.ax + x, v.ay + y, seed),
+                        "the {:?} at {:?} seed {seed:#x} has water on its ring at {:?}",
+                        v.kind,
+                        (v.ax, v.ay),
+                        (x, y)
+                    );
+                }
+            }
+            let (seen, rx, ry, got, open) = walk_out(&v, seed);
+            let idx = |x: i32, y: i32| ((y + ry) * (rx * 2 + 1) + (x + rx)) as usize;
+            // Out into the country, and into most of it: a settlement
+            // on an island of land between two rivers with no crossing
+            // fails this.
+            assert!(
+                got * 2 >= open && got > 0,
+                "the {:?} at {:?} seed {seed:#x} reaches {got} of {open} cells round it",
+                v.kind,
+                (v.ax, v.ay)
+            );
+            for (gx, gy) in [(0, ey), (0, -ey), (ex, 0), (-ex, 0)] {
+                assert!(
+                    seen[idx(gx, gy)],
+                    "the {:?} gate of the {:?} at {:?} seed {seed:#x} is shut",
+                    (gx, gy),
+                    v.kind,
+                    (v.ax, v.ay)
+                );
+            }
+        });
+    }
+
+    /// Prints the gap distribution. `cargo test -- --ignored --nocapture
+    /// world::tests::waterside_report`.
+    #[test]
+    #[ignore]
+    fn waterside_report() {
+        let (mut n, mut near, mut cut, mut cutoff) = (0, 0, 0, 0);
+        let mut hist = [0u32; 6];
+        for seed in SEEDS {
+            for v in walled(seed) {
+                n += 1;
+                let (ex, ey) = village_extent(v.kind, v.hash);
+                let mut c = 0;
+                for y in -ey - 2..=ey + 2 {
+                    for x in -ex - 2..=ex + 2 {
+                        if crate::hydro::tile(v.ax + x, v.ay + y, seed).river() {
+                            c += 1;
+                        }
+                    }
+                }
+                if c > 0 {
+                    cut += 1;
+                }
+                let (_, _, _, got, open) = walk_out(&v, seed);
+                if open > 0 && got * 2 < open {
+                    cutoff += 1;
+                    println!("cut off: {:?} at {:?} seed {seed} reaches {got} of {open}", v.kind, (v.ax, v.ay));
+                }
+                let g = water_gap(&v, seed, 40);
+                if g.is_some_and(|g| g <= 12) {
+                    near += 1;
+                }
+                hist[match g {
+                    Some(0..=4) => 0,
+                    Some(5..=8) => 1,
+                    Some(9..=12) => 2,
+                    Some(13..=20) => 3,
+                    Some(_) => 4,
+                    None => 5,
+                }] += 1;
+            }
+        }
+        println!(
+            "half cut off {cutoff}, river cut {cut}, settlements {n}, water within 12 tiles {near} ({:.1}%), gap <=4 {} <=8 {} <=12 {} <=20 {} <=40 {} none {}",
+            near as f32 * 100.0 / n as f32,
+            hist[0],
+            hist[1],
+            hist[2],
+            hist[3],
+            hist[4],
+            hist[5]
+        );
     }
 
     /// A map of the surface, one pixel a tile, for looking at the
