@@ -6823,6 +6823,57 @@ fn fitting_at(t: Tile) -> Option<Fitting> {
     }
 }
 
+// ---- country roads ----------------------------------------------------
+//
+// Gravel tracks, verge fences and fingerposts from `crate::roads`. The
+// roadside lantern is a `Tile::Lamppost` and is drawn by `Site::lamp`,
+// so it lights the way a street lamp does.
+
+/// Ground colour and surface for a tile a country road owns, given what
+/// `tile_look` said. A track is a warmer gravel than a street's setts;
+/// a lamp on the verge stands in the grass, not on a square of paving.
+fn country_ground(tl: Tile, wx: i32, wy: i32, world: &World, c: [f32; 3], sf: Surf) -> ([f32; 3], Surf) {
+    if world.dim != Dimension::Surface || !matches!(tl, Tile::Path | Tile::Lamppost) {
+        return (c, sf);
+    }
+    match (tl, crate::roads::track_at(wx, wy, world.seed)) {
+        (Tile::Path, Some(_)) => ([0.45, 0.40, 0.32], Surf::Cobble),
+        (Tile::Lamppost, Some(_)) => ([0.26, 0.31, 0.22], Surf::Grass),
+        _ => (c, sf),
+    }
+}
+
+/// Wear on a country track: two ruts, a darker crown of earth between
+/// them, and the bed drying paler toward the shoulders. `lx, lz` are the
+/// object pass's local coordinates, as in `worn`.
+fn country_wear(c: [f32; 3], tl: Tile, world: &World, player: (i32, i32), lx: f32, lz: f32) -> [f32; 3] {
+    if tl != Tile::Path || world.dim != Dimension::Surface {
+        return c;
+    }
+    let (tx, ty) = (player.0 + lx.floor() as i32, player.1 + lz.floor() as i32);
+    let Some(tr) = crate::roads::track_at(tx, ty, world.seed) else {
+        return c;
+    };
+    let (wxf, wzf) = (player.0 as f32 + lx - 0.5, player.1 as f32 + lz - 0.5);
+    let (nx, nz) = (-tr.dir.1, tr.dir.0);
+    let sd = tr.sd + (wxf - tx as f32) * nx + (wzf - ty as f32) * nz;
+    let along = wxf * tr.dir.0 + wzf * tr.dir.1;
+    let d = sd.abs();
+    let w = 0.55 + 0.65 * tr.s;
+    // The bed: grey gravel, pulled back over whatever earth the ground
+    // noise has mixed in, thinning out past the shoulder.
+    let grit = 0.92 + 0.16 * fbm(wxf * 1.7, wzf * 1.7, 0x4D12, 2);
+    let bed = [0.58 * grit, 0.55 * grit, 0.48 * grit];
+    let m = 0.85 * tr.s.max(0.35) * (1.0 - smoothab(w - 0.30, w + 0.45, d));
+    let c = [c[0] + (bed[0] - c[0]) * m, c[1] + (bed[1] - c[1]) * m, c[2] + (bed[2] - c[2]) * m];
+    let gauge = 0.50 * tr.s.max(0.6);
+    let wob = (fbm(along * 0.21, (wxf * nx + wzf * nz) * 0.1, 0x4D11, 2) - 0.5) * 0.30;
+    let rut = (1.0 - ((d - gauge - wob).abs() / 0.26).min(1.0)).powf(0.8) * tr.s;
+    let crown = (1.0 - (d / 0.22).min(1.0)) * tr.s;
+    let v = (1.0 - 0.36 * rut) * (1.0 - 0.12 * crown);
+    [c[0] * v * (1.0 + 0.05 * rut), c[1] * v, c[2] * v * (1.0 - 0.08 * rut)]
+}
+
 // ---- world sampling ---------------------------------------------------
 
 /// Height in world units, base colour and surface kind for a tile.
@@ -9231,6 +9282,7 @@ pub fn render_into(
                     let tl = world.get_cached(wx, wy);
                     folk[dx] = crate::npc::npc_at_dim(wx, wy, world.dim, world.seed);
                     let (_, c, sf) = tile_look(tl);
+                    let (c, sf) = country_ground(tl, wx, wy, world, c, sf);
                     // Ground takes its palette from the biome, read at the
                     // tile centre. The tile keeps its own brightness
                     // relative to open grass, which is how the floor of a
@@ -10125,7 +10177,9 @@ pub fn render_into(
     const RUT_HALF: f32 = 0.30;
     let worn = |c: [f32; 3], lx: f32, lz: f32| -> [f32; 3] {
         let k = at(lx.floor() as i32, lz.floor() as i32);
-        let Some(r) = road[k] else { return c };
+        let Some(r) = road[k] else {
+            return country_wear(c, tiles[k], world, player, lx, lz);
+        };
         // Half a cell back, because the two coordinate systems here
         // disagree by exactly that: a point's world coordinate puts
         // cell `n` over `n..n+1`, while the plan's rectangles - and so
