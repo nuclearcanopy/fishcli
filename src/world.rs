@@ -54,7 +54,7 @@ thread_local! {
         } }; CACHE_SIZE]
     );
     /// Which settlement, if any, each anchor cell holds. Cells are
-    /// 160x80, so a frame touches a handful of them and this is close to
+    /// 120 square, so a frame touches a handful of them and this is close to
     /// a free lookup; without it the overlap resolution would re-roll
     /// nine neighbours on every tile of a village.
     static VCELL_CACHE: RefCell<[VCellSlot; VCELL_CACHE_SIZE]> = const {
@@ -1878,8 +1878,8 @@ fn value_noise_fractal(x: i32, y: i32, seed: u32, base_freq: f32, octaves: u32) 
 /// (lake villages) are exempt · they're meant to sit on water.
 fn lake_collides_with_village(ax: i32, ay: i32, rx: i32, ry: i32, seed: u32) -> bool {
     // Check village anchors in the 3x3 grid of PV cells around the lake.
-    let cx = ax.div_euclid(PV_CELL_W);
-    let cy = ay.div_euclid(PV_CELL_H);
+    let cx = ax.div_euclid(PV_CELL);
+    let cy = ay.div_euclid(PV_CELL);
     for dcy in -1..=1 {
         for dcx in -1..=1 {
             let ccx = cx + dcx;
@@ -1888,10 +1888,10 @@ fn lake_collides_with_village(ax: i32, ay: i32, rx: i32, ry: i32, seed: u32) -> 
             if h % 3 != 0 {
                 continue;
             }
-            let ox = ((h >> 4) as i32).rem_euclid(PV_CELL_W);
-            let oy = ((h >> 12) as i32).rem_euclid(PV_CELL_H);
-            let vax = ccx * PV_CELL_W + ox;
-            let vay = ccy * PV_CELL_H + oy;
+            let ox = ((h >> 4) as i32).rem_euclid(PV_CELL);
+            let oy = ((h >> 12) as i32).rem_euclid(PV_CELL);
+            let vax = ccx * PV_CELL + ox;
+            let vay = ccy * PV_CELL + oy;
             if vax.abs() < 100 && vay > -40 {
                 continue;
             }
@@ -1978,8 +1978,8 @@ pub(crate) fn hydro_obstacles(x0: i32, y0: i32, x1: i32, y1: i32, seed: u32) -> 
     {
         out.push(home);
     }
-    for ccy in (y0 - 60).div_euclid(PV_CELL_H)..=(y1 + 60).div_euclid(PV_CELL_H) {
-        for ccx in (x0 - 60).div_euclid(PV_CELL_W)..=(x1 + 60).div_euclid(PV_CELL_W) {
+    for ccy in (y0 - 60).div_euclid(PV_CELL)..=(y1 + 60).div_euclid(PV_CELL) {
+        for ccx in (x0 - 60).div_euclid(PV_CELL)..=(x1 + 60).div_euclid(PV_CELL) {
             let Some(v) = village_in_cell(ccx, ccy, seed) else {
                 continue;
             };
@@ -2092,14 +2092,17 @@ fn compute_lake_info(x: i32, y: i32, seed: u32) -> CellWaterInfo {
         return info;
     }
     // procedural villages can FORCE water around themselves: towns get a
-    // lake at their east side, floating towns sit in a big disc of water
+    // pond inside the walls, floating towns sit in a big disc of water
     if let Some(v) = village_anchor_for(x, y, seed) {
         match v.kind {
             VillageKind::Town => {
-                let lx = v.ax + 26;
-                let ly = v.ay;
-                let dxf = (x - lx) as f32 / 14.0;
-                let dyf = (y - ly) as f32 / 6.0;
+                // Round, in the south-east quarter. It was 28 by 12 east
+                // of the well, a circle on a grid twice as tall as wide,
+                // and in a square town it would straddle the east gate.
+                let (hw, hh) = town_half_extents(v.hash);
+                let (lx, ly, r) = (v.ax + hw / 2 + 1, v.ay + hh / 2 + 1, (hw / 3).max(5) as f32);
+                let dxf = (x - lx) as f32 / r;
+                let dyf = (y - ly) as f32 / r;
                 let d = dxf * dxf + dyf * dyf;
                 if d <= 1.0 {
                     info.in_water = true;
@@ -2112,9 +2115,10 @@ fn compute_lake_info(x: i32, y: i32, seed: u32) -> CellWaterInfo {
                 // Lake villages sit on a Sea-sized body of water with a
                 // perlin-warped shoreline. The forced footprint is much
                 // larger than the old 24x18 disk so the village reads as
-                // perched on open water with proper bays around it.
-                let dxf = (x - v.ax) as f32 / 80.0;
-                let dyf = (y - v.ay) as f32 / 32.0;
+                // perched on open water with proper bays around it. Round
+                // now; it was 80 by 32 for a glyph twice as tall as wide.
+                let dxf = (x - v.ax) as f32 / FLOATING_R as f32;
+                let dyf = (y - v.ay) as f32 / FLOATING_R as f32;
                 let mut d = dxf * dxf + dyf * dyf;
                 let n = value_noise_fractal(x, y, v.hash ^ 0xC0FF_EE12, 0.025, 3);
                 d += n * 0.30;
@@ -2237,6 +2241,9 @@ fn compute_lake_info(x: i32, y: i32, seed: u32) -> CellWaterInfo {
     }
     info
 }
+
+/// Radius of the lake village's forced water.
+const FLOATING_R: i32 = 54;
 
 fn tree_at(x: i32, y: i32, seed: u32, density: f32) -> Option<Tile> {
     let _ = density;
@@ -2400,8 +2407,12 @@ pub const SEWER_PORTAL_XY: (i32, i32) = (7, 3);
 /// pier tip (pier ends at y=12); requires a boat to reach.
 pub const WRECKAGE_PORTAL_XY: (i32, i32) = (0, 22);
 
-const PV_CELL_W: i32 = 160;
-const PV_CELL_H: i32 = 80;
+/// One settlement roll per cell of this square grid. It was 160 by 80
+/// when a glyph was twice as tall as it was wide; the ground is square
+/// now. Wider than any settlement's gate, and wider than two lake
+/// villages side by side, so the neighbouring cells are all a sweep
+/// ever has to look at.
+const PV_CELL: i32 = 120;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum VillageKind {
@@ -2456,10 +2467,10 @@ pub fn village_name(h: u32) -> String {
 /// All village anchors whose footprints touch the rectangle defined by
 /// (cx_min..=cx_max, cy_min..=cy_max) of world coordinates.
 pub fn villages_in_rect(x0: i32, y0: i32, x1: i32, y1: i32, seed: u32) -> Vec<PVillage> {
-    let cx_min = x0.div_euclid(PV_CELL_W) - 1;
-    let cx_max = x1.div_euclid(PV_CELL_W) + 1;
-    let cy_min = y0.div_euclid(PV_CELL_H) - 1;
-    let cy_max = y1.div_euclid(PV_CELL_H) + 1;
+    let cx_min = x0.div_euclid(PV_CELL) - 1;
+    let cx_max = x1.div_euclid(PV_CELL) + 1;
+    let cy_min = y0.div_euclid(PV_CELL) - 1;
+    let cy_max = y1.div_euclid(PV_CELL) + 1;
     let mut out = Vec::new();
     for ccy in cy_min..=cy_max {
         for ccx in cx_min..=cx_max {
@@ -2772,11 +2783,11 @@ pub fn proc_village_merchant_id_at(x: i32, y: i32, seed: u32) -> Option<&'static
 /// whether two of them are standing in each other.
 fn village_extent(kind: VillageKind, h: u32) -> (i32, i32) {
     match kind {
-        VillageKind::Hamlet => (HAMLET_RING_W, HAMLET_RING_H),
+        VillageKind::Hamlet => (HAMLET_RING, HAMLET_RING),
         VillageKind::Town => town_half_extents(h),
-        // The lake village's forced water is 80 by 32 with a warped
-        // shore, and the piers reach most of the way across it.
-        VillageKind::Floating => (80, 34),
+        // The lake village's forced water, shore warp included; the
+        // piers stay well inside it.
+        VillageKind::Floating => (FLOATING_R + 2, FLOATING_R + 2),
     }
 }
 
@@ -2787,10 +2798,10 @@ fn village_roll(ccx: i32, ccy: i32, seed: u32) -> Option<PVillage> {
     if h % 3 != 0 {
         return None;
     }
-    let ox = ((h >> 4) as i32).rem_euclid(PV_CELL_W);
-    let oy = ((h >> 12) as i32).rem_euclid(PV_CELL_H);
-    let ax = ccx * PV_CELL_W + ox;
-    let ay = ccy * PV_CELL_H + oy;
+    let ox = ((h >> 4) as i32).rem_euclid(PV_CELL);
+    let oy = ((h >> 12) as i32).rem_euclid(PV_CELL);
+    let ax = ccx * PV_CELL + ox;
+    let ay = ccy * PV_CELL + oy;
     if ay > -8 {
         return None; // out to sea
     }
@@ -2822,9 +2833,9 @@ fn village_roll(ccx: i32, ccy: i32, seed: u32) -> Option<PVillage> {
 
 /// The settlement in anchor cell `(ccx, ccy)`, with overlaps resolved.
 ///
-/// Anchors are rolled anywhere inside a 160x80 cell, so two in
+/// Anchors are rolled anywhere inside a 120-cell square, so two in
 /// neighbouring cells can end up a handful of tiles apart, and a huge
-/// town reaches 44 cells. Before the tile query composed every
+/// town reaches 32 cells. Before the tile query composed every
 /// settlement whose gate covered a cell, the collision was merely
 /// invisible: whichever was found first won and the other simply did
 /// not exist over the shared ground. Composed, it is a castle wall
@@ -2881,8 +2892,8 @@ fn village_anchors_for(
     if y > 38 {
         return 0;
     }
-    let cx = x.div_euclid(PV_CELL_W);
-    let cy = y.div_euclid(PV_CELL_H);
+    let cx = x.div_euclid(PV_CELL);
+    let cy = y.div_euclid(PV_CELL);
     let mut n = 0;
     for dcy in -1..=1 {
         for dcx in -1..=1 {
@@ -2923,7 +2934,7 @@ fn village_anchor_for(x: i32, y: i32, seed: u32) -> Option<PVillage> {
 fn procedural_village_tile(x: i32, y: i32, seed: u32) -> Option<Tile> {
     // Every settlement whose gate reaches this cell gets asked, not just
     // the first one found. Village gates overlap - a lake village has a
-    // 60-cell reach and a huge town 46 - and taking only the first match
+    // 60-cell reach and a huge town 36 - and taking only the first match
     // meant the loser's layout silently vanished inside the winner's
     // gate: a town overlapping a lake village had its whole east end
     // served as open water, buildings and rampart and all.
@@ -2956,14 +2967,18 @@ fn town_half_extents(vhash: u32) -> (i32, i32) {
     // it, so a town less than about sixteen by ten has rows and columns
     // of slots that nothing can stand in, and the smallest bucket used
     // to come out with one or two houses in it or none at all.
-    let (hw, hh) = match (vhash >> 18) % 5 {
-        0 => (16, 10), // small
-        1 => (22, 12),
-        2 => (28, 16), // medium
-        3 => (36, 19),
-        _ => (44, 23), // huge
+    //
+    // Square, at the old areas. They were near twice as wide as tall
+    // (44 by 23 at the top) so they would look square in glyphs twice
+    // as tall as wide; on square ground that is a long thin town.
+    let r = match (vhash >> 18) % 5 {
+        0 => 13, // small
+        1 => 17,
+        2 => 21, // medium
+        3 => 26,
+        _ => 32, // huge
     };
-    (hw, hh)
+    (r, r)
 }
 
 /// House slot grid for procedural settlements. Slot dimensions chosen so
@@ -3604,8 +3619,8 @@ pub fn village_wall_at(x: i32, y: i32, seed: u32) -> Option<WallCell> {
         VillageKind::Hamlet => ring_wall_part(
             dx,
             dy,
-            HAMLET_RING_W,
-            HAMLET_RING_H,
+            HAMLET_RING,
+            HAMLET_RING,
             WallTier::Palisade,
             1,
             false,
@@ -3676,7 +3691,7 @@ pub fn wall_beat_at(x: i32, y: i32, seed: u32) -> Option<WallBeat> {
         let v = village_anchor_for(x, y, seed)?;
         let (hw, hh) = match v.kind {
             VillageKind::Town => town_half_extents(v.hash),
-            VillageKind::Hamlet => (HAMLET_RING_W, HAMLET_RING_H),
+            VillageKind::Hamlet => (HAMLET_RING, HAMLET_RING),
             VillageKind::Floating => return None,
         };
         let m = if rc.along_x { hw } else { hh };
@@ -3740,7 +3755,7 @@ pub fn wall_beat_at(x: i32, y: i32, seed: u32) -> Option<WallBeat> {
                 let (hw, hh) = town_half_extents(v.hash);
                 (hw, hh, 2, town_wall_tier(v.hash) == WallTier::Castle)
             }
-            VillageKind::Hamlet => (HAMLET_RING_W, HAMLET_RING_H, 1, false),
+            VillageKind::Hamlet => (HAMLET_RING, HAMLET_RING, 1, false),
             VillageKind::Floating => return None,
         };
         cut(-gate, gate);
@@ -3770,15 +3785,16 @@ pub fn wall_beat_at(x: i32, y: i32, seed: u32) -> Option<WallBeat> {
     (!inside && lo <= a && a <= hi).then_some(WallBeat { lo, hi })
 }
 
-/// Hamlet palisade ring. Wide enough to clear every hut (the furthest
-/// reaches x 18 and y 6) and inside the 22-cell village gate.
-const HAMLET_RING_W: i32 = 19;
-const HAMLET_RING_H: i32 = 13;
+/// Hamlet palisade ring, square. It was 19 by 13 with three huts in a
+/// row, laid out for glyphs twice as tall as wide. Clears every hut (the
+/// furthest reaches x -13 and y -12) and sits inside the 22-cell gate.
+const HAMLET_RING: i32 = 16;
 
 /// Hut anchors for a hamlet. All five sit in a quadrant: a hut over
 /// either axis would stand on the cross-path and the gate behind it
-/// would be unreachable.
-const HAMLET_HUTS: &[(i32, i32)] = &[(-16, -8), (3, -8), (-16, 3), (11, -8), (3, 3)];
+/// would be unreachable. One in each quarter, then a fifth north-east,
+/// south of the second across the lane its door opens on.
+const HAMLET_HUTS: &[(i32, i32)] = &[(-13, -12), (3, -12), (-13, 3), (3, 3), (3, -6)];
 
 /// A planned settlement: every building in it, indexed by the slot it
 /// stands in so a tile query is a lookup and not a scan.
@@ -4397,7 +4413,7 @@ fn plan_hamlet(ax: i32, ay: i32, vhash: u32, seed: u32) -> TownPlan {
             }
             // Inside the palisade with a cell to spare, and clear of the
             // cross-paths that run out to the gates.
-            if hx + bw - 1 > HAMLET_RING_W - 2 || hy + bh - 1 > HAMLET_RING_H - 2 {
+            if hx + bw - 1 > HAMLET_RING - 2 || hy + bh - 1 > HAMLET_RING - 2 {
                 continue;
             }
             if !(hx > 1 || hx + bw - 1 < -1) || !(hy > 1 || hy + bh - 1 < -1) {
@@ -4433,8 +4449,8 @@ fn plan_hamlet(ax: i32, ay: i32, vhash: u32, seed: u32) -> TownPlan {
             || ring_wall_part(
                 dx,
                 dy,
-                HAMLET_RING_W,
-                HAMLET_RING_H,
+                HAMLET_RING,
+                HAMLET_RING,
                 WallTier::Palisade,
                 1,
                 false,
@@ -4448,9 +4464,9 @@ fn plan_hamlet(ax: i32, ay: i32, vhash: u32, seed: u32) -> TownPlan {
             .any(|b| matches!(build_tile(b, ax + dx, ay + dy), Some(t) if t != Tile::Path))
     };
     let cross = |dx: i32, dy: i32| {
-        (dx.abs() <= 1 && dy.abs() <= HAMLET_RING_H) || (dy.abs() <= 1 && dx.abs() <= HAMLET_RING_W)
+        (dx.abs() <= 1 && dy.abs() <= HAMLET_RING) || (dy.abs() <= 1 && dx.abs() <= HAMLET_RING)
     };
-    let (paved, ok) = pave_walks(&raised, HAMLET_RING_W, HAMLET_RING_H, &cross, &block);
+    let (paved, ok) = pave_walks(&raised, HAMLET_RING, HAMLET_RING, &cross, &block);
     let mut walks: Vec<(i32, i32)> = paved.into_iter().map(|(x, y)| (ax + x, ay + y)).collect();
     walks.sort_unstable();
     let mut water: Vec<Build> = Vec::new();
@@ -4737,7 +4753,7 @@ fn hamlet_tile(dx: i32, dy: i32, vhash: u32, ax: i32, ay: i32, seed: u32) -> Opt
     }
     // Log palisade with a one-cell gate on each axis, broken wherever the
     // ring line meets water.
-    if ring_wall_part(dx, dy, HAMLET_RING_W, HAMLET_RING_H, WallTier::Palisade, 1, false).is_some()
+    if ring_wall_part(dx, dy, HAMLET_RING, HAMLET_RING, WallTier::Palisade, 1, false).is_some()
         && !cached_water_body_at(ax + dx, ay + dy, seed)
     {
         return Some(Tile::Wall);
@@ -4750,10 +4766,10 @@ fn hamlet_tile(dx: i32, dy: i32, vhash: u32, ax: i32, ay: i32, seed: u32) -> Opt
     }
     // Cross-paths run the whole way to the gates, or the palisade would
     // shut the hamlet.
-    if dx.abs() <= 1 && (-HAMLET_RING_H..=HAMLET_RING_H).contains(&dy) {
+    if dx.abs() <= 1 && (-HAMLET_RING..=HAMLET_RING).contains(&dy) {
         return Some(Tile::Path);
     }
-    if dy.abs() <= 1 && (-HAMLET_RING_W..=HAMLET_RING_W).contains(&dx) {
+    if dy.abs() <= 1 && (-HAMLET_RING..=HAMLET_RING).contains(&dx) {
         return Some(Tile::Path);
     }
     let _ = vhash;
@@ -6775,7 +6791,7 @@ mod tests {
         let w = World::new(seed);
         let (hw, hh) = match v.kind {
             VillageKind::Town => town_half_extents(v.hash),
-            _ => (HAMLET_RING_W, HAMLET_RING_H),
+            _ => (HAMLET_RING, HAMLET_RING),
         };
         let (rx, ry) = (hw + 3, hh + 3);
         let (span_x, span_y) = (rx * 2 + 1, ry * 2 + 1);
