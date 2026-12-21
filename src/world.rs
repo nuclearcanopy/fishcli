@@ -2155,26 +2155,11 @@ fn compute_lake_info(x: i32, y: i32, seed: u32) -> CellWaterInfo {
     if y >= 5 {
         return info;
     }
-    // procedural villages can FORCE water around themselves: towns get a
-    // pond inside the walls, floating towns sit in a big disc of water
+    // Floating towns sit in a big disc of water they force round
+    // themselves. Towns used to force a pond inside their walls, with
+    // stilt huts on it; a lake inside a land village read as a mistake.
     if let Some(v) = village_anchor_for(x, y, seed) {
         match v.kind {
-            VillageKind::Town => {
-                // Round, in the south-east quarter. It was 28 by 12 east
-                // of the well, a circle on a grid twice as tall as wide,
-                // and in a square town it would straddle the east gate.
-                let (hw, hh) = town_half_extents(v.hash);
-                let (lx, ly, r) = (v.ax + hw / 2 + 1, v.ay + hh / 2 + 1, (hw / 3).max(5) as f32);
-                let dxf = (x - lx) as f32 / r;
-                let dyf = (y - ly) as f32 / r;
-                let d = dxf * dxf + dyf * dyf;
-                if d <= 1.0 {
-                    info.in_water = true;
-                    return info;
-                } else if d <= RING_OUTER * RING_OUTER {
-                    info.in_ring = true;
-                }
-            }
             VillageKind::Floating => {
                 // Lake villages sit on a Sea-sized body of water with a
                 // perlin-warped shoreline. The forced footprint is much
@@ -2216,8 +2201,34 @@ fn lake_lobes(rx: i32, ry: i32, h: u32) -> ((i32, i32), (i32, i32), (i32, i32)) 
     )
 }
 
+/// Whether a puddle reaches a walled settlement's footprint, the clear
+/// ground in front of its walls included. Settlements are sited by
+/// `lake_bounds` and stand back from anything bigger, but a puddle is
+/// let in, and a puddle inside the walls is a lake in the village.
+fn puddle_settled(l: &Lake, seed: u32) -> bool {
+    let (x0, y0, x1, y1) = lake_bounds(l);
+    let (cx, cy) = (l.ax.div_euclid(PV_CELL), l.ay.div_euclid(PV_CELL));
+    for dcy in -1..=1 {
+        for dcx in -1..=1 {
+            let Some(v) = village_in_cell(cx + dcx, cy + dcy, seed) else {
+                continue;
+            };
+            if v.kind == VillageKind::Floating {
+                continue;
+            }
+            let (rx, ry) = village_extent(v.kind, v.hash);
+            let (bx, by) = (rx + 1 + LAKE_GAP, ry + 1 + LAKE_GAP);
+            if x0 <= v.ax + bx && x1 >= v.ax - bx && y0 <= v.ay + by && y1 >= v.ay - by {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// The lakes alone, without the water a settlement forces round itself.
-/// Never asks about settlements: they choose their ground by these.
+/// Asks about settlements only to drop a puddle inside one's walls:
+/// they choose their ground by `lake_roll`, so it cannot loop.
 /// Bodies narrower than `min_r` are left out.
 fn natural_lake_info(x: i32, y: i32, seed: u32, min_r: i32, info: &mut CellWaterInfo) {
     let cx = x.div_euclid(WATER_CELL_W);
@@ -2241,6 +2252,9 @@ fn natural_lake_info(x: i32, y: i32, seed: u32, min_r: i32, info: &mut CellWater
                 continue;
             }
             if lake_hits_home(ax, ay, rx, ry) {
+                continue;
+            }
+            if kind == LakeKind::Puddle && puddle_settled(&Lake { ax, ay, rx, ry, kind, h }, seed) {
                 continue;
             }
             // Lobed shape: main ellipse plus two satellite ellipses at
@@ -4380,6 +4394,29 @@ fn plan_town(ax: i32, ay: i32, vhash: u32, seed: u32) -> TownPlan {
     let sy0 = (-(hh - 1)).div_euclid(HOUSE_SLOT_H);
     let sy1 = (hh - 1).div_euclid(HOUSE_SLOT_H);
     let (sw, sh) = (sx1 - sx0 + 1, sy1 - sy0 + 1);
+    // Which walls look out over water a short way beyond them: west,
+    // east, north, south. No water is let inside the walls, so the
+    // waterside trades take the slots along these instead.
+    let shore = {
+        // `k` runs along the wall, `d` out from it.
+        let side = |at: &dyn Fn(i32, i32) -> (i32, i32), len: i32, wall: i32| {
+            (-len..=len).step_by(2).any(|k| {
+                (wall + 2..=wall + 12).step_by(2).any(|d| {
+                    let (x, y) = at(k, d);
+                    cached_water_body_at(ax + x, ay + y, seed)
+                })
+            })
+        };
+        [
+            side(&|k, d| (-d, k), hh, hw),
+            side(&|k, d| (d, k), hh, hw),
+            side(&|k, d| (k, -d), hw, hh),
+            side(&|k, d| (k, d), hw, hh),
+        ]
+    };
+    let shore_slot = |sx: i32, sy: i32| {
+        (shore[0] && sx == sx0) || (shore[1] && sx == sx1) || (shore[2] && sy == sy0) || (shore[3] && sy == sy1)
+    };
 
     // Pass one: which slots can carry anything at all. Order is
     // row-major and so is the quota walk below, which is what makes the
@@ -4524,7 +4561,7 @@ fn plan_town(ax: i32, ay: i32, vhash: u32, seed: u32) -> TownPlan {
     for (k, (_, ox, oy, sh2, wet)) in cand.iter().enumerate() {
         let (ox, oy, sh2) = (*ox, *oy, *sh2);
         let kind = if is_special[k] {
-            special_kind(sh2 >> 14, wet_near(wet, oy, ay))
+            special_kind(sh2 >> 14, wet_near(wet, oy, ay) || shore_slot(ox / HOUSE_SLOT_W, oy / HOUSE_SLOT_H))
         } else if Some(k) == smith_slot {
             BuildKind::Blacksmith
         } else {
@@ -8420,4 +8457,48 @@ mod tests {
         }
     }
 
+}
+
+#[cfg(test)]
+mod land_settlement_water {
+    use super::*;
+
+    /// No lake tile and no lake hut inside a land settlement's walls, or
+    /// in the clear ground in front of them: the town's own pond and its
+    /// stilt huts are gone, puddles step aside, and a lake village keeps
+    /// its distance.
+    #[test]
+    fn no_lake_inside_a_land_settlement() {
+        use rayon::prelude::*;
+        let all: Vec<(PVillage, u32)> = [1u32, 42]
+            .iter()
+            .flat_map(|&s| villages_in_rect(-3000, -3000, 3000, 0, s).into_iter().map(move |v| (v, s)))
+            .collect();
+        let land = all.iter().filter(|(v, _)| v.kind != VillageKind::Floating).count();
+        assert!(land > 300, "only {land} land settlements surveyed");
+        all.par_iter().filter(|(v, _)| v.kind != VillageKind::Floating).for_each(|&(v, seed)| {
+            let (rx, ry) = village_extent(v.kind, v.hash);
+            for b in settlement_plan(&v, seed).builds() {
+                assert!(b.kind != BuildKind::FishersHut, "a lake hut at {:?} in the settlement at {:?}", (b.x0, b.y0), (v.ax, v.ay));
+            }
+            for y in v.ay - ry - 1..=v.ay + ry + 1 {
+                for x in v.ax - rx - 1..=v.ax + rx + 1 {
+                    assert!(!lake_at(x, y, seed), "lake water at {:?} in the settlement at {:?}, seed {seed}", (x, y), (v.ax, v.ay));
+                    for o in &all {
+                        if o.1 != seed || o.0.kind != VillageKind::Floating {
+                            continue;
+                        }
+                        let (dx, dy) = (x - o.0.ax, y - o.0.ay);
+                        assert!(
+                            dx.abs() > village_gate(VillageKind::Floating, o.0.hash) || dy.abs() > village_gate(VillageKind::Floating, o.0.hash) || floating_tile(dx, dy, o.0.hash).is_none(),
+                            "the lake village at {:?} reaches {:?}, inside the settlement at {:?}",
+                            (o.0.ax, o.0.ay),
+                            (x, y),
+                            (v.ax, v.ay)
+                        );
+                    }
+                }
+            }
+        });
+    }
 }
