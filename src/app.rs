@@ -473,6 +473,9 @@ const MOVE_INTERVAL_H: u64 = 2;
 // feel sluggish.
 const MOVE_INTERVAL_V: u64 = 3;
 
+/// A step on a made road takes this much of the time of one off it.
+const ROAD_STEP: f32 = 0.85;
+
 /// Forced game viewport. Terminals smaller than (MIN_W, MIN_H) get an
 /// apologetic "make the window bigger" message. Terminals at or beyond
 /// (MAX_W, MAX_H) get blank letterbox padding around a viewport capped
@@ -577,11 +580,17 @@ pub struct App {
     /// time when this session started (for play-time stat)
     pub session_start: std::time::Instant,
     /// Tick of the last accepted step in Overworld/HouseInterior, and
-    /// that step's cooldown in ticks. Caps the movement rate, and times
-    /// the slide: both on the simulation clock, so the slide ends on the
-    /// exact tick the next step fires.
+    /// how long that step takes in ticks. Caps the movement rate, and
+    /// times the slide: both on the simulation clock, so the slide ends
+    /// as the next step fires.
     step_tick: Option<u64>,
-    step_ticks: u64,
+    step_ticks: f32,
+    /// How far into the step the walk already was when it fired, in
+    /// ticks. A step on a road takes a fraction of a tick less than one
+    /// off it, and steps only fire on whole ticks, so the leftover is
+    /// carried: the slide starts this far along, and has already begun
+    /// toward the next tile when the step is due inside a tick.
+    step_lead: f32,
     /// When the current tick began, for the fraction of a tick elapsed.
     tick_at: std::time::Instant,
     /// Tile the player stepped off on the last accepted step; the view
@@ -932,7 +941,8 @@ impl App {
             lifetime_valu: 0,
             session_start: std::time::Instant::now(),
             step_tick: None,
-            step_ticks: 1,
+            step_ticks: 1.0,
+            step_lead: 0.0,
             tick_at: std::time::Instant::now(),
             step_from: None,
             hover_tile: None,
@@ -3198,6 +3208,43 @@ impl App {
         if self.cast.is_some() {
             return;
         }
+        // Due once the last step's own time is up.
+        let over = match self.step_tick {
+            Some(t) => self.anim_tick.wrapping_sub(t) as f32 + self.step_lead - self.step_ticks,
+            None => f32::MAX,
+        };
+        if over < 0.0 {
+            return;
+        }
+        // Fired on the first tick it could: the walk carries on from
+        // where the last step's time ran out, not from this tick.
+        let lead = if self.step_from.is_some() && over < 1.0 { over } else { 0.0 };
+        let (before, to) = ((self.player.x, self.player.y), (self.player.x + dx, self.player.y + dy));
+        let dur = self.step_time(dx, dy, to);
+        match &self.scene {
+            Scene::Overworld => self.step(dx, dy),
+            Scene::HouseInterior { .. } => self.step_house(dx, dy),
+            _ => return,
+        }
+        // Only start a slide if we actually moved: a step into a wall
+        // must not drag the camera anywhere.
+        let after = (self.player.x, self.player.y);
+        self.step_from = (after != before).then_some(before);
+        self.step_ticks = dur;
+        self.step_lead = if after != before { lead } else { 0.0 };
+        self.step_tick = Some(self.anim_tick);
+    }
+
+    /// A made road under a tile: quicker going, and what a clicked
+    /// route prefers. Streets inside a wall are not roads.
+    fn on_road(&self, x: i32, y: i32) -> bool {
+        self.world.dim == crate::world::Dimension::Surface
+            && crate::roads::road_tile(x, y, self.world.seed) == Some(Tile::Path)
+            && self.world.get_cached(x, y) == Tile::Path
+    }
+
+    /// How many ticks a step of `(dx, dy)` onto `to` takes.
+    fn step_time(&self, dx: i32, dy: i32, to: (i32, i32)) -> f32 {
         // One speed over the ground, in every direction.
         //
         // The cooldown was 69 horizontal and 126 vertical, almost
@@ -3229,25 +3276,15 @@ impl App {
         // ticks against 3 (1.33 rather than 1.41).
         const TICK_MS: f32 = 50.0;
         let raw = BASE_COOLDOWN_MS * mult * diag;
-        let cd = ((raw / TICK_MS).ceil() as u64).max(1);
-        if self
-            .step_tick
-            .is_some_and(|t| self.anim_tick.wrapping_sub(t) < cd)
-        {
-            return;
+        let cd = ((raw / TICK_MS).ceil() as u64).max(1) as f32;
+        // A road is quicker underfoot. Applied to the whole ticks, not
+        // folded into `mult` before rounding, where 15% would round
+        // away; the fraction of a tick is carried by `step_lead`.
+        if matches!(self.scene, Scene::Overworld) && self.on_road(to.0, to.1) {
+            cd * ROAD_STEP
+        } else {
+            cd
         }
-        let before = (self.player.x, self.player.y);
-        match &self.scene {
-            Scene::Overworld => self.step(dx, dy),
-            Scene::HouseInterior { .. } => self.step_house(dx, dy),
-            _ => return,
-        }
-        // Only start a slide if we actually moved: a step into a wall
-        // must not drag the camera anywhere.
-        let after = (self.player.x, self.player.y);
-        self.step_from = (after != before).then_some(before);
-        self.step_ticks = cd;
-        self.step_tick = Some(self.anim_tick);
     }
 
     // ---- click to move ------------------------------------------------
@@ -3272,10 +3309,11 @@ impl App {
         if dx.abs() > 1 || dy.abs() > 1 {
             return (0.0, 0.0);
         }
-        let ticks = self.anim_tick.wrapping_sub(at) as f32 + frac.clamp(0.0, 1.0);
-        let t = (ticks / self.step_ticks as f32).clamp(0.0, 1.0);
+        let whole = self.anim_tick.wrapping_sub(at) as f32 + self.step_lead;
+        let ticks = whole + frac.clamp(0.0, 1.0);
+        let t = (ticks / self.step_ticks).clamp(0.0, 1.0);
         if t >= 1.0 {
-            return (0.0, 0.0);
+            return self.slide_ahead(whole, ticks);
         }
         // Linear while the walk continues, eased only on the last step.
         //
@@ -3288,10 +3326,34 @@ impl App {
         // place a hard cut shows.
         let last = self.walk_path.is_empty();
         let k = if last {
-            1.0 - t * t * (3.0 - 2.0 * t)
+            // Over what is left of it after the lead, from where the
+            // linear slide had got to.
+            let t0 = (self.step_lead / self.step_ticks).min(0.9);
+            let u = ((t - t0) / (1.0 - t0)).clamp(0.0, 1.0);
+            (1.0 - t0) * (1.0 - u * u * (3.0 - 2.0 * u))
         } else {
             1.0 - t
         };
+        (dx as f32 * k, dy as f32 * k)
+    }
+
+    /// The slide once this step's time is up but the next step is not
+    /// due until the coming tick: already under way toward the next
+    /// tile, so a road's fractional step does not stop at every tile.
+    /// Nothing when the walk is over or the next step is overdue
+    /// (blocked).
+    fn slide_ahead(&self, whole: f32, ticks: f32) -> (f32, f32) {
+        let Some(&next) = self.walk_path.front() else {
+            return (0.0, 0.0);
+        };
+        if whole >= self.step_ticks || self.step_ticks.fract() == 0.0 && self.step_lead == 0.0 {
+            return (0.0, 0.0);
+        }
+        let (dx, dy) = (next.0 - self.player.x, next.1 - self.player.y);
+        if dx.abs() > 1 || dy.abs() > 1 || (dx, dy) == (0, 0) {
+            return (0.0, 0.0);
+        }
+        let k = (ticks - self.step_ticks).max(0.0) / self.step_time(dx, dy, next);
         (dx as f32 * k, dy as f32 * k)
     }
 
@@ -3438,6 +3500,7 @@ impl App {
             path_window(reach),
             |x, y| self.can_walk(x, y),
             |x, y, dx, dy| self.step_ok(x, y, dx, dy),
+            |x, y| self.on_road(x, y),
             |x, y| sides.contains(&(x, y)),
         );
         if let Some(path) = path.filter(|p| !p.is_empty()) {
@@ -3674,7 +3737,14 @@ impl App {
     fn path_to(&self, goal: (i32, i32)) -> Option<Vec<(i32, i32)>> {
         let start = (self.player.x, self.player.y);
         let reach = (goal.0 - start.0).abs().max((goal.1 - start.1).abs());
-        path_bfs_with(start, goal, path_window(reach), |x, y| self.can_walk(x, y), |x, y, dx, dy| self.step_ok(x, y, dx, dy))
+        path_bfs_with(
+            start,
+            goal,
+            path_window(reach),
+            |x, y| self.can_walk(x, y),
+            |x, y, dx, dy| self.step_ok(x, y, dx, dy),
+            |x, y| self.on_road(x, y),
+        )
     }
 
     /// Whether a step between two standable tiles is allowed: no
@@ -10384,11 +10454,8 @@ fn path_window(reach: i32) -> i32 {
 /// a `r`-tile window around `start`, over tiles `passable` accepts. The
 /// returned route excludes `start` and ends on `goal`.
 ///
-/// Diagonals are first-class: `tick_walk` spends one tick per route tile
-/// whether that tile is orthogonal or diagonal, so every edge really does
-/// cost the same and plain BFS already yields a minimum-time route. That
-/// makes diagonal travel geometrically faster, which is what was asked
-/// for.
+/// Diagonals are first-class, weighed at what a diagonal step takes
+/// (see `path_bfs_any`).
 ///
 /// A diagonal step additionally requires both of the orthogonal tiles it
 /// passes between: otherwise a route would squeeze through the touching
@@ -10401,16 +10468,18 @@ fn path_bfs(
     r: i32,
     passable: impl Fn(i32, i32) -> bool,
 ) -> Option<Vec<(i32, i32)>> {
-    path_bfs_with(start, goal, r, passable, |_, _, _, _| true)
+    path_bfs_with(start, goal, r, passable, |_, _, _, _| true, |_, _| false)
 }
 
-/// `path_bfs` that also asks `step(x, y, dx, dy)` of every move.
+/// `path_bfs` that also asks `step(x, y, dx, dy)` of every move, and
+/// counts a step onto a tile `road` accepts as `ROAD_STEP` of one off it.
 fn path_bfs_with(
     start: (i32, i32),
     goal: (i32, i32),
     r: i32,
     passable: impl Fn(i32, i32) -> bool,
     step: impl Fn(i32, i32, i32, i32) -> bool,
+    road: impl Fn(i32, i32) -> bool,
 ) -> Option<Vec<(i32, i32)>> {
     if goal == start {
         return None;
@@ -10421,16 +10490,26 @@ fn path_bfs_with(
     if !passable(goal.0, goal.1) {
         return None;
     }
-    path_bfs_any(start, r, passable, step, |x, y| (x, y) == goal)
+    path_bfs_any(start, r, passable, step, road, |x, y| (x, y) == goal)
 }
 
-/// `path_bfs` to the nearest tile `is_goal` accepts: one search for
+/// `path_bfs_with` to the nearest tile `is_goal` accepts: one search for
 /// "any side of this stall" instead of one per side.
+///
+/// Despite the name, a shortest-time search rather than a breadth-first
+/// one: a step is weighed by what `step_time` charges for it (three
+/// ticks straight, four diagonal, less onto a road), so a route keeps to
+/// a road where the road is quicker. Since a road saves at most
+/// `1 - ROAD_STEP` of the time, a route never strays more than
+/// `1 / ROAD_STEP` (about 1.18) times the direct way's length to use one.
+/// Still confined to the same window, so a click on somewhere
+/// unreachable costs what it did.
 fn path_bfs_any(
     start: (i32, i32),
     r: i32,
     passable: impl Fn(i32, i32) -> bool,
     step: impl Fn(i32, i32, i32, i32) -> bool,
+    road: impl Fn(i32, i32) -> bool,
     is_goal: impl Fn(i32, i32) -> bool,
 ) -> Option<Vec<(i32, i32)>> {
     let span = (r * 2 + 1) as usize;
@@ -10456,9 +10535,39 @@ fn path_bfs_any(
     const ROOT: u32 = u32::MAX - 1;
     let mut prev = vec![UNVISITED; span * span];
     prev[idx(start.0, start.1)] = ROOT;
-    let mut q = std::collections::VecDeque::new();
-    q.push_back(start);
-    while let Some((x, y)) = q.pop_front() {
+    // Step weights in twentieths of a tick: 3 and 4 ticks off a road.
+    const STRAIGHT: u32 = 60;
+    const DIAG: u32 = 80;
+    let on_road = |w: u32| (w as f32 * ROAD_STEP).round() as u32;
+    let mut cost = vec![u32::MAX; span * span];
+    let mut done = vec![false; span * span];
+    let mut fast: Vec<Option<bool>> = vec![None; span * span];
+    cost[idx(start.0, start.1)] = 0;
+    // Ties go to the tile queued first, which keeps the order below
+    // meaningful.
+    let mut q = std::collections::BinaryHeap::new();
+    let mut seq = 0u32;
+    q.push(std::cmp::Reverse((0u32, seq, start)));
+    while let Some(std::cmp::Reverse((c, _, (x, y)))) = q.pop() {
+        let here = idx(x, y);
+        if done[here] {
+            continue;
+        }
+        done[here] = true;
+        if (x, y) != start && is_goal(x, y) {
+            let mut out = vec![(x, y)];
+            let mut cur = here;
+            while prev[cur] != ROOT {
+                cur = prev[cur] as usize;
+                out.push((
+                    start.0 - r + (cur % span) as i32,
+                    start.1 - r + (cur / span) as i32,
+                ));
+            }
+            out.pop(); // drop the start tile; we are already on it
+            out.reverse();
+            return Some(out);
+        }
         // Orthogonals first, so a tie between two equally long routes
         // resolves to the one that sets off straight.
         for (dx, dy) in [
@@ -10476,7 +10585,7 @@ fn path_bfs_any(
                 continue;
             }
             let k = idx(nx, ny);
-            if prev[k] != UNVISITED || !open(&mut cache, nx, ny) {
+            if done[k] || !open(&mut cache, nx, ny) {
                 continue;
             }
             // No corner-cutting. Both probes are inside the window:
@@ -10485,25 +10594,15 @@ fn path_bfs_any(
             if dx != 0 && dy != 0 && (!open(&mut cache, nx, y) || !open(&mut cache, x, ny)) {
                 continue;
             }
-            if !step(x, y, dx, dy) {
+            let w = if dx != 0 && dy != 0 { DIAG } else { STRAIGHT };
+            let w = if *fast[k].get_or_insert_with(|| road(nx, ny)) { on_road(w) } else { w };
+            if c + w >= cost[k] || !step(x, y, dx, dy) {
                 continue;
             }
-            prev[k] = idx(x, y) as u32;
-            if is_goal(nx, ny) {
-                let mut out = vec![(nx, ny)];
-                let mut cur = k;
-                while prev[cur] != ROOT {
-                    cur = prev[cur] as usize;
-                    out.push((
-                        start.0 - r + (cur % span) as i32,
-                        start.1 - r + (cur / span) as i32,
-                    ));
-                }
-                out.pop(); // drop the start tile; we are already on it
-                out.reverse();
-                return Some(out);
-            }
-            q.push_back((nx, ny));
+            cost[k] = c + w;
+            prev[k] = here as u32;
+            seq += 1;
+            q.push(std::cmp::Reverse((c + w, seq, (nx, ny))));
         }
     }
     None
@@ -12619,7 +12718,7 @@ fn ease_air(air: Option<crate::iso::Air>, rest: &mut u32, want: crate::iso::Air)
 
 #[cfg(test)]
 mod tests {
-    use super::{format_valu, npc, path_bfs, App, ObjAction, Scene};
+    use super::{format_valu, npc, path_bfs, path_window, App, ObjAction, Scene, ROAD_STEP};
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
     /// Rows of `#` (blocked) and `.` (open), with row 0 at y = 0 and
@@ -12921,6 +13020,153 @@ mod tests {
                 "sample {i} (path {left} left) moved {d:.3}: {moves:?}"
             );
         }
+    }
+
+    /// A stretch of road near the home village that `ok` accepts: a
+    /// tile on its centreline, the way it runs, and a centreline tile
+    /// about `len` along it.
+    fn road_stretch(
+        app: &App,
+        len: f32,
+        ok: impl Fn((i32, i32), (f32, f32), (i32, i32)) -> bool,
+    ) -> ((i32, i32), (f32, f32), (i32, i32)) {
+        let seed = app.world.seed;
+        let centre = |x: i32, y: i32| {
+            app.on_road(x, y)
+                && crate::roads::track_at(x, y, seed).is_some_and(|t| t.sd.abs() < 0.4 && t.s > 0.99)
+        };
+        for y in (-160..-75).rev() {
+            for x in -80..80 {
+                if !centre(x, y) {
+                    continue;
+                }
+                let d = crate::roads::track_at(x, y, seed).unwrap().dir;
+                // Away from home, whichever way the stored heading points.
+                let d = if d.1 > 0.0 { (-d.0, -d.1) } else { d };
+                let (gx, gy) = ((x as f32 + d.0 * len).round() as i32, (y as f32 + d.1 * len).round() as i32);
+                let goal = (-2..=2)
+                    .flat_map(|j| (-2..=2).map(move |i| (gx + i, gy + j)))
+                    .filter(|&(a, b)| centre(a, b))
+                    .min_by_key(|&(a, b)| (a - gx).abs() + (b - gy).abs());
+                if let Some(goal) = goal.filter(|&g| ok((x, y), d, g)) {
+                    return ((x, y), d, goal);
+                }
+            }
+        }
+        panic!("no road out of the home village");
+    }
+
+    /// A click a way along a road, from beside it to beside it, goes by
+    /// the road: on it for most of the way, where a route blind to
+    /// roads keeps to the straight line beside it.
+    #[test]
+    fn a_click_along_a_road_keeps_to_the_road() {
+        let mut app = App::fresh();
+        // Four tiles off the centreline, on the same side at both ends.
+        let off = |p: (i32, i32), d: (f32, f32)| ((p.0 as f32 - d.1 * 4.0).round() as i32, (p.1 as f32 + d.0 * 4.0).round() as i32);
+        // In open country: the straight line beside the road is clear.
+        let blind = |s: (i32, i32), g: (i32, i32)| path_bfs(s, g, path_window(40), |x, y| app.can_walk(x, y));
+        let (a, d, b) = road_stretch(&app, 30.0, |a, d, b| {
+            let (s, g) = (off(a, d), off(b, d));
+            let reach = (s.0 - g.0).abs().max((s.1 - g.1).abs()) as usize;
+            [s, g].iter().all(|p| app.can_walk(p.0, p.1) && !app.on_road(p.0, p.1))
+                && blind(s, g).is_some_and(|p| p.len() <= reach + 1)
+        });
+        let (s, g) = (off(a, d), off(b, d));
+        let blind = blind(s, g).unwrap();
+        (app.player.x, app.player.y) = s;
+        let path = app.path_to(g).expect("a route along the road");
+        let on = path.iter().filter(|p| app.on_road(p.0, p.1)).count();
+        let blind_on = blind.iter().filter(|p| app.on_road(p.0, p.1)).count();
+        assert!(on * 10 >= path.len() * 6, "{on} of {} tiles on the road: {path:?}", path.len());
+        assert!(on > blind_on, "road-blind route was on the road as much ({blind_on})");
+        // No long way round: within 1.3 of the direct route's tiles.
+        assert!(path.len() * 10 <= blind.len() * 13, "{} tiles against {}", path.len(), blind.len());
+        // And from on the road to on the road, all of it.
+        (app.player.x, app.player.y) = a;
+        let path = app.path_to(b).unwrap();
+        let off_road: Vec<_> = path.iter().filter(|p| !app.on_road(p.0, p.1)).collect();
+        assert!(off_road.is_empty(), "left the road at {off_road:?}: {path:?}");
+    }
+
+    /// A short click off the road beside it goes straight there.
+    #[test]
+    fn a_short_click_off_the_road_goes_direct() {
+        let mut app = App::fresh();
+        let at = |a: (i32, i32), d: (f32, f32), k: f32, m: f32| {
+            ((a.0 as f32 - d.1 * k + d.0 * m).round() as i32, (a.1 as f32 + d.0 * k + d.1 * m).round() as i32)
+        };
+        let blind = |s: (i32, i32), g: (i32, i32)| path_bfs(s, g, path_window(12), |x, y| app.can_walk(x, y));
+        let (a, d, _) = road_stretch(&app, 10.0, |a, d, _| {
+            let (s, g) = (at(a, d, 4.0, 0.0), at(a, d, 10.0, 3.0));
+            [s, g].iter().all(|p| app.can_walk(p.0, p.1)) && blind(s, g).is_some()
+        });
+        let (s, g) = (at(a, d, 4.0, 0.0), at(a, d, 10.0, 3.0));
+        let blind = blind(s, g).unwrap();
+        (app.player.x, app.player.y) = s;
+        let path = app.path_to(g).unwrap();
+        assert_eq!(path.len(), blind.len(), "{path:?}");
+        assert!(path.iter().all(|p| !app.on_road(p.0, p.1)), "{path:?}");
+    }
+
+    /// A step onto a road takes less time than one off it, and a walk
+    /// along a road slides at one speed: no stop at a tile, no jump.
+    #[test]
+    fn a_road_is_quicker_and_still_smooth() {
+        let mut app = App::fresh();
+        app.stamina = 100.0;
+        let (a, _, b) = road_stretch(&app, 20.0, |a, _, b| {
+            let mut app = App::fresh();
+            (app.player.x, app.player.y) = a;
+            app.path_to(b).is_some_and(|p| p.iter().all(|t| app.on_road(t.0, t.1)))
+        });
+        (app.player.x, app.player.y) = a;
+        let next = app.path_to(b).unwrap()[0];
+        let (dx, dy) = (next.0 - a.0, next.1 - a.1);
+        let road = app.step_time(dx, dy, next);
+        let grass = (1..20)
+            .map(|k| (a.0 + k, a.1 + 6))
+            .find(|&(x, y)| !app.on_road(x, y) && app.can_walk(x, y))
+            .unwrap();
+        let off = app.step_time(dx, dy, grass);
+        assert!((road / off - ROAD_STEP).abs() < 1e-3, "{road} ticks on the road against {off}");
+
+        // What the walk should take, and what it would off the road.
+        let (mut want, mut grass) = (0.0, 0.0);
+        let mut at = a;
+        for p in app.path_to(b).unwrap() {
+            let (dx, dy) = (p.0 - at.0, p.1 - at.1);
+            want += app.step_time(dx, dy, p);
+            grass += if dx != 0 && dy != 0 { 4.0 } else { 3.0 };
+            at = p;
+        }
+        assert!(want < grass * 0.9, "{want} ticks against {grass}");
+        app.click_tile(b);
+        let mut last: Option<(f32, f32)> = None;
+        let mut moves = Vec::new();
+        let mut ticks = 0;
+        for _ in 0..200 {
+            app.tick();
+            ticks += 1;
+            if app.walk_path.is_empty() {
+                break;
+            }
+            for f in [0.0, 0.25, 0.5, 0.75] {
+                let s = app.slide_at(f);
+                let pos = (app.player.x as f32 + s.0, app.player.y as f32 + s.1);
+                if let Some(l) = last {
+                    moves.push((pos.0 - l.0).hypot(pos.1 - l.1));
+                }
+                last = Some(pos);
+            }
+        }
+        assert_eq!((app.player.x, app.player.y), b, "did not arrive");
+        // A quarter tick at 2.55 ticks a tile is about 0.1 of a tile, and
+        // the same along a diagonal.
+        for (i, &m) in moves.iter().enumerate().skip(1) {
+            assert!((0.07..0.13).contains(&m), "sample {i} moved {m:.3}: {moves:?}");
+        }
+        assert!((ticks as f32) <= want.ceil() + 2.0, "{ticks} ticks, {want} wanted");
     }
 
     /// Clicking somewhere no route reaches is cheap: the search window
