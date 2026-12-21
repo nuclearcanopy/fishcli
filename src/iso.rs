@@ -11601,7 +11601,7 @@ pub fn render_into(
                 gy,
                 wx,
                 wy,
-                occ: shadowed(&occh, &at, radius, dx, dy, gy + 0.2, sun_dir),
+                occ: shadowed(&occh, &at, radius, dx, dy, gy + 0.2, sun_dir, throw.soft),
                 wave,
                 detail: true,
                 throw,
