@@ -764,11 +764,19 @@ impl Gen {
                     }
                 })
             };
+            // Stretch a little to find the banks, never into a causeway,
+            // and never across a lake the river happens to feed.
+            let reach = hl + 3;
             let mut ok = ends_dry(hl);
-            while !ok && hl < 9 {
+            while !ok && hl < reach.min(9) {
                 hl += 1;
                 ok = ends_dry(hl);
             }
+            let ok = ok
+                && (-hl..=hl).all(|k| {
+                    let (tx, ty) = if ew { (bx + k, by) } else { (bx, by + k) };
+                    !crate::world::lake_at(tx, ty, seed)
+                });
             ok.then_some(Bridge { x: bx, y: by, ew, hl, wide, kind, broken: false })
         };
 
