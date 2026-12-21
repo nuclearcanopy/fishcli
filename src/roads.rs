@@ -818,13 +818,15 @@ fn link_road(p: &Place, ga: usize, q: &Place, gb: usize, seed: u32) -> Arc<Road>
     memo_get(&ROADS, seed, &key, 20_000, move || {
         let a = p.gates()[ga];
         let b = q.gates()[gb];
-        // The shorter links out of either end are laid first, and this
-        // one shares their track where it runs the same way.
+        // The shorter links out of the same gate at either end are laid
+        // first, and this one shares their track where it runs the same
+        // way. Other gates' roads part from it at once, so are not worth
+        // building ahead of need.
         let me = link_order(&p, &q);
         let mut prior = Vec::new();
-        for x in [p, q] {
+        for (x, g) in [(p, ga), (q, gb)] {
             for &(r, gx, gr) in &plan(&x, seed).links {
-                if link_order(&x, &r) < me {
+                if gx == g && link_order(&x, &r) < me {
                     prior.push(link_road(&x, gx, &r, gr, seed));
                 }
             }
