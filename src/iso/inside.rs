@@ -130,7 +130,7 @@ where
         let (cx, cz) = it.centre();
         let (lift, push) = if it.lift < 0.0 {
             // On a window sill: up at the sill and back into the reveal.
-            (sill(plan) + 0.01, 0.10)
+            (sill(plan) + 0.01, 0.03)
         } else {
             (it.lift, 0.0)
         };
@@ -266,22 +266,30 @@ where
         let rs = seed ^ (ri as u32).wrapping_mul(0x9E37);
         let mat = if plan.stilt { FloorMat::Boards } else { room.floor };
         match mat {
+            // ---- calm floors ----
+            // Indoors a rendered pixel is about 0.055 of a tile along a
+            // floor axis (`PX_WALL` at the 2.5x zoom). Joints thinner
+            // than that break up into dots, so every seam here is a
+            // whole pixel, and the tone steps between pieces are small.
             FloorMat::Boards => {
-                let wood = jit([0.50, 0.36, 0.23], plan.origin.0 + ri as i32, plan.origin.1, rs ^ 0x11, 0.08);
-                quad(t, x0, z0, x1, z1, y * 0.5, sc(wood, 0.45));
-                let bw = 0.105;
+                let wood = jit([0.50, 0.37, 0.24], plan.origin.0 + ri as i32, plan.origin.1, rs ^ 0x11, 0.05);
+                // The seams between boards: the base, a little darker.
+                quad(t, x0, z0, x1, z1, y * 0.5, sc(wood, 0.84));
+                let bw = 0.22;
+                let seam = 0.056;
                 let rows = ((z1 - z0) / bw).ceil() as i32;
                 for j in 0..rows {
                     let za = z0 + j as f32 * bw;
                     let zb = (za + bw).min(z1);
-                    let mut x = x0 - r01(j, ri as i32, rs ^ 0x12) * 0.6;
+                    // Butt joints staggered row to row.
+                    let mut x = x0 - (0.3 + 0.5 * r01(j, ri as i32, rs ^ 0x12));
                     let mut n = 0;
                     while x < x1 {
-                        let len = 0.45 + 0.55 * r01(j, n, rs ^ 0x13);
+                        let len = 1.0 + 0.7 * r01(j, n, rs ^ 0x13);
                         let (a, b) = (x.max(x0), (x + len).min(x1));
                         if b - a > 0.02 {
-                            let c = jit(wood, j * 31 + n, ri as i32, rs ^ 0x14, 0.10);
-                            quad(t, a + 0.006, za + 0.006, b - 0.006, zb - 0.004, y, c);
+                            let c = jit(wood, j * 31 + n, ri as i32, rs ^ 0x14, 0.06);
+                            quad(t, a, za + seam, b, zb, y, c);
                         }
                         x += len;
                         n += 1;
@@ -289,21 +297,26 @@ where
                 }
             }
             FloorMat::Flags => {
-                let stone = mix(sh.wall, [0.52, 0.50, 0.46], 0.5);
-                quad(t, x0, z0, x1, z1, y * 0.5, sc(stone, 0.55));
+                let stone = mix(sh.wall, [0.54, 0.52, 0.48], 0.5);
+                // Mortar, close to the stone so the joints read as lines,
+                // not holes.
+                quad(t, x0, z0, x1, z1, y * 0.5, sc(stone, 0.80));
+                let joint = 0.028;
                 let mut z = z0;
                 let mut j = 0;
                 while z < z1 - 0.01 {
-                    let h = 0.20 + 0.10 * r01(j, 0, rs ^ 0x21);
-                    let zb = (z + h).min(z1);
-                    let mut x = x0 - r01(j, 1, rs ^ 0x22) * 0.2;
+                    // Coursed: each row one depth, stones of varied length.
+                    let h = 0.30 + 0.14 * r01(j, 0, rs ^ 0x21);
+                    let zb = if z1 - (z + h) < 0.18 { z1 } else { z + h };
+                    let mut x = x0 - r01(j, 1, rs ^ 0x22) * 0.3;
                     let mut n = 0;
                     while x < x1 - 0.01 {
-                        let w = 0.22 + 0.22 * r01(j, n, rs ^ 0x23);
+                        let w = 0.34 + 0.30 * r01(j, n, rs ^ 0x23);
+                        let w = if x1 - (x + w) < 0.16 { x1 - x } else { w };
                         let (a, b) = (x.max(x0), (x + w).min(x1));
-                        if b - a > 0.03 {
-                            let c = jit(stone, j * 17 + n, ri as i32, rs ^ 0x24, 0.12);
-                            quad(t, a + 0.012, z + 0.012, b - 0.012, zb - 0.012, y, c);
+                        if b - a > 0.05 {
+                            let c = jit(stone, j * 17 + n, ri as i32, rs ^ 0x24, 0.06);
+                            quad(t, a + joint, z + joint, b - joint, zb - joint, y, c);
                         }
                         x += w;
                         n += 1;
@@ -313,27 +326,26 @@ where
                 }
             }
             FloorMat::Brick => {
-                let brick = jit([0.56, 0.32, 0.24], plan.origin.0, plan.origin.1, rs ^ 0x31, 0.06);
-                quad(t, x0, z0, x1, z1, y * 0.5, sc(brick, 0.5));
-                // Basket weave: squares of two bricks each, turning.
-                let q = 0.16;
-                let (nx, nz) = (((x1 - x0) / q).ceil() as i32, ((z1 - z0) / q).ceil() as i32);
-                for j in 0..nz {
-                    for i in 0..nx {
-                        let (a, b) = (x0 + i as f32 * q, (x0 + (i + 1) as f32 * q).min(x1));
-                        let (c0, d0) = (z0 + j as f32 * q, (z0 + (j + 1) as f32 * q).min(z1));
-                        for h in 0..2 {
-                            let c = jit(brick, i * 2 + h, j, rs ^ 0x32, 0.12);
-                            if (i + j) % 2 == 0 {
-                                let m = c0 + (d0 - c0) * 0.5;
-                                let (za, zb) = if h == 0 { (c0, m) } else { (m, d0) };
-                                quad(t, a + 0.008, za + 0.006, b - 0.008, zb - 0.006, y, c);
-                            } else {
-                                let m = a + (b - a) * 0.5;
-                                let (xa, xb) = if h == 0 { (a, m) } else { (m, b) };
-                                quad(t, xa + 0.006, c0 + 0.008, xb - 0.006, d0 - 0.008, y, c);
-                            }
+                let brick = jit([0.58, 0.34, 0.25], plan.origin.0, plan.origin.1, rs ^ 0x31, 0.05);
+                // Lime mortar, lighter than the brick.
+                quad(t, x0, z0, x1, z1, y * 0.5, mix(brick, [0.70, 0.62, 0.52], 0.45));
+                // Running bond: long bricks along x, each course offset
+                // by half a brick.
+                let (bl, bd, joint) = (0.34, 0.17, 0.028);
+                let rows = ((z1 - z0) / bd).ceil() as i32;
+                for j in 0..rows {
+                    let za = z0 + j as f32 * bd;
+                    let zb = (za + bd).min(z1);
+                    let mut x = x0 - if j % 2 == 0 { 0.0 } else { bl * 0.5 };
+                    let mut n = 0;
+                    while x < x1 {
+                        let (a, b) = (x.max(x0), (x + bl).min(x1));
+                        if b - a > 0.03 {
+                            let c = jit(brick, n, j, rs ^ 0x32, 0.06);
+                            quad(t, a + joint, za + joint, b - joint, zb - joint, y, c);
                         }
+                        x += bl;
+                        n += 1;
                     }
                 }
             }
@@ -341,20 +353,26 @@ where
             FloorMat::Cinder => trade::cinder(s, t, (x0, z0, x1, z1), plan, rs),
             // ---- end trade ----
             FloorMat::Earth => {
-                let earth = jit([0.40, 0.31, 0.21], plan.origin.0, plan.origin.1, rs ^ 0x41, 0.08);
+                let earth = jit([0.42, 0.33, 0.23], plan.origin.0, plan.origin.1, rs ^ 0x41, 0.05);
                 quad(t, x0, z0, x1, z1, y, earth);
-                // Trodden patches and rushes strewn over it.
-                for i in 0..((x1 - x0) * (z1 - z0) * 10.0) as i32 {
+                // Broad trodden patches, soft: a few large ovals of a
+                // close tone, each over a slightly larger, closer one.
+                for i in 0..((x1 - x0) * (z1 - z0) * 1.2).max(2.0) as i32 {
                     let (px, pz) = (x0 + (x1 - x0) * r01(i, 0, rs ^ 0x42), z0 + (z1 - z0) * r01(i, 1, rs ^ 0x42));
-                    let r = 0.06 + 0.10 * r01(i, 2, rs ^ 0x42);
-                    let c = jit(earth, i, 3, rs ^ 0x43, 0.18);
-                    quad(t, px - r, pz - r * 0.7, px + r, pz + r * 0.7, y + 0.001, c);
+                    let r = 0.28 + 0.30 * r01(i, 2, rs ^ 0x42);
+                    let d = if r01(i, 3, rs ^ 0x43) < 0.5 { 0.94 } else { 1.06 };
+                    let c = sc(earth, d);
+                    let (ax, az, bx, bz) = ((px - r).max(x0), (pz - r * 0.7).max(z0), (px + r).min(x1), (pz + r * 0.7).min(z1));
+                    quad(t, ax, az, bx, bz, y + 0.001, mix(earth, c, 0.5));
+                    let (ax, az, bx, bz) = ((px - r * 0.7).max(x0), (pz - r * 0.5).max(z0), (px + r * 0.7).min(x1), (pz + r * 0.5).min(z1));
+                    quad(t, ax, az, bx, bz, y + 0.0015, c);
                 }
-                for i in 0..((x1 - x0) * (z1 - z0) * 14.0) as i32 {
+                // A few rushes, long enough to read as straws.
+                for i in 0..((x1 - x0) * (z1 - z0) * 1.5) as i32 {
                     let (px, pz) = (x0 + (x1 - x0) * r01(i, 4, rs ^ 0x44), z0 + (z1 - z0) * r01(i, 5, rs ^ 0x44));
                     let a = r01(i, 6, rs ^ 0x44) * TAU;
-                    let (dx, dz) = (a.cos() * 0.07, a.sin() * 0.07);
-                    s.limb(t, [px, y + 0.002, pz], [px + dx, y + 0.002, pz + dz], 0.5, [0.62, 0.55, 0.32]);
+                    let (dx, dz) = (a.cos() * 0.16, a.sin() * 0.16);
+                    s.limb(t, [px, y + 0.002, pz], [px + dx, y + 0.002, pz + dz], 0.5, [0.56, 0.50, 0.32]);
                 }
             }
             // ---- civic and roman ----
