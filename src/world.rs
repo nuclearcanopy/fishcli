@@ -579,6 +579,15 @@ pub enum Tile {
     /// Fingerpost at a gate, a bridge end or a fork. Non-walkable; `x`
     /// reads where its fingers point (`roads::signpost_at`).
     Signpost,
+    // --- farms (`farms`) ---
+    /// Tilled farm ground: a crop row, a pen or a run. Walkable; what
+    /// grows on it is `farms::life`'s, drawn by `iso::crops`.
+    Field,
+    /// Something standing on a farm: a rick, a butt, a scarecrow, the
+    /// lean-to. Non-walkable.
+    FarmProp,
+    /// The crop store's counter. Non-walkable; `f` opens the store.
+    CropBin,
 }
 
 impl Tile {
@@ -601,6 +610,7 @@ impl Tile {
                 | Tile::LandmarkDoor
                 | Tile::TreeCanopy
                 | Tile::MountainEntrance
+                | Tile::Field
         )
     }
 
@@ -663,6 +673,9 @@ impl Tile {
             Tile::MountainEntrance => "MountainEntrance",
             Tile::RoadFence => "RoadFence",
             Tile::Signpost => "Signpost",
+            Tile::Field => "Field",
+            Tile::FarmProp => "FarmProp",
+            Tile::CropBin => "CropBin",
         }
     }
 
@@ -692,6 +705,9 @@ pub struct World {
     /// The player's camp as drawn, published by the app each tick
     /// (`app/camp.rs`), read by `iso/camp.rs`.
     pub camp: std::sync::Arc<crate::camp::Show>,
+    /// Game minutes since the start of play, as the farms read them:
+    /// set by the app every tick (`farms::life`).
+    pub farm_clock: f64,
     /// Zero on the live world. On a `snapshot`, the cache generation it
     /// was taken at: once the live world moves on, this copy's view of
     /// chopped trees and chests may be stale, and it stops reading and
@@ -899,6 +915,7 @@ impl World {
             opened_chests: std::collections::HashSet::new(),
             people: Default::default(),
             camp: Default::default(),
+            farm_clock: 0.0,
             frozen: 0,
         }
     }
@@ -918,6 +935,7 @@ impl World {
             opened_chests: self.opened_chests.clone(),
             people: self.people.clone(),
             camp: self.camp.clone(),
+            farm_clock: self.farm_clock,
             frozen: GET_GEN.load(std::sync::atomic::Ordering::Relaxed) & 0xFF_FFFF,
         }
     }
@@ -1076,6 +1094,10 @@ impl World {
         }
         if causeway_at(x, y, self.seed) {
             return Tile::Dock;
+        }
+        // Farms, outside the walls (`farms`).
+        if let Some(t) = crate::farms::tile_at(x, y, self.seed) {
+            return t;
         }
         // Mountains anchor at river sources west of origin. Their footprint
         // blocks movement except for the MountainEntrance cell at the base.
@@ -1771,7 +1793,7 @@ pub fn biome_at_pub(x: i32, y: i32, seed: u32) -> Biome {
 }
 
 fn tree_cleared(x: i32, y: i32, seed: u32) -> bool {
-    if crate::roads::clears_tree(x, y, seed) {
+    if crate::roads::clears_tree(x, y, seed) || crate::farms::clears(x, y, seed) {
         return true;
     }
     const REACH: i32 = 14;
@@ -2268,7 +2290,7 @@ fn lake_lobes(rx: i32, ry: i32, h: u32) -> ((i32, i32), (i32, i32), (i32, i32)) 
 /// Whether `(x, y)` lies inside a land settlement, or within `pad` tiles
 /// of its walls. Wild structures (mine heads, portals, wells) check it
 /// so that none of them turns up in somebody's street.
-fn in_settlement(x: i32, y: i32, pad: i32, seed: u32) -> bool {
+pub(crate) fn in_settlement(x: i32, y: i32, pad: i32, seed: u32) -> bool {
     let (cx, cy) = (x.div_euclid(PV_CELL), y.div_euclid(PV_CELL));
     for dcy in -1..=1 {
         for dcx in -1..=1 {
@@ -2979,7 +3001,7 @@ pub fn settlements_near(x: i32, y: i32, reach: i32, seed: u32) -> Vec<((i32, i32
 /// Half-extents of the ground a settlement actually occupies, as
 /// opposed to the gate its tile query answers inside. Used to decide
 /// whether two of them are standing in each other.
-fn village_extent(kind: VillageKind, h: u32) -> (i32, i32) {
+pub(crate) fn village_extent(kind: VillageKind, h: u32) -> (i32, i32) {
     match kind {
         VillageKind::Hamlet => (HAMLET_RING, HAMLET_RING),
         VillageKind::Town => town_half_extents(h),
@@ -3462,6 +3484,11 @@ pub enum BuildKind {
     /// hanging off the tip. The one building in the village meant to be
     /// recognised from the far side of the square.
     FishingSchool,
+    // ---- farms (`farms`) ----
+    /// Low thatched farm hut in the yard beside a settlement's fields.
+    FarmHut,
+    /// The settlement's open-fronted crop store, by its gate.
+    CropStore,
 }
 
 impl BuildKind {
@@ -3473,7 +3500,7 @@ impl BuildKind {
         use BuildKind::*;
         !matches!(
             self,
-            Cottage | LHouse | TwoStorey | DirtHut | Roman | Blacksmith | FishersHut
+            Cottage | LHouse | TwoStorey | DirtHut | Roman | Blacksmith | FishersHut | FarmHut | CropStore
         )
     }
 
@@ -3509,6 +3536,8 @@ impl BuildKind {
             // The rod on the ridge is as long as the ridge, so the
             // school needs a roof worth standing one on.
             FishingSchool => &[(7, 7), (7, 6), (6, 6)],
+            FarmHut => &[(5, 4)],
+            CropStore => &[(5, 4), (4, 3)],
         }
     }
 }
@@ -5054,7 +5083,7 @@ pub fn build_at(x: i32, y: i32, seed: u32) -> Option<Build> {
             return None;
         }
     }
-    None
+    crate::farms::build_at(x, y, seed)
 }
 
 /// The home village, as one table of `(kind, x0, y0, x1, y1)`.
@@ -6580,7 +6609,7 @@ fn well_site(cx: i32, cy: i32, seed: u32) -> Option<(i32, i32, u32)> {
     Some((cx * WELL_CELL + ox, cy * WELL_CELL + oy, h))
 }
 
-fn well_at(x: i32, y: i32, seed: u32) -> bool {
+pub(crate) fn well_at(x: i32, y: i32, seed: u32) -> bool {
     if in_village_zone(x, y) {
         return false;
     }
@@ -8327,6 +8356,8 @@ mod tests {
                         BuildKind::Shrine => "Shrine",
                         BuildKind::RodShop => "RodShop",
                         BuildKind::FishingSchool => "FishingSchool",
+                        BuildKind::FarmHut => "FarmHut",
+                        BuildKind::CropStore => "CropStore",
                     });
                 }
             }
@@ -8815,6 +8846,8 @@ mod tests {
                     Tile::Lamppost if crate::roads::track_at(x, y, seed).is_some() => [255, 240, 60],
                     Tile::RoadFence => [120, 60, 30],
                     Tile::Signpost => [255, 40, 40],
+                    Tile::Field => [150, 110, 60],
+                    Tile::FarmProp | Tile::CropBin => [250, 200, 90],
                     Tile::Wall | Tile::Roof | Tile::Path => [150, 110, 90],
                     _ => match cached_biome_at(x, y, seed) {
                         Biome::Swamp => [70, 95, 60],

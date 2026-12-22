@@ -363,9 +363,19 @@ struct Ctx {
 
 impl Ctx {
     fn new(x0: i32, y0: i32, x1: i32, y1: i32, seed: u32) -> Ctx {
-        let boxes = places_in(x0 - 80, y0 - 80, x1 + 80, y1 + 80, seed, true)
+        let places = places_in(x0 - 80 - crate::farms::REACH, y0 - 80 - crate::farms::REACH, x1 + 80 + crate::farms::REACH, y1 + 80 + crate::farms::REACH, seed, true);
+        // A farm's fence and its crop store are walls to a road too.
+        let farms = crate::farms::boxes_in(
+            places
+                .iter()
+                .filter(|p| matches!(p.kind, PlaceKind::Town | PlaceKind::Hamlet))
+                .map(|p| PVillage { ax: p.x, ay: p.y, kind: if p.kind == PlaceKind::Town { VillageKind::Town } else { VillageKind::Hamlet }, hash: p.hash }),
+            seed,
+        );
+        let boxes = places
             .iter()
             .map(|p| p.b)
+            .chain(farms)
             .filter(|b| b.0 <= x1 + 2 && b.2 >= x0 - 2 && b.1 <= y1 + 2 && b.3 >= y0 - 2)
             .collect();
         let mut holes = Vec::new();

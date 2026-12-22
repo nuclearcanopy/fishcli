@@ -7533,6 +7533,11 @@ fn tile_look(t: Tile) -> (f32, [f32; 3], Surf) {
         // curio in a desert stands in sand and one in a wood stands on
         // leaf mould, and a chest is only ever on a sand island.
         Curio | RoadFence | Signpost => PLOT,
+        // --- farms. Tilled ground is built by `crops`; what the tile owes
+        // is the soil. Props stand on the yard's grass.
+        Field => (0.57, [0.30, 0.22, 0.15], Surf::Plain),
+        FarmProp => PLOT,
+        CropBin => (1.40, [0.30, 0.20, 0.13], Surf::Plank),
         Chest => (0.52, [0.60, 0.52, 0.35], Surf::Sand),
 
         // --- dimension entrances. The gateway, adit or cave mouth is a
@@ -10100,7 +10105,8 @@ pub fn render_into(
                     // relative to open grass, which is how the floor of a
                     // wood stays a shade darker than the field beside it
                     // once both have been recoloured.
-                    let c = if takes_biome(sf) {
+                    // Tilled soil is soil in any biome (`crops`).
+                    let c = if takes_biome(sf) && tl != Tile::Field {
                         let g = bfx(wx as f32 + 0.5, wy as f32 + 0.5).ground;
                         let k = luma(c) / luma(tile_look(Tile::Grass).1);
                         [g[0] * k, g[1] * k, g[2] * k]
@@ -14796,10 +14802,35 @@ pub fn render_into(
                         &mut nm,
                     );
                 }
+                BuildKind::FarmHut => {
+                    // Low daub walls under a deep, steep thatch, longer
+                    // and tidier than a dirt hut: a working building
+                    // that is kept up (`crops` adds the yard round it).
+                    push(
+                        Mass {
+                            eave: floor + 1.18,
+                            wall: daub,
+                            roofc: [thatch[0] * 1.04, thatch[1] * 1.02, thatch[2] * 0.96],
+                            skin: Skin::Thatch,
+                            stack: true,
+                            timber: false,
+                            open: Open::Tiles,
+                            roof: Roof::Pitch {
+                                along_x: true,
+                                slope: 0.95,
+                                over: 0.40,
+                            },
+                            ..base
+                        },
+                        &mut masses,
+                        &mut nm,
+                    );
+                }
                 BuildKind::MarketHall
                 | BuildKind::Lighthouse
                 | BuildKind::Watchtower
                 | BuildKind::Mill
+                | BuildKind::CropStore
                 | BuildKind::Shrine => {
                     // These have no walled mass at all: an arcade, a
                     // round tower, a plinth under a canopy. All built
