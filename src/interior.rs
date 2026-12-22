@@ -1,0 +1,1107 @@
+//! Building interiors: a deterministic floor plan per building, walked
+//! at sub-tile resolution. See `docs/context/interiors.md`.
+//!
+//! A plan is a grid of `SUB` x `SUB` cells per world tile laid over the
+//! building's exact footprint. The outermost ring of the footprint is the
+//! outer wall (one cell, a third of a tile, which is a cottage's stone
+//! wall), partitions are lines of wall cells with gaps, and furniture is
+//! a list of `Item`s with cell footprints. Nothing here draws: the
+//! renderer reads the plan (`iso::inside`), the game walks it (`app`).
+//!
+//! Coordinates: cell `(cx, cy)` covers world tiles
+//! `x0 + cx / SUB .. x0 + (cx + 1) / SUB` east and the same south from
+//! `y0`, where `(x0, y0)` is the building's north-west corner. Plan-local
+//! float coordinates are in tiles from that corner, so cell `(cx, cy)`
+//! has its middle at `((cx + 0.5) / SUB, (cy + 0.5) / SUB)`.
+//!
+//! Each building kind gets a designer (`designer`), a function that
+//! partitions the shell into rooms and furnishes them through `Draft`,
+//! which refuses any placement that would block a doorway or cut a part
+//! of the floor off from the front door.
+
+mod house;
+
+use crate::world::{Build, BuildKind, Tile, World};
+use std::sync::Arc;
+
+/// Cells per tile, on each axis.
+pub const SUB: i32 = 3;
+
+/// Heights of the surfaces things are put on, in tiles over the floor.
+/// The furniture meshes are built to these.
+pub const TABLE_TOP: f32 = 0.46;
+pub const STAND_TOP: f32 = 0.34;
+pub const BED_TOP: f32 = 0.27;
+pub const SEAT: f32 = 0.26;
+
+/// One cell of a plan.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Cell {
+    /// Not part of the building (an L's notch).
+    Out,
+    /// Outer wall or partition.
+    Wall,
+    /// Floor of room `n`.
+    Floor(u8),
+    /// A doorway through a wall: the front door or a partition's.
+    Gap,
+}
+
+/// A compass side. `S` faces the camera.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+pub enum Side {
+    N,
+    E,
+    S,
+    W,
+}
+
+impl Side {
+    /// Unit step toward this side, in cells (y grows south).
+    pub fn step(self) -> (i32, i32) {
+        match self {
+            Side::N => (0, -1),
+            Side::E => (1, 0),
+            Side::S => (0, 1),
+            Side::W => (-1, 0),
+        }
+    }
+    pub fn back(self) -> Side {
+        match self {
+            Side::N => Side::S,
+            Side::E => Side::W,
+            Side::S => Side::N,
+            Side::W => Side::E,
+        }
+    }
+    /// Plan direction as a unit vector (x east, z south).
+    pub fn dir(self) -> (f32, f32) {
+        let (x, y) = self.step();
+        (x as f32, y as f32)
+    }
+}
+
+/// What a room is for. Designers add purposes as they need them.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Purpose {
+    /// The one room of a small house: hearth, table and bed together.
+    Hall,
+    Kitchen,
+    Bedroom,
+    Parlour,
+    Pantry,
+    // ---- trade and civic kinds add theirs below ----
+}
+
+/// What a floor is laid with. The renderer picks the colours, from the
+/// building's own palette.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum FloorMat {
+    /// Sawn boards, laid along x.
+    Boards,
+    /// Stone flags in a broken bond.
+    Flags,
+    /// Beaten earth strewn with rushes.
+    Earth,
+    /// Brick on edge, herringbone.
+    Brick,
+}
+
+// Fields and methods here are the model's whole surface: designers for
+// the other kinds and the tests read what the houses do not.
+#[allow(dead_code)]
+#[derive(Clone, Debug)]
+pub struct Room {
+    pub purpose: Purpose,
+    /// Inclusive cell bounds.
+    pub rect: (i32, i32, i32, i32),
+    pub floor: FloorMat,
+}
+
+/// A doorway cell and which way it leads out of the room it serves.
+#[derive(Clone, Copy, Debug)]
+pub struct Opening {
+    pub cell: (i32, i32),
+    /// Direction of the wall run the gap is cut in: true for a wall
+    /// running along x (so the doorway is passed north-south).
+    pub along_x: bool,
+    pub front: bool,
+}
+
+/// A window in an outer wall, matching one the exterior draws.
+#[derive(Clone, Copy, Debug)]
+pub struct Window {
+    pub side: Side,
+    /// Middle cell of the window, which is a wall cell.
+    pub cell: (i32, i32),
+}
+
+/// Furniture. Grouped by who uses it so designers working in parallel
+/// append in different places.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+pub enum Furn {
+    // ---- houses -------------------------------------------------------
+    Bed,
+    /// A child's or a servant's narrow bed.
+    Cot,
+    /// A straw pallet on the floor.
+    Pallet,
+    Table,
+    Chair,
+    Stool,
+    Bench,
+    /// Masonry chimney breast with an open hearth on its front.
+    Hearth,
+    /// A cast-iron stove with a pipe, where there is no chimney.
+    Stove,
+    /// An open fire on a stone ring, for a hut with a smoke hole.
+    FirePit,
+    /// Tall cupboard, doors shut.
+    Cupboard,
+    /// Open-shelved dresser with plates and jugs.
+    Dresser,
+    /// Wall shelf with crockery, hung above head height.
+    Shelf,
+    /// Kitchen work table with bowls and a board.
+    Counter,
+    Barrel,
+    Chest,
+    Rug,
+    SpinningWheel,
+    Loom,
+    Washtub,
+    /// Washstand with a jug and bowl.
+    Washstand,
+    Plant,
+    Candle,
+    /// Lantern on a hook.
+    Lantern,
+    /// Cloth hanging on a wall.
+    Hanging,
+    /// Herbs and onions drying on a rail.
+    Herbs,
+    Stairs,
+    Basket,
+    Sacks,
+    Broom,
+    /// Nets and floats, a fisher's.
+    Nets,
+    /// Small table by a bed.
+    Nightstand,
+    // ---- church ---------------------------------------------------------
+    // ---- smithy ---------------------------------------------------------
+    // ---- tavern ---------------------------------------------------------
+    // ---- other trades -------------------------------------------------
+}
+
+/// How tall a piece stands, for the placement rules: anything `Tall`
+/// only goes against a wall the camera looks at (north or west), or it
+/// would hide the room behind it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Height {
+    /// On the floor: a rug.
+    Flat,
+    /// Waist high or lower.
+    Low,
+    /// Above head height.
+    Tall,
+    /// Fixed to a wall above the floor: walkable under.
+    Wall,
+}
+
+impl Furn {
+    /// Footprint in cells when facing south: across (x), deep (z).
+    pub fn size(self) -> (i32, i32) {
+        use Furn::*;
+        match self {
+            Bed => (3, 4),
+            Cot => (2, 3),
+            Pallet => (2, 3),
+            Table => (3, 2),
+            Chair | Stool | Plant | Candle | Lantern | Broom | Basket | Barrel | Nightstand => (1, 1),
+            Bench => (3, 1),
+            Hearth => (2, 2),
+            Stove => (2, 1),
+            FirePit => (2, 2),
+            Cupboard => (2, 1),
+            Dresser => (3, 1),
+            Shelf => (2, 1),
+            Counter => (3, 1),
+            Chest => (2, 1),
+            Rug => (3, 3),
+            SpinningWheel => (2, 2),
+            Loom => (3, 2),
+            Washtub => (2, 1),
+            Washstand => (1, 1),
+            Hanging => (2, 1),
+            Herbs => (2, 1),
+            Stairs => (2, 5),
+            Sacks => (2, 1),
+            Nets => (2, 1),
+        }
+    }
+
+    pub fn height(self) -> Height {
+        use Furn::*;
+        match self {
+            Rug => Height::Flat,
+            Cupboard | Dresser | Loom | Stairs => Height::Tall,
+            Shelf | Hanging | Herbs | Lantern => Height::Wall,
+            Hearth => Height::Tall,
+            _ => Height::Low,
+        }
+    }
+
+    /// Height of its top, for something stood on it.
+    pub fn top(self) -> f32 {
+        use Furn::*;
+        match self {
+            Table | Counter => TABLE_TOP,
+            Nightstand => STAND_TOP,
+            Washstand => STAND_TOP + 0.07,
+            Chest => 0.29,
+            Bed | Cot => BED_TOP,
+            Bench | Chair | Stool => SEAT,
+            Barrel => 0.44,
+            _ => 0.40,
+        }
+    }
+
+    /// Whether the player can walk through it.
+    pub fn solid(self) -> bool {
+        !matches!(self.height(), Height::Flat | Height::Wall) && !matches!(self, Furn::Candle)
+    }
+
+    /// One line for Inspect.
+    pub fn words(self, var: u32) -> &'static str {
+        use Furn::*;
+        let pick = |v: &'static [&'static str]| v[var as usize % v.len()];
+        match self {
+            Bed => pick(&["A wide bed under a patched quilt.", "A bed with a straw tick and a wool blanket.", "A box bed, the quilt pulled square."]),
+            Cot => pick(&["A narrow cot.", "A child's bed with a rag doll on the pillow."]),
+            Pallet => pick(&["A straw pallet on the floor.", "Sacking stuffed with straw. It smells of hay."]),
+            Table => pick(&["A scrubbed table, ring-marked from years of mugs.", "A heavy oak table."]),
+            Chair => pick(&["A ladder-back chair.", "A rush-seated chair."]),
+            Stool => "A three-legged stool.",
+            Bench => "A plain bench.",
+            Hearth => pick(&["The hearth. A pot hangs over the embers.", "A deep fireplace, black with soot.", "The kitchen fire, banked low."]),
+            Stove => "A squat iron stove, warm to the touch.",
+            FirePit => "A ring of stones round a smoky fire.",
+            Cupboard => "A tall cupboard. Best not to pry.",
+            Dresser => pick(&["A dresser of plates and jugs.", "Blue-rimmed plates stand on the dresser."]),
+            Shelf => "A shelf of crocks and cups.",
+            Counter => pick(&["A work table, flour in the grain.", "A board, a knife and half an onion."]),
+            Barrel => pick(&["A water butt.", "A barrel of salt fish.", "A cask of small beer."]),
+            Chest => pick(&["A blanket chest, locked.", "An iron-bound chest."]),
+            Rug => pick(&["A rag rug.", "A braided rug, worn thin by the door."]),
+            SpinningWheel => "A spinning wheel, a hank of wool on the distaff.",
+            Loom => "A loom with a half-woven length of cloth.",
+            Washtub => "A washtub and a scrubbing board.",
+            Washstand => "A washstand with a jug and bowl.",
+            Plant => pick(&["A pot of herbs.", "A geranium in a cracked pot."]),
+            Candle => "A tallow candle in a dish.",
+            Lantern => "A lantern on a hook.",
+            Hanging => pick(&["A sampler stitched with the household's names.", "A faded woven hanging."]),
+            Herbs => "Bunches of herbs and onions drying on a rail.",
+            Stairs => "Stairs up to the loft.",
+            Basket => "A basket of kindling.",
+            Sacks => "Sacks of meal and potatoes.",
+            Broom => "A birch broom.",
+            Nets => "Nets and cork floats, hung to dry.",
+            Nightstand => "A little table with a candle stub.",
+        }
+    }
+}
+
+/// One placed piece.
+#[derive(Clone, Copy, Debug)]
+pub struct Item {
+    pub kind: Furn,
+    /// Top-left cell and size in cells, as placed (already turned).
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
+    /// Which way its front faces.
+    pub face: Side,
+    pub solid: bool,
+    /// Height above the floor it stands at: a candle on a table.
+    pub lift: f32,
+    /// Per-piece roll for the builder.
+    pub var: u32,
+}
+
+impl Item {
+    pub fn covers(&self, c: (i32, i32)) -> bool {
+        c.0 >= self.x && c.0 < self.x + self.w && c.1 >= self.y && c.1 < self.y + self.h
+    }
+    /// Middle of the footprint, plan-local tiles.
+    pub fn centre(&self) -> (f32, f32) {
+        (
+            (self.x as f32 + self.w as f32 * 0.5) / SUB as f32,
+            (self.y as f32 + self.h as f32 * 0.5) / SUB as f32,
+        )
+    }
+    pub fn cells(&self) -> impl Iterator<Item = (i32, i32)> + '_ {
+        (self.y..self.y + self.h).flat_map(move |y| (self.x..self.x + self.w).map(move |x| (x, y)))
+    }
+}
+
+/// What a person at home is doing at a spot.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Act {
+    Sleep,
+    Sit,
+    Cook,
+    Work,
+    Stand,
+}
+
+/// Somewhere a member of the household is drawn.
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug)]
+pub struct Spot {
+    pub act: Act,
+    /// Plan-local position, tiles.
+    pub at: (f32, f32),
+    pub face: (f32, f32),
+    /// The cell the person counts as standing on (for clicks).
+    pub cell: (i32, i32),
+}
+
+/// What a designer is given about the building.
+#[allow(dead_code)]
+#[derive(Clone, Debug)]
+pub struct Input {
+    pub build: Build,
+    /// Standing over water on posts.
+    pub stilt: bool,
+    /// Chimney, plan-local tiles, where the exterior draws one.
+    pub chimney: Option<(f32, f32)>,
+    /// Windows the exterior has: the face and the footprint tile.
+    pub windows: Vec<(Side, (i32, i32))>,
+    /// Wall height above the floor, world units.
+    pub eave: f32,
+    /// Where the exterior's upper-storey band runs, if it has one.
+    pub band: Option<f32>,
+    /// Buildings in the settlement: a hamlet's church has no organ.
+    pub town: u32,
+    /// People in the household (0 for a building nobody lives in).
+    pub household: u32,
+}
+
+/// A finished interior.
+#[allow(dead_code)]
+#[derive(Clone, Debug)]
+pub struct Plan {
+    pub kind: BuildKind,
+    pub key: u32,
+    /// World tile of the footprint's north-west corner.
+    pub origin: (i32, i32),
+    /// Size in cells.
+    pub w: i32,
+    pub h: i32,
+    pub cells: Vec<Cell>,
+    pub rooms: Vec<Room>,
+    /// Front door first.
+    pub doors: Vec<Opening>,
+    pub windows: Vec<Window>,
+    pub items: Vec<Item>,
+    pub spots: Vec<Spot>,
+    pub chimney: Option<(f32, f32)>,
+    pub eave: f32,
+    pub stilt: bool,
+    pub household: u32,
+}
+
+#[allow(dead_code)]
+impl Plan {
+    pub fn at(&self, c: (i32, i32)) -> Cell {
+        if c.0 < 0 || c.1 < 0 || c.0 >= self.w || c.1 >= self.h {
+            return Cell::Out;
+        }
+        self.cells[(c.1 * self.w + c.0) as usize]
+    }
+
+    pub fn item_at(&self, c: (i32, i32)) -> Option<&Item> {
+        // Solid pieces first: a rug under a table is not what was clicked.
+        self.items
+            .iter()
+            .filter(|i| i.covers(c))
+            .max_by_key(|i| (i.solid as u8, (i.lift > 0.0) as u8))
+    }
+
+    /// Whether a person can stand in a cell.
+    pub fn walkable(&self, c: (i32, i32)) -> bool {
+        matches!(self.at(c), Cell::Floor(_) | Cell::Gap) && !self.items.iter().any(|i| i.solid && i.covers(c))
+    }
+
+    /// The front door's cell, in the outer wall.
+    pub fn front(&self) -> (i32, i32) {
+        self.doors[0].cell
+    }
+
+    /// The overworld tile in front of the door, where leaving puts the
+    /// player.
+    pub fn doorstep(&self) -> (i32, i32) {
+        let f = self.front();
+        (self.origin.0 + f.0 / SUB, self.origin.1 + f.1 / SUB + 1)
+    }
+
+    /// World tile a cell lies in.
+    pub fn tile_of(&self, c: (i32, i32)) -> (i32, i32) {
+        (self.origin.0 + c.0.div_euclid(SUB), self.origin.1 + c.1.div_euclid(SUB))
+    }
+
+    /// Middle of a cell, plan-local tiles.
+    pub fn mid(c: (i32, i32)) -> (f32, f32) {
+        ((c.0 as f32 + 0.5) / SUB as f32, (c.1 as f32 + 0.5) / SUB as f32)
+    }
+
+    /// Cell under a world point (tiles, absolute).
+    pub fn cell_at(&self, x: f32, z: f32) -> (i32, i32) {
+        (
+            ((x - self.origin.0 as f32) * SUB as f32).floor() as i32,
+            ((z - self.origin.1 as f32) * SUB as f32).floor() as i32,
+        )
+    }
+
+    pub fn room_of(&self, c: (i32, i32)) -> Option<usize> {
+        match self.at(c) {
+            Cell::Floor(r) => Some(r as usize),
+            _ => None,
+        }
+    }
+
+    /// Shortest walk between two cells, four-way, excluding `from`.
+    pub fn route(&self, from: (i32, i32), to: (i32, i32)) -> Option<Vec<(i32, i32)>> {
+        if !self.walkable(to) {
+            return None;
+        }
+        if from == to {
+            return Some(Vec::new());
+        }
+        let n = (self.w * self.h) as usize;
+        let idx = |c: (i32, i32)| (c.1 * self.w + c.0) as usize;
+        let mut prev = vec![u32::MAX; n];
+        let mut q = std::collections::VecDeque::new();
+        prev[idx(from)] = idx(from) as u32;
+        q.push_back(from);
+        while let Some(c) = q.pop_front() {
+            if c == to {
+                let mut out = vec![c];
+                let mut k = idx(c);
+                while prev[k] as usize != idx(from) {
+                    k = prev[k] as usize;
+                    out.push(((k as i32) % self.w, (k as i32) / self.w));
+                }
+                out.reverse();
+                return Some(out);
+            }
+            for s in [Side::N, Side::E, Side::S, Side::W] {
+                let (dx, dy) = s.step();
+                let nc = (c.0 + dx, c.1 + dy);
+                if nc.0 < 0 || nc.1 < 0 || nc.0 >= self.w || nc.1 >= self.h {
+                    continue;
+                }
+                if prev[idx(nc)] == u32::MAX && self.walkable(nc) {
+                    prev[idx(nc)] = idx(c) as u32;
+                    q.push_back(nc);
+                }
+            }
+        }
+        None
+    }
+}
+
+/// The designer for a kind, if it has one. A kind without one keeps its
+/// door shut.
+pub fn designer(kind: BuildKind) -> Option<fn(&mut Draft)> {
+    use BuildKind::*;
+    match kind {
+        Cottage => Some(house::cottage),
+        LHouse => Some(house::lhouse),
+        TwoStorey => Some(house::two_storey),
+        DirtHut => Some(house::hut),
+        FishersHut => Some(house::fisher),
+        // ---- add a kind here: `Church => Some(church::design)` ----
+        _ => None,
+    }
+}
+
+/// Whether a building can be walked into.
+pub fn enterable(b: &Build) -> bool {
+    b.door_tile == Tile::DoorHouse && designer(b.kind).is_some()
+}
+
+/// What the plan of `b` is built from: the parts of the exterior it has
+/// to agree with, read off the renderer's own rolls.
+pub fn input_for(world: &World, b: &Build) -> Input {
+    // Over water on posts, by the same test the renderer makes: open
+    // water at two of the four corners round the plan.
+    let wet = |x: i32, y: i32| {
+        matches!(world.get_cached(x, y), Tile::Water | Tile::DeepWater | Tile::MineralWater | Tile::Seabed | Tile::Kelp)
+    };
+    let seaward = [(b.x0 - 1, b.y0 - 1), (b.x1 + 1, b.y0 - 1), (b.x0 - 1, b.y1 + 1), (b.x1 + 1, b.y1 + 1)]
+        .iter()
+        .filter(|&&(x, y)| wet(x, y))
+        .count();
+    let stilt = seaward >= 2 || b.kind == BuildKind::FishersHut;
+    let sh = crate::iso::shell(b, stilt);
+    Input {
+        build: *b,
+        stilt,
+        chimney: sh.chimney,
+        windows: sh.windows,
+        eave: sh.eave,
+        band: sh.band,
+        town: crate::world::settlement_size_at(b.door.0, b.door.1, world.seed),
+        household: if crate::villagers::is_home(b.kind) {
+            crate::villagers::household_size(world.seed, b.door)
+        } else {
+            0
+        },
+    }
+}
+
+/// The plan of a building, built once and kept. `None` for a kind with
+/// no designer.
+pub fn plan_for(world: &World, b: &Build) -> Option<Arc<Plan>> {
+    designer(b.kind)?;
+    thread_local! {
+        static CACHE: std::cell::RefCell<Vec<((i32, i32, u32), Arc<Plan>)>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+    let key = (b.x0, b.y0, b.key);
+    if let Some(p) = CACHE.with(|c| c.borrow().iter().find(|e| e.0 == key).map(|e| e.1.clone())) {
+        return Some(p);
+    }
+    let _sp = crate::spike::scope("interior plan", 1.0);
+    let p = Arc::new(plan(&input_for(world, b))?);
+    CACHE.with(|c| {
+        let mut c = c.borrow_mut();
+        c.insert(0, (key, p.clone()));
+        c.truncate(16);
+    });
+    Some(p)
+}
+
+/// Design an interior from scratch. Deterministic in `inp`.
+pub fn plan(inp: &Input) -> Option<Plan> {
+    let f = designer(inp.build.kind)?;
+    let mut d = Draft::new(inp);
+    f(&mut d);
+    Some(d.finish())
+}
+
+// ---- the drafting table ---------------------------------------------
+
+/// A plan being designed. Designers call the methods here; every
+/// placement is checked, so a designer can try things in order of
+/// preference and keep what fits.
+pub struct Draft<'a> {
+    pub inp: &'a Input,
+    pub w: i32,
+    pub h: i32,
+    pub cells: Vec<Cell>,
+    pub rooms: Vec<Room>,
+    pub doors: Vec<Opening>,
+    pub windows: Vec<Window>,
+    pub items: Vec<Item>,
+    pub spots: Vec<Spot>,
+    rolls: u32,
+}
+
+/// Where a designer wants a piece.
+#[derive(Clone, Copy, Debug)]
+pub enum Want {
+    /// Back against a wall of the room on this side.
+    Wall(Side),
+    /// Back against any wall the camera looks at (north or west).
+    FarWall,
+    /// Back against any wall.
+    AnyWall,
+    /// Free-standing, nearest the room's middle.
+    Middle,
+    /// Free-standing, facing this way, nearest a point (in cells).
+    Near(f32, f32, Side),
+    /// Back against whichever wall is nearest a point (in cells).
+    WallNear(f32, f32),
+    /// Exactly here (top-left cell), facing this way.
+    At(i32, i32, Side),
+}
+
+impl<'a> Draft<'a> {
+    fn new(inp: &'a Input) -> Self {
+        let b = &inp.build;
+        let (w, h) = (b.w() * SUB, b.h() * SUB);
+        let mut d = Draft {
+            inp,
+            w,
+            h,
+            cells: vec![Cell::Out; (w * h) as usize],
+            rooms: Vec::new(),
+            doors: Vec::new(),
+            windows: Vec::new(),
+            items: Vec::new(),
+            spots: Vec::new(),
+            rolls: 0,
+        };
+        d.shell();
+        d
+    }
+
+    /// Lay the outer wall round the footprint and the front door in it.
+    fn shell(&mut self) {
+        let b = self.inp.build;
+        // Footprint cells from the world's own mask, so the plan covers
+        // exactly what the exterior stands on.
+        let notch = crate::world::l_notch(&b);
+        let inside = |tx: i32, ty: i32| -> bool {
+            if tx < 0 || ty < 0 || tx >= b.w() || ty >= b.h() {
+                return false;
+            }
+            match notch {
+                Some((x0, y0, x1, y1)) => !((x0..=x1).contains(&tx) && (y0..=y1).contains(&ty)),
+                None => true,
+            }
+        };
+        let foot = |cx: i32, cy: i32| inside(cx.div_euclid(SUB), cy.div_euclid(SUB));
+        for cy in 0..self.h {
+            for cx in 0..self.w {
+                if !foot(cx, cy) {
+                    continue;
+                }
+                let edge = (-1..=1).any(|dy| (-1..=1).any(|dx| !foot(cx + dx, cy + dy)));
+                self.set((cx, cy), if edge { Cell::Wall } else { Cell::Floor(0) });
+            }
+        }
+        // The front door, in the middle cell of the door tile.
+        let dc = ((b.door.0 - b.x0) * SUB + SUB / 2, (b.door.1 - b.y0) * SUB + SUB - 1);
+        self.set(dc, Cell::Gap);
+        self.doors.push(Opening { cell: dc, along_x: true, front: true });
+        // Windows where the exterior has them, on walls that really are
+        // outside (an L's inner faces are not).
+        for &(side, (tx, ty)) in &self.inp.windows.clone() {
+            let c = match side {
+                Side::N => (tx * SUB + SUB / 2, ty * SUB),
+                Side::S => (tx * SUB + SUB / 2, ty * SUB + SUB - 1),
+                Side::W => (tx * SUB, ty * SUB + SUB / 2),
+                Side::E => (tx * SUB + SUB - 1, ty * SUB + SUB / 2),
+            };
+            let (ox, oy) = side.step();
+            let (ix, iy) = side.back().step();
+            if c == dc
+                || self.at(c) != Cell::Wall
+                || self.at((c.0 + ox, c.1 + oy)) != Cell::Out
+                || !matches!(self.at((c.0 + ix, c.1 + iy)), Cell::Floor(_))
+            {
+                continue;
+            }
+            self.windows.push(Window { side, cell: c });
+        }
+    }
+
+    pub fn at(&self, c: (i32, i32)) -> Cell {
+        if c.0 < 0 || c.1 < 0 || c.0 >= self.w || c.1 >= self.h {
+            return Cell::Out;
+        }
+        self.cells[(c.1 * self.w + c.0) as usize]
+    }
+
+    pub fn set(&mut self, c: (i32, i32), v: Cell) {
+        if c.0 < 0 || c.1 < 0 || c.0 >= self.w || c.1 >= self.h {
+            return;
+        }
+        self.cells[(c.1 * self.w + c.0) as usize] = v;
+    }
+
+    /// Deterministic roll in 0..1, fresh each call.
+    pub fn roll(&mut self) -> f32 {
+        self.rolls += 1;
+        let b = &self.inp.build;
+        let mut h = b.key ^ self.rolls.wrapping_mul(0x9E37_79B9) ^ (b.x0 as u32).wrapping_mul(0x85EB_CA77) ^ (b.y0 as u32).wrapping_mul(0xC2B2_AE3D);
+        h ^= h >> 15;
+        h = h.wrapping_mul(0x2C1B_3C6D);
+        h ^= h >> 12;
+        h = h.wrapping_mul(0x297A_2D39);
+        h ^= h >> 15;
+        (h >> 8) as f32 / 16_777_216.0
+    }
+
+    /// Floor cells inside the outer wall, as inclusive bounds.
+    pub fn inner(&self) -> (i32, i32, i32, i32) {
+        let (mut x0, mut y0, mut x1, mut y1) = (i32::MAX, i32::MAX, i32::MIN, i32::MIN);
+        for cy in 0..self.h {
+            for cx in 0..self.w {
+                if matches!(self.at((cx, cy)), Cell::Floor(_)) {
+                    x0 = x0.min(cx);
+                    y0 = y0.min(cy);
+                    x1 = x1.max(cx);
+                    y1 = y1.max(cy);
+                }
+            }
+        }
+        (x0, y0, x1, y1)
+    }
+
+    /// The front door cell.
+    pub fn front(&self) -> (i32, i32) {
+        self.doors[0].cell
+    }
+
+    /// A partition along a column, `y0..=y1`, with a doorway `gap` cells
+    /// wide starting at row `door`. Only floor cells are walled.
+    pub fn wall_x(&mut self, x: i32, y0: i32, y1: i32, door: i32, gap: i32) {
+        for y in y0..=y1 {
+            if !matches!(self.at((x, y)), Cell::Floor(_)) {
+                continue;
+            }
+            if (door..door + gap).contains(&y) {
+                self.set((x, y), Cell::Gap);
+                self.doors.push(Opening { cell: (x, y), along_x: false, front: false });
+            } else {
+                self.set((x, y), Cell::Wall);
+            }
+        }
+    }
+
+    /// A partition along a row; see `wall_x`.
+    pub fn wall_y(&mut self, y: i32, x0: i32, x1: i32, door: i32, gap: i32) {
+        for x in x0..=x1 {
+            if !matches!(self.at((x, y)), Cell::Floor(_)) {
+                continue;
+            }
+            if (door..door + gap).contains(&x) {
+                self.set((x, y), Cell::Gap);
+                self.doors.push(Opening { cell: (x, y), along_x: true, front: false });
+            } else {
+                self.set((x, y), Cell::Wall);
+            }
+        }
+    }
+
+    /// Make the floor cells of `rect` room `n` and record it.
+    pub fn room(&mut self, rect: (i32, i32, i32, i32), purpose: Purpose, floor: FloorMat) -> usize {
+        let n = self.rooms.len();
+        for y in rect.1..=rect.3 {
+            for x in rect.0..=rect.2 {
+                if matches!(self.at((x, y)), Cell::Floor(_)) {
+                    self.set((x, y), Cell::Floor(n as u8));
+                }
+            }
+        }
+        self.rooms.push(Room { purpose, rect, floor });
+        n
+    }
+
+    /// Windows on the walls of a room, as their middle cells.
+    pub fn windows_of(&self, room: usize) -> Vec<Window> {
+        let r = self.rooms[room].rect;
+        self.windows
+            .iter()
+            .copied()
+            .filter(|w| {
+                let (dx, dy) = w.side.back().step();
+                let c = (w.cell.0 + dx, w.cell.1 + dy);
+                c.0 >= r.0 && c.0 <= r.2 && c.1 >= r.1 && c.1 <= r.3
+            })
+            .collect()
+    }
+
+    /// Cells that have to stay clear: each doorway, and the cell on
+    /// either side of it a person walks through.
+    fn kept_clear(&self) -> Vec<(i32, i32)> {
+        let mut v = Vec::new();
+        for o in &self.doors {
+            v.push(o.cell);
+            let (a, b) = if o.along_x { ((0, -1), (0, 1)) } else { ((-1, 0), (1, 0)) };
+            for (dx, dy) in [a, b] {
+                let c = (o.cell.0 + dx, o.cell.1 + dy);
+                v.push(c);
+                // Doorways are a cell wide; the walk through them is
+                // easier with the neighbour along the wall clear too.
+                if o.front {
+                    let (ex, ey) = if o.along_x { (1, 0) } else { (0, 1) };
+                    v.push((c.0 + ex, c.1 + ey));
+                    v.push((c.0 - ex, c.1 - ey));
+                }
+            }
+        }
+        v
+    }
+
+    fn walkable(&self, c: (i32, i32)) -> bool {
+        matches!(self.at(c), Cell::Floor(_) | Cell::Gap) && !self.items.iter().any(|i| i.solid && i.covers(c))
+    }
+
+    /// Every walkable cell reachable from the front door, and every
+    /// solid piece with a free cell beside it.
+    fn connected(&self) -> bool {
+        let n = (self.w * self.h) as usize;
+        let mut seen = vec![false; n];
+        let idx = |c: (i32, i32)| (c.1 * self.w + c.0) as usize;
+        let start = self.front();
+        let mut q = vec![start];
+        seen[idx(start)] = true;
+        while let Some(c) = q.pop() {
+            for s in [Side::N, Side::E, Side::S, Side::W] {
+                let (dx, dy) = s.step();
+                let nc = (c.0 + dx, c.1 + dy);
+                if nc.0 < 0 || nc.1 < 0 || nc.0 >= self.w || nc.1 >= self.h || seen[idx(nc)] {
+                    continue;
+                }
+                if self.walkable(nc) {
+                    seen[idx(nc)] = true;
+                    q.push(nc);
+                }
+            }
+        }
+        for cy in 0..self.h {
+            for cx in 0..self.w {
+                if self.walkable((cx, cy)) && !seen[idx((cx, cy))] {
+                    return false;
+                }
+            }
+        }
+        // Every solid piece can be walked up to.
+        self.items.iter().filter(|i| i.solid).all(|i| {
+            i.cells().any(|c| {
+                [Side::N, Side::E, Side::S, Side::W].iter().any(|s| {
+                    let (dx, dy) = s.step();
+                    let nc = (c.0 + dx, c.1 + dy);
+                    !i.covers(nc) && nc.0 >= 0 && nc.1 >= 0 && nc.0 < self.w && nc.1 < self.h && seen[idx(nc)]
+                })
+            })
+        })
+    }
+
+    /// Whether a piece could go here, without placing it.
+    pub fn fits(&self, it: &Item, room: Option<usize>) -> bool {
+        let clear = self.kept_clear();
+        for c in it.cells() {
+            let ok = match self.at(c) {
+                Cell::Floor(r) => room.is_none_or(|n| n == r as usize),
+                _ => false,
+            };
+            if !ok {
+                return false;
+            }
+            if it.solid && clear.contains(&c) {
+                return false;
+            }
+            let ht = it.kind.height();
+            for o in self.items.iter().filter(|o| o.covers(c) && o.lift == 0.0) {
+                let oh = o.kind.height();
+                // Pieces at different layers share a cell: a table on a
+                // rug, a shelf over a counter.
+                let clash = match (ht, oh) {
+                    (Height::Flat, Height::Flat) => true,
+                    (Height::Flat, _) | (_, Height::Flat) => false,
+                    (Height::Wall, Height::Wall) => true,
+                    (Height::Wall, Height::Low) | (Height::Low, Height::Wall) => false,
+                    _ => true,
+                };
+                if clash {
+                    return false;
+                }
+            }
+        }
+        // Tall pieces and wall hangings never stand in front of a window.
+        if matches!(it.kind.height(), Height::Tall | Height::Wall) {
+            for w in &self.windows {
+                let (dx, dy) = w.side.back().step();
+                let inside = (w.cell.0 + dx, w.cell.1 + dy);
+                for k in -1..=1 {
+                    let c = if w.side == Side::N || w.side == Side::S { (inside.0 + k, inside.1) } else { (inside.0, inside.1 + k) };
+                    if it.covers(c) {
+                        return false;
+                    }
+                }
+            }
+        }
+        true
+    }
+
+    /// Place a piece if it fits and leaves the house walkable.
+    pub fn put(&mut self, it: Item, room: Option<usize>) -> bool {
+        if !self.fits(&it, room) {
+            return false;
+        }
+        self.items.push(it);
+        if it.solid && !self.connected() {
+            self.items.pop();
+            return false;
+        }
+        true
+    }
+
+    /// An item of `kind` facing `face` with its top-left at `(x, y)`.
+    pub fn item(&mut self, kind: Furn, x: i32, y: i32, face: Side) -> Item {
+        let (a, d) = kind.size();
+        let (w, h) = if matches!(face, Side::N | Side::S) { (a, d) } else { (d, a) };
+        let var = (self.roll() * 65536.0) as u32;
+        Item { kind, x, y, w, h, face, solid: kind.solid(), lift: 0.0, var }
+    }
+
+    /// Candidate placements for `want` in `room`, best first.
+    fn candidates(&mut self, kind: Furn, room: usize, want: Want) -> Vec<Item> {
+        let r = self.rooms[room].rect;
+        let (a, d) = kind.size();
+        let mut out: Vec<Item> = Vec::new();
+        let along = |me: &mut Self, side: Side, out: &mut Vec<Item>| {
+            let face = side.back();
+            let (w, h) = if matches!(face, Side::N | Side::S) { (a, d) } else { (d, a) };
+            // Every position whose back is against a wall cell on `side`.
+            let mut v = Vec::new();
+            for y in r.1..=r.3 - h + 1 {
+                for x in r.0..=r.2 - w + 1 {
+                    let backed = match side {
+                        Side::N => (x..x + w).all(|cx| me.at((cx, y - 1)) == Cell::Wall),
+                        Side::S => (x..x + w).all(|cx| me.at((cx, y + h)) == Cell::Wall),
+                        Side::W => (y..y + h).all(|cy| me.at((x - 1, cy)) == Cell::Wall),
+                        Side::E => (y..y + h).all(|cy| me.at((x + w, cy)) == Cell::Wall),
+                    };
+                    if backed {
+                        v.push((x, y));
+                    }
+                }
+            }
+            // Shuffled by the house's own roll so two cottages differ.
+            let k = v.len();
+            for i in (1..k).rev() {
+                let j = (me.roll() * (i + 1) as f32) as usize;
+                v.swap(i, j.min(i));
+            }
+            for (x, y) in v {
+                let mut it = me.item(kind, x, y, face);
+                it.w = w;
+                it.h = h;
+                out.push(it);
+            }
+        };
+        match want {
+            Want::Wall(s) => along(self, s, &mut out),
+            Want::FarWall => {
+                let first = if self.roll() < 0.5 { [Side::N, Side::W] } else { [Side::W, Side::N] };
+                for s in first {
+                    along(self, s, &mut out);
+                }
+            }
+            Want::AnyWall => {
+                for s in [Side::N, Side::W, Side::E, Side::S] {
+                    along(self, s, &mut out);
+                }
+            }
+            Want::Middle => {
+                let (w, h) = (a, d);
+                let (mx, my) = ((r.0 + r.2) as f32 * 0.5, (r.1 + r.3) as f32 * 0.5);
+                let mut v = Vec::new();
+                for y in r.1..=r.3 - h + 1 {
+                    for x in r.0..=r.2 - w + 1 {
+                        let (cx, cy) = (x as f32 + (w - 1) as f32 * 0.5, y as f32 + (h - 1) as f32 * 0.5);
+                        v.push(((cx - mx).abs() + (cy - my).abs(), x, y));
+                    }
+                }
+                v.sort_by(|p, q| p.0.total_cmp(&q.0));
+                for (_, x, y) in v {
+                    out.push(self.item(kind, x, y, Side::S));
+                }
+            }
+            Want::Near(px, py, f) => {
+                let (w, h) = if matches!(f, Side::N | Side::S) { (a, d) } else { (d, a) };
+                let mut v = Vec::new();
+                for y in r.1..=r.3 - h + 1 {
+                    for x in r.0..=r.2 - w + 1 {
+                        let (cx, cy) = (x as f32 + w as f32 * 0.5, y as f32 + h as f32 * 0.5);
+                        v.push(((cx - px).powi(2) + (cy - py).powi(2), x, y));
+                    }
+                }
+                v.sort_by(|p, q| p.0.total_cmp(&q.0));
+                for (_, x, y) in v {
+                    let mut it = self.item(kind, x, y, f);
+                    it.w = w;
+                    it.h = h;
+                    out.push(it);
+                }
+            }
+            Want::WallNear(px, py) => {
+                let mut all = Vec::new();
+                for s in [Side::N, Side::W, Side::E, Side::S] {
+                    along(self, s, &mut all);
+                }
+                let dist = |it: &Item| {
+                    let (cx, cy) = (it.x as f32 + it.w as f32 * 0.5, it.y as f32 + it.h as f32 * 0.5);
+                    (cx - px).powi(2) + (cy - py).powi(2)
+                };
+                all.sort_by(|p, q| dist(p).total_cmp(&dist(q)));
+                out = all;
+            }
+            Want::At(x, y, f) => out.push(self.item(kind, x, y, f)),
+        }
+        out
+    }
+
+    /// Place `kind` in `room` where `want` says, the first candidate
+    /// that fits. Returns its index in `items`.
+    pub fn place(&mut self, kind: Furn, room: usize, want: Want) -> Option<usize> {
+        let tall = matches!(kind.height(), Height::Tall | Height::Wall);
+        for it in self.candidates(kind, room, want) {
+            // Tall pieces only against a wall the camera looks at, or
+            // the room behind them is hidden; anything hung, only where
+            // the wall is not cut away.
+            if tall && !matches!(it.face, Side::S | Side::E) {
+                continue;
+            }
+            if self.put(it, Some(room)) {
+                return Some(self.items.len() - 1);
+            }
+        }
+        None
+    }
+
+    /// Place, trying each want in turn.
+    pub fn place_any(&mut self, kind: Furn, room: usize, wants: &[Want]) -> Option<usize> {
+        wants.iter().find_map(|&w| self.place(kind, room, w))
+    }
+
+    /// Something standing on another piece: a candle on a table.
+    pub fn on(&mut self, kind: Furn, under: usize, at: (i32, i32)) {
+        let lift = self.items[under].kind.top();
+        let mut it = self.item(kind, at.0, at.1, self.items[under].face);
+        it.w = 1;
+        it.h = 1;
+        it.solid = false;
+        it.lift = lift;
+        self.items.push(it);
+    }
+
+    /// A spot for a person.
+    pub fn spot(&mut self, act: Act, at: (f32, f32), face: (f32, f32)) {
+        let cell = ((at.0 * SUB as f32).floor() as i32, (at.1 * SUB as f32).floor() as i32);
+        self.spots.push(Spot { act, at, face, cell });
+    }
+
+    fn finish(self) -> Plan {
+        let b = self.inp.build;
+        Plan {
+            kind: b.kind,
+            key: b.key,
+            origin: (b.x0, b.y0),
+            w: self.w,
+            h: self.h,
+            cells: self.cells,
+            rooms: self.rooms,
+            doors: self.doors,
+            windows: self.windows,
+            items: self.items,
+            spots: self.spots,
+            chimney: self.inp.chimney,
+            eave: self.inp.eave,
+            stilt: self.inp.stilt,
+            household: self.inp.household,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

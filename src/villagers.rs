@@ -93,6 +93,18 @@ pub fn is_home(k: BuildKind) -> bool {
     )
 }
 
+/// How many live behind the door at `door`. Two or three in most
+/// houses; a widow in one in five, a full house in one in seven.
+pub fn household_size(seed: u32, door: (i32, i32)) -> u32 {
+    let h = mix(((seed as u64) << 32) ^ (door.0 as u32 as u64) << 16 ^ door.1 as u32 as u64);
+    match h % 100 {
+        0..=19 => 1,
+        20..=54 => 2,
+        55..=85 => 3,
+        _ => PER_HOUSE,
+    }
+}
+
 /// Ground a villager walks on.
 fn open_tile(t: Tile) -> bool {
     t.walkable() && !matches!(t, Tile::DeepWater | Tile::Seabed | Tile::Kelp)
@@ -147,15 +159,7 @@ impl Town {
                             })
                             .filter(|&(sx, sy)| open_tile(world.get_cached(sx, sy)));
                         let Some(step) = step else { continue };
-                        let h = mix(((seed as u64) << 32) ^ (x as u32 as u64) << 16 ^ y as u32 as u64);
-                        // Two or three in most houses; a widow in one in
-                        // five, a full house in one in seven.
-                        let size = match h % 100 {
-                            0..=19 => 1,
-                            20..=54 => 2,
-                            55..=85 => 3,
-                            _ => PER_HOUSE,
-                        };
+                        let size = household_size(seed, (x, y));
                         homes.push(House { door: (x, y), step, kind: b.kind, size });
                     }
                     _ => {}
@@ -481,6 +485,40 @@ impl Villagers {
             self.routes.retain(|(_, k), _| *k + 2 >= floor);
         }
         self.now = now;
+    }
+
+    /// Who of the household behind `door` is indoors at `tick`, each as
+    /// the walker they are when out (for the look), and whether the
+    /// hour has them in bed.
+    pub fn home_now(&mut self, door: (i32, i32), tick: u64, hour_at: &dyn Fn(u64) -> f32) -> Vec<(Walker, bool)> {
+        let mut out = Vec::new();
+        for town in &self.towns {
+            let Some(hi) = town.homes.iter().position(|h| h.door == door) else {
+                continue;
+            };
+            let step = town.homes[hi].step;
+            for r in town.residents.iter().filter(|r| r.home == hi) {
+                let lag = self.lag.get(&r.who).copied().unwrap_or(0);
+                let at = tick.saturating_sub(lag);
+                if Self::figure(&mut self.routes, town, r, at, hour_at).is_some() {
+                    continue;
+                }
+                let h = hour_at(at);
+                let w = Walker {
+                    who: r.who,
+                    fig: 0,
+                    kind: Kind::Resident,
+                    tile: step,
+                    pos: (step.0 as f32 + 0.5, step.1 as f32 + 0.5),
+                    face: (0.0, 1.0),
+                    walked: 0.0,
+                    moving: false,
+                    home: Some(door),
+                };
+                out.push((w, h < r.wake || h >= r.sleep));
+            }
+        }
+        out
     }
 }
 

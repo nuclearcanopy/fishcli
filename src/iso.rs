@@ -34,10 +34,15 @@ use rayon::prelude::*;
 
 mod bridge;
 mod fauna;
+mod furnish;
+mod inside;
 mod pick;
+mod shell;
 pub use pick::pick_object;
 #[cfg(test)]
 pub(crate) use pick::screen_of;
+pub use inside::{eye_y, floor_of, unproject, Indoor, InsideView};
+pub(crate) use shell::{shell, Shell};
 
 // ---- camera -----------------------------------------------------------
 
@@ -8675,6 +8680,9 @@ pub struct Marks {
     /// a fraction and the camera and the character both ride it.
     /// `(0.0, 0.0)` is standing still on the tile.
     pub slide: (f32, f32),
+    /// The building the player is in or has just left: cutaway, zoom
+    /// and the blur round it. See `inside`.
+    pub inside: Option<InsideView>,
 }
 
 /// Screen pixel inside the world canvas to the world tile under it.
@@ -8819,9 +8827,10 @@ fn view_cam(
     lw: f32,
     lh: f32,
     slide: (f32, f32),
+    zoom: f32,
 ) -> (Cam, (i64, i64), (f32, f32)) {
     MOUNTAIN_SEED.store(world.seed, std::sync::atomic::Ordering::Relaxed);
-    let scale = TILE_PX / RES_DIV as f32 / std::f32::consts::SQRT_2;
+    let scale = TILE_PX / RES_DIV as f32 / std::f32::consts::SQRT_2 * zoom;
     let ground = |dx: i32, dz: i32| {
         let (x, z) = (player.0 + dx, player.1 + dz);
         tile_h(world.get_cached(x, z), x, z)
@@ -8869,6 +8878,11 @@ struct View {
 
 impl View {
     fn new(world: &World, player: (i32, i32), w: i32, h: i32, slide: (f32, f32)) -> Self {
+        Self::zoomed(world, player, w, h, slide, 1.0)
+    }
+
+    /// The same view magnified `zoom` times about the player.
+    fn zoomed(world: &World, player: (i32, i32), w: i32, h: i32, slide: (f32, f32), zoom: f32) -> Self {
         let r = RES_DIV as f32;
         let m = MARGIN as f32;
         // The centre stays the output's centre; the buffer is the
@@ -8876,7 +8890,7 @@ impl View {
         let (fw, fh) = (w.max(1) as f32 / r + 2.0 * m, h.max(1) as f32 / r + 2.0 * m);
         let lw = (w.max(1) + RES_DIV - 1) / RES_DIV + 2 * MARGIN + 1;
         let lh = (h.max(1) + RES_DIV - 1) / RES_DIV + 2 * MARGIN + 1;
-        let (cam, snap, (fx, fy)) = view_cam(world, player, fw, fh, slide);
+        let (cam, snap, (fx, fy)) = view_cam(world, player, fw, fh, slide, zoom);
         // The snapped frame is the true one moved by (fx, -fy) rendered
         // pixels, so sampling that far ahead puts it back.
         let glide = ((fx * r).round() as i32, (-fy * r).round() as i32);
@@ -9910,7 +9924,13 @@ pub fn render_into(
             t0 = std::time::Instant::now();
         }
     };
-    let view = View::new(world, player, w, h, marks.slide);
+    // Indoors: the building, its plan, and how far into the zoom.
+    let inside_v = marks.inside.filter(|_| world.dim == Dimension::Surface);
+    let zoom = inside_v.map_or(1.0, |iv| iv.zoom());
+    let inside_plan = inside_v
+        .filter(|iv| iv.cut)
+        .and_then(|iv| crate::interior::plan_for(world, &iv.build).map(|p| (iv, p)));
+    let view = View::zoomed(world, player, w, h, marks.slide, zoom);
     let (lw, lh) = (view.lw, view.lh);
 
     let sky = [0.035, 0.042, 0.068];
@@ -9919,7 +9939,7 @@ pub fn render_into(
     let (fill_bands, shadow_bands) = (t.bands(FILL_PW), t.bands(SHADOW_PW));
 
     // Pixels across one tile diamond, in low-res pixels.
-    let tile_px = TILE_PX / RES_DIV as f32;
+    let tile_px = TILE_PX / RES_DIV as f32 * zoom;
     let scale = tile_px / std::f32::consts::SQRT_2;
 
     // Tile window that can touch the view. Derived from the projection
@@ -12109,6 +12129,11 @@ pub fn render_into(
         let i = at(dx, dy);
         let wx = player.0 + dx;
         let wy = player.1 + dy;
+        // Indoors, nothing in front of the building stands between the
+        // camera and the room: it is out of focus anyway.
+        if inside_plan.as_ref().is_some_and(|(iv, _)| inside::hides(&iv.build, wx, wy)) {
+            return;
+        }
         let tl = tiles[i];
         let is_deck = matches!(tl, Tile::Dock);
         // A river bridge: a deck tile of one, or open water where a span
@@ -12203,6 +12228,12 @@ pub fn render_into(
         } else {
             None
         };
+        // A neighbour whose roof would stand over the room the player is in.
+        if let (Some(b), Some((iv, _))) = (bld.as_ref(), inside_plan.as_ref()) {
+            if !iv.same(b) && inside::hides_build(&iv.build, b) {
+                return;
+            }
+        }
         // Landmarks and the underground dimensions write house tiles
         // that no settlement plan covers, so recovery stays as the
         // fallback for them and they keep the generic house.
@@ -12622,6 +12653,45 @@ pub fn render_into(
             let occ = shadowed(&occh, &at, radius, dx, dy, floor + 1.1, sun_dir, throw.soft);
             let (mx, mz) = ((ax0 + ax1) * 0.5, (az0 + az1) * 0.5);
             let night = 1.0 - ((sun.0 + sun.1 + sun.2) / 3.0).clamp(0.0, 1.0);
+            // The building the player is standing in is drawn from the
+            // inside instead: see `inside`.
+            if let (Some(b), Some((iv, ip))) = (bld.as_ref(), inside_plan.as_ref()) {
+                if iv.same(b) {
+                    let _sp = crate::spike::scope("inside draw", 2.0);
+                    // Level over the highest ground anywhere under it, or
+                    // the terrain shows through the floor.
+                    let mut floor = floor;
+                    if !ip.stilt {
+                        for j in 0..=ip.h {
+                            for i in 0..=ip.w {
+                                let g = ground_still(ax0 + i as f32 / crate::interior::SUB as f32, az0 + j as f32 / crate::interior::SUB as f32).0;
+                                floor = floor.max(g + 0.01);
+                            }
+                        }
+                    }
+                    inside::note_floor(b, floor);
+                    let shl = shell(b, ip.stilt);
+                    let site = Site {
+                        cam: &cam,
+                        shade: &shade,
+                        ground: &floor_at,
+                        cx: ax0,
+                        cz: az0,
+                        gy: floor,
+                        wx: b.x0,
+                        wy: b.y0,
+                        occ: 0.0,
+                        wave,
+                        detail: true,
+                        throw,
+                        shadow: 0.0,
+                        turn: SOUTH,
+                    };
+                    let me = (0.5 + slx - ax0, 0.5 + slz - az0);
+                    inside::draw(&site, t, ip, &shl, iv, me, night, wave);
+                    return;
+                }
+            }
             // The plan's way in, as a point on the local grid. Only a
             // kind that puts something *over* its door needs this; the
             // walls find theirs by reading the tile under each bay.
@@ -18848,7 +18918,7 @@ pub fn render_into(
             }
         }
 
-        if dx == 0 && dy == 0 {
+        if dx == 0 && dy == 0 && inside_plan.is_none() {
             // The player, built from the same figure as everyone else.
             // He used to be a red box with a smaller pale box on top,
             // which was fine while he was the only person in the world
@@ -18977,7 +19047,7 @@ pub fn render_into(
     // rather than terrain is a jetty deck, and a jetty is where a
     // fishing game is played: thrown with the rest, their shadow landed
     // on the water under the planks and the planks were drawn over it.
-    if sun_up > 0.02 {
+    if sun_up > 0.02 && inside_plan.is_none() {
         let (pcx, pcz) = (0.5 + slx, 0.5 + slz);
         let mut sh = Mesh::default();
         footprint(
@@ -18995,7 +19065,9 @@ pub fn render_into(
     }
 
     lap("objects");
-    if surface {
+    // Indoors the animals would walk through the room: the outside they
+    // belong to is a blur anyway.
+    if surface && inside_plan.is_none() {
         let bobber = marks.cast.and_then(|cv| {
             let age = phase - cv.flew_at - FLIGHT;
             (cv.charge.is_none() && age >= 0.0).then(|| {
@@ -20041,6 +20113,21 @@ pub fn render_into(
 
     // Lights after dark, over the finished frame: see `Relight`.
     let night = 1.0 - ((sun.0 + sun.1 + sun.2) / 3.0).clamp(0.0, 1.0);
+    // Indoors the house's own walls must not shut its fire in: its
+    // cells stand at floor height for the lights' march.
+    let occ_in: Option<Vec<f32>> = inside_plan.as_ref().map(|(iv, _)| {
+        let b = iv.build;
+        let mut o = occh.to_vec();
+        for y in b.y0..=b.y1 {
+            for x in b.x0..=b.x1 {
+                let (dx, dy) = (x - player.0, y - player.1);
+                if dx.abs() <= radius && dy.abs() <= radius {
+                    o[at(dx, dy)] = hgt[at(dx, dy)];
+                }
+            }
+        }
+        o
+    });
     let relight = Relight::new(
         omeshes.iter().chain(glmeshes.iter()).flat_map(|m| m.lights.iter()),
         &cam,
@@ -20048,9 +20135,27 @@ pub fn render_into(
         smoothab(0.12, 0.70, night),
         wave,
         player,
-        (hgt, occh, &at),
+        (hgt, occ_in.as_deref().unwrap_or(occh), &at),
         (amb, amb_dn, sun_col, sun_dir),
     );
+    // Indoors or on the way in or out: everything that is not the
+    // building goes out of focus.
+    let defocus = inside_v.filter(|iv| iv.focus > 0.01).map(|iv| {
+        t.settle();
+        let b = iv.build;
+        let (x0, z0) = ((b.x0 - player.0) as f32, (b.y0 - player.1) as f32);
+        let (x1, z1) = (x0 + b.w() as f32, z0 + b.h() as f32);
+        let (mut lo, mut hi) = (f32::MAX, f32::MIN);
+        for (cx, cz) in [(x0 + 0.5, z0 + 0.5), (x1 - 0.5, z0 + 0.5), (x0 + 0.5, z1 - 0.5), (x1 - 0.5, z1 - 0.5)] {
+            let g = ground_still(cx, cz).0;
+            lo = lo.min(g);
+            hi = hi.max(g);
+        }
+        let top = inside_plan.as_ref().map_or(2.6, |(_, p)| p.eave + 0.4);
+        let f = iv.focus.clamp(0.0, 1.0);
+        let m = inside::defocus(&mut t.col, &t.depth, lw, lh, &cam, (x0, z0, x1, z1, lo - 0.6, hi + top), f * f * (3.0 - 2.0 * f));
+        (m, f)
+    });
     lap("lights");
     let lcx = lw as f32 * 0.5;
     let lcy = lh as f32 * 0.5;
@@ -20117,6 +20222,20 @@ pub fn render_into(
                 let m = haze * smoothab(haze_near, haze_far, drow[x]);
                 for k in 0..3 {
                     c[k] += (haze_col[k] - c[k]) * m;
+                }
+            }
+            // Out of focus round a building the player is in: dimmed,
+            // drained a little, and cut to a few dithered levels.
+            if let Some((m, f)) = defocus.as_ref() {
+                let mk = m[y * lw as usize + x] * f;
+                if mk > 0.0 {
+                    let l = luma(c);
+                    for k in 0..3 {
+                        let v = (c[k] + (l - c[k]) * 0.35 * mk) * (1.0 - 0.28 * mk);
+                        let q = 14.0;
+                        let p = ((v * q + b + 0.5).floor() / q).max(0.0);
+                        c[k] = v + (p - v) * mk;
+                    }
                 }
             }
             let ch = |k: usize| gamma[(((c[k] * vig + b * 0.022).clamp(0.0, 1.0)) * 1023.0) as usize] as u32;
@@ -20362,6 +20481,7 @@ mod tests {
                     bit_at: 0.0,
                 }),
                 slide: (0.0, 0.0),
+                inside: None,
             },
         );
         let mut f = std::fs::File::create("/tmp/fishcli-frame.ppm").unwrap();
@@ -22109,6 +22229,7 @@ mod tests {
                         bit_at: flew + 40.0,
                     }),
                     slide: (0.0, 0.0),
+                    inside: None,
                 },
             );
             ppm(&format!("fxp-cast-{name}"), &c, w, h);
@@ -22886,6 +23007,7 @@ mod tests {
                         bit_at: 0.0,
                     }),
                     slide: (0.0, 0.0),
+                    inside: None,
                 },
             );
             per = per.min(start.elapsed().as_secs_f64() * 1000.0);
@@ -23068,7 +23190,7 @@ mod tests {
         people.extend_from_slice(&town.now);
         world.people = std::sync::Arc::new(people);
         let (w, h) = (1500, 1000);
-        let marks = Marks { hover: None, focus: None, hover_obj: None, target: None, cast: None, slide: (0.0, 0.0) };
+        let marks = Marks { hover: None, focus: None, hover_obj: None, target: None, cast: None, slide: (0.0, 0.0), inside: None };
         // FISHCLI_WET=0..1 soaks the ground and rains to match.
         let wet: f32 = std::env::var("FISHCLI_WET").ok().and_then(|s| s.parse().ok()).unwrap_or(0.0);
         let air = Air { wet, rain: wet * 0.6, ..Air::wind(0.3) };
@@ -23299,6 +23421,7 @@ mod tests {
             target: Some((-4, 5)),
             cast: None,
             slide: (0.3, 0.0),
+            inside: None,
         };
         let scenes: [((i32, i32), Air, f32); 4] = [
             ((0, 2), Air::wind(0.35), 13.0),
@@ -23383,6 +23506,7 @@ mod tests {
                 bit_at: 0.0,
             }),
             slide: (0.0, 0.0),
+            inside: None,
         };
         for (w, h) in [(1184, 752), (1500, 1000), (1960, 1248), (2560, 1600)] {
             let _ = render(

@@ -1,0 +1,889 @@
+//! Walking into a house without leaving the map: the player crosses the
+//! threshold on the overworld, the view eases in on the building
+//! (`iso::InsideView`) and from then on moves on the plan's cells
+//! (`interior::Plan`, three to a tile) until they walk back out of the
+//! front door. Nothing here is saved: a save made indoors puts the
+//! player on the doorstep.
+//!
+//! Two cells beyond the front door, on the doorstep tile, are walkable
+//! too (the porch), so entering and leaving are ordinary steps and the
+//! hand-over to the overworld happens at the doorstep's centre, where
+//! the overworld would have the player stand anyway.
+
+use super::*;
+use crate::interior::{Act, Plan, Side, SUB};
+use crate::iso::{Indoor, InsideView};
+use crate::wayfarer::Walker;
+use crate::world::Build;
+use std::collections::VecDeque;
+use std::sync::Arc;
+
+/// Ticks one cell takes: a third of a tile in a tenth of a second.
+const CELL_TICKS: u64 = 2;
+/// Seconds the zoom and the blur take to come on or go off.
+const FADE_S: f32 = 0.45;
+/// People drawn in one house at most.
+const FOLK_MAX: usize = 6;
+
+/// The player inside a building.
+pub(crate) struct Inside {
+    pub build: Build,
+    pub plan: Arc<Plan>,
+    /// The cell the player is on, or stepping onto.
+    pub cell: (i32, i32),
+    /// Where the current step started, plan-local tiles.
+    from: (f32, f32),
+    step_at: u64,
+    path: VecDeque<(i32, i32)>,
+    then: Option<Then>,
+    pub face: (i32, i32),
+    walked: f32,
+    /// Stepped out through the front door: the view is easing out.
+    leaving: bool,
+}
+
+/// What to do at the end of a clicked walk.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Then {
+    Use(usize),
+    Talk(u64),
+    /// Out of the door, then on to an overworld tile if one was clicked.
+    Leave(Option<(i32, i32)>),
+}
+
+/// The zoom and blur easing between two levels.
+pub(crate) struct Fade {
+    build: Build,
+    from: f32,
+    to: f32,
+    at: Instant,
+}
+
+impl Fade {
+    fn level(&self) -> f32 {
+        let t = (self.at.elapsed().as_secs_f32() / FADE_S).clamp(0.0, 1.0);
+        self.from + (self.to - self.from) * t
+    }
+    fn done(&self) -> bool {
+        self.at.elapsed().as_secs_f32() >= FADE_S
+    }
+}
+
+/// The two porch cells, doorway outward: the one against the door and
+/// the doorstep tile's centre.
+fn porch(plan: &Plan) -> [(i32, i32); 2] {
+    let f = plan.front();
+    [(f.0, f.1 + 1), (f.0, f.1 + 2)]
+}
+
+/// What a pointer is over, indoors.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Hit {
+    Person(usize),
+    Item(usize),
+    Floor((i32, i32)),
+    /// Outside the building: an overworld tile.
+    Out((i32, i32)),
+}
+
+/// The frame a pointer position is resolved through.
+#[derive(Clone, Copy)]
+pub struct Frame {
+    pub player: (i32, i32),
+    pub slide: (f32, f32),
+    pub zoom: f32,
+    pub w: i32,
+    pub h: i32,
+}
+
+/// What a mouse report asks of the view indoors.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Press {
+    Move,
+    Left,
+    Right,
+}
+
+impl App {
+    // ---- state the renderer and the main loop read ------------------
+
+    /// The building in view and how far in the view is, 0..1. Also while
+    /// easing out after leaving.
+    fn focus(&self) -> Option<(Build, f32)> {
+        match (&self.fade, &self.indoors) {
+            (Some(f), _) => Some((f.build, f.level())),
+            (None, Some(i)) => Some((i.build, 1.0)),
+            _ => None,
+        }
+    }
+
+    /// Whether the pointer and the keys drive the indoor walk: inside, or
+    /// still easing in or out.
+    pub fn indoor_active(&self) -> bool {
+        self.indoors.is_some() || self.fade.is_some()
+    }
+
+    /// The zoom the next frame is drawn at.
+    pub fn view_zoom(&self) -> f32 {
+        self.inside_view().map_or(1.0, |v| v.zoom())
+    }
+
+    pub fn inside_view(&self) -> Option<InsideView> {
+        if self.world.dim != crate::world::Dimension::Surface {
+            return None;
+        }
+        let (build, focus) = self.focus()?;
+        let mut folk = [None; FOLK_MAX];
+        let (face, step, gait) = match &self.indoors {
+            Some(i) => {
+                for (k, f) in self.indoor_folk.iter().take(FOLK_MAX).enumerate() {
+                    folk[k] = Some(*f);
+                }
+                let t = self.indoor_t(self.frac());
+                let moving = t < 1.0;
+                let walked = i.walked + if moving { (t - 1.0) / SUB as f32 } else { 0.0 };
+                ((i.face.0 as f32, i.face.1 as f32), walked, if moving { 1.0 } else { 0.0 })
+            }
+            None => ((0.0, 1.0), 0.0, 0.0),
+        };
+        Some(InsideView { build, cut: self.indoors.is_some(), focus, face, step, gait, folk })
+    }
+
+    fn frac(&self) -> f32 {
+        (self.tick_at.elapsed().as_secs_f32() / 0.050).clamp(0.0, 1.0)
+    }
+
+    /// How far through its step the player is, 0..1.
+    fn indoor_t(&self, frac: f32) -> f32 {
+        let Some(i) = &self.indoors else {
+            return 1.0;
+        };
+        ((self.anim_tick.wrapping_sub(i.step_at) as f32 + frac) / CELL_TICKS as f32).clamp(0.0, 1.0)
+    }
+
+    /// Where the player is drawn, plan-local tiles.
+    fn indoor_pos(&self, frac: f32) -> Option<(f32, f32)> {
+        let i = self.indoors.as_ref()?;
+        let t = self.indoor_t(frac);
+        let to = Plan::mid(i.cell);
+        Some((i.from.0 + (to.0 - i.from.0) * t, i.from.1 + (to.1 - i.from.1) * t))
+    }
+
+    /// The camera slide indoors: where the player is drawn less the
+    /// middle of the tile they count as standing on.
+    pub(crate) fn indoor_slide(&self) -> Option<(f32, f32)> {
+        let p = self.indoor_pos(self.frac())?;
+        let o = self.indoors.as_ref()?.plan.origin;
+        Some((
+            o.0 as f32 + p.0 - (self.player.x as f32 + 0.5),
+            o.1 as f32 + p.1 - (self.player.y as f32 + 0.5),
+        ))
+    }
+
+    // ---- going in and coming out ------------------------------------
+
+    /// Walk into `b` from where the player stands. False, and nothing
+    /// changed, for a building without an interior.
+    pub(crate) fn enter(&mut self, b: Build) -> bool {
+        let Some(plan) = crate::interior::plan_for(&self.world, &b) else {
+            return false;
+        };
+        let _sp = crate::spike::scope("enter house", 2.0);
+        // From wherever the overworld has the player drawn, so a walk
+        // that ends at the door carries straight on through it.
+        let sl = self.view_slide();
+        let here = (
+            self.player.x as f32 + 0.5 + sl.0 - plan.origin.0 as f32,
+            self.player.y as f32 + 0.5 + sl.1 - plan.origin.1 as f32,
+        );
+        let [p0, p1] = porch(&plan);
+        let front = plan.front();
+        let inward = (front.0, front.1 - 1);
+        let level = self.focus().map_or(0.0, |f| f.1);
+        self.cancel_walk();
+        self.held_dir = None;
+        self.step_from = None;
+        self.step_tick = None;
+        self.player.facing = (0, -1);
+        let (px, py) = plan.tile_of(p1);
+        self.player.x = px;
+        self.player.y = py;
+        self.indoors = Some(Inside {
+            build: b,
+            cell: p1,
+            from: here,
+            step_at: self.anim_tick,
+            path: [p0, front, inward].into_iter().collect(),
+            then: None,
+            face: (0, -1),
+            walked: 0.0,
+            leaving: false,
+            plan,
+        });
+        self.fade = Some(Fade { build: b, from: level, to: 1.0, at: Instant::now() });
+        self.refresh_folk();
+        self.narrator.say("You step inside.");
+        true
+    }
+
+    /// Back on the overworld, on the doorstep.
+    fn finish_leave(&mut self) {
+        let Some(i) = self.indoors.take() else {
+            return;
+        };
+        let (x, y) = i.plan.doorstep();
+        self.player.x = x;
+        self.player.y = y;
+        self.player.facing = (0, 1);
+        self.step_from = None;
+        self.step_tick = None;
+        self.indoor_folk.clear();
+        if self.fade.as_ref().is_none_or(|f| f.to != 0.0) {
+            let level = self.focus().map_or(1.0, |f| f.1);
+            self.fade = Some(Fade { build: i.build, from: level, to: 0.0, at: Instant::now() });
+        }
+        self.narrator.say("You step back outside.");
+        if let Some(Then::Leave(Some(t))) = i.then {
+            self.click_tile(t);
+        }
+    }
+
+    /// Straight out, wherever the player is: Esc, or a scene that takes
+    /// them elsewhere.
+    pub(crate) fn leave_now(&mut self) {
+        if let Some(i) = &mut self.indoors {
+            i.then = None;
+            i.path.clear();
+        }
+        self.finish_leave();
+    }
+
+    // ---- walking ------------------------------------------------------
+
+    /// Someone at home standing on a cell, other than in a chair or a
+    /// bed: they are in the way.
+    fn folk_on(&self, c: (i32, i32)) -> Option<usize> {
+        let o = self.indoors.as_ref()?.plan.origin;
+        self.indoor_folk.iter().position(|f| {
+            !matches!(f.act, Act::Sit | Act::Sleep)
+                && ((f.at.0 - o.0 as f32) * SUB as f32).floor() as i32 == c.0
+                && ((f.at.1 - o.1 as f32) * SUB as f32).floor() as i32 == c.1
+        })
+    }
+
+    fn walkable_in(&self, c: (i32, i32)) -> bool {
+        let Some(i) = &self.indoors else {
+            return false;
+        };
+        (i.plan.walkable(c) || porch(&i.plan).contains(&c)) && self.folk_on(c).is_none()
+    }
+
+    /// Shortest walk from the player's cell to any of `goals`, porch
+    /// included, excluding the start.
+    fn indoor_route(&self, goals: &[(i32, i32)]) -> Option<Vec<(i32, i32)>> {
+        let i = self.indoors.as_ref()?;
+        let (w, h) = (i.plan.w, i.plan.h + 2);
+        let idx = |c: (i32, i32)| (c.1 * w + c.0) as usize;
+        let inb = |c: (i32, i32)| c.0 >= 0 && c.1 >= 0 && c.0 < w && c.1 < h;
+        let mut prev = vec![u32::MAX; (w * h) as usize];
+        let start = i.cell;
+        prev[idx(start)] = idx(start) as u32;
+        let mut q = VecDeque::from([start]);
+        while let Some(c) = q.pop_front() {
+            if goals.contains(&c) {
+                let mut out = Vec::new();
+                let mut k = idx(c);
+                while k != idx(start) {
+                    out.push(((k as i32) % w, (k as i32) / w));
+                    k = prev[k] as usize;
+                }
+                out.reverse();
+                return Some(out);
+            }
+            for s in [Side::N, Side::E, Side::S, Side::W] {
+                let (dx, dy) = s.step();
+                let n = (c.0 + dx, c.1 + dy);
+                if inb(n) && prev[idx(n)] == u32::MAX && self.walkable_in(n) {
+                    prev[idx(n)] = idx(c) as u32;
+                    q.push_back(n);
+                }
+            }
+        }
+        None
+    }
+
+    /// One step onto a neighbouring cell. False if it is not open; the
+    /// player turns to face it either way.
+    fn indoor_step(&mut self, to: (i32, i32)) -> bool {
+        let open = self.walkable_in(to);
+        let now = self.anim_tick;
+        let Some(i) = &mut self.indoors else {
+            return false;
+        };
+        let d = ((to.0 - i.cell.0).signum(), (to.1 - i.cell.1).signum());
+        if d != (0, 0) {
+            i.face = d;
+        }
+        if !open {
+            return false;
+        }
+        let [p0, _] = porch(&i.plan);
+        let out = to == p0 && i.cell == i.plan.front();
+        let back_in = i.cell == p0 && to == i.plan.front();
+        i.from = Plan::mid(i.cell);
+        i.cell = to;
+        i.step_at = now;
+        i.walked += 1.0 / SUB as f32;
+        let (b, (tx, ty)) = (i.build, i.plan.tile_of(to));
+        if out {
+            i.leaving = true;
+        } else if back_in {
+            i.leaving = false;
+        }
+        self.player.x = tx;
+        self.player.y = ty;
+        self.player.facing = d;
+        // The view eases out as the player steps over the threshold, and
+        // back in if they turn round on it.
+        if out || back_in {
+            let level = self.focus().map_or(1.0, |f| f.1);
+            let to = if out { 0.0 } else { 1.0 };
+            self.fade = Some(Fade { build: b, from: level, to, at: Instant::now() });
+        }
+        true
+    }
+
+    /// A direction key indoors: drop any clicked walk and take one cell
+    /// that way, now or as soon as the step under way is done.
+    pub(crate) fn indoor_key_step(&mut self, dx: i32, dy: i32) {
+        let ready = self.indoor_t(0.0) >= 1.0;
+        let Some(i) = &mut self.indoors else {
+            return;
+        };
+        i.then = None;
+        i.path.clear();
+        let c = i.cell;
+        // Out of the front door is the way out: the porch is walkable
+        // only to leave by.
+        if (dx, dy) == (0, 1) && c == i.plan.front() {
+            i.then = Some(Then::Leave(None));
+        }
+        i.path.push_back((c.0 + dx.signum(), c.1 + dy.signum()));
+        if ready {
+            self.indoor_advance();
+        }
+    }
+
+    /// Take the next step of the walk, or finish it.
+    fn indoor_advance(&mut self) {
+        let Some(i) = &self.indoors else {
+            return;
+        };
+        if i.leaving && i.cell == porch(&i.plan)[1] {
+            self.finish_leave();
+            return;
+        }
+        let next = i.path.front().copied();
+        match next {
+            Some(n) => {
+                let ok = self.indoor_step(n);
+                let Some(i) = &mut self.indoors else { return };
+                i.path.pop_front();
+                if !ok {
+                    i.path.clear();
+                    i.then = None;
+                }
+            }
+            None => {
+                let then = self.indoors.as_mut().and_then(|i| i.then.take());
+                match then {
+                    Some(Then::Use(k)) => {
+                        let cells: Vec<_> = self.indoors.as_ref().map_or(Vec::new(), |i| i.plan.items[k].cells().collect());
+                        self.turn_to(&cells);
+                        self.use_item(k);
+                    }
+                    Some(Then::Talk(who)) => {
+                        if let Some(c) = self.indoor_folk.iter().position(|f| f.w.who == who).and_then(|k| self.folk_cell(k)) {
+                            self.turn_to(&[c]);
+                        }
+                        if let Some(f) = self.indoor_folk.iter().find(|f| f.w.who == who) {
+                            let w = f.w;
+                            self.talk_walker(w);
+                        }
+                    }
+                    Some(Then::Leave(t)) => {
+                        // Not yet out: walk the rest of the way.
+                        let Some(i) = &self.indoors else { return };
+                        let [p0, p1] = porch(&i.plan);
+                        if i.cell == p0 || i.cell == i.plan.front() {
+                            let rest: VecDeque<_> = if i.cell == p0 { [p1].into() } else { [p0, p1].into() };
+                            let i = self.indoors.as_mut().unwrap();
+                            i.path = rest;
+                            i.then = Some(Then::Leave(t));
+                            self.indoor_advance();
+                        }
+                    }
+                    None => {}
+                }
+            }
+        }
+    }
+
+    /// Indoors, once a tick: the walk, held keys, the fade and the
+    /// household.
+    pub(crate) fn tick_indoors(&mut self) {
+        if self.fade.as_ref().is_some_and(|f| f.done()) {
+            self.fade = None;
+        }
+        if self.indoors.is_none() {
+            return;
+        }
+        // Paused under a menu; out at once if the world itself changed.
+        if self.world.dim != crate::world::Dimension::Surface {
+            self.leave_now();
+            return;
+        }
+        if !matches!(self.scene, Scene::Overworld) {
+            return;
+        }
+        // Moved by something else (a command, a boat): not in here now.
+        if self.indoors.as_ref().is_some_and(|i| (self.player.x, self.player.y) != i.plan.tile_of(i.cell)) {
+            self.indoors = None;
+            self.fade = None;
+            self.indoor_folk.clear();
+            return;
+        }
+        if self.anim_tick % 20 == 0 {
+            self.refresh_folk();
+        }
+        if self.indoor_t(0.0) < 1.0 {
+            return;
+        }
+        // A held key walks on, cell after cell.
+        let idle = self.indoors.as_ref().is_some_and(|i| i.path.is_empty() && i.then.is_none());
+        if idle {
+            if let Some(d) = self.held_dir {
+                if self.anim_tick > self.held_until_tick {
+                    self.held_dir = None;
+                } else {
+                    let i = self.indoors.as_mut().unwrap();
+                    i.path.push_back((i.cell.0 + d.0, i.cell.1 + d.1));
+                    if d == (0, 1) && i.cell == i.plan.front() {
+                        i.then = Some(Then::Leave(None));
+                    }
+                }
+            }
+        }
+        self.indoor_advance();
+    }
+
+    // ---- the household ----------------------------------------------
+
+    /// Put whoever is at home where the hour has them: in bed at night,
+    /// at the table at mealtimes, otherwise about the house.
+    pub(crate) fn refresh_folk(&mut self) {
+        let Some(i) = &self.indoors else {
+            self.indoor_folk.clear();
+            return;
+        };
+        let (plan, door) = (i.plan.clone(), i.build.door);
+        let now = self.anim_tick;
+        let secs = self.total_play_secs() as i64;
+        let hour_at = |t: u64| crate::gametime::hour_f((secs + (t as i64 - now as i64) / 20).max(0) as u64);
+        let hour = hour_at(now);
+        let home = self.villagers.home_now(door, now, &hour_at);
+        self.indoor_folk = place_folk(&plan, &home, hour);
+    }
+
+    // ---- using things -------------------------------------------------
+
+    fn folk_cell(&self, k: usize) -> Option<(i32, i32)> {
+        let o = self.indoors.as_ref()?.plan.origin;
+        let f = self.indoor_folk.get(k)?;
+        Some((((f.at.0 - o.0 as f32) * SUB as f32).floor() as i32, ((f.at.1 - o.1 as f32) * SUB as f32).floor() as i32))
+    }
+
+    /// Face whichever of `cells` is next to the player.
+    fn turn_to(&mut self, cells: &[(i32, i32)]) {
+        let Some(i) = &mut self.indoors else { return };
+        let c = i.cell;
+        if let Some(t) = cells.iter().find(|t| (t.0 - c.0).abs() + (t.1 - c.1).abs() == 1) {
+            i.face = (t.0 - c.0, t.1 - c.1);
+            self.player.facing = i.face;
+        }
+    }
+
+    fn faced(&self) -> Option<(i32, i32)> {
+        let i = self.indoors.as_ref()?;
+        Some((i.cell.0 + i.face.0, i.cell.1 + i.face.1))
+    }
+
+    /// Who or what is under a cell: a person first.
+    fn hit_cell(&self, c: (i32, i32)) -> Option<Hit> {
+        let i = self.indoors.as_ref()?;
+        let o = i.plan.origin;
+        if let Some(k) = self.indoor_folk.iter().position(|f| {
+            ((f.at.0 - o.0 as f32) * SUB as f32).floor() as i32 == c.0 && ((f.at.1 - o.1 as f32) * SUB as f32).floor() as i32 == c.1
+        }) {
+            return Some(Hit::Person(k));
+        }
+        let k = i.plan.items.iter().enumerate().filter(|(_, it)| it.covers(c)).max_by_key(|(_, it)| (it.solid as u8, (it.lift != 0.0) as u8)).map(|(k, _)| k);
+        k.map(Hit::Item)
+    }
+
+    /// `f` indoors: use what is faced, talk to who is faced, or step
+    /// out of the door.
+    pub(crate) fn indoor_use(&mut self) {
+        let Some(c) = self.faced() else { return };
+        match self.hit_cell(c) {
+            Some(Hit::Person(k)) => {
+                let w = self.indoor_folk[k].w;
+                self.talk_walker(w);
+            }
+            Some(Hit::Item(k)) => self.use_item(k),
+            _ => {
+                let i = self.indoors.as_ref().unwrap();
+                if i.cell == i.plan.front() && i.face == (0, 1) {
+                    self.indoor_key_step(0, 1);
+                } else {
+                    self.narrator.say("Nothing to do here.");
+                }
+            }
+        }
+    }
+
+    /// `x` indoors: say what is faced.
+    pub(crate) fn indoor_inspect(&mut self) {
+        let Some(c) = self.faced() else { return };
+        let h = self.hit_cell(c);
+        self.describe_hit(h, c);
+    }
+
+    fn describe_hit(&mut self, h: Option<Hit>, c: (i32, i32)) {
+        let Some(i) = &self.indoors else { return };
+        let words: String = match h {
+            Some(Hit::Person(k)) => {
+                let f = &self.indoor_folk[k];
+                match f.act {
+                    Act::Sleep => "Asleep. Best not to wake them.".into(),
+                    Act::Sit => "One of the household, sitting.".into(),
+                    Act::Cook => "One of the household, busy at the fire.".into(),
+                    Act::Work => "One of the household, at their work.".into(),
+                    Act::Stand => "One of the household.".into(),
+                }
+            }
+            Some(Hit::Item(k)) => {
+                let it = i.plan.items[k];
+                it.kind.words(it.var).into()
+            }
+            _ => match i.plan.at(c) {
+                crate::interior::Cell::Wall if i.plan.windows.iter().any(|w| w.cell == c) => "A small window onto the street.".into(),
+                crate::interior::Cell::Wall => "A limewashed wall.".into(),
+                crate::interior::Cell::Gap if c == i.plan.front() => "The front door.".into(),
+                crate::interior::Cell::Gap => "A doorway.".into(),
+                crate::interior::Cell::Floor(r) => match i.plan.rooms[r as usize].floor {
+                    crate::interior::FloorMat::Boards => "Bare boards, scrubbed pale.".into(),
+                    crate::interior::FloorMat::Flags => "Flagstones, worn hollow by the hearth.".into(),
+                    crate::interior::FloorMat::Brick => "A brick floor.".into(),
+                    crate::interior::FloorMat::Earth => "Beaten earth, strewn with rushes.".into(),
+                },
+                crate::interior::Cell::Out => "Nothing there.".into(),
+            },
+        };
+        self.narrator.say(words);
+    }
+
+    fn use_item(&mut self, k: usize) {
+        let Some(i) = &self.indoors else { return };
+        let Some(it) = i.plan.items.get(k).copied() else { return };
+        use crate::interior::Furn::*;
+        let night = !(6.0..20.0).contains(&crate::gametime::hour_f(self.total_play_secs()));
+        let line: String = match it.kind {
+            Bed | Cot | Pallet => if night { "Not your bed. You would sleep better in your own." } else { "The bed is made. It is not yours to lie on." }.into(),
+            Chest | Cupboard => "It is not yours to open.".into(),
+            Stairs => "The stairs creak up to the bedrooms. You stay down here.".into(),
+            Hearth | Stove | FirePit => "You warm your hands.".into(),
+            Chair | Stool | Bench => "You sit a moment, then get up again.".into(),
+            _ => it.kind.words(it.var).into(),
+        };
+        self.narrator.say(line);
+    }
+
+    // ---- the pointer ----------------------------------------------------
+
+    /// What output pixel (px, py) of a frame drawn indoors points at.
+    pub(crate) fn indoor_hit(&self, fr: Frame, px: f32, py: f32) -> Option<Hit> {
+        let i = self.indoors.as_ref()?;
+        let plan = &i.plan;
+        let floor = crate::iso::floor_of(&i.build)
+            .unwrap_or_else(|| crate::iso::eye_y(&self.world, fr.player, fr.w, fr.h, fr.slide, fr.zoom));
+        let at = |y: f32| crate::iso::unproject(&self.world, fr.player, fr.w, fr.h, fr.slide, fr.zoom, px, py, floor + y);
+        let local = |p: (f32, f32)| (p.0 - plan.origin.0 as f32, p.1 - plan.origin.1 as f32);
+        // Down the ray from head height: the first person or piece it
+        // passes through is the one in front.
+        let mut y = 1.2;
+        while y > 0.0 {
+            let p = local(at(y));
+            for (k, f) in self.indoor_folk.iter().enumerate() {
+                let fl = local(f.at);
+                let top = if matches!(f.act, Act::Sleep) { 0.40 } else if f.act == Act::Sit { 0.85 } else { 1.05 };
+                if y <= top && (p.0 - fl.0).hypot(p.1 - fl.1) < 0.17 {
+                    return Some(Hit::Person(k));
+                }
+            }
+            let c = ((p.0 * SUB as f32).floor() as i32, (p.1 * SUB as f32).floor() as i32);
+            for (k, it) in plan.items.iter().enumerate() {
+                if !it.covers(c) {
+                    continue;
+                }
+                let (lo, hi) = match it.kind.height() {
+                    crate::interior::Height::Flat => (0.0, 0.03),
+                    crate::interior::Height::Wall => (0.55, 1.1),
+                    crate::interior::Height::Tall => (0.0, 1.05),
+                    crate::interior::Height::Low => (0.0, (it.lift.max(0.0) + it.kind.top() + 0.08).max(0.25)),
+                };
+                if y >= lo && y <= hi && it.kind.height() != crate::interior::Height::Flat {
+                    return Some(Hit::Item(k));
+                }
+            }
+            y -= 0.1;
+        }
+        let p = local(at(0.0));
+        let c = ((p.0 * SUB as f32).floor() as i32, (p.1 * SUB as f32).floor() as i32);
+        if c.0 < 0 || c.1 < 0 || c.0 >= plan.w || c.1 >= plan.h {
+            let w = at(0.0);
+            return Some(Hit::Out((w.0.floor() as i32, w.1.floor() as i32)));
+        }
+        match self.hit_cell(c) {
+            Some(Hit::Item(k)) if plan.items[k].kind.height() == crate::interior::Height::Flat && plan.walkable(c) => Some(Hit::Floor(c)),
+            Some(h) => Some(h),
+            None => Some(Hit::Floor(c)),
+        }
+    }
+
+    /// A mouse report over the world while indoors. True if the frame
+    /// needs redrawing.
+    pub fn indoor_mouse(&mut self, press: Press, fr: Frame, px: f32, py: f32) -> bool {
+        if self.indoors.is_none() {
+            // Easing out: the overworld takes clicks again once it is
+            // back at its own zoom.
+            return false;
+        }
+        if press == Press::Move {
+            return false;
+        }
+        let Some(hit) = self.indoor_hit(fr, px, py) else { return false };
+        if press == Press::Right {
+            let c = match hit {
+                Hit::Floor(c) => c,
+                _ => (-9, -9),
+            };
+            self.describe_hit(Some(hit).filter(|h| !matches!(h, Hit::Floor(_) | Hit::Out(_))), c);
+            return true;
+        }
+        self.indoor_click(hit);
+        true
+    }
+
+    /// Walk to what was clicked, and use it there.
+    pub(crate) fn indoor_click(&mut self, hit: Hit) {
+        let Some(i) = &self.indoors else { return };
+        let plan = i.plan.clone();
+        let near = |cells: Vec<(i32, i32)>| -> Vec<(i32, i32)> {
+            let mut v = Vec::new();
+            for c in cells {
+                for s in [Side::N, Side::E, Side::S, Side::W] {
+                    let (dx, dy) = s.step();
+                    v.push((c.0 + dx, c.1 + dy));
+                }
+            }
+            v
+        };
+        let (goals, then) = match hit {
+            Hit::Floor(c) => (vec![c], None),
+            Hit::Item(k) => (near(plan.items[k].cells().collect()), Some(Then::Use(k))),
+            Hit::Person(k) => {
+                let f = self.indoor_folk[k];
+                let o = plan.origin;
+                let c = (((f.at.0 - o.0 as f32) * SUB as f32).floor() as i32, ((f.at.1 - o.1 as f32) * SUB as f32).floor() as i32);
+                (near(vec![c]), Some(Then::Talk(f.w.who)))
+            }
+            Hit::Out(t) => (vec![porch(&plan)[1]], Some(Then::Leave(Some(t)))),
+        };
+        // Already there: just turn and do it.
+        let here = self.indoors.as_ref().unwrap().cell;
+        let route = if goals.contains(&here) { Some(Vec::new()) } else { self.indoor_route(&goals) };
+        let Some(route) = route else {
+            if let Some(Then::Use(_) | Then::Talk(_)) = then {
+                self.narrator.say("You can't get to that from here.");
+            }
+            return;
+        };
+        let ready = self.indoor_t(0.0) >= 1.0;
+        let i = self.indoors.as_mut().unwrap();
+        i.path = route.into();
+        i.then = then;
+        if ready {
+            self.indoor_advance();
+        }
+    }
+}
+
+/// Seat the household at spots of the plan for the hour. Deterministic
+/// in who is home and the hour (by the half hour), so people do not
+/// shuffle between ticks.
+pub(crate) fn place_folk(plan: &Plan, home: &[(Walker, bool)], hour: f32) -> Vec<Indoor> {
+    let mut used = vec![false; plan.spots.len()];
+    let meal = (6.5..8.0).contains(&hour) || (12.0..13.5).contains(&hour) || (18.0..20.0).contains(&hour);
+    let mut out = Vec::new();
+    for (w, asleep) in home.iter().take(FOLK_MAX) {
+        let h = (w.who ^ ((hour * 2.0) as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)).wrapping_mul(0xBF58_476D_1CE4_E5B9) >> 32;
+        let order: &[Act] = if *asleep {
+            &[Act::Sleep]
+        } else if meal {
+            &[Act::Sit, Act::Cook, Act::Stand]
+        } else {
+            match h % 4 {
+                0 => &[Act::Cook, Act::Work, Act::Sit, Act::Stand],
+                1 => &[Act::Work, Act::Sit, Act::Cook, Act::Stand],
+                2 => &[Act::Sit, Act::Work, Act::Stand, Act::Cook],
+                _ => &[Act::Stand, Act::Sit, Act::Work, Act::Cook],
+            }
+        };
+        let n = plan.spots.len().max(1);
+        let pick = order.iter().find_map(|&a| {
+            (0..n).map(|k| (k + h as usize) % n).find(|&k| plan.spots.get(k).is_some_and(|s| s.act == a) && !used[k])
+        });
+        let Some(k) = pick else { continue };
+        used[k] = true;
+        let s = plan.spots[k];
+        out.push(Indoor {
+            w: *w,
+            act: s.act,
+            at: (plan.origin.0 as f32 + s.at.0, plan.origin.1 as f32 + s.at.1),
+            face: s.face,
+        });
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+    /// The nearest house with an interior to where a new game starts,
+    /// with open ground on its doorstep.
+    fn house(app: &App) -> Build {
+        let (px, py) = (app.player.x, app.player.y);
+        for r in 0..80i32 {
+            for i in -r..=r {
+                for (x, y) in [(px + i, py - r), (px + i, py + r), (px - r, py + i), (px + r, py + i)] {
+                    if app.world.get_cached(x, y) != crate::world::Tile::DoorHouse {
+                        continue;
+                    }
+                    let Some(b) = crate::world::build_at(x, y, app.world.seed) else { continue };
+                    if b.door == (x, y) && crate::interior::enterable(&b) && app.world.get_cached(x, y + 1).walkable() {
+                        return b;
+                    }
+                }
+            }
+        }
+        panic!("no house near the start");
+    }
+
+    fn key(app: &mut App, c: char) {
+        app.handle_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
+    }
+
+    /// In through the door from the doorstep.
+    fn go_in(app: &mut App) -> Build {
+        let b = house(app);
+        app.player.x = b.door.0;
+        app.player.y = b.door.1 + 1;
+        app.player.facing = (0, -1);
+        app.interact_facing();
+        assert!(app.indoors.is_some(), "the door did not open");
+        for _ in 0..12 {
+            app.tick();
+        }
+        b
+    }
+
+    fn cell(app: &App) -> (i32, i32) {
+        app.indoors.as_ref().unwrap().cell
+    }
+
+    #[test]
+    fn entering_and_leaving_puts_the_player_back_on_the_doorstep() {
+        let mut app = App::fresh();
+        let b = go_in(&mut app);
+        let plan = app.indoors.as_ref().unwrap().plan.clone();
+        // Walked in: past the door, standing on the floor of a room.
+        assert!(matches!(plan.at(cell(&app)), crate::interior::Cell::Floor(_)), "at {:?}", cell(&app));
+        assert_eq!((app.player.x, app.player.y), plan.tile_of(cell(&app)));
+        // A save made indoors wakes on the doorstep.
+        let s = app.current_save();
+        assert_eq!((s.player_x, s.player_y), (b.door.0, b.door.1 + 1));
+        // And out again the way they came.
+        for _ in 0..40 {
+            if app.indoors.is_none() {
+                break;
+            }
+            key(&mut app, 'j');
+            app.tick();
+            app.tick();
+        }
+        assert!(app.indoors.is_none(), "still inside at {:?}", app.indoors.as_ref().map(|i| i.cell));
+        assert_eq!((app.player.x, app.player.y), (b.door.0, b.door.1 + 1));
+        assert_eq!(app.indoor_slide(), None);
+    }
+
+    #[test]
+    fn the_player_cannot_walk_through_walls_or_furniture() {
+        let mut app = App::fresh();
+        go_in(&mut app);
+        let plan = app.indoors.as_ref().unwrap().plan.clone();
+        let porch = porch(&plan);
+        // Every way, far further than any room is wide.
+        for c in ['k', 'h', 'k', 'l', 'k', 'l', 'j', 'h'] {
+            for _ in 0..30 {
+                key(&mut app, c);
+                app.tick();
+                app.tick();
+                let Some(i) = &app.indoors else { return };
+                assert!(plan.walkable(i.cell) || porch.contains(&i.cell), "{c} took the player onto {:?} ({:?})", i.cell, plan.at(i.cell));
+            }
+        }
+    }
+
+    #[test]
+    fn indoors_keeps_its_direction_keys() {
+        let mut app = App::fresh();
+        go_in(&mut app);
+        let plan = app.indoors.as_ref().unwrap().plan.clone();
+        let at = cell(&app);
+        let (code, to) = [('k', (0, -1)), ('h', (-1, 0)), ('l', (1, 0))]
+            .into_iter()
+            .map(|(k, d)| (k, (at.0 + d.0, at.1 + d.1)))
+            .find(|(_, c)| plan.walkable(*c))
+            .expect("the doorway must have an open neighbour");
+        key(&mut app, code);
+        assert_eq!(cell(&app), to);
+    }
+
+    #[test]
+    fn a_click_on_furniture_walks_up_to_it() {
+        let mut app = App::fresh();
+        go_in(&mut app);
+        let plan = app.indoors.as_ref().unwrap().plan.clone();
+        let k = plan.items.iter().position(|i| i.solid && i.lift == 0.0).expect("an empty house");
+        app.indoor_click(Hit::Item(k));
+        for _ in 0..200 {
+            app.tick();
+        }
+        let c = cell(&app);
+        let it = plan.items[k];
+        assert!(it.cells().any(|t| (t.0 - c.0).abs() + (t.1 - c.1).abs() == 1), "stopped at {c:?}, not beside {:?}", (it.x, it.y));
+    }
+}

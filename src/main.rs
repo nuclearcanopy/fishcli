@@ -27,9 +27,9 @@ mod fish;
 mod forage;
 mod gametime;
 mod gear;
-mod house;
 mod hydro;
 mod inspect_text;
+mod interior;
 mod inventory;
 mod iso;
 mod landmarks;
@@ -118,6 +118,8 @@ fn main() -> Result<()> {
 struct Shown {
     player: (i32, i32),
     slide: (f32, f32),
+    /// Indoors the camera is zoomed in on the house.
+    zoom: f32,
     pw: i32,
     ph: i32,
     ox: u16,
@@ -129,6 +131,17 @@ struct Shown {
 /// against what the player can see, not against a camera that has since
 /// moved on.
 fn tile_under(app: &App, shown: Option<Shown>, column: u16, row: u16) -> Option<(i32, i32)> {
+    let (px, py, ww, wh) = pointer_px(column, row)?;
+    let (player, slide) = match shown {
+        Some(s) => (s.player, s.slide),
+        None => ((app.player.x, app.player.y), app.view_slide()),
+    };
+    Some(app.pick(player, ww, wh, slide, px, py))
+}
+
+/// A mouse report as a pixel of the world canvas, with the canvas size,
+/// or `None` off it.
+fn pointer_px(column: u16, row: u16) -> Option<(f32, f32, i32, i32)> {
     let (ox, oy, cw, ch) = kitty::world_rect();
     let (cpw, cph) = kitty::cell_px();
     // Pointer position in pixels inside the world canvas.
@@ -149,11 +162,7 @@ fn tile_under(app: &App, shown: Option<Shown>, column: u16, row: u16) -> Option<
     if cw == 0 || ch == 0 || px < 0.0 || py < 0.0 || px >= ww as f32 || py >= wh as f32 {
         return None;
     }
-    let (player, slide) = match shown {
-        Some(s) => (s.player, s.slide),
-        None => ((app.player.x, app.player.y), app.view_slide()),
-    };
-    Some(app.pick(player, ww, wh, slide, px, py))
+    Some((px, py, ww, wh))
 }
 
 /// Hand a mouse report to the app. Returns whether the frame needs
@@ -191,6 +200,25 @@ fn handle_mouse(app: &mut App, shown: Option<Shown>, m: MouseEvent) -> bool {
             }
             _ => false,
         };
+    }
+    // Indoors the pointer picks people and furniture on the plan.
+    if app.indoor_active() {
+        app.set_hover(None);
+        let Some((px, py, ww, wh)) = pointer_px(m.column, m.row) else {
+            return false;
+        };
+        let (player, slide, zoom) = match shown {
+            Some(s) => (s.player, s.slide, s.zoom),
+            None => ((app.player.x, app.player.y), app.view_slide(), app.view_zoom()),
+        };
+        let press = match m.kind {
+            MouseEventKind::Down(MouseButton::Left) => app::IndoorPress::Left,
+            MouseEventKind::Down(MouseButton::Right) => app::IndoorPress::Right,
+            MouseEventKind::Moved | MouseEventKind::Drag(_) => app::IndoorPress::Move,
+            _ => return false,
+        };
+        let fr = app::IndoorFrame { player, slide, zoom, w: ww, h: wh };
+        return app.indoor_mouse(press, fr, px, py);
     }
     let Some(tile) = tile_under(app, shown, m.column, m.row) else {
         return app.set_hover(None);
@@ -441,7 +469,8 @@ fn request_frame(
         ^ ((air.rain * 100.0) as u64).wrapping_mul(0x1656_67B1)
         ^ ((air.snow * 100.0) as u64).wrapping_mul(0x9E37_79B9)
         ^ ((air.haze * 100.0) as u64).wrapping_mul(0x27D4_EB2D)
-        ^ ((air.wet * 100.0) as u64).wrapping_mul(0x85EB_CA77);
+        ^ ((air.wet * 100.0) as u64).wrapping_mul(0x85EB_CA77)
+        ^ marks.inside.map_or(0, |iv| ((iv.focus * 200.0) as u64) << 1 | iv.cut as u64).wrapping_mul(0xA24B_AED4_963E_E407);
     if scene_key == *last_scene {
         return;
     }
@@ -456,6 +485,7 @@ fn request_frame(
         shown: Shown {
             player: (app.player.x, app.player.y),
             slide: marks.slide,
+            zoom: marks.inside.map_or(1.0, |iv| iv.zoom()),
             pw,
             ph,
             ox,

@@ -4992,6 +4992,27 @@ pub fn settlement_plan(v: &PVillage, seed: u32) -> std::sync::Arc<TownPlan> {
     plan
 }
 
+/// How many buildings the settlement round a world cell has: what an
+/// interior reads to tell a hamlet's chapel from a town's church. Zero
+/// outside any settlement.
+pub fn settlement_size_at(x: i32, y: i32, seed: u32) -> u32 {
+    if in_village_zone(x, y) {
+        return HOME_BUILDS.len() as u32;
+    }
+    let mut out = [None; 9];
+    let n = village_anchors_for(x, y, seed, &mut out);
+    for v in out[..n].iter().flatten() {
+        if v.kind == VillageKind::Floating {
+            continue;
+        }
+        let p = settlement_plan(v, seed);
+        if p.at(x, y).is_some() {
+            return p.n_total.max(p.builds().count() as u32);
+        }
+    }
+    0
+}
+
 /// The building standing at a world cell, for the renderer. Covers the
 /// home village's hand-placed terrace, both procedural settlement
 /// layouts and the lake village's huts, which between them account for

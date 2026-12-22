@@ -22,6 +22,8 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 mod finds;
+mod indoors;
+pub use indoors::{Frame as IndoorFrame, Press as IndoorPress};
 mod trinkets;
 mod wayfarers;
 
@@ -367,18 +369,6 @@ pub enum Scene {
         cursor: usize,
         typed: String,
     },
-    /// Inside someone's house. Procedural one-room interior keyed by the
-    /// world-coords of the door used to enter. Player moves with hjkl in
-    /// a small grid; stepping back onto the interior door tile exits.
-    HouseInterior {
-        /// Player position within the interior grid.
-        px: i32,
-        py: i32,
-        /// Overworld coords to restore the player to on exit.
-        return_xy: (i32, i32),
-        /// Seed for procedural furniture layout (derived from door coords).
-        seed: u32,
-    },
 }
 
 #[derive(Clone, Debug)]
@@ -468,14 +458,6 @@ pub struct CastState {
     /// Boosts catch speed and zeroes out the trash gate.
     pub hotspot: bool,
 }
-
-/// Horizontal movement interval (ticks/step). Smaller because terminal cells
-/// are roughly 2:1 - a vertical step covers ~2x the visual distance of a horizontal one.
-const MOVE_INTERVAL_H: u64 = 2;
-// Vertical was 4 (twice horizontal, matching 2:1 cell aspect). Slightly
-// snappier at 3 · still visually slower than horizontal but doesn't
-// feel sluggish.
-const MOVE_INTERVAL_V: u64 = 3;
 
 /// A step on a made road takes this much of the time of one off it.
 const ROAD_STEP: f32 = 0.85;
@@ -583,7 +565,7 @@ pub struct App {
     pub lifetime_valu: u64,
     /// time when this session started (for play-time stat)
     pub session_start: std::time::Instant,
-    /// Tick of the last accepted step in Overworld/HouseInterior, and
+    /// Tick of the last accepted step in the overworld and indoors, and
     /// how long that step takes in ticks. Caps the movement rate, and
     /// times the slide: both on the simulation clock, so the slide ends
     /// as the next step fires.
@@ -723,6 +705,12 @@ pub struct App {
     pub cast: Option<CastState>,
     held_dir: Option<(i32, i32)>,
     held_until_tick: u64,
+    /// Walking about inside a house (see `indoors`), and the zoom
+    /// easing in or out of one.
+    indoors: Option<indoors::Inside>,
+    fade: Option<indoors::Fade>,
+    /// The household at home, where the hour has them.
+    indoor_folk: Vec<crate::iso::Indoor>,
     last_step_tick: u64,
     /// Vein cooldown / charge tracking. Keyed by (dim, x, y).
     pub veins: crate::mining::VeinMap,
@@ -983,6 +971,9 @@ impl App {
             cast: None,
             held_dir: None,
             held_until_tick: 0,
+            indoors: None,
+            fade: None,
+            indoor_folk: Vec::new(),
             last_step_tick: 0,
             veins: crate::mining::VeinMap::new(),
             bait_pending: None,
@@ -1326,8 +1317,10 @@ impl App {
     fn current_save(&self) -> SaveData {
         SaveData {
             name: self.player.name.clone(),
-            player_x: self.player.x,
-            player_y: self.player.y,
+            // Indoors is not saved: a save made in a house wakes on
+            // its doorstep.
+            player_x: self.indoors.as_ref().map_or(self.player.x, |i| i.plan.doorstep().0),
+            player_y: self.indoors.as_ref().map_or(self.player.y, |i| i.plan.doorstep().1),
             valu: self.player.valu,
             inventory: self
                 .player
@@ -2956,39 +2949,13 @@ impl App {
         }
 
         let movement_allowed = matches!(self.mode, Mode::Insert)
-            && matches!(
-                self.scene,
-                Scene::Overworld | Scene::HouseInterior { .. } | Scene::Perf
-            )
+            && matches!(self.scene, Scene::Overworld | Scene::Perf)
             && self.cast.is_none();
-        // Held direction keys only drive house interiors. Dropping the
-        // hold anywhere else matters: a key still held while stepping out
-        // of a door must not keep walking the player across the overworld,
-        // which is click-driven.
-        if movement_allowed && matches!(self.scene, Scene::HouseInterior { .. }) {
-            if let Some(dir) = self.held_dir {
-                if self.anim_tick > self.held_until_tick {
-                    self.held_dir = None;
-                } else {
-                    let base = if dir.1 == 0 {
-                        MOVE_INTERVAL_H
-                    } else {
-                        MOVE_INTERVAL_V
-                    };
-                    // Exhausted: each step interval is ~1.43x longer (30%
-                    // slower). Doesn't block movement · just drags it.
-                    let stam_mult = if self.stamina <= 0.0 { 1.0 / 0.7 } else { 1.0 };
-                    let gear_mult = self.player.gear.combined_perks().move_speed_mult.max(0.2);
-                    let interval = ((base as f32) * self.buffs.walk_mult() * stam_mult * gear_mult)
-                        .round()
-                        .max(1.0) as u64;
-                    if self.anim_tick.saturating_sub(self.last_step_tick) >= interval {
-                        self.step_dispatch(dir.0, dir.1);
-                        self.last_step_tick = self.anim_tick;
-                    }
-                }
-            }
-        } else {
+        // Held direction keys only walk indoors (`tick_indoors`).
+        // Dropping the hold anywhere else matters: a key still held while
+        // stepping out of a door must not keep walking the player across
+        // the overworld, which is click-driven.
+        if !(movement_allowed && self.indoors.is_some()) {
             self.held_dir = None;
         }
         if movement_allowed {
@@ -2996,6 +2963,10 @@ impl App {
             self.tick_walk();
         } else {
             self.cancel_walk();
+        }
+        {
+            let _sp = crate::spike::scope("tick: indoors", 2.0);
+            self.tick_indoors();
         }
         {
             let _sp = crate::spike::scope("tick: tick_people", 4.0);
@@ -3136,9 +3107,9 @@ impl App {
             }
             // The overworld is mouse-driven: clicking the ground is the
             // only way to walk, so direction keys deliberately do nothing
-            // there. House interiors keep them, since clicking is not
-            // mapped inside one and the player would be stuck.
-            if matches!(self.scene, Scene::HouseInterior { .. }) {
+            // there. Indoors keeps them, for walking about a house cell
+            // by cell.
+            if self.indoors.is_some() && matches!(self.scene, Scene::Overworld) {
                 if let Some(dir) = direction_for(key.code) {
                     self.handle_movement(dir, key.kind);
                     return;
@@ -3233,6 +3204,10 @@ impl App {
         if self.cast.is_some() {
             return;
         }
+        if self.indoors.is_some() {
+            self.indoor_key_step(dx, dy);
+            return;
+        }
         // Due once the last step's own time is up.
         let over = match self.step_tick {
             Some(t) => self.anim_tick.wrapping_sub(t) as f32 + self.step_lead - self.step_ticks,
@@ -3248,7 +3223,6 @@ impl App {
         let dur = self.step_time(dx, dy, to);
         match &self.scene {
             Scene::Overworld => self.step(dx, dy),
-            Scene::HouseInterior { .. } => self.step_house(dx, dy),
             _ => return,
         }
         // Only start a slide if we actually moved: a step into a wall
@@ -3318,6 +3292,9 @@ impl App {
     /// occupy. Drives both the camera and the character model, so the
     /// two can never disagree.
     pub fn view_slide(&self) -> (f32, f32) {
+        if let Some(s) = self.indoor_slide() {
+            return s;
+        }
         let frac = self.tick_at.elapsed().as_secs_f32() / 0.050;
         self.slide_at(frac)
     }
@@ -3384,8 +3361,11 @@ impl App {
 
     /// Tiles the isometric renderer should outline this frame.
     pub fn marks(&self) -> crate::iso::Marks {
-        if !matches!(self.scene, Scene::Overworld) {
-            return crate::iso::Marks::default();
+        // Indoors the view stays zoomed in on the house under a menu or
+        // a conversation too.
+        let inside = self.inside_view();
+        if !matches!(self.scene, Scene::Overworld) || inside.is_some() {
+            return crate::iso::Marks { inside, slide: self.view_slide(), ..Default::default() };
         }
         // Any object under the cursor gets a grey outline instead of the
         // ground ring; the one being walked to, or the one a menu is
@@ -3407,12 +3387,13 @@ impl App {
                 bit_at: c.bit_at as f64,
             }),
             slide: self.view_slide(),
+            inside: None,
         }
     }
 
     /// Returns true if the hover changed, i.e. if the frame needs redrawing.
     pub fn set_hover(&mut self, tile: Option<(i32, i32)>) -> bool {
-        let tile = if matches!(self.scene, Scene::Overworld) { tile } else { None };
+        let tile = if matches!(self.scene, Scene::Overworld) && !self.indoor_active() { tile } else { None };
         let changed = self.hover_tile != tile;
         self.hover_tile = tile;
         changed
@@ -3583,13 +3564,16 @@ impl App {
 
     /// Left click: walk there, or walk up to it and use it.
     pub fn left_click(&mut self, tile: (i32, i32)) {
+        if self.indoor_active() {
+            return;
+        }
         self.use_kind = ObjAction::Interact;
         self.click_tile(tile);
     }
 
     /// Right click: the object menu, or on bare ground, stop.
     pub fn right_click(&mut self, tile: (i32, i32), at: (u16, u16)) {
-        if !matches!(self.scene, Scene::Overworld) {
+        if !matches!(self.scene, Scene::Overworld) || self.indoor_active() {
             return;
         }
         if !self.has_object(tile.0, tile.1) {
@@ -3829,24 +3813,6 @@ impl App {
                 self.cancel_walk();
             }
         }
-    }
-
-    fn step_house(&mut self, dx: i32, dy: i32) {
-        let Scene::HouseInterior { px, py, seed, .. } = &mut self.scene else {
-            return;
-        };
-        self.player.facing = (dx, dy);
-        let nx = *px + dx;
-        let ny = *py + dy;
-        let f = crate::house::tile_at(nx, ny, *seed);
-        if !f.walkable() {
-            return;
-        }
-        // Don't auto-exit on stepping onto the door tile · the player must
-        // press f while facing it. Otherwise it's too easy to slide out by
-        // accident.
-        *px = nx;
-        *py = ny;
     }
 
     fn insert_key(&mut self, key: KeyEvent) {
@@ -4382,7 +4348,6 @@ impl App {
             Scene::SellGear { .. } => self.handle_sell_gear_key(code),
             Scene::Smelt { .. } => self.handle_smelt_key(code),
             Scene::Forge { .. } => self.handle_forge_key(code),
-            Scene::HouseInterior { .. } => self.handle_house_key(code),
             Scene::TackleShop { .. } => self.handle_tackle_key(code),
             Scene::BaitShop { .. } => self.handle_bait_key(code),
             Scene::Shipwright { .. } => self.handle_shipwright_key(code),
@@ -4619,47 +4584,6 @@ impl App {
                 return;
             }
             _ => return,
-        }
-    }
-
-    fn handle_house_key(&mut self, code: KeyCode) {
-        let Scene::HouseInterior {
-            px,
-            py,
-            return_xy,
-            seed,
-            ..
-        } = self.scene
-        else {
-            return;
-        };
-        let (fx, fy) = self.player.facing;
-        match code {
-            KeyCode::Esc | KeyCode::Char('q') => {
-                self.player.x = return_xy.0;
-                self.player.y = return_xy.1;
-                self.scene = Scene::Overworld;
-                self.narrator.say("You step back outside.");
-            }
-            KeyCode::Char('x') => {
-                // Inspect what you're facing, just like the overworld.
-                let target = crate::house::tile_at(px + fx, py + fy, seed);
-                self.narrator.say(target.describe());
-            }
-            KeyCode::Char('f') => {
-                // Interact with the tile you're facing. The Exit door is
-                // the only interactable furniture for now.
-                let target = crate::house::tile_at(px + fx, py + fy, seed);
-                if matches!(target, crate::house::Furn::Exit) {
-                    self.player.x = return_xy.0;
-                    self.player.y = return_xy.1;
-                    self.scene = Scene::Overworld;
-                    self.narrator.say("You step back outside.");
-                } else {
-                    self.narrator.say("Nothing to do here.");
-                }
-            }
-            _ => {}
         }
     }
 
@@ -5992,6 +5916,15 @@ impl App {
         // space to cast, and Esc to bail out of a cast. Walking is not
         // here at all · the overworld moves on mouse clicks.
         // EVERYTHING else uses :commands.
+        if self.indoors.is_some() {
+            match code {
+                KeyCode::Char('f') => self.indoor_use(),
+                KeyCode::Char('x') => self.indoor_inspect(),
+                KeyCode::Char(' ') => self.narrator.say("No room to cast in here."),
+                _ => {}
+            }
+            return;
+        }
         match code {
             KeyCode::Char('f') => {
                 if self.cast.is_some() {
@@ -6348,18 +6281,13 @@ impl App {
                     .say("You step inside. The air bites · meltwater drips from every crag.");
             }
             Tile::DoorHouse => {
-                let seed = ((nx as u32).wrapping_mul(0x9E37_79B1))
-                    .wrapping_add((ny as u32).wrapping_mul(0x85EB_CA77))
-                    ^ 0xD1B5_4A32;
-                self.narrator.say("You step inside.");
-                // Interior layout uses the canonical 18x10 room defined in
-                // house.rs; spawn at the exit door (bottom-center).
-                self.scene = Scene::HouseInterior {
-                    px: crate::house::EXIT_X,
-                    py: crate::house::EXIT_Y - 1,
-                    return_xy: (self.player.x, self.player.y + 1),
-                    seed,
-                };
+                // Walked into, not cut to: see `indoors`.
+                match crate::world::build_at(nx, ny, self.world.seed).filter(crate::interior::enterable) {
+                    Some(b) if self.world.dim == crate::world::Dimension::Surface => {
+                        self.enter(b);
+                    }
+                    _ => self.narrator.say("The door is shut. Nobody answers."),
+                }
             }
             Tile::Smelter => {
                 if self.smeltable_ores().is_empty() {
@@ -8177,9 +8105,6 @@ impl App {
                 // `self` for inventory/skill data which the `&mut self.scene`
                 // borrow above forbids.
             }
-            Scene::HouseInterior { px, py, seed, .. } => {
-                render_house(frame, *px, *py, *seed, self.player.facing);
-            }
             Scene::TackleShop { slot_idx, cursor } => {
                 render_tackle_shop(
                     frame,
@@ -8388,7 +8313,7 @@ impl App {
         // Overworld here · the player needs to see the full HUD beneath.
         let in_modal = !matches!(
             self.scene,
-            Scene::Overworld | Scene::HouseInterior { .. } | Scene::Perf
+            Scene::Overworld | Scene::Perf
         );
         if in_modal {
             render_cmdline(frame, status_area(frame), &self.mode, None);
@@ -8430,7 +8355,7 @@ impl App {
         }
 
         // Stamina bar: 1-row strip just above the log, spanning the same
-        // horizontal slice. Always visible in Overworld/HouseInterior.
+        // horizontal slice. Always visible in the overworld and indoors.
         let stam_h = 1u16;
         if log_w > 4 && effective_h > log_h + stam_h {
             let stam_area = Rect {
@@ -11134,74 +11059,6 @@ fn render_notes(frame: &mut Frame, buf: &NotesBuf) {
     frame.render_widget(p, inner);
 }
 
-fn render_house(frame: &mut Frame, px: i32, py: i32, seed: u32, facing: (i32, i32)) {
-    let area = viewport(frame);
-    frame.render_widget(Clear, area);
-    let block = crate::theme::screen("house", "");
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
-
-    // Center the room inside `inner`.
-    let room_w = crate::house::WIDTH as u16;
-    let room_h = crate::house::HEIGHT as u16;
-    if inner.width < room_w || inner.height < room_h {
-        return;
-    }
-    let ox = inner.x + (inner.width - room_w) / 2;
-    let oy = inner.y + (inner.height - room_h) / 2;
-
-    let buf = frame.buffer_mut();
-    for y in 0..crate::house::HEIGHT {
-        for x in 0..crate::house::WIDTH {
-            let f = crate::house::tile_at(x, y, seed);
-            let (g, style) = furn_style(f);
-            let sx = ox + x as u16;
-            let sy = oy + y as u16;
-            buf[(sx, sy)].set_char(g).set_style(style);
-        }
-    }
-    // Player on top · facing-direction glyph matches the overworld.
-    let sx = ox + px as u16;
-    let sy = oy + py as u16;
-    let glyph = match facing {
-        (0, -1) => '^',
-        (0, 1) => 'v',
-        (-1, 0) => '<',
-        (1, 0) => '>',
-        _ => '@',
-    };
-    buf[(sx, sy)].set_char(glyph).set_style(
-        Style::default()
-            .fg(crate::theme::TEXT)
-            .add_modifier(Modifier::BOLD),
-    );
-}
-
-fn furn_style(f: crate::house::Furn) -> (char, Style) {
-    use crate::house::Furn;
-    let (g, fg) = match f {
-        Furn::Floor => ('.', Color::Rgb(120, 95, 70)),
-        Furn::Wall => ('#', Color::Rgb(180, 145, 95)),
-        Furn::Window => ('O', Color::Rgb(170, 210, 240)),
-        Furn::Bed => ('=', Color::Rgb(200, 180, 150)),
-        Furn::Pillow => ('*', Color::Rgb(240, 230, 210)),
-        Furn::Stove => ('@', Color::Rgb(200, 90, 60)),
-        Furn::Counter => ('~', Color::Rgb(170, 130, 90)),
-        Furn::Sink => ('U', Color::Rgb(190, 200, 215)),
-        Furn::Table => ('T', Color::Rgb(150, 105, 70)),
-        Furn::Chair => ('h', Color::Rgb(150, 105, 70)),
-        Furn::Rug => (',', Color::Rgb(130, 80, 75)),
-        Furn::Exit => ('D', Color::Rgb(245, 215, 90)),
-    };
-    let mut style = Style::default().fg(fg);
-    if matches!(
-        f,
-        Furn::Wall | Furn::Stove | Furn::Sink | Furn::Window | Furn::Exit
-    ) {
-        style = style.add_modifier(Modifier::BOLD);
-    }
-    (g, style)
-}
 
 fn render_achievements(
     frame: &mut Frame,
@@ -13525,35 +13382,6 @@ mod tests {
         // And no key hold was recorded for the tick to act on later.
         app.tick();
         assert_eq!((app.player.x, app.player.y), at);
-    }
-
-    #[test]
-    fn house_interior_keeps_its_direction_keys() {
-        let mut app = App::fresh();
-        let seed = 0x5EED;
-        let (sx, sy) = (crate::house::EXIT_X, crate::house::EXIT_Y);
-        app.scene = Scene::HouseInterior {
-            px: sx,
-            py: sy,
-            return_xy: (app.player.x, app.player.y),
-            seed,
-        };
-        // Whichever way off the exit tile is furniture-free: an interior
-        // the player could not leave the doorway in would be a soft-lock.
-        let (dx, dy) = [(0, -1), (-1, 0), (1, 0)]
-            .into_iter()
-            .find(|(dx, dy)| crate::house::tile_at(sx + dx, sy + dy, seed).walkable())
-            .expect("doorway must have an open neighbour");
-        let code = match (dx, dy) {
-            (0, -1) => KeyCode::Char('k'),
-            (-1, 0) => KeyCode::Char('h'),
-            _ => KeyCode::Char('l'),
-        };
-        app.handle_key(KeyEvent::new(code, KeyModifiers::NONE));
-        let Scene::HouseInterior { px, py, .. } = app.scene else {
-            panic!("scene changed");
-        };
-        assert_eq!((px, py), (sx + dx, sy + dy));
     }
 
     fn stamina_row(cur: f32, trail: f32, tick: u64) -> Vec<(String, ratatui::style::Color, ratatui::style::Color)> {
