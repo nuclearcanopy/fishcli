@@ -34,11 +34,12 @@ impl Part {
     }
 
     /// Where the piece stands relative to the camp centre, which is the
-    /// tile the player works from. Back and to the left of the player as
-    /// the camera (from the south-east) sees it, so he is never hidden.
+    /// tile the player works from. The camera looks up the (-1, -1)
+    /// diagonal, so nothing stands on it next to the player: the shelter
+    /// is behind the fire, the store to his left.
     pub fn offset(self) -> (i32, i32) {
         match self {
-            Part::Shelter => (-1, -1),
+            Part::Shelter => (-1, -2),
             Part::Kitchen => (0, -1),
             Part::Storage => (-1, 0),
         }
@@ -288,7 +289,7 @@ pub const SETTLEMENT_MARGIN: i32 = 24;
 /// Cells the camp needs, relative to its centre: every piece plus the
 /// spill of a tent's guy lines and the oven's dome.
 pub fn footprint() -> impl Iterator<Item = (i32, i32)> {
-    (-2..=1).flat_map(|dy| (-2..=1).map(move |dx| (dx, dy)))
+    (-3..=1).flat_map(|dy| (-2..=1).map(move |dx| (dx, dy)))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
