@@ -18626,6 +18626,9 @@ pub fn render_into(
             ground: &|x, z| ground(x, z).0,
             light: shade(V3::new(0.35, 0.8, 0.45).norm(), [1.0; 3], 0.0),
             bobber,
+            throw,
+            shadow: sun_up * 0.95,
+            shadow_mul,
         };
         fauna::draw(&fenv, &mut t, &look);
         lap("fauna");
@@ -22548,6 +22551,11 @@ mod tests {
         let wet: f32 = std::env::var("FISHCLI_WET").ok().and_then(|s| s.parse().ok()).unwrap_or(0.0);
         let air = Air { wet, rain: wet * 0.6, ..Air::wind(0.3) };
         let c = render(&world, (v[0] as i32, v[1] as i32), w, h, sun_at(v[2] as f32), v[2] as f32, v[3], air, marks);
+        // Where each animal was drawn, in output pixels, for cropping.
+        for (k, x, y, _) in fauna::seen_now().2 {
+            let kind = fauna::beasts_now().into_iter().find(|b| (b.0, b.1) == (k.1, k.2) && k.0 == 3).map(|b| b.2);
+            eprintln!("animal {k:?} {kind:?} at {},{}", ((x - MARGIN as f32) * RES_DIV as f32) as i32, ((y - MARGIN as f32) * RES_DIV as f32) as i32);
+        }
         let dir = std::env::var("FISHCLI_DUMP").unwrap_or_else(|_| "/tmp".into());
         let name = std::env::var("FISHCLI_NAME").unwrap_or_else(|_| "view".into());
         let mut out = format!("P6\n{w} {h}\n255\n").into_bytes();
@@ -22946,6 +22954,103 @@ mod tests {
         pb.sort();
         assert!(pa.len() >= 2, "too few tundra animals to compare: {pa:?}");
         assert_eq!(pa, pb);
+    }
+
+    /// Every animal followed frame by frame along a walk, tile by tile
+    /// through the slide, then a long wait at the end for whatever was
+    /// scared to come back. Returns each one that came or went while
+    /// inside the screen.
+    fn pops_on_a_walk(world: &World, start: (i32, i32), dir: (i32, i32), tiles: i32, hour: f32, wait: i32) -> Vec<String> {
+        // Low-res pixels clear of the edge that count as in view.
+        const M: f32 = 6.0;
+        let mut frames = Vec::new();
+        let mut p = start;
+        for _ in 0..tiles {
+            p = (p.0 + dir.0, p.1 + dir.1);
+            for k in 0..4 {
+                let u = k as f32 / 4.0;
+                frames.push((p, (-dir.0 as f32 * (1.0 - u), -dir.1 as f32 * (1.0 - u)), 2.0));
+            }
+        }
+        frames.extend((0..wait).map(|_| (p, (0.0, 0.0), 12.0)));
+        let mut out = Vec::new();
+        let mut prev: Option<std::collections::HashMap<(u8, i32, i32, i32), (f32, f32, bool)>> = None;
+        let mut phase = 100.0;
+        for (p, slide, dt) in frames {
+            phase += dt;
+            render(world, p, 900, 600, sun_at(hour), hour, phase, Air::wind(0.3), Marks { slide, ..Marks::default() });
+            let (tw, th, seen) = fauna::seen_now();
+            let inside = |x: f32, y: f32| x > M && y > M && x < tw as f32 - M && y < th as f32 - M;
+            let cur: std::collections::HashMap<_, _> = seen.into_iter().map(|(k, x, y, going)| (k, (x, y, going))).collect();
+            if let Some(pv) = &prev {
+                for (k, &(x, y, going)) in pv.iter().filter(|(k, _)| !cur.contains_key(*k)) {
+                    if inside(x, y) && !going {
+                        out.push(format!("{k:?} went at ({x:.0},{y:.0}), phase {phase}, player {p:?}"));
+                    }
+                }
+                for (k, &(x, y, going)) in cur.iter().filter(|(k, _)| !pv.contains_key(*k)) {
+                    if inside(x, y) && !going {
+                        out.push(format!("{k:?} came at ({x:.0},{y:.0}), phase {phase}, player {p:?}"));
+                    }
+                }
+            }
+            prev = Some(cur);
+        }
+        out
+    }
+
+    /// An animal may come or go only off screen, or by something seen
+    /// to happen: running off, flying away. Never by blinking in place.
+    #[test]
+    fn animals_never_blink_in_or_out_on_screen() {
+        let world = World::new(0xDEAD_BEEF);
+        let meadow = find_biome(&world, Biome::Meadow).expect("a meadow");
+        let forest = find_biome(&world, Biome::Forest).expect("a forest");
+        let mut bad = Vec::new();
+        for (start, dir) in [(meadow, (1, 0)), (forest, (0, -1)), ((400, -94), (1, 0)), ((-72, -373), (0, 1))] {
+            bad.extend(pops_on_a_walk(&world, start, dir, 30, 13.0, 120));
+        }
+        assert!(bad.is_empty(), "{} pops:\n{}", bad.len(), bad.join("\n"));
+    }
+
+    /// An animal in the sun throws a shadow: the ground where each was
+    /// cast is darker than in the same frame drawn without them.
+    #[test]
+    fn animals_cast_shadows_in_daylight() {
+        let world = World::new(0xDEAD_BEEF);
+        let p = (412, -94);
+        let shot = || render(&world, p, 900, 600, sun_at(10.0), 10.0, 300.0, Air::wind(0.3), Marks::default());
+        let lit = shot();
+        let casts = fauna::casts_now();
+        fauna::NO_CAST.with(|c| c.set(true));
+        let flat = shot();
+        fauna::NO_CAST.with(|c| c.set(false));
+        let lum = |c: &Canvas, x: i32, y: i32| -> f32 {
+            let mut s = 0.0;
+            for yy in y - 4..=y + 4 {
+                for xx in x - 4..=x + 4 {
+                    let i = ((yy.clamp(0, c.h - 1) * c.w + xx.clamp(0, c.w - 1)) * 4) as usize;
+                    s += c.px[i] as f32 + c.px[i + 1] as f32 + c.px[i + 2] as f32;
+                }
+            }
+            s
+        };
+        let (mut seen, mut dark) = (0, 0);
+        for (sx, sy) in casts {
+            let (x, y) = ((sx * RES_DIV as f32) as i32, (sy * RES_DIV as f32) as i32);
+            if x < 8 || y < 8 || x >= lit.w - 8 || y >= lit.h - 8 {
+                continue;
+            }
+            seen += 1;
+            if lum(&lit, x, y) < lum(&flat, x, y) * 0.98 {
+                dark += 1;
+            }
+        }
+        assert!(seen >= 3, "only {seen} animal shadows on screen");
+        assert!(dark * 10 >= seen * 7, "{dark} of {seen} animal shadows darken the ground");
+        // And none by night.
+        render(&world, p, 900, 600, sun_at(1.0), 1.0, 300.0, Air::wind(0.3), Marks::default());
+        assert!(fauna::casts_now().is_empty(), "shadows at night");
     }
 
     /// Walking up to a flock scares it off; it comes back once the

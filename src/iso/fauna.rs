@@ -50,6 +50,11 @@ pub(super) struct Look<'a> {
     pub light: [f32; 3],
     /// Bobber on the water, local, and ticks since it landed.
     pub bobber: Option<(f32, f32, f64)>,
+    /// The sun's shadow, as the props throw it: where it runs, how hard
+    /// it bites (zero at night) and what it does to the ground.
+    pub throw: super::Throw,
+    pub shadow: f32,
+    pub shadow_mul: [f32; 3],
 }
 
 // ---- sites ------------------------------------------------------------
@@ -198,9 +203,10 @@ const FROG: u8 = 1;
 const RABBIT: u8 = 2;
 const BEAST: u8 = 3;
 
-/// Ticks a flushed flock is drawn leaving, and gliding back in.
-const FLY: f64 = 300.0;
-const LAND: f64 = 110.0;
+/// Ticks anything scared takes on the way back: a flock flying in from
+/// out of sight, a rabbit out of its hole and home, a reindeer walking
+/// back from where it stopped.
+const LAND: f64 = 180.0;
 /// Ticks before something scared comes back, give or take a third.
 const AWAY: f64 = 900.0;
 /// Ticks a frog takes to land in the water, and a rabbit to reach cover.
@@ -229,6 +235,11 @@ impl Env<'_> {
     }
     fn eye_world(&self) -> (f32, f32) {
         (self.player.0 as f32 + self.eye.0, self.player.1 as f32 + self.eye.1)
+    }
+    /// Tiles off that nothing in the air can be seen from here: past
+    /// the window and the height of anything flying.
+    fn far(&self) -> f32 {
+        2.5 * self.radius as f32 + 20.0
     }
 }
 
@@ -647,12 +658,37 @@ pub(super) fn plan(env: &Env) -> Vec<(i32, i32, (f32, f32))> {
         let mut s = c.borrow_mut();
         let key = Some((env.player, env.radius, env.seed));
         if env.fresh || s.key != key {
+            let (rabbits, beasts, flocks) = (s.rabbits.clone(), s.beasts.clone(), s.flocks.clone());
             build(env, &mut s);
             s.key = key;
+            // Whatever is off running or flying from a home the window
+            // has just left is still out there, maybe in sight: kept
+            // until its scare is over.
+            SCARED.with(|sc| {
+                let sc = sc.borrow();
+                let out = |wx: i32, wy: i32, what: u8| sc.iter().any(|e| e.wx == wx && e.wy == wy && e.what == what);
+                for r in rabbits {
+                    if out(r.wx, r.wy, RABBIT) && !s.rabbits.iter().any(|q| (q.wx, q.wy) == (r.wx, r.wy)) {
+                        s.rabbits.push(r);
+                    }
+                }
+                for b in beasts {
+                    if out(b.wx, b.wy, BEAST) && !s.beasts.iter().any(|q| (q.wx, q.wy) == (b.wx, b.wy)) {
+                        s.beasts.push(b);
+                    }
+                }
+                for f in flocks {
+                    if out(f.wx, f.wy, FLOCK) && !s.flocks.iter().any(|q| (q.wx, q.wy) == (f.wx, f.wy)) {
+                        s.flocks.push(f);
+                    }
+                }
+            });
         }
         let (ex, ez) = env.eye_world();
         let phase = env.phase;
-        let r = env.radius as f32 + 8.0;
+        // Far enough that a scared animal standing off from its home,
+        // or flying back to it, is out of sight too when it is let go.
+        let r = env.radius as f32 + 20.0;
         SCARED.with(|sc| {
             let mut sc = sc.borrow_mut();
             sc.retain_mut(|e| {
@@ -734,8 +770,13 @@ fn put(t: &mut Target, x: i32, y: i32, d: f32, c: [f32; 3]) {
     if x < 0 || y < 0 || x >= t.w || y >= t.h {
         return;
     }
+    let f = FADE.with(Cell::get);
+    if f < 1.0 {
+        return blend(t, x, y, d, c, f);
+    }
     let i = (y * t.w + x) as usize;
     if d < t.depth[i] {
+        WROTE.with(|w| w.borrow_mut().push(i as u32));
         t.depth[i] = d;
         t.col[i] = c;
     }
@@ -743,6 +784,19 @@ fn put(t: &mut Target, x: i32, y: i32, d: f32, c: [f32; 3]) {
 
 #[inline]
 fn mix(t: &mut Target, x: i32, y: i32, d: f32, c: [f32; 3], a: f32) {
+    blend(t, x, y, d, c, a * FADE.with(Cell::get));
+}
+
+/// Draw whatever `f` draws at `a` of its strength: how something comes
+/// and goes with the hour rather than blinking on or off.
+fn faded(a: f32, f: impl FnOnce()) {
+    FADE.with(|c| c.set(a.clamp(0.0, 1.0)));
+    f();
+    FADE.with(|c| c.set(1.0));
+}
+
+#[inline]
+fn blend(t: &mut Target, x: i32, y: i32, d: f32, c: [f32; 3], a: f32) {
     if x < 0 || y < 0 || x >= t.w || y >= t.h || a <= 0.0 {
         return;
     }
@@ -812,6 +866,14 @@ fn plan_px(cam: &Cam) -> (f32, f32) {
 /// read back out of the depth buffer: a roof ridge, the top of a wall,
 /// the crown of a tree. None when it is off screen or nothing is there.
 fn probe(t: &Target, cam: &Cam, x: f32, z: f32, lo: f32, hi: f32) -> Option<f32> {
+    probe_seen(t, cam, x, z, lo, hi).ok().flatten()
+}
+
+/// `probe`, telling apart a column with nothing on it (`Ok(None)`) from
+/// one the screen does not show enough of to say (`Err`). A column cut
+/// by the top edge is read from the edge down, so a seat on screen is
+/// found as soon as it is on screen.
+fn probe_seen(t: &Target, cam: &Cam, x: f32, z: f32, lo: f32, mut hi: f32) -> Result<Option<f32>, ()> {
     let clear = |y: f32| -> Option<bool> {
         let (sx, sy, d) = cam.project(V3::new(x, y, z));
         let (ix, iy) = (sx.floor() as i32, sy.floor() as i32);
@@ -820,18 +882,30 @@ fn probe(t: &Target, cam: &Cam, x: f32, z: f32, lo: f32, hi: f32) -> Option<f32>
         }
         Some(d < t.depth[(iy * t.w + ix) as usize] - 0.03)
     };
-    if !clear(hi)? {
-        return None;
+    let step = 0.12;
+    let mut cut = false;
+    let top = loop {
+        match clear(hi) {
+            Some(c) => break c,
+            None if hi - step > lo => {
+                hi -= step;
+                cut = true;
+            }
+            None => return Err(()),
+        }
+    };
+    // Solid at the edge: the surface is above it, off screen.
+    if !top {
+        return if cut { Err(()) } else { Ok(None) };
     }
     let mut y = hi;
-    let step = 0.12;
     while y > lo {
         let n = y - step;
-        if !clear(n)? {
+        if !clear(n).ok_or(())? {
             let (mut a, mut b) = (n, y);
             for _ in 0..5 {
                 let m = 0.5 * (a + b);
-                if clear(m)? {
+                if clear(m).ok_or(())? {
                     b = m;
                 } else {
                     a = m;
@@ -843,11 +917,11 @@ fn probe(t: &Target, cam: &Cam, x: f32, z: f32, lo: f32, hi: f32) -> Option<f32>
             let (sx, sy, d) = cam.project(V3::new(x, a, z));
             let i = (sy.floor() as i32 * t.w + sx.floor() as i32) as usize;
             let flush = t.depth.get(i).is_some_and(|&g| g > d - 0.35);
-            return (b >= lo && flush).then_some(b);
+            return Ok((b >= lo && flush).then_some(b));
         }
         y = n;
     }
-    None
+    Ok(None)
 }
 
 // ---- tumbleweeds ------------------------------------------------------
@@ -1039,11 +1113,16 @@ pub(super) fn tumbles_now() -> Vec<(f32, f32)> {
 /// Draw everything alive. Call once the props are down, so the depth
 /// buffer can say where a roof is.
 pub(super) fn draw(env: &Env, t: &mut Target, look: &Look) {
+    #[cfg(test)]
+    SEEN.with(|c| *c.borrow_mut() = (t.w, t.h, Vec::new()));
+    #[cfg(test)]
+    CAST.with(|c| c.borrow_mut().clear());
+    WROTE.with(|w| w.borrow_mut().clear());
     SITES.with(|c| {
         let mut s = c.borrow_mut();
         SCARED.with(|sc| {
             let sc = sc.borrow();
-            let pass = Pass { env, look, sc: &sc, kp: plan_px(env.cam) };
+            let pass = Pass { env, look, sc: &sc, kp: plan_px(env.cam), sh: RefCell::new(super::Mesh::default()) };
             pass.water(t, &s);
             pass.pads(t, &s);
             pass.ducks(t, &s);
@@ -1053,6 +1132,7 @@ pub(super) fn draw(env: &Env, t: &mut Target, look: &Look) {
             pass.tumbleweeds(t, wind_clock(env.phase, env.wind));
             pass.fliers(t, &s);
             pass.skein(t);
+            pass.shade(t);
         })
     })
 }
@@ -1062,6 +1142,8 @@ struct Pass<'a> {
     look: &'a Look<'a>,
     sc: &'a [Scare],
     kp: (f32, f32),
+    /// The animals' shadows, laid once they are all drawn.
+    sh: RefCell<super::Mesh>,
 }
 
 /// Off-screen test with a margin, in render pixels.
@@ -1076,6 +1158,77 @@ impl Pass<'_> {
 
     fn proj(&self, x: f32, y: f32, z: f32) -> (f32, f32, f32) {
         self.env.cam.project(V3::new(x, y, z))
+    }
+
+    /// How far a creature on foot can go from a local point along a plan
+    /// direction, up to `go`, and stay out of the water. Read against a
+    /// fixed march, so it grows with `go` and then holds.
+    fn dry_run(&self, x: f32, z: f32, dir: (f32, f32), go: f32) -> f32 {
+        let mut s = 0.2;
+        while s < go + 0.3 {
+            if self.env.wet(x + dir.0 * s, z + dir.1 * s) {
+                return (s - 0.3).clamp(0.0, go);
+            }
+            s += 0.2;
+        }
+        go
+    }
+
+    /// The shadow of something standing at a local point, `r` across at
+    /// the foot and `tall` high, thrown as the props throw theirs: the
+    /// same lozenge, sun direction, length and dusk blur, and none at
+    /// night. `on` is the surface it stands on when that is not the
+    /// ground: a crown, a roof, a stone.
+    fn cast(&self, x: f32, z: f32, on: Option<f32>, r: f32, tall: f32, s: f32) {
+        let lk = self.look;
+        if lk.shadow * s < 0.02 {
+            return;
+        }
+        let mut m = self.sh.borrow_mut();
+        match on {
+            Some(y) => super::footprint(&mut m, self.env.cam, &|_, _| y, lk.throw, (x, z), r, tall, r * 0.8, lk.shadow * s),
+            None => super::footprint(&mut m, self.env.cam, &lk.ground, lk.throw, (x, z), r, tall, r * 0.8, lk.shadow * s),
+        }
+        #[cfg(test)]
+        {
+            let len = tall * lk.throw.reach * 0.5;
+            let (mx, mz) = (x + lk.throw.dx * len, z + lk.throw.dz * len);
+            let my = on.unwrap_or_else(|| (lk.ground)(mx, mz));
+            let (sx, sy, _) = self.proj(mx, my, mz);
+            CAST.with(|c| c.borrow_mut().push((sx, sy)));
+        }
+    }
+
+    /// The shadow of something in the air at `y`: a small soft patch on
+    /// the ground below, carried off along the sun by its height, so a
+    /// bird is seen to be up.
+    fn cast_aloft(&self, x: f32, y: f32, z: f32, r: f32, s: f32) {
+        let th = self.look.throw;
+        let up = (y - (self.look.ground)(x, z)).max(0.0);
+        let (fx, fz) = (x + th.dx * up * th.reach, z + th.dz * up * th.reach);
+        // Fainter and wider the higher it is: the sun is not a point.
+        self.cast(fx, fz, None, r * (1.0 + 0.08 * up), 0.03, s / (1.0 + 0.2 * up));
+    }
+
+    /// Lay the shadows. Laid last, over the animals already drawn, so
+    /// each is kept out of the shade: pushed to the front for the pass
+    /// and put back, which is what a shadow on its own back or another's
+    /// across it would have needed a second draw to avoid.
+    fn shade(&self, t: &mut Target) {
+        let m = self.sh.take();
+        let mine = WROTE.with(|w| std::mem::take(&mut *w.borrow_mut()));
+        #[cfg(test)]
+        if NO_CAST.with(Cell::get) {
+            return;
+        }
+        if m.v.is_empty() {
+            return;
+        }
+        let kept: Vec<f32> = mine.iter().map(|&i| std::mem::replace(&mut t.depth[i as usize], f32::MIN)).collect();
+        t.shadow(std::slice::from_ref(&m), self.look.shadow_mul);
+        for (&i, d) in mine.iter().zip(kept).rev() {
+            t.depth[i as usize] = d;
+        }
     }
 
     /// Where fish and ducks are pushed to by what frightens them:
@@ -1293,27 +1446,36 @@ impl Pass<'_> {
             _ => lit([0.22, 0.44, 0.16], l),
         };
         let rows: [&[u8]; 2] = [b"e.e", b"fff"];
-        match self.scare(p.wx, p.wy, FROG) {
-            None => {
-                let (sx, sy, d) = self.proj(x, y + 0.01, z);
-                sprite(t, sx, sy, d - 0.15, &rows, (1, 1), false, &pal);
-            }
+        // Off the pad in a hop into the water, under with a ring, and in
+        // time back up on to the pad the same way. `u` is how far along
+        // the hop from the pad, None for under.
+        let (u, dir) = match self.scare(p.wx, p.wy, FROG) {
+            None => (Some(0.0), (1.0, 0.0)),
             Some(sc) if sc.back.is_nan() => {
                 let dt = e.phase - sc.t0;
-                let u = (dt / HOP) as f32;
                 let (tx, tz) = (x + sc.dir.0 * 0.7, z + sc.dir.1 * 0.7);
-                if u < 1.0 {
-                    let (hx, hz) = (x + (tx - x) * u, z + (tz - z) * u);
-                    let hy = y + (1.0 - (2.0 * u - 1.0).powi(2)) * 0.35;
-                    let (sx, sy, d) = self.proj(hx, hy, hz);
-                    sprite(t, sx, sy, d - 0.15, &rows, (1, 1), sc.dir.0 < 0.0, &pal);
-                } else if e.wet(tx, tz) {
+                if dt >= HOP && e.wet(tx, tz) {
                     self.ripple(t, tx, tz, ((dt - HOP) / 30.0) as f32, 1.2);
                 }
+                ((dt < HOP).then_some((dt / HOP) as f32), sc.dir)
             }
-            // Back on the pad once the bank is quiet again.
-            Some(_) => {}
+            Some(sc) => {
+                let tb = e.phase - sc.back;
+                (Some((1.0 - tb / HOP).max(0.0) as f32), sc.dir)
+            }
+        };
+        let Some(u) = u else { return };
+        let (tx, tz) = (x + dir.0 * 0.7, z + dir.1 * 0.7);
+        let (hx, hz) = (x + (tx - x) * u, z + (tz - z) * u);
+        let hy = y + 0.01 + (1.0 - (2.0 * u - 1.0).powi(2)) * 0.35 * (u > 0.0) as i32 as f32;
+        let (sx, sy, d) = self.proj(hx, hy, hz);
+        seen_going(1, p.wx, p.wy, 0, sx, sy, u > 0.6);
+        if u > 0.0 {
+            self.cast_aloft(hx, hy, hz, 0.05, 1.0);
+        } else {
+            self.cast(x, z, Some(y), 0.05, 0.05, 1.0);
         }
+        sprite(t, sx, sy, d - 0.15, &rows, (1, 1), u > 0.0 && dir.0 < 0.0, &pal);
     }
 
     fn ducks(&self, t: &mut Target, s: &Sites) {
@@ -1344,6 +1506,7 @@ impl Pass<'_> {
                 let (px, py, d) = self.proj(x, y, z);
                 let (qx, _, _) = self.proj(x + hx, y, z + hz);
                 let left = qx < px;
+                seen(4, dk.h as i32, 0, i, px, py);
                 let bob = if (ph * 0.05 + i as f32).sin() > 0.7 { 1.0 } else { 0.0 };
                 if i == 0 {
                     let pal = |c: u8| match c {
@@ -1373,23 +1536,38 @@ impl Pass<'_> {
         }
     }
 
-    /// Seats for a flock, worked out once from the depth buffer.
-    fn seats(&self, t: &Target, f: &Flock) -> Option<Vec<[f32; 3]>> {
+    /// Seats for a flock, worked out from the depth buffer, and whether
+    /// all of them could be: a bird whose seat is off screen gets none
+    /// yet (NaN) and the flock is asked again next frame. Each bird
+    /// finds its own seat from its own few probes, so one coming on
+    /// screen does not move another that already sits.
+    fn seats(&self, t: &Target, f: &Flock) -> (Vec<[f32; 3]>, bool) {
         let e = self.env;
         let (x0, z0) = ((f.wx - e.player.0) as f32, (f.wy - e.player.1) as f32);
         let g = |x: f32, z: f32| (self.look.ground)(x, z);
         let hb = |i: i32, s: u32| r01(f.wx * 8 + i, f.wy, s);
         let n = f.n as i32;
-        let (sx, sy, _) = self.proj(x0 + 0.5, g(x0 + 0.5, z0 + 0.5), z0 + 0.5);
-        if off(t, sx, sy, -12.0) {
-            return None;
-        }
-        let mut out = Vec::with_capacity(n as usize);
-        let mut seat = |x: f32, z: f32, lo: f32, hi: f32| {
-            let y = probe(t, e.cam, x, z, lo, hi).unwrap_or(f32::NAN);
-            out.push([x + e.player.0 as f32, y, z + e.player.1 as f32]);
+        let mut done = true;
+        // The highest hit of a few columns; NaN for none, and an off
+        // screen column leaves the bird unseated for now.
+        let mut best = |pts: &[(f32, f32)], lo: f32, hi: f32| -> [f32; 3] {
+            let mut top: Option<(f32, f32, f32)> = None;
+            for &(x, z) in pts {
+                match probe_seen(t, e.cam, x, z, lo, hi) {
+                    Err(()) => {
+                        done = false;
+                        return [0.0, f32::NAN, 0.0];
+                    }
+                    Ok(Some(y)) if top.is_none_or(|q| y > q.0 + 0.02) => top = Some((y, x, z)),
+                    Ok(_) => {}
+                }
+            }
+            match top {
+                Some((y, x, z)) => [x + e.player.0 as f32, y, z + e.player.1 as f32],
+                None => [0.0, f32::NAN, 0.0],
+            }
         };
-        match f.perch {
+        let out = match f.perch {
             Perch::Tree => {
                 // Over the trunk, where the tree puts it, and over the
                 // lean, which is where its crown went.
@@ -1399,74 +1577,57 @@ impl Pass<'_> {
                 let lean = 0.10 + 0.16 * r01(f.wx, f.wy, 0x6008);
                 let (cx, cz) = (cx + la.cos() * lean * 0.6, cz + la.sin() * lean * 0.6);
                 let gy = g(cx, cz);
-                // The highest of a dozen points on the crown, so the
-                // birds sit out on top rather than down in the leaves.
-                let mut top: Vec<(f32, f32, f32)> = (0..12)
-                    .filter_map(|i| {
-                        let a = hb(i, 0x5EA1) * TAU;
-                        let rr = 0.05 + 0.40 * hb(i, 0x5EA2);
-                        let (x, z) = (cx + rr * a.cos(), cz + rr * a.sin());
-                        probe(t, e.cam, x, z, gy + 0.5, gy + 4.5).map(|y| (y, x, z))
+                // Spread round the top of the crown, one to a sector so
+                // three birds are not one blob, each on the highest of a
+                // few points in its own.
+                let turn = hb(0, 0x5EA9) * TAU;
+                (0..n)
+                    .map(|i| {
+                        let a = turn + (i as f32 + 0.6 * hb(i, 0x5EA1)) / n as f32 * TAU;
+                        let rr = if n == 1 { 0.05 } else { 0.10 + 0.16 * hb(i, 0x5EA2) };
+                        let (bx, bz) = (cx + rr * a.cos(), cz + rr * a.sin());
+                        let pts = [(bx, bz), (bx + 0.07 * (a + 1.3).cos(), bz + 0.07 * (a + 1.3).sin()), (bx + 0.07 * (a - 1.3).cos(), bz + 0.07 * (a - 1.3).sin())];
+                        best(&pts, gy + 0.5, gy + 4.5)
                     })
-                    .collect();
-                top.sort_by(|a, b| b.0.total_cmp(&a.0));
-                // Spaced out along the top, or three birds are one blob.
-                let mut took: Vec<(f32, f32, f32)> = Vec::new();
-                for &(y, x, z) in &top {
-                    if took.len() < n as usize && took.iter().all(|q| (q.1 - x).powi(2) + (q.2 - z).powi(2) > 0.04) {
-                        took.push((y, x, z));
-                    }
-                }
-                for (y, x, z) in took {
-                    out.push([x + e.player.0 as f32, y, z + e.player.1 as f32]);
-                }
+                    .collect()
             }
             Perch::Top => {
-                // The highest of a few points on the tile is the ridge
-                // or the coping, and the way the height holds up either
-                // side of it is the way the ridge runs.
+                // Along the ridge or the coping, which runs the way the
+                // building does; each bird on the highest point across
+                // it at its own place along it.
                 let gy = g(x0 + 0.5, z0 + 0.5);
-                let mut best = (f32::MIN, 0.5, 0.5);
-                for (u, v) in [(0.5, 0.5), (0.25, 0.25), (0.75, 0.25), (0.25, 0.75), (0.75, 0.75), (0.5, 0.2), (0.5, 0.8), (0.2, 0.5), (0.8, 0.5)] {
-                    if let Some(y) = probe(t, e.cam, x0 + u, z0 + v, gy + 0.3, gy + 6.0) {
-                        if y > best.0 + 0.02 {
-                            best = (y, u, v);
-                        }
-                    }
-                }
-                if best.0 == f32::MIN {
-                    return Some(vec![[0.0, f32::NAN, 0.0]; n as usize]);
-                }
-                let (bx, bz) = (x0 + best.1, z0 + best.2);
-                let hold = |ax: f32, az: f32| {
-                    let a = probe(t, e.cam, bx + ax, bz + az, gy + 0.3, gy + 6.0).unwrap_or(-9.0);
-                    let b = probe(t, e.cam, bx - ax, bz - az, gy + 0.3, gy + 6.0).unwrap_or(-9.0);
-                    a.min(b)
-                };
-                let (ax, az) = if hold(0.3, 0.0) >= hold(0.0, 0.3) { (1.0, 0.0) } else { (0.0, 1.0) };
-                for i in 0..n {
-                    let o = (i as f32 - (n - 1) as f32 * 0.5) * 0.2 + (hb(i, 0x5EA3) - 0.5) * 0.06;
-                    seat(bx + ax * o, bz + az * o, gy + 0.3, gy + 6.0);
-                }
+                let solid = |dx: i32, dy: i32| matches!(e.tile(f.wx - e.player.0 + dx, f.wy - e.player.1 + dy), Tile::Wall | Tile::LandmarkWall | Tile::Roof) as i32;
+                let ew = solid(-1, 0) + solid(1, 0) >= solid(0, -1) + solid(0, 1);
+                let (ax, az) = if ew { (1.0, 0.0) } else { (0.0, 1.0) };
+                (0..n)
+                    .map(|i| {
+                        let o = (i as f32 - (n - 1) as f32 * 0.5) * 0.2 + (hb(i, 0x5EA3) - 0.5) * 0.06;
+                        let (bx, bz) = (x0 + 0.5 + ax * o, z0 + 0.5 + az * o);
+                        let pts = [-0.3f32, -0.15, 0.0, 0.15, 0.3].map(|c| (bx + az * c, bz + ax * c));
+                        best(&pts, gy + 0.3, gy + 6.0)
+                    })
+                    .collect()
             }
             Perch::Rail(ew) => {
                 let side = if (f.wx ^ f.wy) & 1 == 0 { 0.40 } else { -0.40 };
                 let gy = g(x0 + 0.5, z0 + 0.5);
-                for i in 0..n {
-                    let o = (i as f32 - (n - 1) as f32 * 0.5) * 0.22 + (hb(i, 0x5EA4) - 0.5) * 0.06;
-                    let (x, z) = if ew { (x0 + 0.5 + o, z0 + 0.5 + side) } else { (x0 + 0.5 + side, z0 + 0.5 + o) };
-                    seat(x, z, gy - 0.3, gy + 3.0);
-                }
+                (0..n)
+                    .map(|i| {
+                        let o = (i as f32 - (n - 1) as f32 * 0.5) * 0.22 + (hb(i, 0x5EA4) - 0.5) * 0.06;
+                        let (x, z) = if ew { (x0 + 0.5 + o, z0 + 0.5 + side) } else { (x0 + 0.5 + side, z0 + 0.5 + o) };
+                        best(&[(x, z)], gy - 0.3, gy + 3.0)
+                    })
+                    .collect()
             }
             Perch::Deck => {
                 let gy = g(x0 + 0.5, z0 + 0.5);
-                for i in 0..n {
-                    seat(x0 + 0.15 + 0.7 * hb(i, 0x5EA5), z0 + 0.15 + 0.7 * hb(i, 0x5EA6), gy - 0.3, gy + 3.0);
-                }
+                (0..n)
+                    .map(|i| best(&[(x0 + 0.15 + 0.7 * hb(i, 0x5EA5), z0 + 0.15 + 0.7 * hb(i, 0x5EA6))], gy - 0.3, gy + 3.0))
+                    .collect()
             }
             Perch::Floor => unreachable!(),
-        }
-        Some(out)
+        };
+        (out, done)
     }
 
     fn flocks(&self, t: &mut Target, s: &mut Sites) {
@@ -1476,18 +1637,24 @@ impl Pass<'_> {
         let flocks = std::mem::take(&mut s.flocks);
         for f in &flocks {
             let sc = self.scare(f.wx, f.wy, FLOCK).copied();
-            // Ticks into the flight, counting down to zero on the way
-            // back in; None when perched, and skip when away.
+            // Ticks into the flight, None when perched. On the way back
+            // in it counts down from as far as the flock got to zero, so
+            // it comes back the way it went, from out of sight.
             let flight = match sc {
                 None => None,
-                Some(c) if c.back.is_nan() => {
-                    if ph - c.t0 < FLY {
-                        Some((ph - c.t0) as f32)
-                    } else {
-                        continue;
-                    }
+                Some(c) if c.back.is_nan() => Some((ph - c.t0) as f32),
+                Some(c) => {
+                    // From just out of sight, not from however far it
+                    // got, or the way in is a streak.
+                    let slow = match f.bird {
+                        Bird::Heron => 0.07,
+                        Bird::Gull => 0.11,
+                        Bird::Crow => 0.12,
+                        _ => 0.15,
+                    };
+                    let k = (1.0 - ((ph - c.back) / LAND) as f32).max(0.0);
+                    Some(((c.back - c.t0) as f32).min(flight_end(slow, e.far()) + 7.0) * k * k)
                 }
-                Some(c) => Some((LAND - (ph - c.back)).max(0.0) as f32),
             };
             let (x0, z0) = ((f.wx - e.player.0) as f32, (f.wy - e.player.1) as f32);
             if flight.is_none() {
@@ -1510,13 +1677,13 @@ impl Pass<'_> {
             } else {
                 match s.seats.get(&(f.wx, f.wy)) {
                     Some(v) => v.clone(),
-                    None => match self.seats(t, f) {
-                        Some(v) => {
+                    None => {
+                        let (v, done) = self.seats(t, f);
+                        if done {
                             s.seats.insert((f.wx, f.wy), v.clone());
-                            v
                         }
-                        None => continue,
-                    },
+                        v
+                    }
                 }
             };
             let dir = sc.map(|c| c.dir).unwrap_or((1.0, 0.0));
@@ -1533,13 +1700,14 @@ impl Pass<'_> {
                     }
                     y = (self.look.ground)(x, z);
                 }
-                if y.is_nan() {
-                    continue;
-                }
+                // No seat yet is a seat off screen: still somewhere to fly
+                // from or back to.
+                let seated = !y.is_nan();
                 let delay = 7.0 * hb(0x7A03);
                 match flight {
                     Some(u) if u - delay > 0.0 => {
                         let u = u - delay;
+                        let y = if seated { y } else { (self.look.ground)(x, z) + 1.6 };
                         let a = (hb(0x7A04) - 0.5) * 0.5;
                         let (ca, sa) = (a.cos(), a.sin());
                         let (dx, dz) = (dir.0 * ca - dir.1 * sa, dir.0 * sa + dir.1 * ca);
@@ -1549,9 +1717,15 @@ impl Pass<'_> {
                             Bird::Crow => (0.12, 0.034),
                             _ => (0.15, 0.040),
                         };
-                        let run = speed * u * (u / 12.0).min(1.0);
+                        // Gone only once well out of any view.
+                        if u > flight_end(speed, e.far()) {
+                            continue;
+                        }
+                        let run = flown(speed, u);
                         let (fx, fz) = (x + dx * run, z + dz * run);
                         let fy = y + 0.6 * (1.0 - (-u / 6.0).exp()) + climb * u;
+                        let (half, ..) = fly_look(f.bird, l);
+                        self.cast_aloft(fx, fy, fz, half as f32 * 0.7 / self.kp.0, 1.0);
                         let (sx, sy, d) = self.proj(fx, fy, fz);
                         if off(t, sx, sy, 10.0) {
                             continue;
@@ -1567,12 +1741,14 @@ impl Pass<'_> {
                         if f.bird == Bird::Gull && (ph as f32 * 0.05 + hb(0x7A06) * TAU).sin() > 0.2 {
                             lift = 0.25;
                         }
+                        seen(0, f.wx, f.wy, i, sx, sy);
                         let (half, wing, tip, body) = fly_look(f.bird, l);
                         // In the air over everything near it: at its own
                         // depth a bird leaving a wood flies into the wood.
                         wings(t, sx, sy, d - 3.0, half, lift, wing, tip, body);
                     }
-                    _ => self.perched(t, f, i, x, y, z, flight.is_some()),
+                    _ if seated => self.perched(t, f, i, x, y, z, flight.is_some()),
+                    _ => {}
                 }
             }
         }
@@ -1588,6 +1764,15 @@ impl Pass<'_> {
         if off(t, sx, sy, 8.0) {
             return;
         }
+        seen(0, f.wx, f.wy, i, sx, sy);
+        let (r, tall) = match f.bird {
+            Bird::Song => (0.05, 0.10),
+            Bird::Pigeon => (0.06, 0.12),
+            Bird::Crow => (0.07, 0.15),
+            Bird::Gull => (0.08, 0.16),
+            Bird::Heron => (0.08, 0.70),
+        };
+        self.cast(x, z, (f.perch != Perch::Floor).then_some(y), r, tall, 1.0);
         let hb = |s: u32| r01(f.wx * 8 + i, f.wy, s);
         // Each bird turns about on its own clock.
         let per = 70.0 + 90.0 * hb(0x7B01) as f64;
@@ -1676,7 +1861,9 @@ impl Pass<'_> {
     fn rabbits(&self, t: &mut Target, s: &Sites) {
         let e = self.env;
         let ph = e.phase;
-        if !(5.0..21.5).contains(&e.hour) {
+        // Out from dawn to dusk, coming and going with the light.
+        let day = smoothab(5.0, 5.6, e.hour) * (1.0 - smoothab(20.9, 21.5, e.hour));
+        if day <= 0.0 {
             return;
         }
         let l = self.look.light;
@@ -1700,23 +1887,38 @@ impl Pass<'_> {
             let mut lift = if u < 1.0 { (u * std::f32::consts::PI).sin() * 0.12 } else { 0.0 };
             let mut left = bx < ax;
             let mut run = u < 1.0;
-            match self.scare(rb.wx, rb.wy, RABBIT) {
-                Some(sc) if sc.back.is_nan() => {
+            // Rows sunk into the ground: going down its hole, or coming
+            // back up out of it.
+            let mut sunk = 0usize;
+            if let Some(sc) = self.scare(rb.wx, rb.wy, RABBIT) {
+                // A bolt to a hole short of any water, down it, and in
+                // time back up and home again.
+                const DIVE: f32 = 12.0;
+                let bolt = BOLT as f32;
+                let hole = self.dry_run(x, z, sc.dir, bolt * 0.17);
+                let (go, hop, home) = if sc.back.is_nan() {
                     let dt = (ph - sc.t0) as f32;
-                    if dt > BOLT as f32 {
+                    if dt >= bolt + DIVE {
                         continue;
                     }
-                    let go = dt * 0.17;
+                    sunk = (((dt - bolt) / DIVE * 3.0).ceil().max(0.0) as usize).min(3);
+                    ((dt * 0.17).min(hole), dt, false)
+                } else {
+                    let tb = (ph - sc.back) as f32;
+                    let walk = LAND as f32 - 20.0 - DIVE;
+                    sunk = 3 - (((tb / DIVE) * 3.0).floor().max(0.0) as usize).min(3);
+                    (hole * (1.0 - ((tb - DIVE) / walk).clamp(0.0, 1.0)), tb - DIVE, true)
+                };
+                if go > 0.0 || sunk > 0 {
                     x += sc.dir.0 * go;
                     z += sc.dir.1 * go;
-                    lift = (dt * 0.55).sin().abs() * 0.18;
+                    let moving = sunk == 0 && if home { go > 0.0 } else { hop * 0.17 < hole };
+                    lift = if moving { (hop * 0.55).sin().abs() * if home { 0.12 } else { 0.18 } } else { 0.0 };
                     let (p0, _, _) = self.proj(0.0, 0.0, 0.0);
                     let (p1, _, _) = self.proj(sc.dir.0, 0.0, sc.dir.1);
-                    left = p1 < p0;
-                    run = true;
+                    left = (p1 < p0) != home;
+                    run = moving;
                 }
-                Some(_) => continue,
-                None => {}
             }
             if e.tile(x.floor() as i32, z.floor() as i32) == Tile::Water {
                 continue;
@@ -1726,6 +1928,8 @@ impl Pass<'_> {
             if off(t, sx, sy, 8.0) {
                 continue;
             }
+            seen_going(2, rb.wx, rb.wy, 0, sx, sy, sunk > 0 || day < 0.25);
+            self.cast(x, z, None, 0.09 * (1.0 - sunk as f32 / 3.0), 0.16 + lift, day * (1.0 - sunk as f32 / 3.0));
             let fur = if rb.white { [0.88, 0.88, 0.86] } else { [0.52, 0.42, 0.30] };
             let pal = |c: u8| match c {
                 b't' => lit([0.95, 0.95, 0.93], l),
@@ -1733,7 +1937,7 @@ impl Pass<'_> {
                 _ => lit(fur, l),
             };
             let rows: [&[u8]; 3] = if run { [b"...e", b"tbbh", b"...."] } else { [b"..e.", b".bbh", b"tbb."] };
-            sprite(t, sx, sy, d - 0.06, &rows, (1, 3), left, &pal);
+            faded(day, || sprite(t, sx, sy + sunk as f32, d - 0.06, &rows[..3 - sunk], (1, 3), left, &pal));
         }
     }
 
@@ -1744,28 +1948,20 @@ impl Pass<'_> {
         let e = self.env;
         let ph = e.phase;
         let l = self.look.light;
-        let day = (4.5..22.0).contains(&e.hour);
+        let hour = smoothab(4.5, 5.0, e.hour) * (1.0 - smoothab(21.5, 22.0, e.hour));
         for b in &s.beasts {
-            if b.kind != Kind::Owl && !day {
+            let day = if b.kind == Kind::Owl { 1.0 } else { hour };
+            if day <= 0.0 {
                 continue;
             }
             let (x0, z0) = ((b.wx - e.player.0) as f32 + 0.5, (b.wy - e.player.1) as f32 + 0.5);
-            let fled = match self.scare(b.wx, b.wy, BEAST) {
-                Some(sc) if sc.back.is_nan() => {
-                    let dt = (ph - sc.t0) as f32;
-                    let gone = match b.kind {
-                        Kind::Reindeer => 90.0,
-                        Kind::Fox => 60.0,
-                        _ => 30.0,
-                    };
-                    if dt > gone {
-                        continue;
-                    }
-                    Some((dt, sc.dir))
-                }
-                Some(_) => continue,
-                None => None,
-            };
+            // Ticks since it was scared, how long it has been coming
+            // back (None while still away), and which way it went.
+            let fled = self.scare(b.wx, b.wy, BEAST).map(|sc| {
+                let back = (!sc.back.is_nan()).then(|| ((ph - sc.back) as f32, (sc.back - sc.t0) as f32));
+                ((ph - sc.t0) as f32, back, sc.dir)
+            });
+            let flies = matches!(b.kind, Kind::Ptarmigan | Kind::Owl);
             for i in 0..b.n as i32 {
                 let hb = |k: u32| r01(b.wx * 8 + i, b.wy, b.h ^ k);
                 // Where this one of the group stands.
@@ -1777,14 +1973,25 @@ impl Pass<'_> {
                     (0.0, 0.0)
                 };
                 let (mut x, mut z) = (x0 + ox, z0 + oz);
+                // One whose place is in the water is not there at all,
+                // rather than there between whiles.
+                if e.wet(x, z) {
+                    continue;
+                }
                 let mut left = hb(3) < 0.5;
                 let mut moving = false;
                 let mut lift = 0.0f32;
                 match b.kind {
                     Kind::Fox => {
-                        // A slow loop round its ground, nose first.
+                        // A slow loop round its ground, nose first, kept
+                        // to the dry: as wide a loop as the ground allows.
                         let a = (ph as f32) * 0.0042 + hb(4) * TAU;
-                        let (r, k) = (2.2, if b.h % 2 == 0 { 1.0 } else { -1.0 });
+                        let k = if b.h % 2 == 0 { 1.0 } else { -1.0 };
+                        let dry = |r: f32| (0..12).all(|j| {
+                            let a = j as f32 / 12.0 * TAU;
+                            !e.wet(x + a.cos() * r, z + (a * k).sin() * r * 0.7)
+                        });
+                        let r = [2.2, 1.6, 1.0, 0.5].into_iter().find(|&r| dry(r)).unwrap_or(0.0);
                         x += a.cos() * r;
                         z += (a * k).sin() * r * 0.7;
                         let (p0, _, _) = self.proj(x, 0.0, z);
@@ -1799,10 +2006,16 @@ impl Pass<'_> {
                         let slot = (tt / per).floor() as i32;
                         let reach = if b.kind == Kind::Reindeer { 1.2 } else { 0.5 };
                         let spot = |k: i32| {
-                            (
+                            let s = (
                                 reach * (r01(b.wx * 8 + i + k * 7, b.wy, 0x7E10) - 0.5),
                                 reach * (r01(b.wx * 8 + i, b.wy + k * 7, 0x7E11) - 0.5),
-                            )
+                            );
+                            // Not into the water: it stays where it is.
+                            if e.wet(x + s.0, z + s.1) {
+                                (0.0, 0.0)
+                            } else {
+                                s
+                            }
                         };
                         let (a, c) = (spot(slot - 1), spot(slot));
                         let u = ((tt - slot as f64 * per) / 40.0).min(1.0) as f32;
@@ -1817,34 +2030,83 @@ impl Pass<'_> {
                     }
                     Kind::Owl => {}
                 }
-                if let Some((dt, dir)) = fled {
-                    let speed = match b.kind {
-                        Kind::Reindeer => 0.10,
-                        Kind::Fox => 0.14,
-                        _ => 0.20,
+                // The owl sits on top of its stone, as high as the
+                // depth buffer says the stone is, and takes off from it.
+                let gy0 = (self.look.ground)(x, z);
+                let perch = if b.kind == Kind::Owl { probe(t, e.cam, x, z, gy0, gy0 + 1.6).unwrap_or(gy0 + 0.5) - gy0 } else { 0.0 };
+                if let Some((dt, back, dir)) = fled {
+                    let away = |toward: bool| {
+                        let (p0, _, _) = self.proj(0.0, 0.0, 0.0);
+                        let (p1, _, _) = self.proj(dir.0, 0.0, dir.1);
+                        (p1 < p0) != toward
                     };
-                    let go = dt * speed * (0.85 + 0.3 * hb(7));
-                    x += dir.0 * go;
-                    z += dir.1 * go;
-                    let (p0, _, _) = self.proj(0.0, 0.0, 0.0);
-                    let (p1, _, _) = self.proj(dir.0, 0.0, dir.1);
-                    left = p1 < p0;
-                    moving = true;
-                    if matches!(b.kind, Kind::Ptarmigan | Kind::Owl) {
-                        lift = dt * 0.05;
+                    if flies {
+                        // Up and away until out of all sight, and back in
+                        // the same way.
+                        const SPEED: f32 = 0.20;
+                        let u = match back {
+                            None => dt,
+                            Some((tb, out)) => out.min(flight_end(SPEED, e.far())) * (1.0 - tb / LAND as f32).max(0.0).powi(2),
+                        };
+                        if u > flight_end(SPEED, e.far()) {
+                            continue;
+                        }
+                        let go = flown(SPEED, u) * (0.85 + 0.3 * hb(7));
+                        x += dir.0 * go;
+                        z += dir.1 * go;
+                        lift = (u * 0.05).min(6.0);
+                        if lift > 0.0 {
+                            left = away(back.is_some());
+                            moving = true;
+                        }
+                    } else {
+                        // Off at a run, slowing to a stop a way off short
+                        // of any water, and in time a walk back home.
+                        let (speed, gone) = match b.kind {
+                            Kind::Reindeer => (0.10, 90.0),
+                            _ => (0.14, 60.0),
+                        };
+                        let full = speed * gone * (0.85 + 0.3 * hb(7)) * 0.5;
+                        let stop = self.dry_run(x, z, dir, full);
+                        let (go, run) = match back {
+                            None => {
+                                let u = (dt / gone).min(1.0);
+                                ((full * (1.0 - (1.0 - u) * (1.0 - u))).min(stop), u < 1.0 && full * (1.0 - (1.0 - u) * (1.0 - u)) < stop)
+                            }
+                            Some((tb, _)) => {
+                                let u = (tb / (LAND as f32 - 20.0)).min(1.0);
+                                (stop * (1.0 - smoothab(0.0, 1.0, u)), u < 1.0 && stop > 0.0)
+                            }
+                        };
+                        x += dir.0 * go;
+                        z += dir.1 * go;
+                        if run {
+                            left = away(back.is_some());
+                            moving = true;
+                        }
                     }
                 }
-                if lift == 0.0 && e.tile(x.floor() as i32, z.floor() as i32) == Tile::Water {
+                if lift == 0.0 && e.wet(x, z) {
                     continue;
                 }
                 let gy = (self.look.ground)(x, z);
-                // The owl sits on top of its stone, as high as the
-                // depth buffer says the stone is.
-                let seat = if b.kind == Kind::Owl && lift == 0.0 { probe(t, e.cam, x, z, gy, gy + 1.6).unwrap_or(gy + 0.5) } else { gy };
+                let seat = if lift == 0.0 { gy + perch } else { gy0 + perch };
+                let (r, tall) = match b.kind {
+                    Kind::Reindeer => (0.22, 0.50),
+                    Kind::Fox => (0.14, 0.22),
+                    Kind::Ptarmigan => (0.07, 0.10),
+                    Kind::Owl => (0.08, 0.25),
+                };
+                if lift > 0.0 {
+                    self.cast_aloft(x, seat + lift, z, r, day);
+                } else {
+                    self.cast(x, z, (perch > 0.0).then_some(seat), r, tall, day);
+                }
                 let (sx, sy, d) = self.proj(x, seat + lift, z);
                 if off(t, sx, sy, 12.0) {
                     continue;
                 }
+                seen_going(3, b.wx, b.wy, i, sx, sy, day < 0.25);
                 let step = ((ph * 0.35) as i64 + i as i64) % 2 == 0;
                 match b.kind {
                     Kind::Reindeer => {
@@ -1927,10 +2189,14 @@ impl Pass<'_> {
                 Fly::Firefly => night,
                 Fly::Bat => dusk,
             };
-            // A ragged edge to the hour, so they do not all appear at once.
-            if on < 0.05 || ((f.h >> 20) & 0xFF) as f32 / 255.0 > on {
+            // A ragged edge to the hour, so they do not all appear at
+            // once, and each fades in and out over its own rather than
+            // blinking.
+            let fa = ((on - ((f.h >> 20) & 0xFF) as f32 / 255.0) / 0.12).clamp(0.0, 1.0);
+            if on < 0.05 || fa <= 0.0 {
                 continue;
             }
+            FADE.with(|c| c.set(fa));
             let (bx, bz) = e.local(f.x, f.z);
             let (sx0, sy0, _) = self.proj(bx, 0.0, bz);
             if off(t, sx0, sy0, 50.0) {
@@ -1944,6 +2210,8 @@ impl Pass<'_> {
                     let z = bz + 0.45 * (a * 1.3).cos() + 0.2 * (a * 3.1).sin();
                     let y = (self.look.ground)(x, z) + 0.25 + 0.18 * (ph * 0.09 + hq(16) * TAU).sin().abs();
                     let (sx, sy, d) = self.proj(x, y, z);
+                    seen_going(5, f.x as i32, f.z as i32, f.h as i32, sx, sy, fa < 0.25);
+                    self.cast_aloft(x, y, z, 0.04, fa);
                     let col = match f.h % 5 {
                         0 | 1 => [0.96, 0.95, 0.90],
                         2 => [0.96, 0.84, 0.30],
@@ -1977,6 +2245,8 @@ impl Pass<'_> {
                     let (x, z) = (a.0 + (b.0 - a.0) * u, a.1 + (b.1 - a.1) * u);
                     let y = (self.look.ground)(x, z) + a.2 + (b.2 - a.2) * u + 0.02 * (ph * 0.7).sin();
                     let (sx, sy, d) = self.proj(x, y, z);
+                    seen_going(6, f.x as i32, f.z as i32, f.h as i32, sx, sy, fa < 0.25);
+                    self.cast_aloft(x, y, z, 0.05, fa);
                     let (x0, y0) = (sx.round() as i32, sy.round() as i32);
                     let body = if f.h & 1 == 0 { [0.18, 0.62, 0.72] } else { [0.70, 0.28, 0.20] };
                     let left = b.0 < a.0;
@@ -2012,11 +2282,14 @@ impl Pass<'_> {
                     let z = bz + 1.8 * (a * 1.3).cos() + 0.6 * (a * 2.9).cos();
                     let y = (self.look.ground)(bx, bz) + 1.8 + 0.5 * (a * 2.1).sin();
                     let (sx, sy, d) = self.proj(x, y, z);
+                    seen_going(7, f.x as i32, f.z as i32, f.h as i32, sx, sy, fa < 0.25);
+                    self.cast_aloft(x, y, z, 0.06, fa);
                     let c = lit([0.16, 0.13, 0.12], [l[0].max(0.35), l[1].max(0.35), l[2].max(0.35)]);
                     wings(t, sx, sy, d - 0.1, 2, (ph * 1.3 + hq(16) * TAU).sin(), c, c, c);
                 }
             }
         }
+        FADE.with(|c| c.set(1.0));
     }
 
     /// A skein passing over now and then, by day: nothing to do with
@@ -2055,10 +2328,24 @@ impl Pass<'_> {
             if off(t, sx, sy, 6.0) {
                 continue;
             }
+            seen(8, slot, 0, i, sx, sy);
             let lift = (e.phase as f32 * 0.22 + i as f32 * 0.9).sin();
             wings(t, sx, sy, d - 1.0, 3, lift, c, c, pale);
         }
     }
+}
+
+/// Plan distance a bird `u` ticks into a flight has gone at `speed`: a
+/// laboured start, then faster the further out it gets, so it is soon
+/// far off rather than hanging about the edge of the view.
+fn flown(speed: f32, u: f32) -> f32 {
+    speed * u * (u / 12.0).min(1.0) + speed * u * u / 100.0
+}
+
+/// Ticks into a flight at which `flown` reaches `far`.
+fn flight_end(speed: f32, far: f32) -> f32 {
+    let a = speed / 100.0;
+    ((speed * speed + 4.0 * a * far).sqrt() - speed) / (2.0 * a)
 }
 
 fn fly_look(b: Bird, l: [f32; 3]) -> (i32, [f32; 3], [f32; 3], [f32; 3]) {
@@ -2070,6 +2357,52 @@ fn fly_look(b: Bird, l: [f32; 3]) -> (i32, [f32; 3], [f32; 3], [f32; 3]) {
         Bird::Heron => (4, [0.55, 0.58, 0.64], [0.30, 0.31, 0.36], [0.80, 0.80, 0.82]),
     };
     (half, lit(w, l), lit(tip, l), lit(body, l))
+}
+
+/// One animal drawn this frame: (what, world key, member) and where on
+/// the render target, for the tests that follow a walk frame by frame.
+#[cfg(test)]
+pub(super) type Seen = ((u8, i32, i32, i32), f32, f32, bool);
+
+thread_local! {
+    /// Pixels the animals have drawn this frame, kept out of the shadows.
+    static WROTE: RefCell<Vec<u32>> = const { RefCell::new(Vec::new()) };
+    /// Strength the pixel writers draw at: see `faded`.
+    static FADE: Cell<f32> = const { Cell::new(1.0) };
+}
+
+/// Where each shadow cast this frame was centred, on the render target.
+#[cfg(test)]
+pub(super) fn casts_now() -> Vec<(f32, f32)> {
+    CAST.with(|c| c.borrow().clone())
+}
+
+#[cfg(test)]
+thread_local! {
+    static CAST: RefCell<Vec<(f32, f32)>> = const { RefCell::new(Vec::new()) };
+    /// Leave the animals' shadows out, to compare with them in.
+    pub(super) static NO_CAST: Cell<bool> = const { Cell::new(false) };
+    static SEEN: RefCell<(i32, i32, Vec<Seen>)> = const { RefCell::new((0, 0, Vec::new())) };
+}
+
+/// Note that an animal was drawn at a screen point.
+fn seen(what: u8, a: i32, b: i32, i: i32, sx: f32, sy: f32) {
+    seen_going(what, a, b, i, sx, sy, false);
+}
+
+/// `seen`, for one in the middle of a way in or out that can be watched:
+/// going to ground, diving, fading with the hour. It may be gone by the
+/// next frame, or have just come.
+#[allow(unused_variables)]
+fn seen_going(what: u8, a: i32, b: i32, i: i32, sx: f32, sy: f32, going: bool) {
+    #[cfg(test)]
+    SEEN.with(|c| c.borrow_mut().2.push(((what, a, b, i), sx, sy, going)));
+}
+
+/// Target size and every animal drawn in the last frame.
+#[cfg(test)]
+pub(super) fn seen_now() -> (i32, i32, Vec<Seen>) {
+    SEEN.with(|c| c.borrow().clone())
 }
 
 /// Every pad in the current window, in world coordinates, for tests.
