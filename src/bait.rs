@@ -112,6 +112,22 @@ pub fn defs() -> &'static [BaitDef] {
                 pool_override: "mineral".to_string(),
             });
         }
+        // Farm produce from a town's crop store (`crops`).
+        for id in crate::crops::item_ids() {
+            let (effect, magnitude, pull) = crate::crops::bait_of(id);
+            out.push(BaitDef {
+                id: crate::crops::bait_id(id),
+                name: crate::crops::item_name(id).to_string(),
+                description: crate::crops::item_blurb(id).to_string(),
+                cost: 0,
+                effect: effect.to_string(),
+                magnitude,
+                bite_speed: 0.0,
+                pool_pull: pull.to_string(),
+                pool_pull_mult: if pull.is_empty() { 0.0 } else { 1.6 },
+                pool_override: String::new(),
+            });
+        }
         for bug in crate::bugs::defs() {
             // Map bug.generic_effect onto BaitDef.effect/magnitude. If the
             // bug's generic axis IS bite_speed we lift it into the new
@@ -156,6 +172,11 @@ pub fn is_bug_bait(id: &str) -> bool {
 /// `fish:`). Processed via the `:process` command.
 pub fn is_fish_bait(id: &str) -> bool {
     id.starts_with("fish:")
+}
+
+/// Farm produce taken from a crop store (`crops`).
+pub fn is_crop_bait(id: &str) -> bool {
+    id.starts_with("crop:")
 }
 
 /// Wild bait covers anything not sold at the shop: bug-caught or fish-processed.

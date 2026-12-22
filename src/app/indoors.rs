@@ -961,6 +961,7 @@ pub(crate) fn sacred_folk(plan: &Plan, door: (i32, i32), seed: u32, hour: f32) -
             walked: 0.0,
             moving: false,
             home: None,
+            chore: 0,
         };
         out.push(Indoor { w, act: s.act, at: (plan.origin.0 as f32 + s.at.0, plan.origin.1 as f32 + s.at.1), face: s.face, trade: None });
         true

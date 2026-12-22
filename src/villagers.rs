@@ -107,7 +107,8 @@ pub fn household_size(seed: u32, door: (i32, i32)) -> u32 {
 
 /// Ground a villager walks on.
 fn open_tile(t: Tile) -> bool {
-    t.walkable() && !matches!(t, Tile::DeepWater | Tile::Seabed | Tile::Kelp)
+    // Not through the crops either (`farms`).
+    t.walkable() && !matches!(t, Tile::DeepWater | Tile::Seabed | Tile::Kelp | Tile::Field)
 }
 
 impl Town {
@@ -130,7 +131,8 @@ impl Town {
                 }
                 if open_tile(t) {
                     open.insert((x, y), u32::MAX);
-                    if t == Tile::Path {
+                    // A farm's yard and track are the farmer's (`farms`).
+                    if t == Tile::Path && crate::farms::farm_at(x, y, seed).is_none() {
                         streets.push((x, y));
                         if crate::world::in_market_square(x, y) && id == (0, 0) {
                             spots.push((x, y));
@@ -433,6 +435,7 @@ impl Villagers {
             walked: s + k as f32 * 7.0,
             moving,
             home: Some(town.homes[r.home].door),
+            chore: 0,
         })
     }
 
@@ -514,6 +517,7 @@ impl Villagers {
                     walked: 0.0,
                     moving: false,
                     home: Some(door),
+                    chore: 0,
                 };
                 out.push((w, h < r.wake || h >= r.sleep));
             }

@@ -1047,6 +1047,7 @@ pub fn staff_now(plan: &Plan, door: (i32, i32), hour: f32) -> Vec<(crate::wayfar
                 walked: 0.0,
                 moving: false,
                 home: None,
+                chore: 0,
             };
             // The keeper sleeps by day: his watch is the night.
             let asleep = if plan.kind == BuildKind::Lighthouse { (9.0..15.0).contains(&hour) } else { night && k > 0 };

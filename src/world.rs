@@ -708,6 +708,9 @@ pub struct World {
     /// Game minutes since the start of play, as the farms read them:
     /// set by the app every tick (`farms::life`).
     pub farm_clock: f64,
+    /// What the player took from each crop store, `(town, minute,
+    /// units)`, for how full the renderer draws it.
+    pub farm_taken: std::sync::Arc<Vec<((i32, i32), u64, u32)>>,
     /// Zero on the live world. On a `snapshot`, the cache generation it
     /// was taken at: once the live world moves on, this copy's view of
     /// chopped trees and chests may be stale, and it stops reading and
@@ -916,6 +919,7 @@ impl World {
             people: Default::default(),
             camp: Default::default(),
             farm_clock: 0.0,
+            farm_taken: Default::default(),
             frozen: 0,
         }
     }
@@ -936,6 +940,7 @@ impl World {
             people: self.people.clone(),
             camp: self.camp.clone(),
             farm_clock: self.farm_clock,
+            farm_taken: self.farm_taken.clone(),
             frozen: GET_GEN.load(std::sync::atomic::Ordering::Relaxed) & 0xFF_FFFF,
         }
     }

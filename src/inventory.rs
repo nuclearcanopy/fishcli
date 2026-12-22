@@ -284,7 +284,7 @@ pub fn build(s: &Sources) -> Vec<Stack> {
                 _ => 5,
             })
             .unwrap_or(1),
-            0,
+            crate::crops::bait_value(id),
             note,
         ));
     }

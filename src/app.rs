@@ -33,6 +33,7 @@ mod testjump;
 pub(crate) use indoors::sacred_folk;
 mod trinkets;
 mod wayfarers;
+mod farms;
 
 /// A headline event surfaced at the top of the viewport. Each kind picks
 /// its own border colour and prefix; the body is a plain string the
@@ -306,6 +307,12 @@ pub enum Scene {
     },
     /// Bait shop: list of baits with current stock; enter buys 1, B equips
     /// the active bait. q/esc leaves.
+    /// A town's crop store: memberships, the weekly share, selling
+    /// produce back (`app::farms`).
+    CropStore {
+        town: (i32, i32),
+        cursor: usize,
+    },
     BaitShop {
         cursor: usize,
         /// A travelling merchant's pack rather than the village shop:
@@ -800,6 +807,8 @@ pub struct App {
     /// The camp set, saved (`camp`), and its live menu and minigames.
     pub(crate) camp: crate::camp::Camp,
     pub(crate) camp_rt: camp::Rt,
+    /// Crop store memberships and takings. Saved (`farms::ledger`).
+    pub farm_ledger: crate::farms::ledger::Ledger,
 }
 
 pub const TUTORIAL_STEPS: u32 = 10;
@@ -1021,6 +1030,7 @@ impl App {
             jump: Default::default(),
             camp: Default::default(),
             camp_rt: Default::default(),
+            farm_ledger: Default::default(),
         }
     }
 
@@ -1275,6 +1285,7 @@ impl App {
         self.finds = data.discoveries.clone();
         self.wf_dealt = data.wayfarers_dealt.iter().copied().collect();
         self.camp = data.camp.clone();
+        self.farm_ledger = data.farms.clone();
         for &(dim, x, y) in &data.curios_searched {
             self.finds.spent.insert(crate::discoveries::pack(dim, x, y));
         }
@@ -1450,6 +1461,7 @@ impl App {
             curios_searched: Vec::new(),
             wayfarers_dealt: self.wf_dealt.iter().copied().collect(),
             camp: self.camp.clone(),
+            farms: self.farm_ledger.clone(),
         }
     }
 
@@ -3328,6 +3340,7 @@ impl App {
                 | Tile::OreRock
                 | Tile::Well
                 | Tile::Signpost
+                | Tile::CropBin
         ) {
             return true;
         }
@@ -4190,6 +4203,7 @@ impl App {
             Scene::Forge { .. } => self.handle_forge_key(code),
             Scene::TackleShop { .. } => self.handle_tackle_key(code),
             Scene::BaitShop { .. } => self.handle_bait_key(code),
+            Scene::CropStore { .. } => self.handle_crop_store_key(code),
             Scene::Shipwright { .. } => self.handle_shipwright_key(code),
             Scene::Chopping(_) => self.handle_chop_key(code),
             Scene::Achievements { cursor } => match code {
@@ -4283,7 +4297,7 @@ impl App {
         crate::bait::defs()
             .iter()
             .filter(|d| d.cost > 0 || stock.count(&d.id) > 0)
-            .map(|d| (d, (!crate::bait::is_wild(&d.id)).then_some(d.cost)))
+            .map(|d| (d, (!crate::bait::is_wild(&d.id) && !crate::bait::is_crop_bait(&d.id)).then_some(d.cost)))
             .collect()
     }
 
@@ -6172,6 +6186,9 @@ impl App {
                 self.scene = Scene::LureBench { cursor: 0 };
                 self.mode = Mode::Insert;
             }
+            Tile::CropBin => {
+                self.open_crop_store(nx, ny);
+            }
             Tile::Chest => {
                 self.open_ocean_chest(nx, ny);
             }
@@ -7958,6 +7975,10 @@ impl App {
                     &self.player.tackle,
                     self.player.valu,
                 );
+            }
+            Scene::CropStore { town, cursor } => {
+                let (town, cursor) = (*town, *cursor);
+                farms::render_crop_store(frame, self, town, cursor);
             }
             Scene::BaitShop { cursor, from } => {
                 let (cursor, from) = (*cursor, *from);

@@ -40,6 +40,7 @@ mod lure_recipes;
 mod weather;
 mod fishdex;
 mod farms;
+mod farmers;
 mod fishing;
 mod fishlist;
 mod narrator;

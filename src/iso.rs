@@ -34,6 +34,7 @@ use rayon::prelude::*;
 
 mod bridge;
 mod camp;
+mod crops;
 mod fauna;
 mod furnish;
 mod inside;
@@ -2802,6 +2803,8 @@ enum Role {
     Tinker,
     Peddler,
     Courier,
+    /// FARM HOOK: straw hat, smock and neckerchief; tools are `crops::gear`'s.
+    Farmer,
 }
 
 impl Role {
@@ -2837,6 +2840,8 @@ impl Role {
             Role::Scholar
         } else if has(&["merchant", "quartermaster", "vendor"]) {
             Role::Merchant
+        } else if has(&["farmer"]) {
+            Role::Farmer
         } else {
             Role::Townsfolk
         }
@@ -2889,13 +2894,16 @@ enum Kit {
     Axe,
     /// A pick over the shoulder.
     Pick,
+    /// FARM HOOK: a hand held out low, empty here; `crops::gear` puts
+    /// the can, bucket, basket or handles in it. Sweeps with `work`.
+    Held,
 }
 
 impl Kit {
     /// Does holding this stop you wandering? Everything but a load is
     /// work done at one place, and the place is the fitting.
     fn still(self) -> bool {
-        !matches!(self, Kit::None | Kit::Load | Kit::Staff | Kit::Axe | Kit::Pick)
+        !matches!(self, Kit::None | Kit::Load | Kit::Staff | Kit::Axe | Kit::Pick | Kit::Held)
     }
 
     /// Where the working hand is, in the figure's own frame: across to
@@ -2939,6 +2947,10 @@ impl Kit {
             Kit::Staff => (0.020, 0.040, 0.10),
             // Held up at the side, head clear of the big head.
             Kit::Axe | Kit::Pick => (0.030, 0.020, 0.08),
+            Kit::Held => {
+                let u = work.sin();
+                (0.020 + 0.05 * u, -0.030 + 0.09 * u.max(0.0), 0.13 + 0.05 * u)
+            }
         };
         Some((ARM_OUT + a, ARM_UP + u, d))
     }
@@ -3224,6 +3236,16 @@ fn dress(k: &dyn Fn(u32) -> f32, role: Role, tint: [f32; 3]) -> Folk {
             f.skirt = 0;
             f.back = Back::None;
         }
+        // FARM HOOK: see `crops::gear` for what he carries.
+        Role::Farmer => {
+            f.hat = Hat::Straw;
+            f.scarf = Some(if k(0xA013) < 0.5 { [0.66, 0.24, 0.20] } else { [0.26, 0.38, 0.62] });
+            f.apron = None;
+            f.skirt = f.skirt.min(1);
+            f.glasses = false;
+            f.back = Back::None;
+            f.build = f.build.max(1.04);
+        }
     }
     if kid {
         f.beard = 0;
@@ -3480,6 +3502,9 @@ fn walker_folk(w: &crate::wayfarer::Walker, wx: i32, wy: i32) -> Folk {
             };
             (tunic, Role::Townsfolk, Kit::None)
         }
+        // FARM HOOK: a farmer in a smock under straw; the tool comes
+        // off his chore and the rest of his kit is `crops::gear`.
+        Kind::Farmer => ([0.62, 0.58, 0.46], Role::Farmer, crops::farmer_kit(w.chore)),
     };
     let look = dress(&kk, role, tunic);
     Folk {
@@ -3488,6 +3513,8 @@ fn walker_folk(w: &crate::wayfarer::Walker, wx: i32, wy: i32) -> Folk {
         step: w.walked / stride_of(look.tall) * TAU,
         gait: if w.moving { 1.0 } else { 0.0 },
         kit,
+        // FARM HOOK: a farmer's tool works on the farm clock.
+        work: if w.kind == Kind::Farmer { crops::farmer_work(w) } else { 0.0 },
         ..look
     }
 }
@@ -5868,6 +5895,7 @@ where
                     ash,
                 );
             }
+            Kit::Held => {}
         }
     }
 
@@ -7359,6 +7387,8 @@ fn country_ground(tl: Tile, wx: i32, wy: i32, world: &World, c: [f32; 3], sf: Su
     match (tl, crate::roads::track_at(wx, wy, world.seed)) {
         (Tile::Path, Some(_)) => ([0.45, 0.40, 0.32], Surf::Cobble),
         (Tile::Lamppost, Some(_)) => ([0.26, 0.31, 0.22], Surf::Grass),
+        // FARM HOOK: a farm's cart track and yard path are trodden earth.
+        (Tile::Path, None) if crate::farms::farm_at(wx, wy, world.seed).is_some() => ([0.47, 0.37, 0.25], Surf::Cobble),
         _ => (c, sf),
     }
 }
@@ -12193,6 +12223,8 @@ pub fn render_into(
     // `gl` takes light that has to be laid over the finished props: a
     // blend writes no depth, so a prop drawn after one and behind it
     // would paint over the glow.
+    // FARM HOOK: the farms in the window and their clock (`crops`).
+    let yard = crops::Yard::new(world, player, radius + 2, wind);
     let object = |mut t: &mut Mesh, sh: &mut Mesh, gl: &mut Mesh, dx: i32, dy: i32| {
         let i = at(dx, dy);
         let wx = player.0 + dx;
@@ -12260,6 +12292,8 @@ pub fn render_into(
         let here = out_and_about.get(&(wx, wy));
         // camp hook: a piece of the player's camp stands on open ground.
         let camp_here = world.camp.piece_at(wx, wy);
+        // FARM HOOK: crops, props and beasts stand on open ground too.
+        let farm = if matches!(tl, Tile::Field | Tile::FarmProp) { yard.at(wx, wy) } else { None };
         if !is_struct
             && !is_rock
             && !is_deck
@@ -12273,6 +12307,7 @@ pub fn render_into(
             && here.is_none()
             && kerb.is_none()
             && camp_here.is_none()
+            && farm.is_none()
             && !(dx == 0 && dy == 0)
         {
             return;
@@ -12532,7 +12567,12 @@ pub fn render_into(
                 shadow,
                 turn: SOUTH,
             };
-            site.person(&mut *t, sh, &walker_folk(w, wx, wy));
+            let folk = walker_folk(w, wx, wy);
+            site.person(&mut *t, sh, &folk);
+            // FARM HOOK: a farmer's can, bag, basket, ox, lantern.
+            if w.kind == crate::wayfarer::Kind::Farmer {
+                crops::gear(&site, &mut *t, sh, gl, w, &folk);
+            }
         }
 
         // ---- a dimension entrance -----------------------------------
@@ -12638,6 +12678,29 @@ pub fn render_into(
                 turn: SOUTH,
             };
             site.camp(&mut *t, sh, part, piece, &world.camp);
+        }
+
+        // ---- a farm cell (`crops`) ------------------------------------
+        //
+        // Drawn and carried on past: the farmer works standing on it.
+        if let Some(f) = farm {
+            let site = Site {
+                cam: &cam,
+                shade: &shade,
+                ground: &floor_at,
+                cx: x0 + 0.5,
+                cz: z0 + 0.5,
+                gy,
+                wx,
+                wy,
+                occ: shadowed(&occh, &at, radius, dx, dy, gy + 0.3, sun_dir, throw.soft),
+                wave,
+                detail: true,
+                throw,
+                shadow,
+                turn: SOUTH,
+            };
+            crops::cell(&site, &mut *t, sh, gl, &yard, f);
         }
 
         // ---- a village fitting --------------------------------------
@@ -14808,16 +14871,16 @@ pub fn render_into(
                     // that is kept up (`crops` adds the yard round it).
                     push(
                         Mass {
-                            eave: floor + 1.18,
+                            eave: floor + 1.0,
                             wall: daub,
-                            roofc: [thatch[0] * 1.04, thatch[1] * 1.02, thatch[2] * 0.96],
+                            roofc: [thatch[0] * 0.96, thatch[1] * 0.92, thatch[2] * 0.86],
                             skin: Skin::Thatch,
                             stack: true,
                             timber: false,
                             open: Open::Tiles,
                             roof: Roof::Pitch {
                                 along_x: true,
-                                slope: 0.95,
+                                slope: 0.70,
                                 over: 0.40,
                             },
                             ..base
@@ -16272,6 +16335,33 @@ pub fn render_into(
                             occ * 0.4,
                         ),
                     );
+                }
+                // FARM HOOK: the crop store and the farm hut's lamp
+                // (`crops`), each built on a site at the door.
+                BuildKind::CropStore | BuildKind::FarmHut => {
+                    if let Some(b) = bld {
+                        let site = Site {
+                            cam: &cam,
+                            shade: &shade,
+                            ground: &floor_at,
+                            cx: door.0,
+                            cz: door.1,
+                            gy: floor,
+                            wx: b.door.0,
+                            wy: b.door.1,
+                            occ,
+                            wave,
+                            detail: true,
+                            throw,
+                            shadow,
+                            turn: SOUTH,
+                        };
+                        if kind == BuildKind::CropStore {
+                            crops::store(&site, &mut *t, sh, &yard, &b, floor);
+                        } else {
+                            crops::hut_lamp(&site, &mut *t, gl, floor);
+                        }
+                    }
                 }
                 _ => {}
             }
@@ -23416,13 +23506,30 @@ mod tests {
         let hour_at = |t: u64| (v[2] as f32 + (t as f32 - tick as f32) / 7200.0).rem_euclid(24.0);
         town.step(&world, me, tick, &hour_at, |_| false, |_, _| false);
         people.extend_from_slice(&town.now);
+        // FISHCLI_FARM_DAY: the game day the farms are at.
+        let farm_day: f64 = std::env::var("FISHCLI_FARM_DAY").ok().and_then(|s| s.parse().ok()).unwrap_or(0.0);
+        world.farm_clock = farm_day * 1440.0 + v[2] * 60.0;
+        let farmers = crate::farmers::around(&world, me);
+        for w in &farmers {
+            eprintln!("farmer {:?} at {:?} chore {:?}", w.who & 0xFF, w.tile, crate::farms::life::unchore(w.chore));
+        }
+        people.extend(farmers);
         world.people = std::sync::Arc::new(people);
         let (w, h) = (1500, 1000);
         let marks = Marks { hover: None, focus: None, hover_obj: None, target: None, cast: None, slide: (0.0, 0.0), inside: None };
         // FISHCLI_WET=0..1 soaks the ground and rains to match.
         let wet: f32 = std::env::var("FISHCLI_WET").ok().and_then(|s| s.parse().ok()).unwrap_or(0.0);
         let air = Air { wet, rain: wet * 0.6, ..Air::wind(0.3) };
+        // Once to warm the caches, then the frame that is timed.
+        let _ = render(&world, (v[0] as i32, v[1] as i32), w, h, sun_at(v[2] as f32), v[2] as f32, v[3], air, marks);
+        for a in &crops::COUNT {
+            a.store(0, std::sync::atomic::Ordering::Relaxed);
+        }
+        let t0 = std::time::Instant::now();
         let c = render(&world, (v[0] as i32, v[1] as i32), w, h, sun_at(v[2] as f32), v[2] as f32, v[3], air, marks);
+        let ms = t0.elapsed().as_secs_f64() * 1000.0;
+        let n: Vec<usize> = crops::COUNT.iter().map(|a| a.load(std::sync::atomic::Ordering::Relaxed)).collect();
+        eprintln!("render {ms:.1} ms; farm yard {} tris over {} cells, fields {} tris over {} cells", n[0], n[1], n[2], n[3]);
         // Where each animal was drawn, in output pixels, for cropping.
         for (k, x, y, _) in fauna::seen_now().2 {
             let kind = fauna::beasts_now().into_iter().find(|b| (b.0, b.1) == (k.1, k.2) && k.0 == 3).map(|b| b.2);

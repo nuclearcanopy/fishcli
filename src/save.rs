@@ -260,6 +260,9 @@ pub struct SaveData {
     /// Camp set, pitched camp, P.D.S., dishes and meal boosts.
     #[serde(default)]
     pub camp: crate::camp::Camp,
+    /// Crop store memberships and what was taken: see `farms::ledger`.
+    #[serde(default)]
+    pub farms: crate::farms::ledger::Ledger,
 }
 
 fn default_stamina() -> f32 {
@@ -641,5 +644,18 @@ mod tests {
         v.as_object_mut().unwrap().remove("wayfarers_dealt");
         let back: SaveData = serde_json::from_str(&v.to_string()).unwrap();
         assert!(back.wayfarers_dealt.is_empty());
+    }
+
+    /// A save from before the farms loads with no memberships, and a
+    /// written ledger round-trips.
+    #[test]
+    fn a_save_predating_farms_still_loads() {
+        use crate::farms::ledger::{Ledger, Membership};
+        let farms = Ledger { members: vec![Membership { town: (3, -400), name: "Rigotu".into(), paid_through: 4, ..Default::default() }], ..Default::default() };
+        let mut v = serde_json::to_value(SaveData { farms: farms.clone(), ..SaveData::default() }).unwrap();
+        assert_eq!(serde_json::from_value::<SaveData>(v.clone()).unwrap().farms, farms);
+        v.as_object_mut().unwrap().remove("farms");
+        let back: SaveData = serde_json::from_str(&v.to_string()).unwrap();
+        assert!(back.farms.members.is_empty() && back.farms.takes.is_empty());
     }
 }

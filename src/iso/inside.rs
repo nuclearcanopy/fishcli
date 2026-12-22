@@ -198,6 +198,7 @@ where
             walked: 0.0,
             moving: false,
             home: None,
+            chore: 0,
         };
         let mut f = walker_folk(&w, 0, 0);
         f.off = (0.0, 0.0);

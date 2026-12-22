@@ -45,6 +45,8 @@ pub enum Kind {
     Angler,
     /// Somebody who lives in a village: see `villagers`.
     Resident,
+    /// A settlement's farmer at work: see `farmers`.
+    Farmer,
 }
 
 impl Kind {
@@ -60,6 +62,7 @@ impl Kind {
             Kind::Courier => "wayfarer-courier",
             Kind::Angler => "wayfarer-angler",
             Kind::Resident => "villager",
+            Kind::Farmer => "farmer",
         }
     }
 
@@ -76,7 +79,7 @@ impl Kind {
             Kind::Peddler => 15,
             Kind::Courier => 15,
             Kind::Angler => 16,
-            Kind::Resident => 0,
+            Kind::Resident | Kind::Farmer => 0,
         }
     }
 
@@ -85,7 +88,7 @@ impl Kind {
         match self {
             Kind::Pilgrim => 50,
             Kind::Merchant => 35,
-            Kind::Courier | Kind::Resident => 0,
+            Kind::Courier | Kind::Resident | Kind::Farmer => 0,
             _ => 15,
         }
     }
@@ -111,6 +114,9 @@ pub struct Walker {
     pub moving: bool,
     /// A villager's front door: the house they live in.
     pub home: Option<(i32, i32)>,
+    /// What a farmer is doing and holding, `farms::life::chore`; 0 for
+    /// everybody else.
+    pub chore: u16,
 }
 
 /// A way as sampled: a point every `D` tiles and the tile under each,
@@ -289,7 +295,7 @@ impl Track {
             let mut pos = (p.0 + 0.5 + rx * side, p.1 + 0.5 + ry * side);
             pos.0 = pos.0.clamp(tile.0 as f32 + 0.02, tile.0 as f32 + 0.98);
             pos.1 = pos.1.clamp(tile.1 as f32 + 0.02, tile.1 as f32 + 0.98);
-            out.push(Walker { who: r.who, fig, kind: r.kind, tile, pos, face: (fx, fy), walked, moving: true, home: None });
+            out.push(Walker { who: r.who, fig, kind: r.kind, tile, pos, face: (fx, fy), walked, moving: true, home: None, chore: 0 });
         };
         put(s, 0, 0.20, out);
         if r.pair {

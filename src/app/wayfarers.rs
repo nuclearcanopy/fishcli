@@ -31,7 +31,7 @@ fn h(who: u64, salt: u64) -> u64 {
 /// the same each time they are met.
 fn deal(w: &Walker) -> Option<Deal> {
     Some(match w.kind {
-        Kind::Merchant | Kind::Resident => return None,
+        Kind::Merchant | Kind::Resident | Kind::Farmer => return None,
         // A token from a shrine: the one trinket on the road given away.
         Kind::Pilgrim => Deal::Gift(Reward::Talisman(10.0)),
         Kind::Courier => Deal::Gift(Reward::Coins(30 + h(w.who, 1) % 90)),
@@ -70,9 +70,18 @@ impl App {
         let secs = self.total_play_secs() as i64;
         let hour_at = |t: u64| crate::gametime::hour_f((secs + (t as i64 - now as i64) / 20).max(0) as u64);
         self.villagers.step(&self.world, me, now, &hour_at, |w| Some(w) == held, |x, y| (x, y) == me);
-        if !self.wayfarers.now.is_empty() || !self.villagers.now.is_empty() || !self.world.people.is_empty() {
+        // Farmers are a function of the farm clock (`farmers`).
+        self.world.farm_clock = self.farm_clock();
+        self.tick_farm_ledger();
+        let (seen, takes) = (&self.world.farm_taken, &self.farm_ledger.takes);
+        if seen.len() != takes.len() || seen.last().map(|e| (e.1, e.2)) != takes.last().map(|t| (t.at, t.qty)) {
+            self.world.farm_taken = std::sync::Arc::new(self.farm_ledger.takes.iter().map(|t| (t.town, t.at, t.qty)).collect());
+        }
+        let farmers = crate::farmers::around(&self.world, me);
+        if !self.wayfarers.now.is_empty() || !self.villagers.now.is_empty() || !farmers.is_empty() || !self.world.people.is_empty() {
             let mut all = self.wayfarers.now.clone();
             all.extend_from_slice(&self.villagers.now);
+            all.extend(farmers);
             self.world.people = std::sync::Arc::new(all);
         }
     }
@@ -100,6 +109,10 @@ impl App {
 
     /// Plain conversation with a wayfarer.
     pub(crate) fn talk_walker(&mut self, w: Walker) {
+        if w.kind == Kind::Farmer {
+            self.talk_farmer(w);
+            return;
+        }
         self.wf_hail = Some((w.who, self.anim_tick + HAIL));
         let npc = w.kind.npc();
         match w.home {
@@ -121,6 +134,10 @@ impl App {
         let npc = w.kind.npc();
         if w.kind == Kind::Resident {
             self.talk_walker(w);
+            return;
+        }
+        if w.kind == Kind::Farmer {
+            self.talk_farmer(w);
             return;
         }
         if w.kind == Kind::Merchant {
@@ -220,6 +237,7 @@ mod tests {
             walked: 0.0,
             moving: true,
             home: None,
+            chore: 0,
         };
         app.world.people = std::sync::Arc::new(vec![w]);
         w

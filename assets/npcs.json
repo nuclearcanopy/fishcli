@@ -914,5 +914,15 @@
       "\"Morning. Or is it? I lose track between the well and the stalls.\"",
       "\"If you're after fish, the folk down by the water know more than I do.\""
     ]
+  },
+  {
+    "id": "farmer",
+    "name": "Farmer",
+    "x": 2147483607, "y": 2147483607, "color": "yellow",
+    "dialogue": [
+      "The farmer leans on his tool and tips back a wide straw hat.",
+      "\"The store's by the track. Members take their share each week, and the rest goes to the town.\"",
+      "\"Bread for the town, mash for the carp. Folk say a pea on a hook is wasted. Folk don't fish.\""
+    ]
   }
 ]
