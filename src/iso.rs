@@ -1576,6 +1576,25 @@ impl Mesh {
         self.tri(p[0], p[2], p[3], rgb);
     }
 
+
+    /// A quad with its depth moved `bias` world units away from the eye
+    /// (negative pulls it nearer): a mark painted on the surface under
+    /// it, such as a face's eyes.
+    fn quad_bias(&mut self, p: [(f32, f32, f32); 4], rgb: [f32; 3], bias: f32) {
+        for t in [[p[0], p[1], p[2]], [p[0], p[2], p[3]]] {
+            self.v.push(Prim {
+                a: t[0],
+                b: t[1],
+                c: t[2],
+                rgb,
+                alpha: -1.0,
+                strict: false,
+                bias,
+                pen: 0,
+            });
+        }
+    }
+
     /// A quad that must lose the depth tie along an edge it shares with
     /// the surface in front of it. See `Band::tri_bias`: without this a
     /// backing plane takes about every other pixel along the joint and
@@ -2615,15 +2634,11 @@ const FOLK_H: f32 = 1.08;
 /// Where a hanging arm sits in the figure's own frame: across to the
 /// figure's own right, and up in fractions of its standing height.
 ///
-/// Named, and not inlined into `person`, because `Kit::hand` places a
-/// *working* hand against the same shoulder and the two have to agree.
-/// They did not: the recut above moved the arm out from 0.160 to 0.205
-/// and down from 0.56 to 0.545, the working positions were still
-/// written against the old pair, and every villager holding anything
-/// had the tool growing out of the middle of their chest. Every
-/// position in `Kit::hand` and `Site::tool` is now a reach from here.
-const ARM_OUT: f32 = 0.205;
-const ARM_UP: f32 = 0.545;
+/// Named because `Kit::hand` places a *working* hand against the same
+/// shoulder and the two have to agree: every position in `Kit::hand`
+/// and `Site::tool` is a reach from here.
+const ARM_OUT: f32 = 0.172;
+const ARM_UP: f32 = 0.360;
 
 /// Ground covered by one whole gait cycle, in tiles, for a figure of
 /// this standing height.
@@ -2657,37 +2672,160 @@ struct Folk {
     step: f32,
     /// How much of a stride to take: 0 standing still, 1 walking.
     gait: f32,
-    /// Standing height in tiles, hair and hat not counted.
+    /// Standing height in tiles to the top of the head, hair and hat
+    /// not counted.
     tall: f32,
-    /// Width multiplier. Applied across and along but never up, so a
-    /// broad person and a slight one are the same height.
-    ///
-    /// Height was carrying the whole job of telling two people apart
-    /// and it is the worst axis for it: a figure's height is read
-    /// against the ground it happens to be standing on, and the ground
-    /// in a village is never level.
+    /// Width multiplier, across and along but never up.
     build: f32,
     tunic: [f32; 3],
     trouser: [f32; 3],
     skin: [f32; 3],
     hair: [f32; 3],
-    /// Which cut: 0 bald, 1 crop, 2 mop, 3 long, 4 tied back. See
-    /// `person` for what each one builds.
-    cut: u8,
-    /// 0 clean shaven, 1 chin, 2 full.
+    /// Which cut: see `Cut`.
+    cut: Cut,
+    /// 0 clean shaven, 1 chin, 2 full, 3 moustache.
     beard: u8,
-    hat: Option<[f32; 3]>,
-    /// Pack body and the bedroll strapped across the top of it, or
-    /// nothing. Two colours because one solid lump on someone's back
-    /// is a hump: the join between the two is what says luggage.
-    pack: Option<([f32; 3], [f32; 3])>,
+    hat: Hat,
+    hat_rgb: [f32; 3],
+    /// Wrapped round the neck, one tail hanging.
+    scarf: Option<[f32; 3]>,
+    /// A panel down the front of the body: apron, smock or tabard.
+    apron: Option<[f32; 3]>,
+    glasses: bool,
+    /// 0 legs, 1 a dress to the shin, 2 a robe to the ground.
+    skirt: u8,
+    back: Back,
     /// What they have in their hands, and therefore what they are
     /// doing. `Kit::None` is everyone who is only walking about.
     kit: Kit,
     /// Phase of the work itself, in radians, and nothing to do with
-    /// the stride: a smith hammers at his own rate whether or not he
-    /// is moving, and a sentry's spear does not swing with his legs.
+    /// the stride.
     work: f32,
+}
+
+/// Hair, by the shape it puts in the silhouette.
+#[derive(Clone, Copy, PartialEq)]
+enum Cut {
+    Bald,
+    Crop,
+    /// A fringe over the brow and the sides down to the jaw.
+    Bob,
+    /// Down the back past the shoulders.
+    Long,
+    /// A knot on the crown.
+    Bun,
+    /// A bunch out either side.
+    Pigtails,
+    /// A forelock standing up at the front.
+    Tuft,
+    /// A tail out the back.
+    Tail,
+}
+
+/// What is on the head. Every one is kept under `CROWN` of the
+/// standing height so a hatted villager still clears a door head.
+#[derive(Clone, Copy, PartialEq)]
+enum Hat {
+    None,
+    /// Flat crown, wide brim, a ribbon round it.
+    Straw,
+    /// Snug crown and a peak over the eyes.
+    Cap,
+    /// Cloth over the head and down the back, with a point.
+    Hood,
+    /// A hood whose rim stands forward round the face.
+    Bonnet,
+    /// Very wide brim, tall narrowing crown.
+    Brim,
+    /// Steel dome with a nose guard.
+    Helm,
+    /// Knitted cap with a turned cuff and a bobble.
+    Knit,
+    /// A cook's puffed white hat.
+    Toque,
+    /// A kerchief tied over the hair, knot behind.
+    Kerchief,
+    /// The player's own: soft round crown, brim turned down.
+    Bucket,
+}
+
+/// The top of the tallest hat or hair, in units of the standing height.
+/// See `a_villager_clears_their_own_front_door`.
+const CROWN: f32 = 1.035;
+
+/// What is on someone's back.
+#[derive(Clone, Copy, PartialEq)]
+enum Back {
+    None,
+    /// Pack body and the bedroll strapped across the top of it.
+    Pack([f32; 3], [f32; 3]),
+    /// An open wicker basket with something in it.
+    Basket,
+}
+
+/// What a person is for, as far as dress goes. Only ever decides
+/// clothes and the tool carried while walking; work at a fitting is
+/// still `Job`'s.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Role {
+    Townsfolk,
+    Smith,
+    Monger,
+    Fisher,
+    Sailor,
+    Cleric,
+    Cook,
+    Miner,
+    Woodsman,
+    Scholar,
+    Elder,
+    Witch,
+    Kid,
+    Guard,
+    Merchant,
+    Pilgrim,
+    Tinker,
+    Peddler,
+    Courier,
+}
+
+impl Role {
+    /// Read off a roster id: `assets/npcs.json` names its people by
+    /// trade, so the id is the one place the trade is written down.
+    fn of_npc(id: &str) -> Role {
+        let has = |k: &[&str]| k.iter().any(|k| id.contains(k));
+        if has(&["guard", "scout"]) {
+            Role::Guard
+        } else if has(&["smith", "tut-rod"]) {
+            Role::Smith
+        } else if has(&["monger"]) {
+            Role::Monger
+        } else if has(&["angler", "fisher", "bait"]) {
+            Role::Fisher
+        } else if has(&["sailor", "shipwright"]) {
+            Role::Sailor
+        } else if has(&["priest", "monk"]) {
+            Role::Cleric
+        } else if has(&["chef"]) {
+            Role::Cook
+        } else if has(&["miner", "borin", "prospector"]) {
+            Role::Miner
+        } else if has(&["lumberjack"]) {
+            Role::Woodsman
+        } else if has(&["witch"]) {
+            Role::Witch
+        } else if has(&["kid", "fry"]) {
+            Role::Kid
+        } else if has(&["elder", "nereus", "keeper", "sage"]) {
+            Role::Elder
+        } else if has(&["archivist", "scribe", "notary", "accountant", "cartographer", "archeologist", "school", "weather", "time"]) {
+            Role::Scholar
+        } else if has(&["merchant", "quartermaster", "vendor"]) {
+            Role::Merchant
+        } else {
+            Role::Townsfolk
+        }
+    }
 }
 
 /// What a person is holding.
@@ -2730,13 +2868,19 @@ enum Kit {
     /// A ladle over a pot, or a knife over a bench: a short tool
     /// working close in front of the body.
     Ladle,
+    /// A walking stick taller than its owner, planted as they go.
+    Staff,
+    /// An axe over the shoulder, head behind.
+    Axe,
+    /// A pick over the shoulder.
+    Pick,
 }
 
 impl Kit {
     /// Does holding this stop you wandering? Everything but a load is
     /// work done at one place, and the place is the fitting.
     fn still(self) -> bool {
-        !matches!(self, Kit::None | Kit::Load)
+        !matches!(self, Kit::None | Kit::Load | Kit::Staff | Kit::Axe | Kit::Pick)
     }
 
     /// Where the working hand is, in the figure's own frame: across to
@@ -2777,6 +2921,9 @@ impl Kit {
             // a transaction.
             Kit::Wares => (-0.060, -0.020 + 0.05 * work.sin(), 0.22 + 0.10 * work.sin()),
             Kit::Ladle => (-0.020, 0.020, 0.14),
+            Kit::Staff => (0.020, 0.040, 0.10),
+            // Held up at the side, head clear of the big head.
+            Kit::Axe | Kit::Pick => (0.030, 0.020, 0.08),
         };
         Some((ARM_OUT + a, ARM_UP + u, d))
     }
@@ -2823,6 +2970,283 @@ fn folk_rgb(c: ratatui::style::Color) -> [f32; 3] {
     }
 }
 
+/// Skin tones, kept a tenth under true value: the head is nearly half
+/// the figure, and a street of bright faces reads as lamps.
+const SKINS: [[f32; 3]; 5] = [
+    [0.80, 0.66, 0.52],
+    [0.72, 0.57, 0.43],
+    [0.64, 0.48, 0.34],
+    [0.50, 0.36, 0.25],
+    [0.38, 0.27, 0.19],
+];
+const HAIRS: [[f32; 3]; 7] = [
+    [0.08, 0.06, 0.05],
+    [0.19, 0.13, 0.09],
+    [0.34, 0.22, 0.13],
+    [0.50, 0.24, 0.10],
+    [0.66, 0.52, 0.26],
+    [0.58, 0.57, 0.54],
+    [0.26, 0.18, 0.16],
+];
+/// Cloth for hats, scarves and aprons: muted, but each a clear hue so
+/// an accessory is a different mark from the tunic under it.
+const CLOTHS: [[f32; 3]; 10] = [
+    [0.66, 0.24, 0.20],
+    [0.78, 0.58, 0.22],
+    [0.30, 0.48, 0.30],
+    [0.26, 0.38, 0.62],
+    [0.56, 0.30, 0.52],
+    [0.80, 0.76, 0.66],
+    [0.24, 0.52, 0.54],
+    [0.42, 0.30, 0.20],
+    [0.82, 0.48, 0.44],
+    [0.36, 0.34, 0.40],
+];
+const STRAW: [f32; 3] = [0.70, 0.60, 0.34];
+const LEATHER: [f32; 3] = [0.30, 0.21, 0.14];
+const LINEN: [f32; 3] = [0.82, 0.80, 0.72];
+const STEEL: [f32; 3] = [0.50, 0.52, 0.56];
+
+/// A whole look for one person, rolled off `k` (a seeded `0..1` per
+/// salt) and then put in the clothes of their trade. Motion fields are
+/// left at rest for the caller to fill.
+///
+/// Every roll uses salts `0xA0xx`, which nothing else in the person
+/// builders uses, so the same key always gives the same face.
+fn dress(k: &dyn Fn(u32) -> f32, role: Role, tint: [f32; 3]) -> Folk {
+    let pick = |s: u32, n: usize| ((k(s) * n as f32) as usize).min(n - 1);
+    let cloth = |s: u32| CLOTHS[pick(s, CLOTHS.len())];
+    let kid = role == Role::Kid;
+    let mut f = Folk {
+        off: (0.0, 0.0),
+        face: SOUTH,
+        step: 0.0,
+        gait: 0.0,
+        tall: FOLK_H * (0.93 + 0.10 * k(0xA001)) * if kid { 0.80 } else { 1.0 },
+        build: 0.90 + 0.24 * k(0xA002),
+        tunic: tint,
+        // Legs are nobody's accent colour.
+        trouser: [
+            0.20 + 0.10 * k(0xA003),
+            0.18 + 0.09 * k(0xA004),
+            0.17 + 0.11 * k(0xA005),
+        ],
+        skin: SKINS[pick(0xA006, SKINS.len())],
+        hair: HAIRS[pick(0xA007, HAIRS.len())],
+        cut: match k(0xA008) {
+            v if v < 0.06 => Cut::Bald,
+            v if v < 0.26 => Cut::Crop,
+            v if v < 0.44 => Cut::Bob,
+            v if v < 0.56 => Cut::Long,
+            v if v < 0.68 => Cut::Bun,
+            v if v < 0.78 => Cut::Pigtails,
+            v if v < 0.90 => Cut::Tuft,
+            _ => Cut::Tail,
+        },
+        beard: 0,
+        hat: Hat::None,
+        hat_rgb: cloth(0xA009),
+        scarf: (k(0xA00A) < 0.18).then(|| cloth(0xA00B)),
+        apron: (k(0xA00C) < 0.12).then_some(LINEN),
+        glasses: k(0xA00D) < 0.10,
+        skirt: 0,
+        back: match k(0xA00E) {
+            v if v < 0.08 => Back::Basket,
+            v if v < 0.16 => Back::Pack(LEATHER, [0.58, 0.50, 0.37]),
+            _ => Back::None,
+        },
+        kit: Kit::None,
+        work: 0.0,
+    };
+    // A dress for about a third; a beard only without.
+    if k(0xA00F) < 0.34 {
+        f.skirt = 1;
+    } else {
+        f.beard = match k(0xA010) {
+            v if v < 0.70 => 0,
+            v if v < 0.80 => 1,
+            v if v < 0.90 => 2,
+            _ => 3,
+        };
+    }
+    // About two in five with a hat, from the everyday ones.
+    if k(0xA011) < 0.40 {
+        f.hat = match pick(0xA012, 6) {
+            0 => Hat::Straw,
+            1 => Hat::Cap,
+            2 if f.skirt == 1 => Hat::Bonnet,
+            2 | 3 => Hat::Knit,
+            4 if f.skirt == 1 => Hat::Kerchief,
+            4 => Hat::Cap,
+            _ => Hat::Brim,
+        };
+    }
+    // Trade overrides. A role only ever narrows what the dice said.
+    match role {
+        Role::Townsfolk | Role::Kid => {}
+        Role::Smith => {
+            f.apron = Some(LEATHER);
+            f.hat = Hat::None;
+            f.skirt = 0;
+            f.cut = if k(0xA013) < 0.4 { Cut::Bald } else { Cut::Crop };
+            f.beard = 2;
+            f.build = 1.12;
+        }
+        Role::Monger => {
+            f.apron = Some(LINEN);
+            f.hat = if f.skirt == 1 { Hat::Kerchief } else { Hat::Cap };
+            f.hat_rgb = cloth(0xA013);
+        }
+        Role::Fisher => {
+            f.hat = Hat::Straw;
+            f.back = Back::Basket;
+            f.skirt = 0;
+        }
+        Role::Sailor => {
+            f.hat = Hat::Knit;
+            f.hat_rgb = [0.20, 0.26, 0.44];
+            f.scarf = Some([0.66, 0.24, 0.20]);
+            f.skirt = 0;
+            f.beard = 2;
+        }
+        Role::Cleric => {
+            f.skirt = 2;
+            f.hat = Hat::Hood;
+            f.hat_rgb = [tint[0] * 0.8, tint[1] * 0.8, tint[2] * 0.8];
+            f.beard = 0;
+            f.back = Back::None;
+        }
+        Role::Cook => {
+            f.hat = Hat::Toque;
+            f.hat_rgb = LINEN;
+            f.apron = Some(LINEN);
+            f.build = 1.14;
+        }
+        Role::Miner => {
+            f.hat = Hat::Helm;
+            f.hat_rgb = [0.62, 0.50, 0.22];
+            f.kit = Kit::Pick;
+            f.skirt = 0;
+            f.beard = 2;
+            f.back = Back::None;
+        }
+        Role::Woodsman => {
+            f.hat = Hat::Knit;
+            f.hat_rgb = [0.66, 0.24, 0.20];
+            f.kit = Kit::Axe;
+            f.skirt = 0;
+            f.beard = 2;
+            f.build = 1.14;
+            f.back = Back::None;
+        }
+        Role::Scholar => {
+            f.glasses = true;
+            f.skirt = 2;
+            f.scarf = Some(cloth(0xA013));
+            f.hat = Hat::None;
+            f.back = Back::None;
+        }
+        Role::Elder => {
+            f.hair = [0.78, 0.77, 0.74];
+            f.cut = if k(0xA013) < 0.5 { Cut::Bald } else { Cut::Long };
+            f.beard = 2;
+            f.skirt = 2;
+            f.hat = Hat::None;
+            f.kit = Kit::Staff;
+            f.back = Back::None;
+        }
+        Role::Witch => {
+            f.hat = Hat::Brim;
+            f.hat_rgb = [0.20, 0.24, 0.18];
+            f.cut = Cut::Long;
+            f.skirt = 2;
+            f.beard = 0;
+            f.kit = Kit::Staff;
+            f.back = Back::None;
+        }
+        Role::Guard => {
+            f.hat = Hat::Helm;
+            f.hat_rgb = STEEL;
+            // A tabard in the town's colour over the livery.
+            f.apron = Some([0.72, 0.62, 0.30]);
+            f.skirt = 0;
+            f.scarf = None;
+            f.glasses = false;
+            f.back = Back::None;
+            f.cut = Cut::Crop;
+        }
+        Role::Merchant => {
+            f.hat = if k(0xA013) < 0.5 { Hat::Brim } else { Hat::Cap };
+            f.hat_rgb = [0.30, 0.20, 0.14];
+            f.back = Back::Pack([0.36, 0.25, 0.15], [0.58, 0.50, 0.37]);
+            f.skirt = 0;
+        }
+        Role::Pilgrim => {
+            f.hat = Hat::Hood;
+            f.hat_rgb = [0.52, 0.46, 0.36];
+            f.skirt = 2;
+            f.kit = Kit::Staff;
+            f.back = Back::Pack([0.46, 0.40, 0.28], [0.37, 0.42, 0.39]);
+        }
+        Role::Tinker => {
+            f.hat = Hat::Cap;
+            f.hat_rgb = [0.34, 0.30, 0.26];
+            f.glasses = true;
+            f.apron = Some(LEATHER);
+            f.skirt = 0;
+            f.back = Back::Pack([0.27, 0.24, 0.21], [0.52, 0.50, 0.46]);
+        }
+        Role::Peddler => {
+            f.hat = Hat::Brim;
+            f.hat_rgb = [0.28, 0.16, 0.26];
+            f.back = Back::Basket;
+            f.scarf = Some(cloth(0xA013));
+        }
+        Role::Courier => {
+            f.hat = Hat::Cap;
+            f.hat_rgb = [0.16, 0.22, 0.38];
+            f.scarf = Some([0.78, 0.58, 0.22]);
+            f.skirt = 0;
+            f.back = Back::None;
+        }
+    }
+    if kid {
+        f.beard = 0;
+        f.glasses = false;
+        f.apron = None;
+        f.back = Back::None;
+        f.build = 1.0;
+        if f.hat != Hat::None {
+            f.hat = Hat::Cap;
+        }
+    }
+    // Nobody wears an apron under a robe, and a beard on a dress is a
+    // roll the dice made before the trade did.
+    if f.skirt == 2 {
+        f.apron = None;
+    }
+    if f.skirt != 0 {
+        f.beard = f.beard.min(if role == Role::Elder { 2 } else { 0 });
+    }
+    if f.hat == Hat::Straw {
+        f.hat_rgb = STRAW;
+    }
+    f
+}
+
+impl Folk {
+    /// The top of whatever is on the head, in units of `tall`.
+    #[cfg(test)]
+    fn crown(&self) -> f32 {
+        match (self.hat, self.cut) {
+            (Hat::None, Cut::Bun | Cut::Tuft) => 1.030,
+            (Hat::None, _) => 0.985,
+            (Hat::Brim | Hat::Toque | Hat::Knit, _) => CROWN,
+            _ => 1.010,
+        }
+    }
+}
+
 /// How the person on a cell is standing at this instant.
 ///
 /// Pure in `(wx, wy, wave)` and nothing else, which is not a style
@@ -2840,7 +3264,7 @@ fn folk_rgb(c: ratatui::style::Color) -> [f32; 3] {
 /// `job` is what the cell they are standing on has them doing, and it
 /// overrides the wandering: somebody at work is somebody who stays at
 /// the fitting, facing it. See `chore_at`.
-fn folk_at(wx: i32, wy: i32, wave: f32, tint: [f32; 3], job: Option<Job>) -> Folk {
+fn folk_at(wx: i32, wy: i32, wave: f32, tint: [f32; 3], job: Option<Job>, role: Role) -> Folk {
     let k = |s: u32| r01(wx, wy, s);
     // Half the village has somewhere to be and half is minding a stall.
     // The merchants are the ones the player walks up to, so the ones
@@ -2962,7 +3386,8 @@ fn folk_at(wx: i32, wy: i32, wave: f32, tint: [f32; 3], job: Option<Job>) -> Fol
         }
         (total, part)
     };
-    let tall = FOLK_H * (0.93 + 0.10 * k(0x9009));
+    let look = dress(&k, role, tint);
+    let tall = look.tall;
     let stride = stride_of(tall);
     let step = if roams {
         let loops = (t / TAU).floor();
@@ -2981,103 +3406,25 @@ fn folk_at(wx: i32, wy: i32, wave: f32, tint: [f32; 3], job: Option<Job>) -> Fol
     // turns, and damping the amplitude there as well left the legs
     // locked together through every reversal.
     let gait = (sp / 0.08).min(1.0);
+    let kit = job.map(|j| j.kit).unwrap_or(look.kit);
     Folk {
         off,
         face,
         step,
         gait,
-        tall,
-        build: 0.88 + 0.26 * k(0x9010),
-        tunic: tint,
-        // Legs are nobody's accent colour. Kept dark and close to
-        // neutral so the tunic is the thing that identifies a person.
-        trouser: [
-            0.20 + 0.10 * k(0x900A),
-            0.18 + 0.09 * k(0x900B),
-            0.17 + 0.11 * k(0x900C),
-        ],
-        // Taken down about a tenth from what they were. The head
-        // used to be one eighth of the figure and is now a third, so
-        // the same albedo is three times the area of near-white and a
-        // street of them reads as a crowd of lightbulbs.
-        skin: match (k(0x900D) * 4.0) as u32 {
-            0 => [0.78, 0.64, 0.50],
-            1 => [0.66, 0.50, 0.36],
-            2 => [0.50, 0.36, 0.25],
-            _ => [0.71, 0.57, 0.43],
-        },
-        // Hair is the strongest mark a person has at this size, and
-        // it is strong precisely because the head is now a third of
-        // the figure: a dark cap over a pale face is two pixels of
-        // hard contrast in the place the eye already looks.
-        hair: match (k(0x9011) * 6.0) as u32 {
-            0 => [0.08, 0.06, 0.05],
-            1 => [0.19, 0.13, 0.09],
-            2 => [0.34, 0.22, 0.13],
-            3 => [0.46, 0.24, 0.11],
-            4 => [0.63, 0.50, 0.26],
-            _ => [0.58, 0.57, 0.54],
-        },
-        // Weighted, not uniform. A fifth of the street in a ponytail
-        // reads as a costume department; a bald head is rare enough to
-        // be worth noticing when it turns up.
-        cut: match k(0x9012) {
-            v if v < 0.08 => 0,
-            v if v < 0.42 => 1,
-            v if v < 0.74 => 2,
-            v if v < 0.91 => 3,
-            _ => 4,
-        },
-        beard: match k(0x9013) {
-            v if v < 0.62 => 0,
-            v if v < 0.82 => 1,
-            _ => 2,
-        },
-        // A good third of a market carries something. The pack is
-        // the only part that changes the silhouette from behind,
-        // which is the half of the time the camera gets.
-        pack: (k(0x9014) > 0.62).then(|| {
-            (
-                match (k(0x9015) * 3.0) as u32 {
-                    0 => [0.34, 0.26, 0.17],
-                    1 => [0.46, 0.40, 0.28],
-                    _ => [0.27, 0.24, 0.21],
-                },
-                match (k(0x9016) * 3.0) as u32 {
-                    0 => [0.58, 0.50, 0.37],
-                    1 => [0.47, 0.35, 0.30],
-                    _ => [0.37, 0.42, 0.39],
-                },
-            )
-        }),
-        // Down from better than half the village to about a third.
-        // A hat is now a brim five pixels across sitting on a head
-        // four across, which is a much louder mark than it was when
-        // it was a slab on a two-pixel skull, and at the old rate the
-        // market read as a hat shop.
-        hat: (k(0x900E) > 0.66).then(|| {
-            if k(0x900F) > 0.5 {
-                // Straw, and duller than real straw. Lit, the honest
-                // colour came out a pixel off white and was the
-                // brightest thing in a village of browns.
-                [0.60, 0.52, 0.30]
-            } else {
-                [tint[0] * 0.55, tint[1] * 0.55, tint[2] * 0.58]
-            }
-        }),
-        kit: job.map(|j| j.kit).unwrap_or(Kit::None),
+        kit,
         // Each trade at its own rate, and offset per cell so a row of
-        // them is not one machine. A hammer is the fast one because a
-        // hammer is the only tool here that strikes.
+        // them is not one machine.
         work: wave
-            * match job.map(|j| j.kit) {
-                Some(Kit::Hammer) => 4.2,
-                Some(Kit::Broom) => 2.1,
-                Some(Kit::Ladle) => 1.6,
-                Some(Kit::Wares) => 1.1,
+            * match kit {
+                Kit::Hammer => 4.2,
+                Kit::Broom => 2.1,
+                Kit::Ladle => 1.6,
+                Kit::Wares => 1.1,
                 _ => 1.0,
             }
             + k(0x9012) * TAU,
+        ..look
     }
 }
 
@@ -3093,61 +3440,40 @@ fn walker_folk(w: &crate::wayfarer::Walker, wx: i32, wy: i32) -> Folk {
     use crate::wayfarer::Kind;
     let key = (w.who as i32) ^ (w.fig as i32).wrapping_mul(0x2F1);
     let kk = |s: u32| r01(key, (w.who >> 32) as i32, s);
-    let tall = FOLK_H * (0.93 + 0.10 * kk(0x9D01));
     let off = (w.pos.0 - (wx as f32 + 0.5), w.pos.1 - (wy as f32 + 0.5));
-    let (tunic, pack, hat, kit): ([f32; 3], Option<([f32; 3], [f32; 3])>, Option<[f32; 3]>, Kit) = match w.kind {
-        Kind::Merchant if w.fig == 0 => ([0.50, 0.27, 0.20], Some(([0.36, 0.25, 0.15], [0.58, 0.50, 0.37])), Some([0.30, 0.20, 0.14]), Kit::Load),
-        Kind::Merchant => ([0.40, 0.34, 0.24], Some(([0.34, 0.26, 0.17], [0.47, 0.35, 0.30])), None, Kit::None),
-        Kind::Pilgrim => ([0.60, 0.56, 0.46], Some(([0.46, 0.40, 0.28], [0.37, 0.42, 0.39])), Some([0.60, 0.52, 0.30]), Kit::Spear),
-        Kind::Tinker => ([0.36, 0.37, 0.40], Some(([0.27, 0.24, 0.21], [0.52, 0.50, 0.46])), None, Kit::None),
-        Kind::Peddler => ([0.46, 0.27, 0.44], Some(([0.34, 0.26, 0.17], [0.47, 0.35, 0.30])), Some([0.28, 0.16, 0.26]), Kit::None),
-        Kind::Courier => ([0.24, 0.34, 0.58], None, Some([0.16, 0.22, 0.38]), Kit::None),
-        Kind::Angler => ([0.30, 0.42, 0.28], Some(([0.30, 0.27, 0.20], [0.40, 0.44, 0.36])), Some([0.60, 0.52, 0.30]), Kit::Rod),
-        // Villagers wear the street's workaday colours, duller than the
-        // roster's livery, and carry nothing much: they live here.
+    let (tunic, role, kit) = match w.kind {
+        Kind::Merchant if w.fig == 0 => ([0.50, 0.27, 0.20], Role::Merchant, Kit::Load),
+        Kind::Merchant => ([0.40, 0.34, 0.24], Role::Merchant, Kit::None),
+        Kind::Pilgrim => ([0.60, 0.56, 0.46], Role::Pilgrim, Kit::Staff),
+        Kind::Tinker => ([0.36, 0.37, 0.40], Role::Tinker, Kit::None),
+        Kind::Peddler => ([0.46, 0.27, 0.44], Role::Peddler, Kit::None),
+        Kind::Courier => ([0.24, 0.34, 0.58], Role::Courier, Kit::None),
+        Kind::Angler => ([0.30, 0.42, 0.28], Role::Fisher, Kit::Rod),
+        // Villagers wear the street's workaday colours, a little duller
+        // than the roster's livery: they live here.
         Kind::Resident => {
-            let tunic = match (kk(0x9D0A) * 6.0) as u32 {
-                0 => [0.44, 0.36, 0.26],
-                1 => [0.33, 0.38, 0.30],
-                2 => [0.30, 0.34, 0.44],
-                3 => [0.48, 0.44, 0.38],
-                4 => [0.40, 0.30, 0.28],
-                _ => [0.36, 0.40, 0.42],
+            let tunic = match (kk(0x9D0A) * 9.0) as u32 {
+                0 => [0.48, 0.36, 0.24],
+                1 => [0.34, 0.44, 0.30],
+                2 => [0.30, 0.36, 0.52],
+                3 => [0.56, 0.50, 0.40],
+                4 => [0.52, 0.30, 0.28],
+                5 => [0.32, 0.46, 0.48],
+                6 => [0.58, 0.46, 0.24],
+                7 => [0.46, 0.32, 0.46],
+                _ => [0.40, 0.42, 0.44],
             };
-            let hat = (kk(0x9D0B) > 0.7).then(|| if kk(0x9D0C) > 0.5 { [0.60, 0.52, 0.30] } else { [tunic[0] * 0.55, tunic[1] * 0.55, tunic[2] * 0.58] });
-            let basket = (kk(0x9D0D) > 0.8).then_some(([0.46, 0.40, 0.28], [0.58, 0.50, 0.37]));
-            (tunic, basket, hat, Kit::None)
+            (tunic, Role::Townsfolk, Kit::None)
         }
     };
+    let look = dress(&kk, role, tunic);
     Folk {
         off,
         face: w.face,
-        step: w.walked / stride_of(tall) * TAU,
+        step: w.walked / stride_of(look.tall) * TAU,
         gait: if w.moving { 1.0 } else { 0.0 },
-        tall,
-        build: 0.88 + 0.26 * kk(0x9D02),
-        tunic,
-        trouser: [0.20 + 0.10 * kk(0x9D03), 0.18 + 0.09 * kk(0x9D04), 0.17 + 0.11 * kk(0x9D05)],
-        skin: match (kk(0x9D06) * 4.0) as u32 {
-            0 => [0.78, 0.64, 0.50],
-            1 => [0.66, 0.50, 0.36],
-            2 => [0.50, 0.36, 0.25],
-            _ => [0.71, 0.57, 0.43],
-        },
-        hair: match (kk(0x9D07) * 6.0) as u32 {
-            0 => [0.08, 0.06, 0.05],
-            1 => [0.19, 0.13, 0.09],
-            2 => [0.34, 0.22, 0.13],
-            3 => [0.46, 0.24, 0.11],
-            4 => [0.63, 0.50, 0.26],
-            _ => [0.58, 0.57, 0.54],
-        },
-        cut: 1 + (kk(0x9D08) * 4.0) as u8 % 4,
-        beard: (kk(0x9D09) * 3.0) as u8 % 3,
-        hat,
-        pack,
         kit,
-        work: 0.0,
+        ..look
     }
 }
 
@@ -3350,59 +3676,20 @@ fn watch_on(
             0.27 + 0.07 * kk(0x9C04),
             0.33 + 0.12 * kk(0x9C05),
         ];
-        let tall = FOLK_H * (0.94 + 0.12 * kk(0x9C06));
+        let look = dress(&kk, Role::Guard, tunic);
         Some(Guard {
             u,
             folk: Folk {
-                off: (0.0, 0.0),
                 face,
                 // The same gait the street walks: distance covered
-                // over `stride_of`, so a tall guard paces the walk in
-                // fewer steps exactly as a tall villager does.
-                step: walked / stride_of(tall) * TAU,
+                // over `stride_of`.
+                step: walked / stride_of(look.tall) * TAU,
                 // Dies away into the turn with the speed, so he stops
                 // marching on the spot at the turret.
                 gait: (sn.abs() * 1.4).min(1.0),
-                tall,
-                build: 0.92 + 0.18 * kk(0x9C08),
-                tunic,
                 trouser: [0.20, 0.19, 0.21],
-                // The same four the street uses, and for the same
-                // reason: the head is a third of the figure now, so a
-                // pale face is a large patch of near-white and the
-                // brighter set read as lamps on a parapet.
-                skin: match (kk(0x9C07) * 4.0) as u32 {
-                    0 => [0.78, 0.64, 0.50],
-                    1 => [0.66, 0.50, 0.36],
-                    2 => [0.50, 0.36, 0.25],
-                    _ => [0.71, 0.57, 0.43],
-                },
-                hair: match (kk(0x9C09) * 4.0) as u32 {
-                    0 => [0.08, 0.06, 0.05],
-                    1 => [0.19, 0.13, 0.09],
-                    2 => [0.34, 0.22, 0.13],
-                    _ => [0.46, 0.24, 0.11],
-                },
-                // Cropped or shaven, never a mop or a tail. The cap
-                // goes over it, so a long cut would be two pixels of
-                // hair escaping from under a helmet, and a watch is
-                // the one body of men in the village who would have
-                // been told to cut it.
-                cut: if kk(0x9C0A) < 0.18 { 0 } else { 1 },
-                beard: match kk(0x9C0B) {
-                    v if v < 0.55 => 0,
-                    v if v < 0.85 => 1,
-                    _ => 2,
-                },
-                // Nothing on the back. A guard on a four-foot walk is
-                // seen against the sky from below, and a pack on that
-                // silhouette reads as a hunchback rather than as kit.
-                pack: None,
-                // A steel cap on all of them, which is the cheapest
-                // pixel that separates the watch from the crowd.
-                hat: Some([0.44, 0.45, 0.48]),
                 kit,
-                work: 0.0,
+                ..look
             },
         })
     })
@@ -5028,321 +5315,334 @@ where
 
     /// A person, standing on this cell.
     ///
-    /// The proportions below are not a human's and are not meant to
-    /// be. Ten rendered pixels of height split the way a body really
-    /// splits leaves a head of one and a third pixels, and a head of
-    /// one and a third pixels can hold a skin tone and nothing else:
-    /// no hair, no beard, no face, no difference between the baker and
-    /// the smith. So the figure is cut the way a sprite artist cuts
-    /// one at this size, with the head taking a third of the whole,
-    /// which is the proportion a Pokemon or a Stardew villager uses
-    /// and for exactly this reason. Everything that identifies a
-    /// person lives above the shoulders, so that is where the pixels
-    /// go.
+    /// Cut as a chibi on purpose: a figure is ten rendered pixels tall,
+    /// and split the way a body really splits it leaves a head that can
+    /// hold a skin tone and nothing else. So the head takes nearly half
+    /// the height and is wider than the body under it, and everything
+    /// that tells one person from another (eyes, hair, hat, beard,
+    /// glasses) is spent there. The body is a short bell, the limbs are
+    /// stubs, and the hat or the hair is the silhouette.
     ///
-    /// The budget, in units of the figure's own height, with the
-    /// rendered pixels each band buys at the usual size beside it. One
-    /// world unit is 7.33 rendered pixels across and 8.60 up, and a
-    /// box's screen width is `(across + along) * 2 * 7.33`: across
-    /// alone is half of what a part costs, which is the sum that put
-    /// the head at five pixels wide on the first pass and made every
-    /// villager a mushroom.
+    /// In units of the figure's own height:
     ///
     /// ```text
-    ///   0.82 .. 1.00   hair (1.7 px), hat brim and crown over it
-    ///   0.64 .. 0.94   head (2.9 px), beard hung on its front
-    ///   0.47 .. 0.64   chest (1.6 px), arms out either side,
-    ///                  pack behind, 1.2 px proud of the back
-    ///   0.32 .. 0.47   waist (1.4 px)
-    ///   0.16 .. 0.32   thigh (1.5 px)
-    ///   0.00 .. 0.16   shin (1.5 px), darker, so it reads as a boot
+    ///   0.80 .. 1.035  hair or hat (see `CROWN`)
+    ///   0.48 .. 0.93   head, eyes at 0.64 .. 0.71
+    ///   0.29 .. 0.47   chest, arms either side, pack behind
+    ///   0.12 .. 0.29   hem, a dress or robe hangs lower
+    ///   0.00 .. 0.15   legs and shoes
     /// ```
     ///
-    /// which comes to about ten pixels tall and five across, plus the
-    /// two the top face of the hat or the hair adds to the silhouette.
-    ///
-    /// The leg is two blocks rather than one because `blk` only yaws:
-    /// it cannot tilt, so a one-piece leg can only slide back and
-    /// forth, which is a shuffle and not a stride. Offsetting the shin
-    /// further than the thigh fakes the bend at the knee, and the bend
-    /// is the whole reason a walk reads as a walk.
+    /// The eyes are not modelled: they are screen pixels pinned to the
+    /// face and kept two pixels apart however the head is turned, since
+    /// at any honest width the two of them land on the same pixel.
     fn person(&self, t: &mut Mesh, sh: &mut Mesh, f: &Folk) {
         let (ox, oz) = f.off;
-        // Feet on the ground they are actually standing on, not on the
-        // middle of the cell: a villager on a sloping street would
-        // otherwise be ankle deep in it on the uphill side.
+        // Feet on the ground they are actually standing on.
         let base = self.g(ox, oz);
         let s = f.tall;
         // Across and along scale with build, up never does.
         let w = s * f.build;
-        // Half-extents, floored at the rendered pixel. Across and
-        // along take `WIDE`, up takes `HIGH`: the ground plane is
-        // foreshortened at this pitch and the vertical is not, so the
-        // two floors are different numbers and guessing one from the
-        // other is how arms came out at half a pixel last time.
+        // Half-extents, floored at the rendered pixel.
         let ax = |v: f32| (v * w).max(Self::WIDE);
         let up = |v: f32| (v * s).max(Self::HIGH);
 
         let (fx, fz) = f.face;
         let (rx, rz) = (-fz, fx);
         let sn = f.step.sin();
-        // Bob, at twice the step rate: a walker rises on each leg, so
-        // two rises to the cycle. Sized at about one rendered pixel
-        // of travel, because anything under that is quantised away by
-        // the upscale and anything over it is a hop.
-        let bob = f.gait * 0.045 * s * (1.0 - (f.step * 2.0).cos());
-        // Weight shifts onto the stance leg once per pace, so this one
-        // is at the step rate. Half a pixel, which is as much as a
-        // four-pixel torso can take before it reads as a stagger.
-        let sway = f.gait * 0.055 * sn;
-        // Lean into the walk, proportional to height up the figure.
-        let lean = f.gait * 0.05;
+        // Bob, at twice the step rate: a walker rises on each leg. A
+        // touch bouncier than a real walk, which suits the proportions.
+        let bob = f.gait * 0.050 * s * (1.0 - (f.step * 2.0).cos());
+        // Weight onto the stance leg once per pace.
+        let sway = f.gait * 0.045 * sn;
+        let lean = f.gait * 0.04;
         // Place a part in the figure's own frame: `a` across, `u` up,
-        // `d` fore, all three as fractions of the standing height, and
-        // the two horizontals then taken through `build`.
+        // `d` fore, as fractions of the height, the horizontals taken
+        // through `build`.
         let at = |a: f32, u: f32, d: f32| {
-            let a = (a + if u > 0.3 { sway } else { 0.0 }) * w;
+            let a = (a + if u > 0.12 { sway } else { 0.0 }) * w;
             let d = (d + lean * u) * w;
-            [
-                ox + rx * a + fx * d,
-                base + bob + u * s,
-                oz + rz * a + fz * d,
-            ]
+            [ox + rx * a + fx * d, base + bob + u * s, oz + rz * a + fz * d]
         };
-        // How far a foot travels fore and aft. A leg is 0.32 of the
-        // figure, so this is a swing of about twenty degrees each way,
-        // and at this size it comes out as a pixel and a half of
-        // separation between the feet, which is all there is room for.
-        let swing = f.gait * 0.105;
+        let part = |t: &mut Mesh, a: f32, u: f32, d: f32, h: [f32; 3], col: [f32; 3]| {
+            self.blk(t, at(a, u, d), [ax(h[0]), up(h[1]), ax(h[2])], f.face, col);
+        };
+        // A part between two heights, which is how most of the head is
+        // easiest to write.
+        let span = |t: &mut Mesh, a: f32, lo: f32, hi: f32, d: f32, ha: f32, hd: f32, col: [f32; 3]| {
+            part(t, a, (lo + hi) * 0.5, d, [ha, (hi - lo) * 0.5, hd], col);
+        };
+        let mul = |c: [f32; 3], k: f32| [c[0] * k, c[1] * k, c[2] * k];
+        // How far a foot travels fore and aft.
+        let swing = f.gait * 0.10;
 
-        // Legs. Thigh and shin are offset by different amounts of the
-        // same swing, which is the knee.
+        // ---- legs, body, arms ----
+        let shoe = [0.20, 0.14, 0.10];
         for (i, sg) in [(0usize, -1.0f32), (1, 1.0)] {
             let sw = (f.step + i as f32 * std::f32::consts::PI).sin() * swing;
-            // The trailing leg is the one in shadow behind the other,
-            // so it is darkened a touch. At four pixels across that is
-            // the only thing separating two legs of the same colour.
-            let sh_mul = if sw * sg < 0.0 { 0.90 } else { 1.0 };
-            let col = [
-                f.trouser[0] * sh_mul,
-                f.trouser[1] * sh_mul,
-                f.trouser[2] * sh_mul,
-            ];
-            self.blk(
-                t,
-                at(sg * 0.075, 0.240, sw * 0.40),
-                [ax(0.062), up(0.080), ax(0.062)],
-                f.face,
-                col,
-            );
-            self.blk(
-                t,
-                at(sg * 0.075, 0.080, sw),
-                [ax(0.062), up(0.080), ax(0.066)],
-                f.face,
-                [col[0] * 0.74, col[1] * 0.74, col[2] * 0.80],
-            );
+            // The trailing leg is darkened a touch so two legs of one
+            // colour are still two.
+            let k = if sw * sg < 0.0 { 0.88 } else { 1.0 };
+            if f.skirt < 2 {
+                part(t, sg * 0.066, 0.100, sw * 0.6, [0.050, 0.055, 0.054], mul(f.trouser, k));
+            }
+            part(t, sg * 0.066, 0.024, sw + 0.020, [0.054, 0.024, 0.070], mul(shoe, k));
         }
-        // Waist, then chest. Two blocks, because one block the full
-        // height of a torso reads as a crate, and because the waist
-        // being narrower than the chest is the only taper there is
-        // room for.
-        self.blk(
-            t,
-            at(0.0, 0.395, 0.0),
-            [ax(0.126), up(0.075), ax(0.090)],
-            f.face,
-            [f.tunic[0] * 0.92, f.tunic[1] * 0.92, f.tunic[2] * 0.94],
-        );
-        self.blk(
-            t,
-            at(0.0, 0.555, 0.0),
-            [ax(0.145), up(0.082), ax(0.098)],
-            f.face,
-            [f.tunic[0] * 1.06, f.tunic[1] * 1.05, f.tunic[2] * 1.04],
-        );
-        // Arms, swinging against the legs, and set far enough out that
-        // they clear the chest by a whole pixel each side. An arm that
-        // only reaches the edge of the torso is not an arm, it is a
-        // darker stripe down the side of one.
-        //
-        // The working hand leaves the stride and goes where the tool
-        // is; the other arm carries on swinging, which is what keeps a
-        // working figure from reading as a frozen one. `Kit::hand`
-        // answers in the same figure frame `at` takes, so an arm and
-        // the thing it is holding come off one set of numbers instead
-        // of two that have to be kept in step by hand.
+        let tunic_lo = mul(f.tunic, 0.92);
+        match f.skirt {
+            0 => span(t, 0.0, 0.12, 0.29, 0.0, 0.138, 0.112, tunic_lo),
+            1 => span(t, 0.0, 0.06, 0.29, 0.0, 0.150, 0.124, tunic_lo),
+            _ => span(t, 0.0, 0.00, 0.29, 0.0, 0.156, 0.130, tunic_lo),
+        }
+        span(t, 0.0, 0.29, 0.47, 0.0, 0.120, 0.098, mul(f.tunic, 1.05));
+        if let Some(c) = f.apron {
+            // A flat panel a pixel proud of the hem, bib to knee.
+            let hem = if f.skirt == 0 { 0.112 } else { 0.126 };
+            let lo = if f.skirt == 0 { 0.14 } else { 0.08 };
+            let d = Self::WIDE / w;
+            span(t, 0.0, lo, 0.44, hem + d, 0.092, d * 0.6, c);
+        }
+        // Arms: a sleeve and a skin-coloured hand, set out from the
+        // chest so they clear it. The working hand leaves the stride
+        // and goes where the tool is: see `Kit::hand`.
         let hand = f.kit.hand(f.work);
         for (i, sg) in [(0usize, -1.0f32), (1, 1.0)] {
-            let sw = (f.step + (1 - i) as f32 * std::f32::consts::PI).sin() * swing * 0.75;
-            // `sg > 0.0` is the figure's own right, and every tool is
-            // held in that hand. `rise` rather than `up` because `up`
-            // is the half-extent closure and shadowing it here is how
-            // an arm ends up a pixel tall.
+            let sw = (f.step + (1 - i) as f32 * std::f32::consts::PI).sin() * swing * 0.8;
             let (across, rise, ahead) = match hand.filter(|_| sg > 0.0) {
                 Some(h) => h,
                 None => (ARM_OUT, ARM_UP, sw),
             };
-            self.blk(
-                t,
-                at(sg * across, rise, ahead),
-                [ax(0.052), up(0.092), ax(0.054)],
-                f.face,
-                [f.tunic[0] * 0.72, f.tunic[1] * 0.72, f.tunic[2] * 0.80],
-            );
+            part(t, sg * across, rise, ahead, [0.048, 0.068, 0.050], mul(f.tunic, 0.80));
+            part(t, sg * across, rise - 0.090, ahead + 0.01, [0.042, 0.028, 0.042], f.skin);
         }
-        // Pack, on the back and a little below the shoulder. It is
-        // built after the arms and before the head so it loses the
-        // depth test to neither, and it bounces against the body
-        // rather than with it: a load that rises exactly as fast as
-        // the person carrying it is painted on, and the lag is a
-        // quarter of the bob, which is the most a ten-pixel figure
-        // can show without the pack appearing to come loose.
-        if let Some((canvas, roll)) = f.pack {
-            let d = (0.070 * w).max(Self::WIDE);
-            let fore = -0.098 - d / w;
-            for (u, hy, hw, col) in [
-                (0.515, 0.088, 0.120, canvas),
-                (0.632, 0.030, 0.128, roll),
-            ] {
-                let mut c = at(0.0, u, fore);
-                c[1] -= bob * 0.25;
-                self.blk(t, c, [ax(hw), up(hy), d], f.face, col);
+        // On the back, bouncing a quarter of the bob behind the body.
+        let behind = |t: &mut Mesh, lo: f32, hi: f32, ha: f32, hd: f32, col: [f32; 3]| {
+            let mut c = at(0.0, (lo + hi) * 0.5, -0.098 - hd);
+            c[1] -= bob * 0.25;
+            self.blk(t, c, [ax(ha), up((hi - lo) * 0.5), ax(hd)], f.face, col);
+        };
+        match f.back {
+            Back::None => {}
+            Back::Pack(canvas, roll) => {
+                behind(t, 0.20, 0.42, 0.110, 0.070, canvas);
+                behind(t, 0.42, 0.48, 0.126, 0.050, roll);
+            }
+            Back::Basket => {
+                behind(t, 0.22, 0.46, 0.118, 0.085, [0.60, 0.45, 0.24]);
+                behind(t, 0.46, 0.50, 0.090, 0.060, [0.36, 0.54, 0.26]);
             }
         }
-        // Head. A third of the figure, and the head counter-bobs: it
-        // keeps a little of its own level while the body rises under
-        // it, which is what a real head does and what stops the whole
-        // figure looking like it is on a spring.
-        let nod = f.gait * 0.010 * (1.0 - (f.step * 2.0).cos());
-        let hy = 0.780 - nod;
-        self.blk(
-            t,
-            at(0.0, hy, 0.0),
-            [ax(0.118), up(0.150), ax(0.108)],
-            f.face,
-            f.skin,
-        );
-        // A horizontal band of the head, floored at a rendered pixel.
-        // Everything above the shoulders is built as bands rather than
-        // as boxes, because the head is three pixels tall and a band
-        // is the only unit of detail that fits in it.
-        let band = |lo: f32, hi: f32| ((lo + hi) * 0.5 - nod, up((hi - lo) * 0.5));
-        // Hair. The cap stops under the brim when there is a hat over
-        // it, so a hatted villager still shows hair at the sides
-        // instead of the hat eating the only mark they have.
-        let top = if f.hat.is_some() { 0.945 } else { 0.995 };
-        let dark = [f.hair[0] * 0.80, f.hair[1] * 0.80, f.hair[2] * 0.84];
-        if f.cut != 0 {
-            // The mop comes further down the skull than the crop, so
-            // it covers the brow and the crop does not. One number,
-            // and it is the whole difference between the two reads.
-            // Neither may come below 0.79: under the hair and above
-            // the collar there is a band of face a pixel and a bit
-            // tall, and a cut that eats it leaves a head with nothing
-            // in it but hair.
-            let lo = if f.cut == 2 { 0.790 } else { 0.825 };
-            let (c, h) = band(lo, top);
-            self.blk(
-                t,
-                at(0.0, c, 0.0),
-                [ax(0.130), h, ax(0.120)],
-                f.face,
-                f.hair,
-            );
+        if let Some(c) = f.scarf {
+            // A collar under the chin and a tail down the chest, which
+            // is the part that shows under so big a head.
+            span(t, 0.0, 0.42, 0.49, 0.0, 0.140, 0.116, c);
+            span(t, 0.060, 0.26, 0.43, 0.110, 0.034, 0.020, mul(c, 0.86));
         }
-        if f.cut == 2 {
-            // A fringe: a pixel of hair hung on the front of the face
-            // under the mop. Stood proud by a whole pixel or it loses
-            // the depth test against the brow it is drawn on.
-            let (c, h) = band(0.768, 0.832);
-            self.blk(
-                t,
-                at(0.0, c, 0.108 + Self::WIDE / w * 0.5),
-                [ax(0.112), h, Self::WIDE],
-                f.face,
-                dark,
-            );
+
+        // ---- head ----
+        // It keeps a little of its own level while the body rises under
+        // it, which reads as a nod rather than a spring.
+        let nod = f.gait * 0.014 * (1.0 - (f.step * 2.0).cos());
+        const HA: f32 = 0.200;
+        const HD: f32 = 0.180;
+        let span_h = |t: &mut Mesh, a: f32, lo: f32, hi: f32, d: f32, ha: f32, hd: f32, col: [f32; 3]| {
+            span(t, a, lo - nod, hi - nod, d, ha, hd, col);
+        };
+        // Two crossed boxes, so the vertical corners are cut and the
+        // head reads round rather than as a crate.
+        span_h(t, 0.0, 0.50, 0.93, 0.0, HA, HD - 0.035, f.skin);
+        span_h(t, 0.0, 0.50, 0.93, 0.0, HA - 0.035, HD, f.skin);
+        // Chin, a little narrower, so the jaw is not a box corner.
+        span_h(t, 0.0, 0.48, 0.52, 0.0, HA - 0.04, HD - 0.03, f.skin);
+
+        // Hair. A shell over the back and sides that stops short of the
+        // face, a cap over the crown, and whatever the cut adds. Under
+        // a hat only the parts below the brim are built.
+        let hair = f.hair;
+        let dark = mul(hair, 0.82);
+        let hatted = f.hat != Hat::None;
+        let lo = match f.cut {
+            Cut::Bald => 0.62,
+            Cut::Crop | Cut::Tuft | Cut::Tail | Cut::Bun => 0.70,
+            Cut::Bob | Cut::Pigtails => 0.58,
+            Cut::Long => 0.40,
+        };
+        let top = if hatted { 0.86 } else { 0.965 };
+        if f.cut == Cut::Bald {
+            // A ring round the back, below the crown.
+            span_h(t, 0.0, 0.62, 0.78, -0.07, HA + 0.02, HD - 0.05, hair);
+        } else {
+            span_h(t, 0.0, lo, top, -0.05, HA + 0.022, HD - 0.02, hair);
+            if !hatted {
+                span_h(t, 0.0, 0.85, 0.975, -0.008, HA + 0.022, HD + 0.022, hair);
+            }
         }
-        if f.cut == 3 {
-            // Long: a fall down the back of the head to the shoulder.
-            // Behind the head, so it is pure silhouette from the front
-            // and the whole shape from behind.
-            let (c, h) = band(0.570, 0.900);
-            let d = (0.055 * w).max(Self::WIDE);
-            // Trails, and swings a little against the pace. Hair is
-            // the one part of a person that is not rigid, so it is
-            // the cheapest place to buy some.
-            let trail = f.gait * (0.028 + 0.012 * sn);
-            self.blk(
-                t,
-                at(0.0, c, -0.108 - d / w * 0.6 - trail),
-                [ax(0.120), h, d],
-                f.face,
-                dark,
-            );
+        match f.cut {
+            Cut::Bob | Cut::Pigtails if !hatted => {
+                // A fringe over the brow, a pixel proud of it.
+                let d = Self::WIDE / w;
+                span_h(t, 0.0, 0.78, 0.86, HD + d, HA - 0.02, d * 0.7, dark);
+            }
+            Cut::Bun if !hatted => span_h(t, 0.0, 0.955, 1.030, -0.05, 0.075, 0.072, dark),
+            Cut::Tuft if !hatted => span_h(t, 0.0, 0.955, 1.030, 0.09, 0.060, 0.060, hair),
+            Cut::Tail => span_h(t, 0.0, 0.60, 0.84, -(HD + 0.07), 0.050, 0.050, dark),
+            _ => {}
         }
-        if f.cut == 4 {
-            // Tied back: one small knot behind the crown. The point of
-            // it is the notch it puts in the silhouette, so it is set
-            // clear of the skull rather than flush with it.
-            let (c, h) = band(0.820, 0.952);
-            let d = (0.058 * w).max(Self::WIDE);
-            self.blk(
-                t,
-                at(0.0, c, -0.108 - d / w * 0.85),
-                [ax(0.060), h, d],
-                f.face,
-                dark,
-            );
+        if f.cut == Cut::Pigtails {
+            for sg in [-1.0f32, 1.0] {
+                span_h(t, sg * (HA + 0.055), 0.54, 0.72, -0.03, 0.045, 0.050, dark);
+            }
         }
-        if f.beard != 0 {
-            // Hung on the front of the jaw, and lighter than the hair:
-            // a beard catches the light from below the brow that the
-            // scalp does not, and at three pixels of head the only way
-            // to say "this is a different thing" is value.
-            let bc = [
-                (f.hair[0] * 1.15 + 0.05).min(1.0),
-                (f.hair[1] * 1.15 + 0.05).min(1.0),
-                (f.hair[2] * 1.12 + 0.05).min(1.0),
-            ];
-            let (lo, hi, wide) = if f.beard == 2 {
-                (0.598, 0.726, 0.130)
-            } else {
-                (0.632, 0.716, 0.092)
+        // Beard, hung on the jaw and lighter than the hair: at this size
+        // the only way to say "a different thing" is value.
+        let bc = [
+            (hair[0] * 1.15 + 0.05).min(1.0),
+            (hair[1] * 1.15 + 0.05).min(1.0),
+            (hair[2] * 1.12 + 0.05).min(1.0),
+        ];
+        match f.beard {
+            1 => span_h(t, 0.0, 0.46, 0.56, HD - 0.02, 0.100, 0.050, bc),
+            2 => {
+                span_h(t, 0.0, 0.42, 0.61, HD - 0.04, HA - 0.015, 0.080, bc);
+            }
+            3 => {
+                let d = Self::WIDE / w;
+                span_h(t, 0.0, 0.575, 0.615, HD + d, 0.090, d * 0.7, bc);
+            }
+            _ => {}
+        }
+        self.hat(t, f, &span_h, HA, HD);
+
+        // ---- face ----
+        // Screen pixels, only when the face is towards the camera.
+        if fx * TOCAM.x + fz * TOCAM.z > 0.08 {
+            let eu = 0.672 - nod;
+            let l = at(-0.085, eu, HD);
+            let r = at(0.085, eu, HD);
+            let (lx, ly, lz) = self.p(l[0], l[1], l[2]);
+            let (rx_, ry, rz_) = self.p(r[0], r[1], r[2]);
+            let (mx, my, mz) = ((lx + rx_) * 0.5, (ly + ry) * 0.5, (lz + rz_) * 0.5);
+            let (dx, dy) = (rx_ - lx, ry - ly);
+            let len = (dx * dx + dy * dy).sqrt().max(1e-4);
+            // Two pixels between centres, which is one pixel of face
+            // between the eyes; never wider than three.
+            let sep = len.clamp(2.0, 3.0);
+            let (ux, uy) = (dx / len * sep * 0.5, dy / len * sep * 0.5);
+            let n = V3::new(fx, 0.3, fz).norm();
+            let lit = |c: [f32; 3]| (self.shade)(n, c, self.occ);
+            // Whole pixels, snapped: an unsnapped one-pixel square on a
+            // pixel edge fills two, and two eyes so widened meet.
+            // Depth follows the face plane down the screen: the face
+            // leans back from the eye, so a flat depth loses the top row
+            // of an eye to the brow above it.
+            let hi = at(0.0, eu + 0.1, HD);
+            let (_, hy, hz) = self.p(hi[0], hi[1], hi[2]);
+            let slope = if (hy - my).abs() > 1e-3 { (hz - mz) / (hy - my) } else { 0.0 };
+            let z = |y: f32| mz + (y - my) * slope;
+            let cell = |t: &mut Mesh, x: f32, y: f32, cw: f32, ch: f32, col: [f32; 3], bias: f32| {
+                let (x0, y0, x1, y1) = (x + 0.05, y + 0.05, x + cw - 0.05, y + ch - 0.05);
+                t.quad_bias([(x0, y0, z(y0)), (x1, y0, z(y0)), (x1, y1, z(y1)), (x0, y1, z(y1))], col, bias);
             };
-            let (c, h) = band(lo, hi);
-            let d = (0.065 * w).max(Self::WIDE);
-            self.blk(
-                t,
-                at(0.0, c, 0.108 + d / w * 0.55),
-                [ax(wide), h, d],
-                f.face,
-                bc,
-            );
-        }
-        if let Some(hc) = f.hat {
-            // Brim and crown. The brim is what reads at a distance, so
-            // it is the wide one, and the crown is kept under 1.02 of
-            // the standing height so a hatted villager still clears a
-            // door head: see `FOLK_H`.
-            self.blk(
-                t,
-                at(0.0, 0.952, 0.0),
-                [ax(0.150), Self::HIGH, ax(0.142)],
-                f.face,
-                [hc[0] * 0.94, hc[1] * 0.94, hc[2] * 0.96],
-            );
-            self.blk(
-                t,
-                at(0.0, 0.988, 0.0),
-                [ax(0.100), up(0.038), ax(0.095)],
-                f.face,
-                hc,
-            );
+            // Ordered on screen: facing the camera, the figure's own
+            // right is the screen's left.
+            let (ux, uy) = if ux < 0.0 { (-ux, -uy) } else { (ux, uy) };
+            let lc = (mx - ux).floor();
+            let rc = (mx + ux).floor().max(lc + 2.0);
+            let lr = (my - uy - 0.5).floor();
+            let rr = (my + uy - 0.5).floor();
+            // Cheeks only near full face, or they land off the head.
+            let cheeks = len > 2.2;
+            if f.glasses {
+                // A dark frame across both eyes with a glint in each.
+                let fr = lr.min(rr);
+                cell(t, lc, fr, rc - lc + 1.0, 2.0, lit([0.10, 0.08, 0.08]), -0.02);
+                cell(t, lc, lr, 1.0, 1.0, lit([0.92, 0.94, 0.96]), -0.03);
+                cell(t, rc, rr, 1.0, 1.0, lit([0.92, 0.94, 0.96]), -0.03);
+            } else {
+                let ink = lit([0.06, 0.05, 0.06]);
+                cell(t, lc, lr, 1.0, 2.0, ink, -0.02);
+                cell(t, rc, rr, 1.0, 2.0, ink, -0.02);
+                // Cheeks, a pixel out and down from each eye.
+                if f.beard == 0 && cheeks {
+                    let blush = lit([0.92, 0.52, 0.48]);
+                    cell(t, lc - 1.0, lr + 2.0, 1.0, 1.0, blush, -0.02);
+                    cell(t, rc + 1.0, rr + 2.0, 1.0, 1.0, blush, -0.02);
+                }
+            }
         }
         self.tool(t, f, &at, s, w);
-        self.lozenge(sh, ox, oz, 0.16 * w, 0.95 * s, 0.14 * w, 0.9);
+        self.lozenge(sh, ox, oz, 0.17 * w, 0.95 * s, 0.21 * w, 0.9);
+    }
+
+    /// The hat, if any, over `person`'s head. `span_h` is the head's
+    /// own part builder (across, low, high, fore, half across, half
+    /// along, colour), so a hat nods with the head under it.
+    fn hat<S>(&self, t: &mut Mesh, f: &Folk, span_h: &S, ha: f32, hd: f32)
+    where
+        S: Fn(&mut Mesh, f32, f32, f32, f32, f32, f32, [f32; 3]),
+    {
+        let c = f.hat_rgb;
+        let mul = |c: [f32; 3], k: f32| [c[0] * k, c[1] * k, c[2] * k];
+        let thin = 0.012;
+        match f.hat {
+            Hat::None => {}
+            Hat::Straw => {
+                span_h(t, 0.0, 0.870, 0.870 + thin, 0.0, 0.320, 0.300, mul(c, 0.96));
+                span_h(t, 0.0, 0.875, 0.985, 0.0, 0.205, 0.188, c);
+            }
+            Hat::Cap => {
+                span_h(t, 0.0, 0.830, 0.975, -0.005, ha + 0.022, hd + 0.020, c);
+                span_h(t, 0.0, 0.830, 0.830 + thin, hd + 0.08, 0.150, 0.080, mul(c, 0.78));
+            }
+            Hat::Hood | Hat::Bonnet => {
+                let bonnet = f.hat == Hat::Bonnet;
+                let top = if bonnet { 0.975 } else { 0.995 };
+                let fore = if bonnet { hd + 0.07 } else { hd + 0.03 };
+                // Shell down the back to the shoulders, open at the face,
+                // and a rim over the brow.
+                span_h(t, 0.0, 0.48, top - 0.02, -0.05, ha + 0.045, hd, c);
+                let back = -(hd + 0.05);
+                span_h(t, 0.0, 0.875, top, (back + fore) * 0.5, ha + 0.045, (fore - back) * 0.5, mul(c, 1.06));
+                if bonnet {
+                    // A ribbon under the chin.
+                    span_h(t, 0.0, 0.47, 0.50, 0.04, 0.120, hd - 0.02, mul(c, 0.80));
+                } else {
+                    // The point, trailing.
+                    span_h(t, 0.0, 0.88, 0.99, -(hd + 0.10), 0.060, 0.055, mul(c, 0.92));
+                }
+            }
+            Hat::Brim => {
+                span_h(t, 0.0, 0.880, 0.880 + thin, 0.0, 0.340, 0.320, mul(c, 0.92));
+                span_h(t, 0.0, 0.885, 0.965, 0.0, 0.170, 0.155, c);
+                span_h(t, 0.0, 0.965, CROWN, -0.020, 0.105, 0.095, mul(c, 1.06));
+            }
+            Hat::Helm => {
+                span_h(t, 0.0, 0.800, 0.955, 0.0, ha + 0.026, hd + 0.026, c);
+                span_h(t, 0.0, 0.955, 1.010, 0.0, 0.140, 0.130, mul(c, 1.08));
+                span_h(t, 0.0, 0.795, 0.825, 0.0, ha + 0.040, hd + 0.040, mul(c, 0.80));
+                if f.hat_rgb != STEEL {
+                    // A miner's lamp on the brow.
+                    span_h(t, 0.0, 0.800, 0.880, hd + 0.05, 0.060, 0.030, [1.0, 0.88, 0.50]);
+                }
+            }
+            Hat::Knit => {
+                span_h(t, 0.0, 0.820, 0.985, -0.005, ha + 0.024, hd + 0.024, c);
+                span_h(t, 0.0, 0.812, 0.860, -0.005, ha + 0.036, hd + 0.036, mul(c, 0.80));
+                span_h(t, 0.0, 0.985, CROWN, -0.010, 0.052, 0.050, mul(c, 1.18));
+            }
+            Hat::Toque => {
+                span_h(t, 0.0, 0.840, 0.900, 0.0, ha + 0.012, hd + 0.012, mul(c, 0.94));
+                span_h(t, 0.0, 0.900, CROWN, -0.010, ha + 0.055, hd + 0.045, c);
+            }
+            Hat::Kerchief => {
+                span_h(t, 0.0, 0.800, 0.975, -0.005, ha + 0.025, hd + 0.020, c);
+                span_h(t, 0.0, 0.760, 0.840, -(hd + 0.06), 0.050, 0.040, mul(c, 0.86));
+            }
+            Hat::Bucket => {
+                span_h(t, 0.0, 0.845, 0.990, -0.005, ha + 0.020, hd + 0.020, c);
+                span_h(t, 0.0, 0.835, 0.835 + thin * 1.6, 0.0, ha + 0.075, hd + 0.075, mul(c, 0.82));
+            }
+        }
     }
 
     /// Whatever is in the working hand, drawn in the figure's own
@@ -5517,6 +5817,26 @@ where
                     f.face,
                     [0.62, 0.56, 0.40],
                 );
+            }
+            Kit::Staff => {
+                // Planted ahead and a little out, knob over the head.
+                let fwd = 0.14 + 0.05 * f.step.sin() * f.gait;
+                let foot = at(out + 0.050, -0.02, fwd);
+                let tip = at(out + 0.040, 1.06, fwd + 0.02);
+                self.limb(t, foot, tip, W, ash);
+                self.limb(t, at(out + 0.040, 0.98, fwd + 0.02), at(out + 0.040, 1.10, fwd + 0.02), W * 1.9, lit([0.42, 0.30, 0.18]));
+            }
+            Kit::Axe | Kit::Pick => {
+                // Shouldered upright beside the head, which on a figure
+                // this top-heavy is the only place a tool still shows.
+                let side = out + 0.10;
+                let top = at(side, 1.00, 0.02);
+                self.limb(t, at(out + 0.02, hu - 0.14, hd), top, W, ash);
+                if f.kit == Kit::Pick {
+                    self.limb(t, at(side, 0.95, -0.16), at(side, 0.95, 0.20), W * 1.3, iron);
+                } else {
+                    self.limb(t, at(side, 0.96, 0.02), at(side + 0.14, 0.93, 0.02), W * 2.6, iron);
+                }
             }
             Kit::Ladle => {
                 // Short, worked close in front of the body, and
@@ -11930,7 +12250,7 @@ pub fn render_into(
         // is handed to the site as its ground so the figure's feet,
         // the slope it corrects for and the shadow it throws all agree
         // about what it is standing on.
-        if let Some(tint) = who.map(|n| folk_rgb(n.render_color())) {
+        if let Some((tint, role)) = who.map(|n| (folk_rgb(n.render_color()), Role::of_npc(&n.id))) {
             let walk_at = |x: f32, z: f32| stand(x, z, x.floor() as i32, z.floor() as i32);
             let site = Site {
                 cam: &cam,
@@ -11953,7 +12273,7 @@ pub fn render_into(
                 turn: SOUTH,
             };
             let job = chore_at(wx, wy, dx, dy, &tiles, &at, world.dim);
-            site.person(&mut *t, sh, &folk_at(wx, wy, wave, tint, job));
+            site.person(&mut *t, sh, &folk_at(wx, wy, wave, tint, job, role));
         }
         // And the people out on the roads, who carry their own position
         // within the cell: see `walker_folk`.
@@ -18523,24 +18843,21 @@ pub fn render_into(
                     trouser: [0.26, 0.23, 0.22],
                     skin: [0.84, 0.72, 0.56],
                     // Fixed, and the one figure in the world that
-                    // never rerolls: the player has to be the same
-                    // person in every town he walks into.
+                    // never rerolls. The bucket hat is his alone, and
+                    // with the red coat, the mustard scarf and the
+                    // pack it picks him out of any crowd.
                     hair: [0.24, 0.15, 0.09],
-                    // Cropped, not a mop. He is the one figure the
-                    // player looks at every frame, and the mop takes
-                    // the brow with it: on him it is worth the pixel
-                    // of face the shorter cut leaves showing.
-                    cut: 1,
+                    cut: Cut::Crop,
                     beard: 0,
-                    hat: None,
-                    // Always, and it is the one thing that picks him
-                    // out of a crowd he is otherwise cut from: every
-                    // other pack in the world is on someone standing
-                    // still.
-                    pack: Some(([0.33, 0.25, 0.17], [0.52, 0.44, 0.32])),
+                    hat: Hat::Bucket,
+                    hat_rgb: [0.24, 0.54, 0.56],
+                    scarf: Some([0.86, 0.66, 0.22]),
+                    apron: None,
+                    glasses: false,
+                    skirt: 0,
+                    back: Back::Pack([0.33, 0.25, 0.17], [0.52, 0.44, 0.32]),
                     // The player's own tackle is drawn after the
-                    // objects, out of `marks.cast`, and is a great
-                    // deal more than a stick: see the rod section.
+                    // objects, out of `marks.cast`: see the rod section.
                     kit: Kit::None,
                     work: 0.0,
                 },
@@ -22305,7 +22622,7 @@ mod tests {
             let (mut lo, mut hi) = (f32::MAX, 0.0f32);
             let mut moved = 0.0f32;
             for i in 0..10000 {
-                let f = folk_at(cell.0, cell.1, i as f32 * 0.0008, [0.5, 0.5, 0.5], None);
+                let f = folk_at(cell.0, cell.1, i as f32 * 0.0008, [0.5, 0.5, 0.5], None, Role::Townsfolk);
                 if let Some((ps, po)) = prev {
                     let d = ((f.off.0 - po.0).powi(2) + (f.off.1 - po.1).powi(2)).sqrt();
                     // The phase only ever runs forwards; a backwards
@@ -22328,7 +22645,7 @@ mod tests {
             if moved < 0.5 {
                 // A stander, who must not be pacing on the spot.
                 standers += 1;
-                let f = folk_at(cell.0, cell.1, 7.3, [0.5, 0.5, 0.5], None);
+                let f = folk_at(cell.0, cell.1, 7.3, [0.5, 0.5, 0.5], None, Role::Townsfolk);
                 assert_eq!(f.step, 0.0, "a stander at {cell:?} is walking on the spot");
                 assert_eq!(f.gait, 0.0, "a stander at {cell:?} has a stride");
                 continue;
@@ -22340,7 +22657,7 @@ mod tests {
             );
             // And the rate is the one the stride length asks for.
             let want = std::f32::consts::TAU
-                / (0.46 * folk_at(cell.0, cell.1, 1.0, [0.5; 3], None).tall);
+                / (0.46 * folk_at(cell.0, cell.1, 1.0, [0.5; 3], None, Role::Townsfolk).tall);
             assert!(
                 (lo - want).abs() < want * 0.06,
                 "stride at {cell:?} is {lo} radians a tile, wanted {want}"
@@ -22369,11 +22686,9 @@ mod tests {
         let mut tallest = 0.0f32;
         for x in 0..64 {
             for y in 0..64 {
-                let f = folk_at(x * 7, y * 11, 3.0, [0.5, 0.5, 0.5], None);
-                // 1.026 is the top of the hat crown in `person`, in
-                // units of the standing height.
-                let top = f.tall * if f.hat.is_some() { 1.026 } else { 1.0 };
-                tallest = tallest.max(top);
+                let f = folk_at(x * 7, y * 11, 3.0, [0.5, 0.5, 0.5], None, Role::Townsfolk);
+                assert!(f.crown() <= CROWN);
+                tallest = tallest.max(f.tall * CROWN);
             }
         }
         assert!(
@@ -22526,6 +22841,146 @@ mod tests {
         let (c, a, g) = crate::gametime::sun_light(secs);
         let ch = |c: u8| (255.0 + (c as f32 - 255.0) * a.clamp(0.0, 1.0)) / 255.0 * g.clamp(0.05, 2.0);
         (ch(c.0), ch(c.1), ch(c.2))
+    }
+
+    /// People drawn through `Site::person` on their own, for checking a
+    /// figure and counting what it costs.
+    fn folk_mesh(f: &Folk, cam: &Cam, at: (f32, f32)) -> Mesh {
+        let shade = |n: V3, c: [f32; 3], _occ: f32| {
+            let l = V3::new(-0.4, 0.8, 0.45).norm();
+            let k = 0.55 + 0.55 * n.dot(l).max(0.0);
+            [c[0] * k, c[1] * k, c[2] * k]
+        };
+        let ground = |_: f32, _: f32| 0.0f32;
+        let site = Site {
+            cam,
+            shade: &shade,
+            ground: &ground,
+            cx: at.0,
+            cz: at.1,
+            gy: 0.0,
+            wx: 0,
+            wy: 0,
+            occ: 0.0,
+            wave: 0.0,
+            detail: true,
+            throw: Throw { dx: 0.0, dz: 1.0, reach: 1.0, stretch: 1.0, soft: 0.0 },
+            shadow: 0.0,
+            turn: SOUTH,
+        };
+        let mut m = Mesh::default();
+        site.person(&mut m, &mut Mesh::default(), f);
+        m
+    }
+
+    /// Every look the dresser makes, each role in four facings and a
+    /// walking frame, to `FISHCLI_DUMP/lineup.ppm` at six times size. Also
+    /// prints triangles per figure.
+    #[test]
+    #[ignore]
+    fn dump_lineup() {
+        let roles = [
+            Role::Townsfolk, Role::Townsfolk, Role::Townsfolk, Role::Townsfolk, Role::Townsfolk, Role::Townsfolk,
+            Role::Smith, Role::Monger, Role::Fisher, Role::Sailor, Role::Cleric, Role::Cook, Role::Miner,
+            Role::Woodsman, Role::Scholar, Role::Elder, Role::Witch, Role::Kid, Role::Guard, Role::Merchant,
+            Role::Pilgrim, Role::Tinker, Role::Peddler, Role::Courier,
+        ];
+        let tints = [[0.62, 0.22, 0.20], [0.28, 0.48, 0.26], [0.24, 0.32, 0.58], [0.72, 0.60, 0.24], [0.52, 0.26, 0.50], [0.24, 0.52, 0.54]];
+        let mut cast: Vec<Folk> = roles
+            .iter()
+            .enumerate()
+            .map(|(i, &r)| {
+                let k = |s: u32| r01(i as i32 * 13 + 5, 77, s);
+                let mut f = dress(&k, r, tints[i % tints.len()]);
+                f.kit = match r {
+                    Role::Guard => Kit::Spear,
+                    Role::Fisher => Kit::Rod,
+                    Role::Smith => Kit::Hammer,
+                    _ => f.kit,
+                };
+                f
+            })
+            .collect();
+        // The player, as `render_into` dresses him.
+        let mut me = dress(&|_| 0.5, Role::Townsfolk, [0.72, 0.29, 0.25]);
+        me.tall = FOLK_H;
+        me.build = 1.0;
+        me.skin = [0.84, 0.72, 0.56];
+        me.hair = [0.24, 0.15, 0.09];
+        me.cut = Cut::Crop;
+        me.beard = 0;
+        me.hat = Hat::Bucket;
+        me.hat_rgb = [0.24, 0.54, 0.56];
+        me.scarf = Some([0.86, 0.66, 0.22]);
+        me.apron = None;
+        me.glasses = false;
+        me.skirt = 0;
+        me.back = Back::Pack([0.33, 0.25, 0.17], [0.52, 0.44, 0.32]);
+        cast.push(me);
+        // Facing the camera, south, east, away, and walking south.
+        let rows: [((f32, f32), f32); 5] = [((0.7071, 0.7071), 0.0), (SOUTH, 0.0), ((1.0, 0.0), 0.0), ((0.0, -1.0), 0.0), (SOUTH, 1.0)];
+        let (lw, lh) = (cast.len() as i32 * 22 + 20, rows.len() as i32 * 26 + 10);
+        let scale = TILE_PX / RES_DIV as f32 / std::f32::consts::SQRT_2;
+        let cam = Cam::new(lw as f32, lh as f32, scale, V3::new(0.0, 0.0, 0.0));
+        let mut col = vec![[0.55f32, 0.50, 0.42]; (lw * lh) as usize];
+        let mut dep = vec![f32::MAX; (lw * lh) as usize];
+        let mut most = 0;
+        for (r, (face, gait)) in rows.iter().enumerate() {
+            for (i, f) in cast.iter().enumerate() {
+                // Place on screen by solving for the ground point under
+                // a pixel: x across, row down.
+                let (sx, sy) = (14.0 + i as f32 * 22.0 - lw as f32 * 0.5, 22.0 + r as f32 * 26.0 - lh as f32 * 0.5);
+                // Screen x is (x - z) * c * scale, screen y is (x + z) * c * sin(pitch) * scale.
+                let c = std::f32::consts::FRAC_1_SQRT_2 * scale;
+                let (u, v) = (sx / c, sy / (c * PITCH.sin()));
+                let at = ((u + v) * 0.5, (v - u) * 0.5);
+                let f = Folk { face: *face, gait: *gait, step: 0.9, work: 1.0, ..*f };
+                let m = folk_mesh(&f, &cam, at);
+                if r == 0 {
+                    println!("{:?} hat {} tris {}", roles.get(i).copied().unwrap_or(Role::Townsfolk), f.hat as u8, m.v.len());
+                }
+                most = most.max(m.v.len());
+                for p in m.v.iter().filter(|p| p.alpha < 0.0) {
+                    let (a, b, c) = (p.a, p.b, p.c);
+                    let area = (b.0 - a.0) * (c.1 - a.1) - (b.1 - a.1) * (c.0 - a.0);
+                    if area.abs() < 1e-6 {
+                        continue;
+                    }
+                    let x0 = a.0.min(b.0).min(c.0).floor().max(0.0) as i32;
+                    let x1 = (a.0.max(b.0).max(c.0).ceil() as i32).min(lw - 1);
+                    let y0 = a.1.min(b.1).min(c.1).floor().max(0.0) as i32;
+                    let y1 = (a.1.max(b.1).max(c.1).ceil() as i32).min(lh - 1);
+                    for y in y0..=y1 {
+                        for x in x0..=x1 {
+                            let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+                            let w0 = ((b.0 - px) * (c.1 - py) - (b.1 - py) * (c.0 - px)) / area;
+                            let w1 = ((c.0 - px) * (a.1 - py) - (c.1 - py) * (a.0 - px)) / area;
+                            let w2 = 1.0 - w0 - w1;
+                            if w0 < 0.0 || w1 < 0.0 || w2 < 0.0 {
+                                continue;
+                            }
+                            let d = a.2 * w0 + b.2 * w1 + c.2 * w2 + p.bias;
+                            let k = (y * lw + x) as usize;
+                            if d <= dep[k] + 1e-3 {
+                                dep[k] = d;
+                                col[k] = p.rgb;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        println!("most tris in one figure: {most}");
+        let z = 6;
+        let mut out = format!("P6\n{} {}\n255\n", lw * z, lh * z).into_bytes();
+        for y in 0..lh * z {
+            for x in 0..lw * z {
+                let c = col[((y / z) * lw + x / z) as usize];
+                out.extend(c.map(|v| (v.clamp(0.0, 1.0).powf(1.0 / 1.6) * 255.0) as u8));
+            }
+        }
+        let dir = std::env::var("FISHCLI_DUMP").unwrap_or_else(|_| "/tmp".into());
+        std::fs::write(format!("{dir}/lineup.ppm"), out).unwrap();
     }
 
     /// One frame of anywhere, for looking at. `FISHCLI_VIEW=x,y,hour,phase`

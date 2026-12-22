@@ -90,7 +90,8 @@ fn hull(world: &World, x: i32, y: i32) -> Option<Hull> {
     // cell, so the box follows them rather than the cell's middle.
     if let Some(w) = world.person_on(x, y).filter(|_| surface) {
         let (px, pz) = w.pos;
-        return Some(boxed(world, (x, y), px - 0.3, pz - 0.3, px + 0.3, pz + 0.3, 1.25));
+        // Wide enough for a brim, which overhangs the chibi body.
+        return Some(boxed(world, (x, y), px - 0.34, pz - 0.34, px + 0.34, pz + 0.34, 1.25));
     }
     if surface && is_building(t) {
         if let Some(b) = crate::world::build_at(x, y, world.seed) {
