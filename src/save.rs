@@ -257,6 +257,9 @@ pub struct SaveData {
     /// made their one trade, by party: see `wayfarer`.
     #[serde(default)]
     pub wayfarers_dealt: Vec<u64>,
+    /// Camp set, pitched camp, P.D.S., dishes and meal boosts.
+    #[serde(default)]
+    pub camp: crate::camp::Camp,
 }
 
 fn default_stamina() -> f32 {

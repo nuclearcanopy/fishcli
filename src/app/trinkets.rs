@@ -68,6 +68,7 @@ impl App {
         let p = &self.player;
         effects::total(stat, ctx, &p.accessories.tracker, p.accessories.active().chain(p.wardrobe.active()))
             + self.finds.boost(stat, ctx.secs)
+            + self.camp.boost(stat.key(), ctx.secs)
     }
 
     /// `1 + tal/100`, floored so a pile of penalties cannot zero a stat.
@@ -99,6 +100,7 @@ impl App {
         }
         for s in Stat::ALL {
             sums[s as usize] += self.finds.boost(s, ctx.secs);
+            sums[s as usize] += self.camp.boost(s.key(), ctx.secs);
         }
         Stat::ALL.iter().map(|s| (*s, sums[*s as usize])).filter(|(_, v)| v.abs() >= 0.5).collect()
     }
@@ -411,11 +413,9 @@ impl App {
         if code == KeyCode::Char('c') {
             if let Scene::Pack(p) = &self.scene {
                 if p.page == Page::Inventory && !p.editing {
-                    if self.is_near_cooking_pot() {
-                        self.scene = Scene::Cooking { cursor: 0, filter: String::new(), editing_filter: false };
-                    } else {
-                        self.narrator.say("You need to be at a cooking pot. Find the Chef's pot in the village.");
-                    }
+                    let k = self.is_near_cooking_pot();
+                    self.scene = Scene::Overworld;
+                    self.open_camp_menu(true, k);
                     return;
                 }
             }

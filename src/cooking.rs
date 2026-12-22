@@ -389,6 +389,12 @@ pub fn uses_fish(r: &Recipe, f: &FishDef) -> bool {
     r.ings.iter().any(|(id, _)| ing_by(id).is_some_and(|i| fish_fits(i, f)))
 }
 
+/// Whether a recipe names this species (not just its family): what
+/// discovers a recipe when the fish is first caught.
+pub fn names_fish(r: &Recipe, f: &FishDef) -> bool {
+    r.ings.iter().any(|(id, _)| ing_by(id).is_some_and(|i| matches!(i.src, Src::Species(_)) && fish_fits(i, f)))
+}
+
 /// Base sell value of a dish at the Hearty grade.
 pub fn base_value(r: &Recipe) -> u64 {
     let raw: u64 = r
@@ -1151,10 +1157,11 @@ mod tests {
     }
 
     #[test]
-    fn legacy_ids_match_the_old_json_order() {
-        let raw: Vec<serde_json::Value> = serde_json::from_str(include_str!("../assets/recipes.json")).unwrap();
-        let old: Vec<&str> = raw.iter().filter_map(|v| v.get("id").and_then(|i| i.as_str())).collect();
-        assert_eq!(old, LEGACY.to_vec());
+    fn legacy_recipes_keep_their_old_indices() {
+        // Saves store cook counts by index; the old cookbook's twenty
+        // come first, in its order.
+        let ids: Vec<&str> = RECIPES[..20].iter().map(|r| r.id).collect();
+        assert_eq!(ids, LEGACY.to_vec());
     }
 
     #[test]

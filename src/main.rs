@@ -53,7 +53,6 @@ mod perf;
 mod player;
 mod procedural_quests;
 mod quest;
-mod recipes;
 mod roads;
 mod rod;
 mod save;
@@ -699,6 +698,12 @@ fn run(terminal: &mut ratatui::DefaultTerminal) -> Result<()> {
                     dirty = true;
                 }
                 Wake::Input(Event::Mouse(m)) => {
+                    // camp hook: cooking reads every pointer sample,
+                    // uncoalesced, for the stirring sweep.
+                    if app.camp_mouse(&m) {
+                        dirty = true;
+                        continue;
+                    }
                     if matches!(
                         m.kind,
                         MouseEventKind::Moved | MouseEventKind::Drag(_) | MouseEventKind::Down(_)

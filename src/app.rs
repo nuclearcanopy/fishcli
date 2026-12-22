@@ -21,6 +21,7 @@ use std::collections::HashMap;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
+mod camp;
 mod finds;
 mod indoors;
 pub use indoors::{Frame as IndoorFrame, Press as IndoorPress};
@@ -315,15 +316,6 @@ pub enum Scene {
     /// Lumberjacking minigame: type the displayed F/G/H/J sequence to
     /// chop the tree. Wrong key locks input for 3s and halves the yield.
     Chopping(crate::chop::Chopping),
-    /// Cooking menu: scrollable recipe list. Rows are dimmed when the
-    /// player is missing ingredients; enter cooks the highlighted dish
-    /// (consumes ingredients, applies stamina + effect). `/` opens the
-    /// filter editor; typed text matches recipe name + ingredient names.
-    Cooking {
-        cursor: usize,
-        filter: String,
-        editing_filter: bool,
-    },
     /// Achievements menu: shows active (next-unmet) tier per chain plus
     /// completed-tier history at the bottom. q/esc leaves.
     Achievements {
@@ -632,7 +624,7 @@ pub struct App {
     /// at 1/5/10/25/50/100 each grant a skill point and a small permanent
     /// sale-value bonus for that species.
     pub mastery: Vec<u32>,
-    /// Per-recipe cook count, parallel to `recipes::recipes()`. Mastery
+    /// Per-recipe cook count, parallel to `cooking::RECIPES`. Mastery
     /// milestones at 5/25/100 boost the dish's effect magnitude (additive
     /// to the buff's `magnitude` param). Length is auto-extended on load.
     pub cooking_mastery: Vec<u32>,
@@ -675,7 +667,7 @@ pub struct App {
     /// Tree anchor coords for the in-progress chopping minigame. Consumed
     /// (and cleared) on chop completion to mark exactly one tree as cut.
     pub pending_chop_anchor: Option<(i32, i32)>,
-    /// Per-recipe "discovered" flag (parallel to `recipes::recipes()`).
+    /// Per-recipe "discovered" flag (parallel to `cooking::RECIPES`).
     /// Discovery happens automatically the moment the player catches any
     /// fish whose name appears in the recipe's ingredient list. Discovered
     /// recipes show up in the cookbook; undiscovered ones stay hidden.
@@ -796,6 +788,9 @@ pub struct App {
     pub wf_dealt: std::collections::BTreeSet<u64>,
     /// The playtest checklist rail: see `testlist`.
     pub testlist: testlist::TestList,
+    /// The camp set, saved (`camp`), and its live menu and minigames.
+    pub(crate) camp: crate::camp::Camp,
+    pub(crate) camp_rt: camp::Rt,
 }
 
 pub const TUTORIAL_STEPS: u32 = 10;
@@ -914,7 +909,7 @@ impl App {
             caught_at: vec![None; fishlist::fish().len()],
             caught_context: vec![None; fishlist::fish().len()],
             mastery: vec![0; fishlist::fish().len()],
-            cooking_mastery: vec![0; crate::recipes::recipes().len()],
+            cooking_mastery: vec![0; crate::cooking::RECIPES.len()],
             bugs_caught: vec![0; crate::bugs::defs().len()],
             bugs_picked_today: std::collections::HashSet::new(),
             bugs_picked_day_id: 0,
@@ -927,7 +922,7 @@ impl App {
             landmarks_unlocked: Vec::new(),
             shiny_per_species: vec![0; fishlist::fish().len()],
             pending_chop_anchor: None,
-            recipe_discovered: vec![false; crate::recipes::recipes().len()],
+            recipe_discovered: vec![false; crate::cooking::RECIPES.len()],
             banners: Vec::new(),
             fishdex_milestones_granted: 0,
             cookbook_milestones_granted: 0,
@@ -1013,6 +1008,8 @@ impl App {
             wf_offer: None,
             wf_dealt: Default::default(),
             testlist: Default::default(),
+            camp: Default::default(),
+            camp_rt: Default::default(),
         }
     }
 
@@ -1232,24 +1229,22 @@ impl App {
         self.player.wood = data.wood;
         // Cooking mastery array: zero-extend or truncate to match the
         // current recipe count so JSON additions don't break old saves.
-        let n = crate::recipes::recipes().len();
+        let n = crate::cooking::RECIPES.len();
         self.cooking_mastery = data.cooking_mastery.clone();
         self.cooking_mastery.resize(n, 0);
         // Recipe discovery is derived from caught[] · every recipe whose
         // ingredient list mentions any fish the player has already caught
         // is auto-discovered on load. Cheap and avoids a new save field.
         self.recipe_discovered = vec![false; n];
-        let names: Vec<String> = fishlist::fish()
+        let caught: Vec<&crate::fish::FishDef> = fishlist::fish()
             .iter()
             .enumerate()
             .filter(|(i, _)| self.caught.get(*i).copied().unwrap_or(false))
-            .map(|(_, f)| f.name.to_ascii_lowercase())
+            .map(|(_, f)| f)
             .collect();
-        for (ri, r) in crate::recipes::recipes().iter().enumerate() {
-            if r.ingredients
-                .iter()
-                .any(|(name, _)| names.iter().any(|n| n == &name.to_ascii_lowercase()))
-            {
+        for (ri, r) in crate::cooking::RECIPES.iter().enumerate() {
+            let cooked = self.cooking_mastery.get(ri).copied().unwrap_or(0) > 0;
+            if cooked || caught.iter().any(|f| crate::cooking::names_fish(r, f)) {
                 self.recipe_discovered[ri] = true;
             }
         }
@@ -1268,6 +1263,7 @@ impl App {
         self.player.wardrobe = data.wardrobe.clone();
         self.finds = data.discoveries.clone();
         self.wf_dealt = data.wayfarers_dealt.iter().copied().collect();
+        self.camp = data.camp.clone();
         for &(dim, x, y) in &data.curios_searched {
             self.finds.spent.insert(crate::discoveries::pack(dim, x, y));
         }
@@ -1442,6 +1438,7 @@ impl App {
             discoveries: self.finds.clone(),
             curios_searched: Vec::new(),
             wayfarers_dealt: self.wf_dealt.iter().copied().collect(),
+            camp: self.camp.clone(),
         }
     }
 
@@ -2075,23 +2072,20 @@ impl App {
         let diff = fish.difficulty.max(1) as u64;
         let xp = 10 + diff * 5;
         self.register_discovery(format!("Fish: {}", fish.name), xp, false);
-        let recs = crate::recipes::recipes();
+        let recs = crate::cooking::RECIPES;
         for (ri, r) in recs.iter().enumerate() {
             let already = self.recipe_discovered.get(ri).copied().unwrap_or(false);
             if already {
                 continue;
             }
-            let referenced = r
-                .ingredients
-                .iter()
-                .any(|(name, _)| name.eq_ignore_ascii_case(&fish.name));
+            let referenced = crate::cooking::names_fish(r, fish);
             if !referenced {
                 continue;
             }
             if let Some(slot) = self.recipe_discovered.get_mut(ri) {
                 *slot = true;
             }
-            let rxp = 15 + (r.min_cooking_level as u64);
+            let rxp = 15 + 10 * r.tier as u64;
             self.register_discovery(format!("Recipe: {}", r.name), rxp, true);
         }
     }
@@ -2156,187 +2150,6 @@ impl App {
                 ""
             },
         ));
-    }
-
-    fn handle_cooking_key(&mut self, code: KeyCode) {
-        let Scene::Cooking {
-            cursor,
-            filter,
-            editing_filter,
-        } = &mut self.scene
-        else {
-            return;
-        };
-        if *editing_filter {
-            match code {
-                KeyCode::Enter => {
-                    *editing_filter = false;
-                    *cursor = 0;
-                }
-                KeyCode::Esc => {
-                    *editing_filter = false;
-                    filter.clear();
-                    *cursor = 0;
-                }
-                KeyCode::Backspace => {
-                    filter.pop();
-                }
-                KeyCode::Char(c) if !c.is_control() => {
-                    if filter.chars().count() < 40 {
-                        filter.push(c);
-                    }
-                }
-                _ => {}
-            }
-            return;
-        }
-        let visible = cookbook_visible_indices(filter);
-        let n = visible.len();
-        match code {
-            KeyCode::Esc | KeyCode::Char('q') => {
-                if filter.is_empty() {
-                    self.scene = Scene::Overworld;
-                } else {
-                    filter.clear();
-                    *cursor = 0;
-                }
-            }
-            KeyCode::Char('/') => {
-                *editing_filter = true;
-            }
-            KeyCode::Char('j') | KeyCode::Down => {
-                if n > 0 {
-                    *cursor = (*cursor + 1).min(n - 1);
-                }
-            }
-            KeyCode::Char('k') | KeyCode::Up => {
-                *cursor = cursor.saturating_sub(1);
-            }
-            KeyCode::Enter | KeyCode::Char(' ') => {
-                if let Some(&idx) = visible.get(*cursor) {
-                    self.cook_recipe_at(idx);
-                }
-            }
-            _ => {}
-        }
-    }
-
-    /// Cook the recipe at index `idx` in `recipes::recipes()`. Validates
-    /// level + ingredients, consumes ingredients, applies stamina + the
-    /// buff effect, bumps mastery, grants cooking xp. Mastery multiplies
-    /// stamina + effect: +5% per 5 cooks, capped at +50%.
-    fn cook_recipe_at(&mut self, idx: usize) {
-        let recs = crate::recipes::recipes();
-        let Some(r) = recs.get(idx) else { return };
-        if !self.recipe_discovered.get(idx).copied().unwrap_or(false) {
-            self.narrator
-                .say("You haven't discovered that recipe yet. Catch a fish that uses it.");
-            return;
-        }
-        let lvl = self.skills.cooking_level();
-        if lvl < r.min_cooking_level {
-            self.narrator.say(format!(
-                "{} requires cooking level {}. You're at {}.",
-                r.name, r.min_cooking_level, lvl
-            ));
-            return;
-        }
-        if !crate::recipes::can_cook(r, &self.player.inventory) {
-            self.narrator.say(format!(
-                "Missing ingredients for {}. Check the basket (:i).",
-                r.name
-            ));
-            return;
-        }
-        // Consume ingredients · first match wins per (name, qty) entry.
-        for (name, qty) in &r.ingredients {
-            let mut left = *qty;
-            while left > 0 {
-                if let Some(pos) = self
-                    .player
-                    .inventory
-                    .iter()
-                    .position(|f| f.name.eq_ignore_ascii_case(name))
-                {
-                    self.player.inventory.remove(pos);
-                    left -= 1;
-                } else {
-                    break;
-                }
-            }
-        }
-        // Apply scaling. Two stacking sources, both additive:
-        //   * recipe mastery: +5% per 5 cooks of this dish, cap +50%.
-        //   * cooking level:  +0.5% per level, cap +30%.
-        // Combined ceiling sits at +80% on stamina + effect magnitude so
-        // a fully-mastered chef gets a real edge without trivialising it.
-        let m = self.cooking_mastery.get(idx).copied().unwrap_or(0) as f32;
-        let mastery_bonus = ((m / 5.0).floor() * 0.05).min(0.50);
-        let cooking_bonus = (lvl as f32 * 0.005).min(0.30);
-        let scale = 1.0 + mastery_bonus + cooking_bonus;
-        let stamina_grant = (r.stamina as f32 * scale).round();
-        if stamina_grant > 0.0 {
-            self.grant_stamina(stamina_grant);
-        }
-        if let Some(eff) = &r.effect {
-            // Parse and scale the magnitude before applying. Reuses the
-            // buff syntax from fish effects so a scaled "price_mult:0.005"
-            // becomes "price_mult:0.0075" at +50% mastery, etc.
-            if let Some((k, v)) = eff.split_once(':') {
-                if let Ok(mag) = v.trim().parse::<f32>() {
-                    let scaled = format!("{}:{}", k.trim(), mag * scale);
-                    if let Some((msg, _)) = crate::buffs::apply_effect(&mut self.buffs, &scaled) {
-                        self.narrator.say(format!("*** {msg} ***"));
-                    }
-                }
-            } else if let Some((msg, _)) = crate::buffs::apply_effect(&mut self.buffs, eff) {
-                self.narrator.say(format!("*** {msg} ***"));
-            }
-        }
-        // Mastery + cooking xp. Cooking xp scales with the recipe's
-        // min_cooking_level so high-tier dishes give more.
-        let first_cook = self.cooking_mastery.get(idx).copied().unwrap_or(0) == 0;
-        if let Some(slot) = self.cooking_mastery.get_mut(idx) {
-            *slot = slot.saturating_add(1);
-            let after_m = *slot;
-            const NARRATE_AT: &[u32] = &[1, 5, 10, 25, 50, 100, 250];
-            if NARRATE_AT.contains(&after_m) {
-                self.narrator
-                    .say(format!("*** Recipe mastery {after_m} on {}! ***", r.name));
-            }
-        }
-        if first_cook {
-            // First time the player actually plates this dish · separate
-            // event from "discovered" (which fires on the ingredient
-            // fish-catch). Encyclopedia xp + the recipe banner so the
-            // player gets a clear "you cooked something new" moment.
-            let dish_xp = 30 + r.min_cooking_level as u64 * 2;
-            self.register_discovery(format!("First cook: {}", r.name), dish_xp, true);
-        }
-        let rname = r.name.clone();
-        self.quest_progress_silent("cook", "any");
-        self.tal_event(crate::effects::Ev::Cook);
-        self.quest_progress_silent("cook", &rname);
-        let xp = (20 + r.min_cooking_level as u64 * 4).saturating_mul((scale * 100.0) as u64) / 100;
-        let before = self.skills.cooking_level();
-        self.skills.cooking_xp += xp.max(10);
-        let after = self.skills.cooking_level();
-        self.show_xp_gain("Cooking", xp.max(10), self.skills.cooking_xp, after);
-        self.narrator.say(format!(
-            "Cooked {}. +{} stamina.{}",
-            r.name,
-            stamina_grant as i32,
-            if scale > 1.0 {
-                format!(" (mastery x{:.2})", scale)
-            } else {
-                String::new()
-            }
-        ));
-        if after > before {
-            self.narrator
-                .say(format!("Cooking level up! Now level {after}."));
-        }
-        self.check_encyclopedia_milestones();
     }
 
     fn do_cook(&mut self, name: &str) {
@@ -2890,6 +2703,7 @@ impl App {
             self.tick_cast();
         }
         self.tick_stamina();
+        self.tick_camp();
         let max = self.stamina_max();
         self.stamina_trail = ease_stamina_trail(
             self.stamina_trail,
@@ -3028,6 +2842,10 @@ impl App {
 
     pub fn handle_key(&mut self, key: KeyEvent) {
         if key.kind == KeyEventKind::Press && matches!(self.scene, Scene::Overworld) && self.testlist.key(key.code) {
+            return;
+        }
+        // camp hook: the camp menu and its minigames take the keys.
+        if self.camp_key(key) {
             return;
         }
         if let Some(m) = self.menu.as_mut() {
@@ -3473,6 +3291,9 @@ impl App {
         if dim == crate::world::Dimension::Mines && self.faceless.contains(&(x, y)) {
             return true;
         }
+        if self.camp_blocks(x, y) {
+            return true;
+        }
         let t = self.world.get_cached(x, y);
         if matches!(
             t,
@@ -3592,6 +3413,7 @@ impl App {
         self.hail_at(tile);
         let title = match self.person_at(tile.0, tile.1) {
             Some(n) => n.name.clone(),
+            None if self.camp_blocks(tile.0, tile.1) => self.camp_name_at(tile.0, tile.1).unwrap_or_default(),
             None if self.find_at(tile.0, tile.1).is_some() => self.find_name(tile.0, tile.1),
             // The tile's own name, "BaitBench" read as "Bait bench".
             None => {
@@ -3717,6 +3539,9 @@ impl App {
         if let Some(npc) = self.person_at(x, y) {
             return format!("{}. Right-click to talk.", npc.name);
         }
+        if let Some(line) = self.camp_describe(x, y) {
+            return line;
+        }
         if let Some(line) = self.find_look(x, y) {
             return line;
         }
@@ -3783,6 +3608,7 @@ impl App {
         (t.walkable() || (self.player.on_boat && is_boatable(t)))
             && !self.faceless.iter().any(|&(fx, fy)| fx == x && fy == y)
             && npc::npc_at_dim(x, y, self.world.dim, self.world.seed).is_none()
+            && !self.camp_blocks(x, y)
     }
 
     /// Consume one tile of the planned route. Called once per tick.
@@ -3842,9 +3668,7 @@ impl App {
         let fishdex_filtering = matches!(
             &self.scene, Scene::Fishdex(d) if d.editing_filter
         );
-        let cookbook_filtering = matches!(
-            &self.scene, Scene::Cooking { editing_filter, .. } if *editing_filter
-        );
+        let cookbook_filtering = false;
         let cmd_shortcut_blocked = matches!(
             self.scene,
             Scene::Notes(_)
@@ -3886,17 +3710,10 @@ impl App {
                             let known = self.caught.get(sel).copied().unwrap_or(false);
                             if !known {
                                 // skip silently · fish not caught yet
-                            } else if !self.is_near_cooking_pot() {
-                                self.narrator.say(
-                                    "You need to be at a cooking pot. Find the Chef's pot in the village.",
-                                );
                             } else {
-                                let name = fishlist::fish()[sel].name.clone();
-                                self.scene = Scene::Cooking {
-                                    cursor: 0,
-                                    filter: name,
-                                    editing_filter: false,
-                                };
+                                self.scene = Scene::Overworld;
+                                let k = self.is_near_cooking_pot();
+                                self.open_camp_menu(true, k);
                             }
                         }
                         KeyCode::Char('q') | KeyCode::Char('e') => self.exit_subscene(),
@@ -4359,7 +4176,6 @@ impl App {
             Scene::BaitShop { .. } => self.handle_bait_key(code),
             Scene::Shipwright { .. } => self.handle_shipwright_key(code),
             Scene::Chopping(_) => self.handle_chop_key(code),
-            Scene::Cooking { .. } => self.handle_cooking_key(code),
             Scene::Achievements { cursor } => match code {
                 KeyCode::Esc | KeyCode::Char('q') => self.scene = Scene::Overworld,
                 KeyCode::Char('j') | KeyCode::Down => {
@@ -5055,40 +4871,23 @@ impl App {
             cmd if cmd.starts_with("cook ") || cmd == "cook" => {
                 let name = cmd.strip_prefix("cook").unwrap_or("").trim();
                 if name.is_empty() {
-                    // Open the recipe menu · but only if standing at a
-                    // cooking pot. Otherwise the player has to track one
-                    // down (Chef's pot at home, or a procedural village).
-                    if !self.is_near_cooking_pot() {
-                        self.narrator.say(
-                            "You need to be at a cooking pot. Find the Chef's pot in the village.",
-                        );
-                    } else {
-                        self.scene = Scene::Cooking {
-                            cursor: 0,
-                            filter: String::new(),
-                            editing_filter: false,
-                        };
-                        self.mode = Mode::Insert;
-                        self.tutorial_advance(6);
-                    }
+                    // The cookbook; cooking itself happens at camp.
+                    let k = self.is_near_cooking_pot();
+                    self.open_camp_menu(true, k);
+                    self.mode = Mode::Insert;
                 } else {
                     self.do_cook(name);
                 }
             }
             "recipes" | "cookbook" | "rb" => {
-                if !self.is_near_cooking_pot() {
-                    self.narrator.say(
-                        "You need to be at a cooking pot. Find the Chef's pot in the village.",
-                    );
-                } else {
-                    self.scene = Scene::Cooking {
-                        cursor: 0,
-                        filter: String::new(),
-                        editing_filter: false,
-                    };
-                    self.mode = Mode::Insert;
-                    self.tutorial_advance(6);
-                }
+                let k = self.is_near_cooking_pot();
+                self.open_camp_menu(true, k);
+                self.mode = Mode::Insert;
+            }
+            "camp" => {
+                let k = self.is_near_cooking_pot();
+                self.open_camp_menu(false, k);
+                self.mode = Mode::Insert;
             }
             cmd if cmd.starts_with("feed") => {
                 let arg = cmd.strip_prefix("feed").unwrap_or("").trim();
@@ -6137,6 +5936,9 @@ impl App {
         if self.try_interact_faceless(nx, ny) {
             return;
         }
+        if self.camp_interact(nx, ny) {
+            return;
+        }
         // Somebody standing there comes before whatever is at their feet.
         if npc::npc_at_dim(nx, ny, self.world.dim, self.world.seed).is_none() {
             if let Some(w) = self.walker_at(nx, ny) {
@@ -6321,14 +6123,9 @@ impl App {
                 }
             }
             Tile::CookingPot => {
-                // Same flow as `:cook` / `:cookbook`: open the recipe
-                // encyclopedia with empty filter, cursor at top.
-                self.scene = Scene::Cooking {
-                    cursor: 0,
-                    filter: String::new(),
-                    editing_filter: false,
-                };
-                self.mode = Mode::Insert;
+                // The village kitchen: camp sets, the pantry, selling
+                // dishes and the cookbook. Cooking itself is at camp.
+                self.open_camp_menu(false, true);
                 self.tutorial_advance(6);
             }
             Tile::BaitBench => {
@@ -7642,6 +7439,7 @@ impl App {
             }
         }
         self.tal_event(crate::effects::Ev::Forage);
+        self.camp_forage(action, biome);
         let here = matches!(dim, crate::world::Dimension::Surface).then_some(biome);
         self.find_talisman(0.02, 0.0, here, None, "Caught in the roots");
         true
@@ -8012,7 +7810,7 @@ impl App {
                 self.blacksmith_daily_cap(),
                 self.recipe_discovered.iter().filter(|d| **d).count(),
                 self.cooking_mastery.iter().filter(|m| **m >= 5).count(),
-                crate::recipes::recipes().len(),
+                crate::cooking::RECIPES.len(),
                 self.player.wood,
                 self.player.hull_tier,
                 self.player.biofuel,
@@ -8139,22 +7937,6 @@ impl App {
             Scene::Chopping(c) => {
                 render_chopping(frame, c, self.anim_tick);
             }
-            Scene::Cooking {
-                cursor,
-                filter,
-                editing_filter,
-            } => {
-                render_cookbook(
-                    frame,
-                    *cursor,
-                    self.skills.cooking_level(),
-                    &self.cooking_mastery,
-                    &self.recipe_discovered,
-                    &self.player.inventory,
-                    filter,
-                    *editing_filter,
-                );
-            }
             Scene::Achievements { .. } => {
                 // Handled below to side-step the &mut self.scene borrow that
                 // prevents reading other fields of self.
@@ -8174,6 +7956,10 @@ impl App {
         }
         if let Some(s) = saved_scene {
             self.scene = s;
+        }
+        // camp hook: menu and minigame strips over the world.
+        if matches!(self.scene, Scene::Overworld) {
+            self.render_camp(frame, term);
         }
 
         // The object menu, beside the pointer, kept on screen.
@@ -10940,6 +10726,12 @@ fn render_help(frame: &mut Frame, topic: HelpTopic) {
                 ("right click ground", "walk there (diagonals included)"),
                 ("left click", "cancel the walk you're on"),
                 ("hjkl / wasd / arrows", "move around a house interior"),
+                (":camp", "camp menu: pitch in the wild, build, pack, upgrade, P.D.S., sleep"),
+                ("village cooking pot", "the cook: craft a camp set, buy pantry staples, sell dishes"),
+                ("A / S / D", "building camp: tap the key shown, in a steady rhythm; Esc pauses"),
+                ("space / click", "cooking: turn, fan, cut, flip, shake, pour (hold), pull out"),
+                ("circle the mouse", "cooking: stir round the pot; A or A D in rhythm mashes and kneads"),
+                ("esc while cooking", "plate the dish as it is (the steps left score nothing)"),
                 ("f", "interact with what you're facing (door, npc, water)"),
                 ("g", "pick up nearby flower / pebble"),
                 ("x", "inspect the tile you're facing"),
@@ -10968,6 +10760,8 @@ fn render_help(frame: &mut Frame, topic: HelpTopic) {
             " :commands (q/esc to close) ",
             vec![
                 (":w", "save"),
+                (":camp", "open the camp menu"),
+                (":cook / :cookbook", "the cookbook (cook at your camp's kitchen)"),
                 (":wq / :x", "save and quit"),
                 (":q", "save and quit"),
                 (":q!", "quit without saving"),
@@ -11432,188 +11226,6 @@ fn render_mining(frame: &mut Frame, m: &crate::mining::Mining) {
     );
     let p = Paragraph::new(lines);
     frame.render_widget(p, inner);
-}
-
-/// Indices of recipes that match the cookbook filter. Empty filter →
-/// every recipe in catalog order. Matches against recipe name and
-/// ingredient names (case-insensitive substring).
-fn cookbook_visible_indices(filter: &str) -> Vec<usize> {
-    let q = filter.to_ascii_lowercase();
-    let recs = crate::recipes::recipes();
-    if q.is_empty() {
-        return (0..recs.len()).collect();
-    }
-    recs.iter()
-        .enumerate()
-        .filter(|(_, r)| {
-            r.name.to_ascii_lowercase().contains(&q)
-                || r.ingredients
-                    .iter()
-                    .any(|(name, _)| name.to_ascii_lowercase().contains(&q))
-        })
-        .map(|(i, _)| i)
-        .collect()
-}
-
-fn render_cookbook(
-    frame: &mut Frame,
-    cursor: usize,
-    cooking_level: u32,
-    mastery: &[u32],
-    discovered: &[bool],
-    basket: &[&'static crate::fish::FishDef],
-    filter: &str,
-    editing_filter: bool,
-) {
-    use ratatui::widgets::Paragraph;
-    let area = viewport(frame);
-    frame.render_widget(Clear, area);
-    let recs = crate::recipes::recipes();
-    let discovered_total = discovered.iter().filter(|d| **d).count();
-    let unlocked = recs
-        .iter()
-        .enumerate()
-        .filter(|(i, r)| {
-            discovered.get(*i).copied().unwrap_or(false) && cooking_level >= r.min_cooking_level
-        })
-        .count();
-    let mastered = mastery.iter().filter(|m| **m >= 5).count() as u32;
-    // Next milestone for the header
-    let next_mile = COOKBOOK_MILES.iter().find(|m| mastered < m.threshold);
-    let mile_blurb = match next_mile {
-        Some(m) => format!(
-            " | next milestone: {} @ {} mastered ({}/{})",
-            m.label, m.threshold, mastered, m.threshold
-        ),
-        None => " | all milestones earned".to_string(),
-    };
-    let level_bonus_pct = ((cooking_level as f32 * 0.5).min(30.0)) as u32;
-    let visible = cookbook_visible_indices(filter);
-    let title = if editing_filter {
-        format!(" cookbook / {filter}_   (Enter apply, Esc clear) ")
-    } else if !filter.is_empty() {
-        format!(
-            " cookbook  filter: {filter} ({} match)  j/k pick  enter cook  / edit filter  esc clear  q close ",
-            visible.len(),
-        )
-    } else {
-        format!(
-            " cookbook  cooking lv {cooking_level} (+{level_bonus_pct}% all dishes)  |  discovered {discovered_total}/{}  |  unlocked {unlocked}  |  mastered {mastered}{mile_blurb}  j/k pick  enter cook  / filter  q close ",
-            recs.len(),
-        )
-    };
-    let block = crate::theme::panel(title);
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
-
-    let mut lines: Vec<ratatui::text::Line> = Vec::new();
-    for (vi, &i) in visible.iter().enumerate() {
-        let r = &recs[i];
-        let selected = vi == cursor;
-        let prefix = if selected { "\u{258c} " } else { "  " };
-        let is_discovered = discovered.get(i).copied().unwrap_or(false);
-        let unlocked = is_discovered && cooking_level >= r.min_cooking_level;
-        let cookable = unlocked && crate::recipes::can_cook(r, basket);
-        let m = mastery.get(i).copied().unwrap_or(0);
-        let scale = 1.0 + ((m as f32 / 5.0).floor() * 0.05).min(0.50);
-        let mastery_tag = if m >= 5 {
-            format!(" m{m}  ×{:.2}", scale)
-        } else if m > 0 {
-            format!(" m{m}")
-        } else {
-            String::new()
-        };
-
-        let status = if !is_discovered {
-            "[???]".to_string()
-        } else if !unlocked {
-            format!("[lvl {}]", r.min_cooking_level)
-        } else if cookable {
-            "[cook]".to_string()
-        } else {
-            "[need]".to_string()
-        };
-
-        let row_fg = if !is_discovered {
-            Color::Rgb(45, 45, 45)
-        } else if !unlocked {
-            Color::Rgb(70, 70, 70)
-        } else if cookable {
-            Color::White
-        } else {
-            crate::theme::MUTE
-        };
-        let row_style = if selected {
-            Style::default()
-                .fg(row_fg)
-                .bg(crate::theme::BG_SEL)
-                .add_modifier(Modifier::BOLD)
-        } else {
-            Style::default().fg(row_fg)
-        };
-        let ing: Vec<String> = r
-            .ingredients
-            .iter()
-            .map(|(n, q)| format!("{q}× {n}"))
-            .collect();
-        let eff = r
-            .effect
-            .as_deref()
-            .map(|e| format!(" +{e}"))
-            .unwrap_or_default();
-        let display_name = if is_discovered {
-            r.name.clone()
-        } else {
-            "???".to_string()
-        };
-        let display_ing = if is_discovered {
-            ing.join(", ")
-        } else {
-            "???".to_string()
-        };
-        let display_eff = if is_discovered { eff } else { String::new() };
-        let display_st = if is_discovered {
-            r.stamina.to_string()
-        } else {
-            "?".to_string()
-        };
-        let row = format!(
-            "{prefix}{status}  {:<28}  +{}st{display_eff}  ({}){mastery_tag}",
-            display_name, display_st, display_ing
-        );
-        lines.push(ratatui::text::Line::from(ratatui::text::Span::styled(
-            row, row_style,
-        )));
-        if selected && unlocked {
-            lines.push(ratatui::text::Line::from(ratatui::text::Span::styled(
-                format!("    {}", r.description),
-                Style::default().fg(Color::Rgb(120, 120, 120)),
-            )));
-            // Per-ingredient own/need breakdown so the player can see at a
-            // glance which fish they're missing. Lit-yellow if covered,
-            // red if not.
-            for (in_name, qty) in &r.ingredients {
-                let have = basket
-                    .iter()
-                    .filter(|f| f.name.eq_ignore_ascii_case(in_name))
-                    .count() as u32;
-                let met = have >= *qty;
-                let color = if met {
-                    Color::LightGreen
-                } else {
-                    Color::LightRed
-                };
-                lines.push(ratatui::text::Line::from(ratatui::text::Span::styled(
-                    format!("      {}: {}/{}", in_name, have, qty),
-                    Style::default().fg(color),
-                )));
-            }
-        }
-    }
-    frame.render_widget(
-        Paragraph::new(lines).wrap(ratatui::widgets::Wrap { trim: false }),
-        inner,
-    );
 }
 
 fn render_perf_overlay(frame: &mut Frame) {
