@@ -36,6 +36,38 @@ pub fn cottage(d: &mut Draft) {
     let door = d.front();
     let hearth = breast(d);
     let hf = hall_floor(d);
+    let w = wealth(d);
+    // Four ways to divide a cottage: a bedroom beside the hall (the
+    // usual), a bedroom across the back, one open hall with the bed in a
+    // corner, or a store room beside the hall and the bed by the fire.
+    let v = (d.roll() * 4.0) as u32;
+    if v == 1 && ih >= 13 && iw >= 7 {
+        let py = y0 + ((ih * 2) / 5).clamp(5, 7);
+        let gx = if door.0 - x0 < x1 - door.0 { x1 - 2 } else { x0 + 1 };
+        if (door.1 - py).abs() >= 3 {
+            d.wall_y(py, x0, x1, gx, 2);
+            let h = d.room((x0, py + 1, x1, y1), Purpose::Kitchen, hf);
+            let b = d.room((x0, y0, x1, py - 1), Purpose::Bedroom, FloorMat::Boards);
+            let in_bed = hearth.filter(|c| d.room_at(*c) == Some(b));
+            if let Some(c) = in_bed {
+                d.hearth(b, c);
+            }
+            furnish_hall(d, h, hearth.filter(|_| in_bed.is_none()), false, w);
+            furnish_bedroom(d, b, w);
+            dress(d, h, w);
+            dress(d, b, w);
+            spots(d);
+            return;
+        }
+    }
+    if v == 2 {
+        let h = d.room((x0, y0, x1, y1), Purpose::Hall, hf);
+        furnish_hall(d, h, hearth, true, w);
+        dress(d, h, w);
+        spots(d);
+        return;
+    }
+    let store = v == 3;
     // The bedroom goes on the side away from the fire, so the hall keeps
     // the hearth and the bedroom keeps its quiet.
     let mut hall = (x0, y0, x1, y1);
@@ -75,15 +107,34 @@ pub fn cottage(d: &mut Draft) {
         pantry = Some((hall.0, hall.1, hall.2, py - 1));
         hall.1 = py + 1;
     }
+    if store && bed.is_some() {
+        // The side room kept for stores and the man's work, the bed in
+        // the hall by the fire.
+        let h = d.room(hall, Purpose::Hall, hf);
+        let s = bed.map(|r| d.room(r, Purpose::Pantry, hf)).unwrap_or(h);
+        let p = pantry.map(|r| d.room(r, Purpose::Pantry, hf));
+        furnish_hall(d, h, hearth, true, w);
+        furnish_store(d, s);
+        if let Some(p) = p {
+            furnish_pantry(d, p);
+        }
+        dress(d, h, w);
+        spots(d);
+        return;
+    }
     let h = d.room(hall, if bed.is_some() { Purpose::Kitchen } else { Purpose::Hall }, hf);
     let b = bed.map(|r| d.room(r, Purpose::Bedroom, FloorMat::Boards));
     let p = pantry.map(|r| d.room(r, Purpose::Pantry, hf));
-    furnish_hall(d, h, hearth, b.is_none());
+    furnish_hall(d, h, hearth, b.is_none(), w);
     if let Some(b) = b {
-        furnish_bedroom(d, b);
+        furnish_bedroom(d, b, w);
     }
     if let Some(p) = p {
         furnish_pantry(d, p);
+    }
+    dress(d, h, w);
+    if let Some(b) = b {
+        dress(d, b, w);
     }
     spots(d);
 }
@@ -102,27 +153,52 @@ pub fn lhouse(d: &mut Draft) {
     let (ax0, ax1) = if nx0 == 0 { ((nx1 + 1) * SUB + 1, x1) } else { (x0, nx0 * SUB - 2) };
     let hearth = breast(d);
     let hf = hall_floor(d);
+    let w = wealth(d);
+    // The arm is a bedroom (the usual), a parlour with the bed in the
+    // hall, a bedroom with a pantry cut off its front, or left open as
+    // one L-shaped room.
+    let v = (d.roll() * 4.0) as u32;
     let mut hall = (x0, line + 1, x1, y1);
     let mut bed = None;
-    if line - y0 >= 4 && ax1 - ax0 + 1 >= 5 {
+    let mut pantry = None;
+    if v != 3 && line - y0 >= 4 && ax1 - ax0 + 1 >= 5 {
         let gx = if nx0 == 0 { ax0 + 1 } else { ax1 - 2 };
         d.wall_y(line, ax0, ax1, gx, 2);
-        bed = Some((ax0, y0, ax1, line - 1));
+        let mut arm = (ax0, y0, ax1, line - 1);
+        if v == 2 && line - y0 >= 10 && hearth.is_none_or(|c| c.1 < line - 5) {
+            let py = line - 4;
+            let px = if nx0 == 0 { ax1 - 2 } else { ax0 + 1 };
+            d.wall_y(py, ax0, ax1, px, 2);
+            pantry = Some((ax0, py + 1, ax1, line - 1));
+            arm.3 = py - 1;
+        }
+        bed = Some(arm);
     } else {
         hall = (x0, y0, x1, y1);
     }
-    let h = d.room(hall, if bed.is_some() { Purpose::Kitchen } else { Purpose::Hall }, hf);
-    let br = bed.map(|r| d.room(r, Purpose::Bedroom, FloorMat::Boards));
+    let parlour = v == 1;
+    let h = d.room(hall, if bed.is_some() && !parlour { Purpose::Kitchen } else { Purpose::Hall }, hf);
+    let br = bed.map(|r| d.room(r, if parlour { Purpose::Parlour } else { Purpose::Bedroom }, FloorMat::Boards));
+    let pr = pantry.map(|r| d.room(r, Purpose::Pantry, hf));
     // The stack can stand over either part of the arm; a bedroom with
     // the chimney in it gets the fireplace and the hall an iron range.
-    let in_hall = hearth.filter(|c| br.is_none_or(|b| d.room_at(*c) != Some(b)));
-    furnish_hall(d, h, in_hall, br.is_none());
+    let in_hall = hearth.filter(|c| br.is_none_or(|b| d.room_at(*c) != Some(b)) && pr.is_none_or(|p| d.room_at(*c) != Some(p)));
+    furnish_hall(d, h, in_hall, br.is_none() || parlour, w);
     if let Some(br) = br {
         if let Some(c) = hearth.filter(|c| d.room_at(*c) == Some(br)) {
             d.hearth(br, c);
         }
-        furnish_bedroom(d, br);
+        if parlour {
+            furnish_parlour(d, br, w);
+        } else {
+            furnish_bedroom(d, br, w);
+        }
+        dress(d, br, w);
     }
+    if let Some(p) = pr {
+        furnish_pantry(d, p);
+    }
+    dress(d, h, w);
     spots(d);
 }
 
@@ -134,6 +210,39 @@ pub fn two_storey(d: &mut Draft) {
     let door = d.front();
     let hearth = breast(d);
     let hf = hall_floor(d);
+    let w = wealth(d);
+    // The side room is a parlour (the usual), a parlour across the
+    // front with the kitchen behind, a ground-floor bedroom for the old
+    // folk, or in a well-off house a study.
+    let v = (d.roll() * 4.0) as u32;
+    let ih = y1 - y0 + 1;
+    if v == 1 && ih >= 13 && iw >= 8 {
+        let py = y1 - ((ih * 2) / 5).clamp(5, 7);
+        let gx = (door.0 + 2).clamp(x0 + 1, x1 - 2);
+        let gx = if hearth.is_some_and(|c| (c.0 - gx).abs() <= 2 && c.1 < py) { (door.0 - 3).clamp(x0 + 1, x1 - 2) } else { gx };
+        {
+            d.wall_y(py, x0, x1, gx, 2);
+            let k = d.room((x0, y0, x1, py - 1), Purpose::Kitchen, hf);
+            let p = d.room((x0, py + 1, x1, y1), Purpose::Parlour, FloorMat::Boards);
+            let in_p = hearth.filter(|c| d.room_at(*c) == Some(p));
+            if let Some(c) = in_p {
+                d.hearth(p, c);
+            }
+            for r in [p, k] {
+                if d.place(Furn::Stairs, r, Want::Wall(Side::W)).is_some() {
+                    break;
+                }
+            }
+            furnish_hall(d, k, hearth.filter(|_| in_p.is_none()), false, w);
+            furnish_parlour(d, p, w);
+            dress(d, k, w);
+            dress(d, p, w);
+            spots(d);
+            return;
+        }
+    }
+    let study = v == 3 && w > 0.5;
+    let side = if v == 2 { Purpose::Bedroom } else { Purpose::Parlour };
     let mut kitchen = (x0, y0, x1, y1);
     let mut parlour = None;
     if iw >= 10 {
@@ -166,7 +275,7 @@ pub fn two_storey(d: &mut Draft) {
         kitchen.3 = py - 1;
     }
     let k = d.room(kitchen, Purpose::Kitchen, hf);
-    let p = parlour.map(|r| d.room(r, Purpose::Parlour, FloorMat::Boards));
+    let p = parlour.map(|r| d.room(r, side, FloorMat::Boards));
     let e = hall.map(|r| d.room(r, Purpose::Hall, FloorMat::Boards));
     // The stair goes up a far wall of whichever room has one free,
     // climbing away from the camera so its treads show.
@@ -177,13 +286,22 @@ pub fn two_storey(d: &mut Draft) {
             }
         }
     }
-    furnish_hall(d, k, hearth, false);
+    furnish_hall(d, k, hearth, false, w);
     if let Some(p) = p {
-        furnish_parlour(d, p);
+        if side == Purpose::Bedroom {
+            furnish_bedroom(d, p, w);
+        } else if study {
+            furnish_study(d, p);
+        } else {
+            furnish_parlour(d, p, w);
+        }
+        dress(d, p, w);
     }
     if let Some(e) = e {
         furnish_entry(d, e);
+        dress(d, e, w);
     }
+    dress(d, k, w);
     spots(d);
 }
 
@@ -267,7 +385,7 @@ impl Draft<'_> {
 
 /// The room with the fire: hearth, table and chairs, dresser, the
 /// kitchen work, and a bed in the corner if there is no bedroom.
-fn furnish_hall(d: &mut Draft, h: usize, hearth: Option<(i32, i32)>, with_bed: bool) {
+fn furnish_hall(d: &mut Draft, h: usize, hearth: Option<(i32, i32)>, with_bed: bool, w: f32) {
     let r = d.rooms[h].rect;
     let door = d.front();
     // The fire first: everything else is arranged round it.
@@ -342,11 +460,18 @@ fn furnish_hall(d: &mut Draft, h: usize, hearth: Option<(i32, i32)>, with_bed: b
         }
         d.put(s, Some(h));
     }
-    d.place(Furn::Dresser, h, Want::FarWall);
+    // The dresser with the good plates is for a house that has some; a
+    // poor one keeps its crocks on a shelf.
+    if w > 0.3 {
+        d.place(Furn::Dresser, h, Want::FarWall);
+    } else {
+        d.place(Furn::Shelf, h, Want::FarWall);
+    }
     if with_bed {
         // In the corner furthest from the fire.
         let far = (if fp.0 < (r.0 + r.2) as f32 * 0.5 { r.2 as f32 } else { r.0 as f32 }, r.1 as f32);
-        d.place_any(Furn::Bed, h, &[Want::WallNear(far.0, far.1), Want::AnyWall]);
+        let k = if w < 0.2 { Furn::Pallet } else { Furn::Bed };
+        d.place_any(k, h, &[Want::WallNear(far.0, far.1), Want::AnyWall]);
         d.place(Furn::Chest, h, Want::WallNear(far.0, far.1 + 4.0));
     }
     d.place(Furn::Barrel, h, Want::WallNear(fp.0 - 3.0, fp.1));
@@ -369,13 +494,15 @@ fn furnish_hall(d: &mut Draft, h: usize, hearth: Option<(i32, i32)>, with_bed: b
     d.place(Furn::Broom, h, Want::WallNear(door.0 as f32 + 2.0, door.1 as f32));
     d.place(Furn::Lantern, h, Want::WallNear(door.0 as f32 - 2.0, door.1 as f32));
     d.place(Furn::Herbs, h, Want::Wall(Side::N));
-    d.place(Furn::Hanging, h, Want::FarWall);
+    if w > 0.35 {
+        d.place(Furn::Hanging, h, Want::FarWall);
+    }
     d.sills(h);
 }
 
 /// Bed against the back wall, chest at its foot, a stand with a candle
 /// at its head, a cupboard and a washstand.
-fn furnish_bedroom(d: &mut Draft, b: usize) {
+fn furnish_bedroom(d: &mut Draft, b: usize, w: f32) {
     let hh = d.inp.household.max(1);
     let bed = d.place_any(Furn::Bed, b, &[Want::Wall(Side::N), Want::Wall(Side::W), Want::Wall(Side::E), Want::AnyWall]);
     if let Some(i) = bed {
@@ -406,18 +533,26 @@ fn furnish_bedroom(d: &mut Draft, b: usize) {
         };
         d.place_any(Furn::Rug, b, &[Want::At(rx, ry, Side::S), Want::Near(rx as f32, ry as f32, Side::S)]);
     }
-    d.place(Furn::Cupboard, b, Want::FarWall);
+    if w > 0.35 {
+        d.place(Furn::Cupboard, b, Want::FarWall);
+    }
     for _ in 2..hh.min(4) {
-        d.place_any(Furn::Cot, b, &[Want::AnyWall]);
+        let k = if w < 0.3 { Furn::Pallet } else { Furn::Cot };
+        d.place_any(k, b, &[Want::AnyWall]);
     }
     d.place(Furn::Washstand, b, Want::AnyWall);
-    d.place(Furn::Hanging, b, Want::FarWall);
+    if w > 0.45 {
+        d.place(Furn::Hanging, b, Want::FarWall);
+    }
     d.sills(b);
 }
 
 /// A sitting room: a settle by the window, a table, the good cupboard.
-fn furnish_parlour(d: &mut Draft, p: usize) {
+fn furnish_parlour(d: &mut Draft, p: usize, w: f32) {
     d.place(Furn::Cupboard, p, Want::FarWall);
+    if w > 0.5 {
+        d.place(Furn::Settle, p, Want::Wall(Side::N));
+    }
     d.place(Furn::Bench, p, Want::AnyWall);
     if let Some(t) = d.place(Furn::Table, p, Want::Middle) {
         let it = d.items[t];
@@ -446,6 +581,123 @@ fn furnish_entry(d: &mut Draft, e: usize) {
     d.place(Furn::Plant, e, Want::AnyWall);
     d.place(Furn::Broom, e, Want::AnyWall);
     d.sills(e);
+}
+
+// ---- house polish ----
+
+/// How well off the household is, 0 poor to 1 comfortable: the size of
+/// the place, the kind of house, and luck.
+fn wealth(d: &mut Draft) -> f32 {
+    let town = (d.inp.town as f32 / 24.0).min(1.0);
+    let kind = match d.inp.build.kind {
+        BuildKind::TwoStorey => 0.25,
+        BuildKind::LHouse => 0.12,
+        _ => 0.0,
+    };
+    (town * 0.45 + kind + d.roll() * 0.4).min(1.0)
+}
+
+/// A side room kept for stores and work: tools at a bench, firewood,
+/// a barrel and sacks.
+fn furnish_store(d: &mut Draft, s: usize) {
+    d.place_any(Furn::Workbench, s, &[Want::Wall(Side::N), Want::FarWall]);
+    for k in [Furn::Woodpile, Furn::Barrel, Furn::Sacks, Furn::Shelf, Furn::Basket, Furn::Pegs, Furn::Rope] {
+        d.place(k, s, Want::AnyWall);
+    }
+    d.place(Furn::Lantern, s, Want::FarWall);
+}
+
+/// A well-off house's study: books, a desk with the accounts on it, a
+/// clock and a good chair.
+fn furnish_study(d: &mut Draft, p: usize) {
+    d.place_any(Furn::Bookshelf, p, &[Want::Wall(Side::N), Want::FarWall]);
+    d.place(Furn::Bookshelf, p, Want::FarWall);
+    if let Some(t) = d.place(Furn::TallyDesk, p, Want::AnyWall) {
+        let it = d.items[t];
+        let (x, y) = match it.face {
+            Side::S => (it.x + it.w / 2, it.y + it.h),
+            Side::N => (it.x + it.w / 2, it.y - 1),
+            Side::E => (it.x + it.w, it.y + it.h / 2),
+            Side::W => (it.x - 1, it.y + it.h / 2),
+        };
+        let c = d_item(d, Furn::Chair, x, y, it.face.back());
+        d.put(c, Some(p));
+        d.on(Furn::Logbook, t, (it.x, it.y));
+        d.on(Furn::Candle, t, (it.x + it.w - 1, it.y + it.h - 1));
+    }
+    d.place(Furn::Clock, p, Want::FarWall);
+    d.place(Furn::Rug, p, Want::Middle);
+    d.place(Furn::Chest, p, Want::AnyWall);
+    d.place(Furn::Picture, p, Want::FarWall);
+    d.place(Furn::Plant, p, Want::AnyWall);
+    d.sills(p);
+}
+
+/// The things a lived-in room collects, more of them the better off
+/// the house: pegs and boots by the door, firewood by the fire,
+/// something left on the table, pictures, a cradle and toys for a
+/// young family, books and a clock in a comfortable one.
+fn dress(d: &mut Draft, r: usize, w: f32) {
+    let purpose = d.rooms[r].purpose;
+    let door = d.front();
+    let by_door = d.room_at((door.0, door.1 - 1)) == Some(r);
+    let hh = d.inp.household;
+    let young = hh >= 3 && ((d.inp.build.door.0 ^ (d.inp.build.door.1 * 7)) & 1) == 0;
+    let mine = |d: &Draft, i: &Item| d.room_at((i.x, i.y)) == Some(r);
+    if by_door {
+        d.place(Furn::Pegs, r, Want::WallNear(door.0 as f32 - 2.0, door.1 as f32 - 2.0));
+        if d.roll() < 0.7 {
+            d.place(Furn::Boots, r, Want::Near(door.0 as f32 + 2.0, door.1 as f32 - 1.5, Side::S));
+        }
+    }
+    let fire = d.items.iter().position(|i| matches!(i.kind, Furn::Hearth | Furn::Stove) && mine(d, i));
+    if let Some(f) = fire {
+        let it = d.items[f];
+        if it.kind == Furn::Hearth || d.roll() < 0.5 {
+            d.place_any(Furn::Woodpile, r, &[Want::WallNear(it.x as f32 - 2.0, it.y as f32), Want::WallNear(it.x as f32 + it.w as f32 + 2.0, it.y as f32)]);
+        }
+        // A settle drawn up to a good fire, its back to the door.
+        if it.kind == Furn::Hearth && w > 0.45 && d.roll() < 0.6 {
+            let (sx, sy) = it.face.step();
+            let at = (it.x as f32 + it.w as f32 * 0.5 + sx as f32 * 4.0, it.y as f32 + it.h as f32 * 0.5 + sy as f32 * 4.0);
+            d.place(Furn::Settle, r, Want::Near(at.0, at.1, it.face.back()));
+        }
+    }
+    // Something left out on each table.
+    let tables: Vec<usize> = (0..d.items.len()).filter(|&i| d.items[i].kind == Furn::Table && mine(d, &d.items[i])).collect();
+    for t in tables {
+        let it = d.items[t];
+        let n = if w > 0.5 { 2 } else { 1 };
+        for c in [(it.x, it.y + it.h - 1), (it.x + it.w - 1, it.y + it.h - 1)].into_iter().take(n) {
+            if d.roll() < 0.8 {
+                d.on(Furn::Clutter, t, c);
+            }
+        }
+    }
+    let lived = matches!(purpose, Purpose::Hall | Purpose::Kitchen | Purpose::Parlour | Purpose::Bedroom);
+    if !lived {
+        return;
+    }
+    // Pictures: a print or a sampler in a poor house, more in a richer.
+    let pics = if w < 0.25 { (d.roll() < 0.4) as u32 } else { 1 + (w > 0.6) as u32 };
+    for _ in 0..pics {
+        d.place(Furn::Picture, r, Want::FarWall);
+    }
+    if young && matches!(purpose, Purpose::Bedroom | Purpose::Hall) {
+        d.place(Furn::Cradle, r, Want::AnyWall);
+        d.place(Furn::Toys, r, Want::Middle);
+    } else if young && purpose == Purpose::Kitchen && d.roll() < 0.5 {
+        d.place(Furn::Toys, r, Want::Middle);
+    }
+    if w > 0.62 && matches!(purpose, Purpose::Parlour | Purpose::Hall) {
+        d.place(Furn::Bookshelf, r, Want::FarWall);
+    }
+    if w > 0.75 && matches!(purpose, Purpose::Parlour | Purpose::Hall | Purpose::Kitchen) {
+        d.place(Furn::Clock, r, Want::FarWall);
+    }
+    if w > 0.5 && purpose != Purpose::Kitchen && d.roll() < 0.5 {
+        d.place(Furn::Rug, r, Want::Middle);
+    }
 }
 
 fn furnish_pantry(d: &mut Draft, p: usize) {
