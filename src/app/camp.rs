@@ -1578,6 +1578,44 @@ mod tests {
     }
 
     #[test]
+    fn crafting_the_kit_at_the_village_kitchen() {
+        let mut a = app();
+        // A village kitchen near home, with the player facing it.
+        let (px, py) = (a.player.x, a.player.y);
+        let pot = (-80..=80)
+            .flat_map(|dy| (-80..=80).map(move |dx| (px + dx, py + dy)))
+            .filter(|&(x, y)| a.world.get(x, y) == crate::world::Tile::CookingPot)
+            .min_by_key(|&(x, y)| (x - px).abs() + (y - py).abs())
+            .expect("a kitchen near home");
+        a.player.x = pot.0;
+        a.player.y = pot.1 + 1;
+        a.player.facing = (0, -1);
+        a.player.valu = 200;
+        a.player.wood = 20;
+        let pebble = crate::item::Item { name: "pebble".into(), category: crate::item::Category::Mineral, description: String::new() };
+        a.player.items = vec![pebble; 7];
+        // Away from a kitchen the craft row is greyed and refuses.
+        a.open_camp_menu(false, false);
+        assert!(a.rows(Tab::Camp, false).iter().any(|r| matches!(r.act, Act::Craft) && !r.ok));
+        a.camp_act(Act::Craft, 1);
+        assert!(!a.camp.owned);
+        a.camp_rt.panel = None;
+        a.interact_facing();
+        assert!(a.camp_rt.panel.as_ref().is_some_and(|p| p.kitchen), "the kitchen opens its menu");
+        let row = a.rows(Tab::Camp, true).into_iter().find(|r| matches!(r.act, Act::Craft)).expect("craft row");
+        assert!(row.ok);
+        a.camp_act(Act::Craft, 1);
+        assert!(a.camp.owned);
+        assert_eq!(a.camp.tiers, [1, 1, 1]);
+        assert_eq!((a.player.valu, a.player.wood, a.item_count("pebble")), (50, 8, 1));
+        // Short of pebbles, a second set is refused and nothing is paid.
+        a.camp = Default::default();
+        a.camp_act(Act::Craft, 1);
+        assert!(!a.camp.owned);
+        assert_eq!((a.player.valu, a.player.wood, a.item_count("pebble")), (50, 8, 1));
+    }
+
+    #[test]
     fn the_lens_eases_in_on_a_build_and_out_when_it_stops() {
         let mut a = app();
         a.camp.craft_set();
