@@ -209,7 +209,9 @@ impl Track {
     /// spends more of their time off it than on it.
     fn regulars(&self, seed: u32) -> Vec<Regular> {
         let len = self.len();
-        let slots = (1 + (len / 240.0) as u32).min(3);
+        // The network is sparse, so each road carries a few: one party
+        // to every 120 tiles or so.
+        let slots = (1 + (len / 120.0) as u32).min(4);
         let base = mix(((seed as u64) << 32) | self.id as u64);
         (0..slots)
             .filter_map(|k| {
@@ -236,7 +238,7 @@ impl Track {
                 let v = 0.019 + 0.005 * ((h >> 24) % 1000) as f32 / 1000.0;
                 let speed = v / D;
                 let walk = ((self.pts.len() - 1) as f32 / speed).ceil() as u64;
-                let rest = (walk as f32 * (1.0 + 1.6 * ((h >> 34) % 1000) as f32 / 1000.0)) as u64 + 600;
+                let rest = (walk as f32 * (0.4 + 0.8 * ((h >> 34) % 1000) as f32 / 1000.0)) as u64 + 600;
                 let off = (h >> 44) % (2 * (walk + rest));
                 Some(Regular { who: h | 1, kind, pair, speed, walk, rest, off })
             })
@@ -521,13 +523,37 @@ mod tests {
 
     const SEED: u32 = 0xDEAD_BEEF;
 
-    /// Standing bridges in a window north of home, by their centre.
+    /// Standing bridges a road crosses, in a window north of home, by
+    /// their centre.
     fn bridges(world: &World) -> Vec<(i32, i32)> {
+        let ways = crate::roads::ways_near(-400, -500, 400, -20, SEED);
         crate::hydro::bridges_near(-400, -500, 400, -20, SEED)
             .into_iter()
             .filter(|b| !b.broken && crate::world::hydro_at(b.x, b.y, SEED).bridge & BRIDGE_KIND != 0)
-            .filter(|b| crate::world::deck_key(world, b.x, b.y).is_some())
+            .filter(|b| {
+                let Some(key) = crate::world::deck_key(world, b.x, b.y) else {
+                    return false;
+                };
+                ways.iter().any(|w| {
+                    w.pts.iter().any(|p| crate::world::deck_key(world, p.0.round() as i32, p.1.round() as i32) == Some(key))
+                })
+            })
             .map(|b| (b.x, b.y))
+            .collect()
+    }
+
+    /// Points along the link roads in the same window, one a way, off
+    /// any bridge.
+    fn road_spots(world: &World) -> Vec<(i32, i32)> {
+        let mut ways = crate::roads::ways_near(-400, -500, 400, -20, SEED);
+        ways.sort_by_key(|w| w.id);
+        ways.iter()
+            .filter(|w| w.pts.len() >= 60)
+            .filter_map(|w| {
+                let p = w.pts[w.pts.len() / 2];
+                let t = (p.0.round() as i32, p.1.round() as i32);
+                (crate::world::deck_key(world, t.0, t.1).is_none() && (-400..=400).contains(&t.0) && (-500..=-20).contains(&t.1)).then_some(t)
+            })
             .collect()
     }
 
@@ -537,7 +563,8 @@ mod tests {
     fn bridge_people_are_few_and_passing() {
         let world = World::new(SEED);
         let spans = bridges(&world);
-        assert!(spans.len() >= 8, "{} bridges", spans.len());
+        println!("{} bridges carry a road", spans.len());
+        assert!(!spans.is_empty(), "no road crosses a bridge");
         let (mut busy, mut seen, mut crossed) = (0u32, 0u32, 0u32);
         for &(bx, by) in spans.iter().take(10) {
             let key = crate::world::deck_key(&world, bx, by).unwrap();
@@ -579,7 +606,10 @@ mod tests {
         let world = World::new(SEED);
         let mut w = Wayfarers::default();
         let (mut with, mut n, mut most) = (0u32, 0u32, 0usize);
-        for &(bx, by) in bridges(&world).iter().take(6) {
+        let spots = road_spots(&world);
+        println!("{} road spots", spots.len());
+        assert!(spots.len() >= 6, "{} road spots", spots.len());
+        for &(bx, by) in spots.iter().take(12) {
             for tick in (0..40_000u64).step_by(200) {
                 w.step(&world, (bx, by), tick, |_| false, |_, _| false);
                 let near = w.now.iter().filter(|p| (p.tile.0 - bx).abs() <= 20 && (p.tile.1 - by).abs() <= 20).count();
@@ -602,7 +632,7 @@ mod tests {
     fn walkers_keep_to_the_road() {
         let world = World::new(SEED);
         let mut w = Wayfarers::default();
-        let (bx, by) = bridges(&world)[0];
+        let (bx, by) = road_spots(&world)[0];
         let mut last: HashMap<(u64, u8), (i32, i32)> = HashMap::new();
         let mut any = false;
         for tick in 0..30_000u64 {
@@ -626,7 +656,7 @@ mod tests {
     #[test]
     fn a_held_party_waits_and_resumes() {
         let world = World::new(SEED);
-        let (bx, by) = bridges(&world)[0];
+        let (bx, by) = road_spots(&world)[0];
         let mut w = Wayfarers::default();
         let mut tick = 0u64;
         let first = loop {
@@ -667,7 +697,7 @@ mod tests {
     }
 
     /// For stills: ticks at which somebody is on a bridge near home, and
-    /// one at which a merchant is on a road.
+    /// at which somebody is on each of a few roads.
     #[test]
     #[ignore]
     fn find_crossings() {
@@ -685,13 +715,13 @@ mod tests {
                 }
             }
         }
-        for (bx, by) in bridges(&world).into_iter().take(12) {
+        for (bx, by) in road_spots(&world).into_iter().take(12) {
             for tick in (0..200_000u64).step_by(40) {
                 w.step(&world, (bx, by), tick, |_| false, |_, _| false);
                 let now = &w.now;
-                if let Some(p) = now.iter().find(|p| p.kind == Kind::Merchant && crate::world::deck_key(&world, p.tile.0, p.tile.1).is_none()) {
-                    println!("MERCHANT FISHCLI_VIEW=\"{},{},13,{tick}\" at {:?}", p.tile.0, p.tile.1 + 3, p.tile);
-                    return;
+                if let Some(p) = now.iter().find(|p| p.fig == 0 && crate::world::deck_key(&world, p.tile.0, p.tile.1).is_none()) {
+                    println!("ROAD FISHCLI_VIEW=\"{},{},13,{tick}\" {:?} at {:?}", p.tile.0, p.tile.1 + 3, p.kind, p.tile);
+                    break;
                 }
             }
         }

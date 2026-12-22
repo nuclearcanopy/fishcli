@@ -2997,7 +2997,10 @@ impl App {
         } else {
             self.cancel_walk();
         }
-        self.tick_people();
+        {
+            let _sp = crate::spike::scope("tick: tick_people", 4.0);
+            self.tick_people();
+        }
 
         if let Scene::Fishing(g) = &mut self.scene {
             g.tick();

@@ -183,7 +183,16 @@ mod tests {
 
     /// Play the roads on with the player standing at `at` until somebody
     /// who does the talking is out, then stand a few tiles south of them.
-    fn meet(app: &mut App, at: (i32, i32)) -> (Walker, (i32, i32)) {
+    fn meet(app: &mut App) -> (Walker, (i32, i32)) {
+        // Gathered in step, so the first tick already has the roads.
+        app.wayfarers = Default::default();
+        app.villagers = Default::default();
+        // Halfway along the first long road north of home.
+        let mut ways = crate::roads::ways_near(-400, -500, 400, -20, app.world.seed);
+        ways.sort_by_key(|w| w.id);
+        let w = ways.iter().find(|w| w.pts.len() >= 60).expect("a road north of home");
+        let p = w.pts[w.pts.len() / 2];
+        let at = (p.0.round() as i32, p.1.round() as i32);
         (app.player.x, app.player.y) = at;
         for _ in 0..400_000 {
             app.anim_tick += 1;
@@ -228,7 +237,7 @@ mod tests {
     #[test]
     fn a_wayfarer_drawn_at_a_tile_is_the_one_found_there() {
         let mut app = App::fresh();
-        let (w, at) = meet(&mut app, (-122, -250));
+        let (w, at) = meet(&mut app);
         let (sw, sh) = (1184, 752);
         let shot = |world: &World| {
             crate::iso::render(world, at, sw, sh, (1.0, 1.0, 1.0), 13.0, app.anim_tick as f64, crate::iso::Air::wind(0.3), Default::default()).px
