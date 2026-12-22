@@ -725,14 +725,21 @@ where
     }
 
     fn fur_plant(&self, t: &mut Mesh, lk: &Look, var: u32) {
-        let pot = [0.62, 0.34, 0.22];
-        self.pole(t, [0.0, 0.0, 0.0], [0.0, 0.10, 0.0], 0.045, 0.06, pot);
-        let green = if var & 1 == 0 { [0.25, 0.44, 0.22] } else { [0.32, 0.48, 0.26] };
-        blob(t, self.cam, self.v(0.0, 0.15, 0.0), 0.08, 0.07, 6, h2(self.wx, self.wy, 0x6D01 ^ var), green, self.occ * 0.6, self.shade);
+        // A small terracotta pot, a rim, a clump of leaves; in flower,
+        // a few specks of colour among them. Lit like everything else
+        // (no glows): a glow is floored at a whole pixel and three of
+        // them made a flat pink slab in every window.
+        let pot = [0.58, 0.33, 0.21];
+        self.pole(t, [0.0, 0.0, 0.0], [0.0, 0.075, 0.0], 0.034, 0.045, pot);
+        self.pole(t, [0.0, 0.070, 0.0], [0.0, 0.085, 0.0], 0.050, 0.050, k(pot, 1.12));
+        let green = [[0.24, 0.40, 0.20], [0.30, 0.45, 0.24], [0.22, 0.36, 0.24]][(var % 3) as usize];
+        let h = h2(self.wx, self.wy, 0x6D01 ^ var);
+        blob(t, self.cam, self.v(0.0, 0.13, 0.0), 0.075, 0.060, 6, h, green, self.occ * 0.6, self.shade);
+        blob(t, self.cam, self.v(0.03, 0.17, 0.01), 0.045, 0.040, 5, h ^ 0x55, k(green, 1.15), self.occ * 0.6, self.shade);
         if var & 2 != 0 {
-            // In flower.
-            for (dx, dz) in [(0.03f32, 0.04f32), (-0.04, 0.02), (0.0, -0.03)] {
-                self.glow(t, dx, 0.21, dz, 0.018, [0.86, 0.30, 0.30], 1.0);
+            let flower = [[0.80, 0.42, 0.44], [0.86, 0.74, 0.36], [0.82, 0.80, 0.86], [0.58, 0.46, 0.72]][((var >> 2) % 4) as usize];
+            for (dx, dz) in [(0.035f32, 0.03f32), (-0.04, 0.01)] {
+                blob(t, self.cam, self.v(dx, 0.19, dz), 0.022, 0.020, 4, h ^ 0x77, flower, 0.0, self.shade);
             }
         }
         let _ = lk;
@@ -741,9 +748,9 @@ where
     fn fur_candle(&self, t: &mut Mesh, lk: &Look) {
         self.disc(t, 0.0, 0.003, 0.0, 0.04, 7, lk.copper, 1.0);
         self.pole(t, [0.0, 0.0, 0.0], [0.0, 0.09, 0.0], 0.013, 0.012, [0.90, 0.86, 0.72]);
-        if lk.night > 0.3 {
+        if lk.night > 0.2 {
             let fl = 0.85 + 0.15 * (lk.wave * 3.0 + self.wx as f32).sin();
-            self.glow(t, 0.0, 0.11, 0.0, 0.014 * fl, [1.0, 0.90, 0.60], 1.0);
+            self.glow(t, 0.0, 0.11, 0.0, 0.014 * fl, [1.0, 0.84, 0.50], 1.0);
             self.glow(t, 0.0, 0.11, 0.0, 0.06, [1.0, 0.72, 0.36], 0.20 * fl);
             self.flame(t, 0.0, 0.12, 0.02, LAMP_LIGHT, 2.4);
         }
@@ -755,11 +762,15 @@ where
         self.pole(t, [0.0, y + 0.10, -hz], [0.0, y + 0.10, z], 0.008, 0.008, lk.iron);
         self.pole(t, [0.0, y + 0.10, z], [0.0, y + 0.03, z], 0.006, 0.006, lk.iron);
         self.bx(t, [-0.045, y - 0.10, z - 0.045], [0.045, y + 0.03, z + 0.045], k(lk.iron, 1.4));
-        let lit = lk.night > 0.3;
+        // Lit from dusk: a warm pane, a bright flame in it and a soft
+        // pool of light on the wall round it.
+        let lit = lk.night > 0.2;
         let glass = if lit { [1.0, 0.80, 0.45] } else { [0.50, 0.46, 0.40] };
         self.front(t, -0.035, y - 0.085, 0.035, y + 0.015, z + 0.047, glass);
         if lit {
-            self.glow(t, 0.0, y - 0.035, z + 0.06, 0.10, [1.0, 0.72, 0.34], 0.22);
+            self.glow(t, 0.0, y - 0.035, -hz + 0.01, 0.22, [1.0, 0.70, 0.34], 0.16);
+            self.glow(t, 0.0, y - 0.035, z + 0.06, 0.10, [1.0, 0.72, 0.34], 0.30);
+            self.glow(t, 0.0, y - 0.035, z + 0.065, 0.02, [1.0, 0.88, 0.56], 1.0);
             self.flame(t, 0.0, y - 0.035, z + 0.08, LAMP_LIGHT, 3.4);
         }
     }
