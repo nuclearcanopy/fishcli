@@ -237,7 +237,7 @@ impl Step {
             Step::Roast => "space/click: turn it; again when both sides are golden to lift it",
             Step::Fan => "tap space/click (or A) to fan; keep the heat in the band",
             Step::Chop(_) => "click (or space) as the knife crosses each mark",
-            Step::Stir(_) => "circle the mouse round the pot, steady: not too slow, not too fast",
+            Step::Stir(_) => "circle the mouse round the pot (or tap A/D or left/right in turn), steady: not too slow, not too fast",
             Step::Pour => "hold click/space to pour, let go on the line",
             Step::Flip(_) => "space/click: flip at golden, again to plate it",
             Step::Season => "click/space to shake; stop inside the band",
@@ -686,9 +686,26 @@ pub struct Stir {
     good: f32,
     t: f32,
     limit: f32,
+    /// Keyboard stirring: the last of A/D (or the arrows) tapped.
+    last_key: Option<char>,
 }
 
+/// A keyboard stir: each tap of the other key of A/D (or left/right)
+/// turns the spoon a quarter round, so 2.4 to 6 alternating taps a
+/// second is the sweet spot. The same key twice does nothing.
+pub const STIR_KEY_TURN: f32 = TAU / 4.0;
+
 impl Stir {
+    fn key(&mut self, c: char) {
+        if !matches!(c, 'a' | 'd') {
+            return;
+        }
+        if self.last_key.is_some_and(|l| l != c) {
+            self.sweep.total += STIR_KEY_TURN;
+        }
+        self.last_key = Some(c);
+    }
+
     fn tick(&mut self, dt: f32) -> bool {
         self.t += dt;
         let r = self.sweep.revs();
@@ -878,7 +895,7 @@ fn start(step: Step, seed: u32, heat: f32) -> State {
         Step::Flip(n) => State::Turn(Turn::new(0.30, n, heat, 0.70, 0.95, 10.0)),
         Step::Fan => State::Fan(Fan { heat: 0.45, lo: 0.55, hi: 0.80, good: 0.0, t: 0.0, dur: 5.0 }),
         Step::Chop(n) => State::Chop(Chop { n, cuts: Vec::new(), t: 0.0, since: 0.0, period: 1.3 + 0.3 * j(1) }),
-        Step::Stir(r) => State::Stir(Stir { need: r as f32, sweep: Sweep::new((0.0, 0.0), 12.0), rate: 0.0, prev: 0.0, good: 0.0, t: 0.0, limit: 6.0 + 2.5 * r as f32 }),
+        Step::Stir(r) => State::Stir(Stir { need: r as f32, sweep: Sweep::new((0.0, 0.0), 12.0), rate: 0.0, prev: 0.0, good: 0.0, t: 0.0, limit: 6.0 + 2.5 * r as f32, last_key: None }),
         Step::Pour => {
             let lo = 0.55 + 0.15 * j(2);
             State::Pour(Pour { level: 0.0, lo, hi: lo + 0.14, pouring: false, ended: false, t: 0.0 })
@@ -909,6 +926,7 @@ impl State {
             (State::Fan(s), Input::Act | Input::Key('a')) => s.act(),
             (State::Chop(s), Input::Act) => s.act(),
             (State::Stir(s), Input::Motion(x, y)) => s.sweep.feed(x, y),
+            (State::Stir(s), Input::Key(c)) => s.key(c),
             (State::Pour(s), Input::Act) => s.act(),
             (State::Pour(s), Input::Release) => s.release(),
             (State::Season(s), Input::Act) => s.act(),
@@ -1200,6 +1218,35 @@ mod tests {
         assert!(stir_score(0.25) < 0.2);
         assert!(stir_score(3.0) < 0.1);
         assert!(stir_score(0.45) > 0.0 && stir_score(0.45) < 1.0);
+    }
+
+    /// A/D tapped in turn stirs as well as the mouse does, at the
+    /// right rhythm; mashing one key does nothing.
+    #[test]
+    fn stirring_by_keys_in_rhythm() {
+        let stir = |hz: f32, keys: [char; 2]| {
+            let mut st = start(Step::Stir(2), 1, 0.8);
+            let (mut t, mut next, mut k) = (0.0f32, 0.0f32, 0);
+            loop {
+                if t >= next {
+                    st.input(Input::Key(keys[k % 2]), t as f64);
+                    k += 1;
+                    next += 1.0 / hz;
+                }
+                if st.tick(t as f64, 0.01) {
+                    break;
+                }
+                t += 0.01;
+            }
+            let State::Stir(s) = &st else { unreachable!() };
+            (st.score(), s.sweep.revs(), t)
+        };
+        let (good, revs, t) = stir(4.0, ['a', 'd']);
+        assert!(revs >= 2.0 && good > 0.8, "{good} {revs} in {t}s");
+        let (slow, _, _) = stir(1.2, ['a', 'd']);
+        assert!(slow < 0.4, "{slow}");
+        let (_, none, _) = stir(4.0, ['a', 'a']);
+        assert_eq!(none, 0.0);
     }
 
     #[test]

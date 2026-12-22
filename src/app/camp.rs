@@ -1036,6 +1036,9 @@ impl App {
                 (KeyCode::Char(' ') | KeyCode::Enter, KeyEventKind::Release) => Some(Input::Release),
                 (KeyCode::Char(c), KeyEventKind::Press) => Some(Input::Key(c.to_ascii_lowercase())),
                 (KeyCode::Char(c), KeyEventKind::Repeat) => Some(Input::Repeat(c.to_ascii_lowercase())),
+                // Arrows stand in for A/D: the keyboard stir, the mash.
+                (KeyCode::Left, KeyEventKind::Press) => Some(Input::Key('a')),
+                (KeyCode::Right, KeyEventKind::Press) => Some(Input::Key('d')),
                 _ => None,
             };
             if let (Some(i), Some(run)) = (input, self.camp_rt.run.as_mut()) {
