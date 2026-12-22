@@ -53,6 +53,30 @@ pub(super) fn facing(p: Part) -> (f32, f32) {
     (fx / l, fz / l)
 }
 
+/// Camp zoom hook: the lens the app publishes while a build or cooking
+/// run is on, as (magnification, eye offset in tiles from the player).
+/// `View::zoomed` applies it, so the frame, `pick` and `screen_at` all
+/// go through the same camera. (1, 0) off the surface or with no lens.
+pub(crate) fn lens(world: &World) -> (f32, (f32, f32)) {
+    let s = &world.camp;
+    if world.dim != crate::world::Dimension::Surface || s.zoom <= 1.0 {
+        return (1.0, (0.0, 0.0));
+    }
+    (s.zoom, s.focus)
+}
+
+/// The camp's box for the cooking defocus, in coordinates local to the
+/// player: x0, z0, x1, z1, with the strength. None when not cooking.
+pub(super) fn defocus_box(world: &World, player: (i32, i32)) -> Option<((f32, f32, f32, f32), f32)> {
+    let s = &world.camp;
+    let (cx, cy) = s.at?;
+    if s.blur <= 0.01 || world.dim != crate::world::Dimension::Surface {
+        return None;
+    }
+    let (x0, z0) = ((cx - 2 - player.0) as f32, (cy - 3 - player.1) as f32);
+    Some(((x0, z0, x0 + 4.0, z0 + 5.0), s.blur.min(1.0)))
+}
+
 /// The player's work pose, if he is at the camp centre doing something:
 /// the kit, its work phase and the way he faces. `// camp hook` in the
 /// player's figure reads this.
@@ -792,6 +816,39 @@ mod tests {
         }
     }
 
+    /// Under the build and cooking lens, mid-walk too, a click on the
+    /// point `screen_at` gives still lands on that tile, and the camp is
+    /// drawn that much bigger.
+    #[test]
+    fn screen_at_inverts_pick_under_the_camp_lens() {
+        let mut world = World::new(0xDEAD_BEEF);
+        let me = open_meadow(&world);
+        let (w, h) = (900, 600);
+        let span = |world: &World, slide| {
+            let a = screen_at(world, me, w, h, slide, (me.0 as f32 + 0.5, me.1 as f32 + 0.5), 0.0);
+            let b = screen_at(world, me, w, h, slide, (me.0 as f32 + 1.5, me.1 as f32 + 0.5), 0.0);
+            ((b.0 - a.0).powi(2) + (b.1 - a.1).powi(2)).sqrt()
+        };
+        let flat = span(&world, (0.0, 0.0));
+        for (zoom, focus) in [(2.2, (-0.5, -1.0)), (2.8, (0.0, -0.7)), (1.6, (0.3, 0.2))] {
+            world.camp = std::sync::Arc::new(Show { at: Some(me), zoom, focus, ..Default::default() });
+            assert_eq!(lens(&world), (zoom, focus));
+            for slide in [(0.0, 0.0), (0.35, 0.0), (0.0, -0.6)] {
+                for (dx, dy) in [(0, 0), (-1, -2), (0, -1), (-1, 0), (1, 1), (-2, -3)] {
+                    let tile = (me.0 + dx, me.1 + dy);
+                    let (px, py) = screen_at(&world, me, w, h, slide, (tile.0 as f32 + 0.5, tile.1 as f32 + 0.5), 0.0);
+                    assert!(px > 0.0 && py > 0.0 && px < w as f32 && py < h as f32, "{zoom} {dx},{dy} off screen at {px},{py}");
+                    assert_eq!(pick(&world, me, w, h, slide, px, py), tile, "zoom {zoom} slide {slide:?} {dx},{dy} -> {px},{py}");
+                }
+            }
+            let r = span(&world, (0.0, 0.0)) / flat;
+            assert!((r - zoom).abs() < 0.05, "tile drawn {r}x, lens {zoom}x");
+        }
+        // Off the surface there is no lens.
+        world.dim = crate::world::Dimension::Mines;
+        assert_eq!(lens(&world), (1.0, (0.0, 0.0)));
+    }
+
     fn pose_of(s: &str) -> Pose {
         match s {
             "hammer" => Pose::Hammer,
@@ -853,6 +910,14 @@ mod tests {
                 reveal: reveal.map(|k| ([0.86, 0.56, 0.26], k)),
             });
         }
+        // FISHCLI_LENS="zoom,fx,fy,blur": the camp lens, as the app
+        // eases it in for building or cooking.
+        if let Ok(l) = std::env::var("FISHCLI_LENS") {
+            let l: Vec<f32> = l.split(',').filter_map(|v| v.parse().ok()).collect();
+            show.zoom = l.first().copied().unwrap_or(1.0);
+            show.focus = (l.get(1).copied().unwrap_or(0.0), l.get(2).copied().unwrap_or(0.0));
+            show.blur = l.get(3).copied().unwrap_or(0.0);
+        }
         world.camp = std::sync::Arc::new(show);
         let hour: f32 = std::env::var("FISHCLI_HOUR").ok().and_then(|s| s.parse().ok()).unwrap_or(13.0);
         let wet: f32 = std::env::var("FISHCLI_WET").ok().and_then(|s| s.parse().ok()).unwrap_or(0.0);
@@ -867,7 +932,12 @@ mod tests {
         let me = if std::env::var_os("FISHCLI_AWAY").is_some() { (at.0 + 2, at.1 + 3) } else { at };
         let c = render(&world, me, w, h, sun, hour, phase, air, Marks::default());
         // Crop round the camp centre.
-        let (cx, cy) = screen_at(&world, me, w, h, (0.0, 0.0), (at.0 as f32, at.1 as f32), 0.3);
+        // Under a lens the eye's point is the frame's centre.
+        let (cx, cy) = if world.camp.zoom > 1.0 {
+            (w as f32 * 0.5, h as f32 * 0.5)
+        } else {
+            screen_at(&world, me, w, h, (0.0, 0.0), (at.0 as f32, at.1 as f32), 0.3)
+        };
         let crop: Vec<i32> = std::env::var("FISHCLI_CROP").unwrap_or_else(|_| "180,120".into()).split(',').filter_map(|v| v.parse().ok()).collect();
         let (cw, chh) = (crop[0], crop[1]);
         let x0 = (cx as i32 - cw / 2).clamp(0, w - cw);

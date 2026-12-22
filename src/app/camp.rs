@@ -95,6 +95,32 @@ pub(crate) struct Rt {
     fire: f32,
     /// Weather the camp last reacted to.
     told: Option<crate::weather::Weather>,
+    lens: Lens,
+}
+
+/// Camera magnification while building: the piece and the player both
+/// fill the view.
+pub(crate) const BUILD_ZOOM: f32 = 2.2;
+/// Closer on the fire while cooking.
+pub(crate) const COOK_ZOOM: f32 = 2.8;
+/// Seconds to ease in or out, as the house interiors do.
+const LENS_EASE: f32 = 0.45;
+
+/// The camp zoom as it eases: progress 0..1 and what full zoom is.
+#[derive(Default, Clone, Copy)]
+struct Lens {
+    t: f32,
+    zoom: f32,
+    focus: (f32, f32),
+    blur: f32,
+}
+
+impl Lens {
+    /// What the camera shows now: magnification, eye offset, blur.
+    fn now(&self) -> (f32, (f32, f32), f32) {
+        let e = self.t * self.t * (3.0 - 2.0 * self.t);
+        (1.0 + (self.zoom.max(1.0) - 1.0) * e, (self.focus.0 * e, self.focus.1 * e), self.blur * e)
+    }
 }
 
 fn cost_line(c: &Cost) -> String {
@@ -1197,16 +1223,51 @@ impl App {
         }
     }
 
+    /// Ease the camp lens toward what the job or run wants: in on the
+    /// piece being built, closer on the fire for cooking, back out when
+    /// either ends or pauses.
+    fn ease_lens(&mut self, dt: f32) {
+        let on = self.world.dim == crate::world::Dimension::Surface;
+        let me = (self.player.x, self.player.y);
+        let want = match (self.camp_centre(), &self.camp_rt.job, &self.camp_rt.run) {
+            (Some((cx, cy)), Some(j), _) if on => Some((j.part, BUILD_ZOOM, 0.5, 0.0, (cx, cy))),
+            (Some((cx, cy)), None, Some(_)) if on => Some((Part::Kitchen, COOK_ZOOM, 0.7, 1.0, (cx, cy))),
+            _ => None,
+        };
+        let l = &mut self.camp_rt.lens;
+        let step = dt / LENS_EASE;
+        match want {
+            Some((part, zoom, pull, blur, (cx, cy))) => {
+                let (dx, dy) = part.offset();
+                // Eye between the player and the piece, so both read.
+                let f = (((cx + dx - me.0) as f32) * pull, ((cy + dy - me.1) as f32) * pull);
+                if l.t <= 0.0 {
+                    *l = Lens { t: 0.0, zoom, focus: f, blur };
+                }
+                let k = 1.0 - (-dt * 6.0).exp();
+                l.zoom += (zoom - l.zoom) * k;
+                l.focus = (l.focus.0 + (f.0 - l.focus.0) * k, l.focus.1 + (f.1 - l.focus.1) * k);
+                l.blur += (blur - l.blur) * k;
+                l.t = (l.t + step).min(1.0);
+            }
+            None => l.t = (l.t - step).max(0.0),
+        }
+    }
+
     fn publish_camp(&mut self, dt: f32) {
+        self.ease_lens(dt);
+        let (zoom, focus, blur) = self.camp_rt.lens.now();
         let on = self.world.dim == crate::world::Dimension::Surface && self.camp.pitch.is_some();
         if !on {
-            if self.world.camp.at.is_some() {
-                self.world.camp = Default::default();
+            // Packed away mid-zoom: the lens still eases out.
+            let lensed = self.camp_rt.lens.t > 0.0;
+            if self.world.camp.at.is_some() || lensed || self.world.camp.zoom > 1.0 {
+                self.world.camp = std::sync::Arc::new(if lensed { Show { zoom, focus, ..Default::default() } } else { Default::default() });
             }
             return;
         }
         let p = self.camp.pitch.as_ref().unwrap();
-        let mut s = Show { at: Some((p.x, p.y)), wind: self.current_weather().wind(), ..Default::default() };
+        let mut s = Show { at: Some((p.x, p.y)), wind: self.current_weather().wind(), zoom, focus, blur, ..Default::default() };
         for part in Part::ALL {
             let i = part.idx();
             s.pieces[i] = crate::camp::PieceShow {
@@ -1514,6 +1575,36 @@ mod tests {
         } else {
             assert_eq!(a.saved_play_secs, before);
         }
+    }
+
+    #[test]
+    fn the_lens_eases_in_on_a_build_and_out_when_it_stops() {
+        let mut a = app();
+        a.camp.craft_set();
+        a.camp.pitch = Some(Pitch { x: a.player.x, y: a.player.y, ..Default::default() });
+        a.publish_camp(0.1);
+        assert!(a.world.camp.zoom <= 1.0);
+        a.begin_work(Part::Shelter, false);
+        assert!(a.camp_rt.job.is_some());
+        a.publish_camp(0.1);
+        let early = a.world.camp.zoom;
+        assert!(early > 1.0 && early < BUILD_ZOOM);
+        for _ in 0..30 {
+            a.publish_camp(0.1);
+        }
+        assert!((a.world.camp.zoom - BUILD_ZOOM).abs() < 0.01);
+        // Halfway from the player to the shelter.
+        let (dx, dy) = Part::Shelter.offset();
+        let f = a.world.camp.focus;
+        assert!((f.0 - dx as f32 * 0.5).abs() < 0.02 && (f.1 - dy as f32 * 0.5).abs() < 0.02, "{f:?}");
+        assert!(a.world.camp.blur < 0.01);
+        // Paused: back out over the same ease.
+        a.camp_rt.job = None;
+        a.publish_camp(0.2);
+        assert!(a.world.camp.zoom > 1.0 && a.world.camp.zoom < BUILD_ZOOM);
+        a.publish_camp(0.3);
+        assert!(a.world.camp.zoom <= 1.0);
+        assert_eq!(crate::iso::camp_lens(&a.world), (1.0, (0.0, 0.0)));
     }
 
     #[test]

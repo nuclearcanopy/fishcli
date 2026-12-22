@@ -40,6 +40,8 @@ mod inside;
 mod pick;
 mod shell;
 pub use camp::screen_at;
+#[cfg(test)]
+pub(crate) use camp::lens as camp_lens;
 pub use pick::pick_object;
 #[cfg(test)]
 pub(crate) use pick::screen_of;
@@ -8834,6 +8836,7 @@ fn view_cam(
     lh: f32,
     slide: (f32, f32),
     zoom: f32,
+    focus: (f32, f32),
 ) -> (Cam, (i64, i64), (f32, f32)) {
     MOUNTAIN_SEED.store(world.seed, std::sync::atomic::Ordering::Relaxed);
     let scale = TILE_PX / RES_DIV as f32 / std::f32::consts::SQRT_2 * zoom;
@@ -8853,7 +8856,7 @@ fn view_cam(
     let dir = |s: f32| if s.abs() < 1e-6 { 0 } else { s.signum() as i32 };
     let src = (dir(slx), dir(slz));
     let eye_y = ground(0, 0) * (1.0 - srcf) + ground(src.0, src.1) * srcf;
-    let mut cam = Cam::new(lw, lh, scale, V3::new(0.5 + slx, eye_y, 0.5 + slz));
+    let mut cam = Cam::new(lw, lh, scale, V3::new(0.5 + slx + focus.0, eye_y, 0.5 + slz + focus.1));
     let (snap, frac) = cam.snap(player);
     (cam, snap, frac)
 }
@@ -8880,6 +8883,10 @@ struct View {
     snap: (i64, i64),
     /// Output pixels the upscale samples ahead by, in x and y.
     glide: (i32, i32),
+    /// Magnification in effect, the camp lens included.
+    zoom: f32,
+    /// Camp lens eye offset, tiles.
+    focus: (f32, f32),
 }
 
 impl View {
@@ -8889,6 +8896,9 @@ impl View {
 
     /// The same view magnified `zoom` times about the player.
     fn zoomed(world: &World, player: (i32, i32), w: i32, h: i32, slide: (f32, f32), zoom: f32) -> Self {
+        // camp zoom hook: the build/cooking lens rides on top.
+        let (cz, focus) = camp::lens(world);
+        let zoom = zoom * cz;
         let r = RES_DIV as f32;
         let m = MARGIN as f32;
         // The centre stays the output's centre; the buffer is the
@@ -8896,11 +8906,11 @@ impl View {
         let (fw, fh) = (w.max(1) as f32 / r + 2.0 * m, h.max(1) as f32 / r + 2.0 * m);
         let lw = (w.max(1) + RES_DIV - 1) / RES_DIV + 2 * MARGIN + 1;
         let lh = (h.max(1) + RES_DIV - 1) / RES_DIV + 2 * MARGIN + 1;
-        let (cam, snap, (fx, fy)) = view_cam(world, player, fw, fh, slide, zoom);
+        let (cam, snap, (fx, fy)) = view_cam(world, player, fw, fh, slide, zoom, focus);
         // The snapped frame is the true one moved by (fx, -fy) rendered
         // pixels, so sampling that far ahead puts it back.
         let glide = ((fx * r).round() as i32, (-fy * r).round() as i32);
-        Self { cam, lw, lh, snap, glide }
+        Self { cam, lw, lh, snap, glide, zoom, focus }
     }
 
     /// Output pixel coordinate to rendered pixel coordinate.
@@ -9945,7 +9955,7 @@ pub fn render_into(
     let (fill_bands, shadow_bands) = (t.bands(FILL_PW), t.bands(SHADOW_PW));
 
     // Pixels across one tile diamond, in low-res pixels.
-    let tile_px = TILE_PX / RES_DIV as f32 * zoom;
+    let tile_px = TILE_PX / RES_DIV as f32 * view.zoom;
     let scale = tile_px / std::f32::consts::SQRT_2;
 
     // Tile window that can touch the view. Derived from the projection
@@ -9959,7 +9969,8 @@ pub fn render_into(
     // for the walk, which slides the eye up to a tile off the player's
     // own. It used to be max(hx, hy) capped at 50, and the cap is what
     // left the corners of a large window empty.
-    let radius = (hx + hy + 1) / 2 + 2;
+    // camp zoom hook: the lens may look a couple of tiles off the player.
+    let radius = (hx + hy + 1) / 2 + 2 + (view.focus.0.abs() + view.focus.1.abs()).ceil() as i32;
 
     let span = (radius * 2 + 1) as usize;
     let at = |dx: i32, dy: i32| -> usize {
@@ -20189,6 +20200,14 @@ pub fn render_into(
         let f = iv.focus.clamp(0.0, 1.0);
         let m = inside::defocus(&mut t.col, &t.depth, lw, lh, &cam, (x0, z0, x1, z1, lo - 0.6, hi + top), f * f * (3.0 - 2.0 * f));
         (m, f)
+    });
+    // camp zoom hook: a lighter defocus round the camp while cooking.
+    let defocus = defocus.or_else(|| {
+        let ((x0, z0, x1, z1), f) = camp::defocus_box(world, player)?;
+        t.settle();
+        let g = ground_still(x0 + 2.0, z0 + 3.0).0;
+        let m = inside::defocus(&mut t.col, &t.depth, lw, lh, &cam, (x0, z0, x1, z1, g - 0.6, g + 2.6), f * 0.6);
+        Some((m, f * 0.7))
     });
     lap("lights");
     let lcx = lw as f32 * 0.5;

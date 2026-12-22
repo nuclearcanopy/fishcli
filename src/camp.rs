@@ -782,6 +782,12 @@ pub struct Show {
     pub face: (f32, f32),
     /// Rain on the canvas, 0..1, for the storm flaps to shake.
     pub wind: f32,
+    /// Camera lens while building or cooking: magnification (0 or 1 is
+    /// none), the eye's offset from the player in tiles, and how far
+    /// the surroundings are dimmed out of focus, 0..1.
+    pub zoom: f32,
+    pub focus: (f32, f32),
+    pub blur: f32,
 }
 
 impl Show {

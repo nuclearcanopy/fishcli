@@ -119,7 +119,8 @@ fn main() -> Result<()> {
 struct Shown {
     player: (i32, i32),
     slide: (f32, f32),
-    /// Indoors the camera is zoomed in on the house.
+    /// Indoors the camera is zoomed in on the house. The camp lens is
+    /// not in here: `View` reads it off the world snapshot itself.
     zoom: f32,
     pw: i32,
     ph: i32,
@@ -482,7 +483,9 @@ fn request_frame(
         ^ ((air.snow * 100.0) as u64).wrapping_mul(0x9E37_79B9)
         ^ ((air.haze * 100.0) as u64).wrapping_mul(0x27D4_EB2D)
         ^ ((air.wet * 100.0) as u64).wrapping_mul(0x85EB_CA77)
-        ^ marks.inside.map_or(0, |iv| ((iv.focus * 200.0) as u64) << 1 | iv.cut as u64).wrapping_mul(0xA24B_AED4_963E_E407);
+        ^ marks.inside.map_or(0, |iv| ((iv.focus * 200.0) as u64) << 1 | iv.cut as u64).wrapping_mul(0xA24B_AED4_963E_E407)
+        // camp zoom hook: the build/cooking lens is read off the world.
+        ^ ((app.world.camp.zoom * 200.0) as u64).wrapping_mul(0x9FB2_1C65_1E98_DF25);
     if scene_key == *last_scene {
         return;
     }
