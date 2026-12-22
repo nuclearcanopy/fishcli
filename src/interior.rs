@@ -1445,6 +1445,89 @@ impl<'a> Draft<'a> {
                 }
             }
         }
+        // ---- placement sense ----
+        self.sensible(it)
+    }
+
+    // ---- placement sense ----
+
+    /// The purpose of the room a piece stands in.
+    fn purpose_of(&self, it: &Item) -> Option<Purpose> {
+        it.cells().find_map(|c| match self.at(c) {
+            Cell::Floor(r) => Some(self.rooms[r as usize].purpose),
+            _ => None,
+        })
+    }
+
+    /// Whether a piece makes sense where it would go, for every designer
+    /// (it is checked in `fits`): in a room with a use for it (`room_allows`),
+    /// coat pegs and boots by the front door, firewood by a fire or in a
+    /// store, nothing hung over a bed, a fire or a tall piece or on a
+    /// doorway, no two hung pieces on one stretch of wall, a fire's mouth
+    /// clear, and a seat facing into the room.
+    fn sensible(&self, it: &Item) -> bool {
+        let Some(purpose) = self.purpose_of(it) else { return true };
+        if !room_allows(it.kind, purpose) {
+            return false;
+        }
+        let hung = it.kind.height() == Height::Wall;
+        // Kept by the front door, in the rooms people come in by.
+        if matches!(it.kind, Furn::Pegs | Furn::Boots) && matches!(purpose, Purpose::Hall | Purpose::Kitchen | Purpose::Parlour) {
+            let f = self.front();
+            if !it.cells().any(|c| (c.0 - f.0).abs() + (c.1 - f.1).abs() <= 6) {
+                return false;
+            }
+        }
+        if it.kind == Furn::Woodpile && !matches!(purpose, Purpose::Pantry | Purpose::Store | Purpose::Boatshed) {
+            let by_fire = self.items.iter().any(|o| is_fire(o.kind) && o.lift == 0.0 && gap_between(o, it) <= 3);
+            if !by_fire {
+                return false;
+            }
+        }
+        // Hung on solid wall: every cell along its back is wall, not a
+        // doorway or a window.
+        // (Bell ropes and a shrine's bell hang from above, not on a wall.)
+        if hung && !matches!(it.kind, Furn::BellRope | Furn::ShrineBell) {
+            let (bx, by) = it.face.back().step();
+            for c in it.cells() {
+                let b = (c.0 + bx, c.1 + by);
+                if it.covers(b) {
+                    continue;
+                }
+                if self.at(b) != Cell::Wall || self.windows.iter().any(|w| w.cell == b) {
+                    return false;
+                }
+            }
+        }
+        for o in &self.items {
+            if o.lift != 0.0 {
+                continue;
+            }
+            if it.cells().any(|c| o.covers(c)) {
+                if hung && !hangs_over(it.kind, o.kind) {
+                    return false;
+                }
+                if o.kind.height() == Height::Wall && !hangs_over(o.kind, it.kind) {
+                    return false;
+                }
+            }
+            // Two cells in front of a fire stay clear of anything solid
+            // but a seat drawn up to it.
+            if it.solid && !is_seat(it.kind) && is_fire(o.kind) && mouth(o).iter().any(|c| it.covers(*c)) {
+                return false;
+            }
+            if o.solid && !is_seat(o.kind) && is_fire(it.kind) && mouth(it).iter().any(|c| o.covers(*c)) {
+                return false;
+            }
+        }
+        // A seat looks into the room, not at a wall a cell away.
+        if is_seat(it.kind) {
+            let (fx, fy) = it.face.step();
+            let front: Vec<(i32, i32)> = it.cells().map(|c| (c.0 + fx, c.1 + fy)).filter(|c| !it.covers(*c)).collect();
+            if front.iter().all(|c| !matches!(self.at(*c), Cell::Floor(_) | Cell::Gap)) {
+                return false;
+            }
+        }
         true
     }
 
@@ -1631,3 +1714,79 @@ impl<'a> Draft<'a> {
 
 #[cfg(test)]
 mod tests;
+
+// ---- placement sense ----
+
+/// Which rooms a piece belongs in. Anything not named goes anywhere.
+pub fn room_allows(k: Furn, p: Purpose) -> bool {
+    use Purpose::*;
+    match k {
+        // Coats, boots and toys are not kept where people sleep, cradles
+        // and toys are not under the cook's feet.
+        Furn::Pegs | Furn::Boots => !matches!(p, Bedroom | Cubiculum | Cells | Triclinium),
+        Furn::Washstand | Furn::Nightstand => matches!(p, Bedroom | Cubiculum | Hall),
+        Furn::Cradle | Furn::Toys => matches!(p, Bedroom | Hall | Parlour | Cubiculum),
+        Furn::Herbs => matches!(p, Kitchen | Hall | Pantry | Store | Guardroom | Watchroom),
+        Furn::Bed => !matches!(p, Kitchen | Pantry | Parlour | Store),
+        _ => true,
+    }
+}
+
+/// Something with a fire in it.
+pub fn is_fire(k: Furn) -> bool {
+    matches!(k, Furn::Hearth | Furn::Stove | Furn::FirePit | Furn::Focus | Furn::Brazier)
+}
+
+fn is_seat(k: Furn) -> bool {
+    matches!(k, Furn::Chair | Furn::Stool | Furn::Bench | Furn::Settle)
+}
+
+fn sleeps(k: Furn) -> bool {
+    matches!(k, Furn::Bed | Furn::Cot | Furn::Pallet | Furn::Couch | Furn::Cradle)
+}
+
+/// Whether hung piece `hung` may share cells with `under`: over a table,
+/// a counter or a chest, but never over a bed, a seat with a back, a
+/// fire (herbs over the range excepted) or anything tall.
+pub fn hangs_over(hung: Furn, under: Furn) -> bool {
+    match under.height() {
+        Height::Flat => true,
+        Height::Wall | Height::Tall => false,
+        Height::Low => {
+            if sleeps(under) || under == Furn::Settle {
+                false
+            } else if is_fire(under) {
+                // The Roman household shrine is kept over the cooking
+                // bench.
+                matches!(hung, Furn::Herbs | Furn::Lararium)
+            } else {
+                true
+            }
+        }
+    }
+}
+
+/// The two rows of cells in front of a fire, across its width.
+fn mouth(f: &Item) -> Vec<(i32, i32)> {
+    if !matches!(f.kind, Furn::Hearth | Furn::Stove | Furn::Focus) {
+        return Vec::new();
+    }
+    let (fx, fy) = f.face.step();
+    let mut v = Vec::new();
+    for c in f.cells() {
+        for k in 1..=2 {
+            let m = (c.0 + fx * k, c.1 + fy * k);
+            if !f.covers(m) {
+                v.push(m);
+            }
+        }
+    }
+    v
+}
+
+/// Cells between two pieces' footprints (0 if they touch).
+fn gap_between(a: &Item, b: &Item) -> i32 {
+    let dx = (b.x - (a.x + a.w - 1)).max(a.x - (b.x + b.w - 1)).max(0);
+    let dy = (b.y - (a.y + a.h - 1)).max(a.y - (b.y + b.h - 1)).max(0);
+    dx.max(dy)
+}

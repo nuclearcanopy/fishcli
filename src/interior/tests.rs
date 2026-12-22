@@ -313,3 +313,85 @@ fn every_tavern_has_a_reachable_bar_and_keeper() {
     }
 }
 // ---- end trade ----
+
+// ---- placement sense ----
+
+/// Plain houses from several worlds, enough to meet every layout.
+fn many_houses() -> Vec<(Build, Plan)> {
+    let mut out = Vec::new();
+    for seed in [0xDEAD_BEEFu32, 1, 7, 42, 0x00C0_FFEE, 1_168_618_206] {
+        let world = World::new(seed);
+        let mut per: std::collections::HashMap<String, usize> = Default::default();
+        let mut seen = Vec::new();
+        'scan: for r in 0..220i32 {
+            for i in -r..=r {
+                for (x, y) in [(i, -r), (i, r), (-r, i), (r, i)] {
+                    if world.get_cached(x, y) != Tile::DoorHouse {
+                        continue;
+                    }
+                    let Some(b) = crate::world::build_at(x, y, world.seed) else { continue };
+                    if b.door != (x, y) || seen.contains(&b.door) || !enterable(&b) || !matches!(b.kind, BuildKind::Cottage | BuildKind::LHouse | BuildKind::TwoStorey) {
+                        continue;
+                    }
+                    seen.push(b.door);
+                    let n = per.entry(format!("{:?}", b.kind)).or_default();
+                    if *n >= 10 {
+                        continue;
+                    }
+                    *n += 1;
+                    out.push((b, plan(&input_for(&world, &b)).unwrap()));
+                    if per.values().sum::<usize>() >= 30 {
+                        break 'scan;
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn furniture_goes_where_it_makes_sense() {
+    let hs = many_houses();
+    let mut layouts: std::collections::HashMap<String, std::collections::HashSet<String>> = Default::default();
+    for (b, p) in &hs {
+        let (ix0, iy0, ix1, iy1) = (1, 1, p.w - 2, p.h - 2);
+        // A layout: each room's purpose and which outer walls it meets.
+        let mut sig: Vec<String> = p.rooms.iter().map(|r| format!("{:?}{}{}{}{}", r.purpose, r.rect.0 == ix0, r.rect.1 == iy0, r.rect.2 == ix1, r.rect.3 == iy1)).collect();
+        sig.sort();
+        layouts.entry(format!("{:?}", b.kind)).or_default().insert(sig.join(","));
+        let purpose = |it: &Item| it.cells().find_map(|c| match p.at(c) {
+            Cell::Floor(r) => Some(p.rooms[r as usize].purpose),
+            _ => None,
+        });
+        let ground: Vec<&Item> = p.items.iter().filter(|i| i.lift == 0.0).collect();
+        for it in &ground {
+            let Some(pu) = purpose(it) else { continue };
+            assert!(room_allows(it.kind, pu), "{:?} in a {pu:?} of {:?} at {:?}", it.kind, b.kind, b.door);
+            if matches!(it.kind, Furn::Pegs | Furn::Boots) {
+                assert!(!matches!(pu, Purpose::Bedroom), "{:?} in a bedroom of {:?} at {:?}", it.kind, b.kind, b.door);
+            }
+            if it.kind.height() != Height::Wall {
+                continue;
+            }
+            for o in &ground {
+                if std::ptr::eq(*it, *o) || !it.cells().any(|c| o.covers(c)) {
+                    continue;
+                }
+                assert!(hangs_over(it.kind, o.kind), "{:?} hung over a {:?} in {:?} at {:?}", it.kind, o.kind, b.kind, b.door);
+            }
+            let (bx, by) = it.face.back().step();
+            for c in it.cells() {
+                let w = (c.0 + bx, c.1 + by);
+                if !it.covers(w) {
+                    assert_eq!(p.at(w), Cell::Wall, "{:?} hung off the wall in {:?} at {:?}", it.kind, b.kind, b.door);
+                    assert!(!p.windows.iter().any(|x| x.cell == w), "{:?} hung on a window in {:?} at {:?}", it.kind, b.kind, b.door);
+                }
+            }
+        }
+    }
+    for k in ["Cottage", "LHouse", "TwoStorey"] {
+        let n = layouts.get(k).map_or(0, |s| s.len());
+        assert!(n >= 3, "only {n} layouts of {k} in {} houses", hs.iter().filter(|h| format!("{:?}", h.0.kind) == k).count());
+    }
+}

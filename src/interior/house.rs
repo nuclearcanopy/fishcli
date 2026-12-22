@@ -63,6 +63,9 @@ pub fn cottage(d: &mut Draft) {
     if v == 2 {
         let h = d.room((x0, y0, x1, y1), Purpose::Hall, hf);
         furnish_hall(d, h, hearth, true, w);
+        // One big room: a rug and a bench in the open middle of it.
+        d.place(Furn::Rug, h, Want::Middle);
+        d.place(Furn::Bench, h, Want::Middle);
         dress(d, h, w);
         spots(d);
         return;
@@ -197,6 +200,11 @@ pub fn lhouse(d: &mut Draft) {
     }
     if let Some(p) = pr {
         furnish_pantry(d, p);
+    }
+    if br.is_none() {
+        // One open L: a rug and a bench out in the floor of it.
+        d.place(Furn::Rug, h, Want::Middle);
+        d.place(Furn::Bench, h, Want::Middle);
     }
     dress(d, h, w);
     spots(d);
@@ -367,11 +375,14 @@ impl Draft<'_> {
 
     /// Plants on the inside sill of each window of a room.
     fn sills(&mut self, room: usize) {
+        // A pot or two on the sills, not one in every window.
+        let mut n = 0;
         for w in self.windows_of(room) {
             // The south and east walls are cut away: nothing to stand on.
-            if !matches!(w.side, Side::N | Side::W) || self.roll() < 0.45 {
+            if !matches!(w.side, Side::N | Side::W) || n >= 2 || self.roll() < 0.6 {
                 continue;
             }
+            n += 1;
             let (dx, dy) = w.side.back().step();
             let c = (w.cell.0 + dx, w.cell.1 + dy);
             let mut it = self.item(Furn::Plant, c.0, c.1, w.side.back());
