@@ -177,6 +177,17 @@ fn handle_mouse(app: &mut App, shown: Option<Shown>, m: MouseEvent) -> bool {
     } else {
         (m.column, m.row)
     };
+    if !app.pack_open() && app.menu.is_none() {
+        let used = match m.kind {
+            MouseEventKind::Down(MouseButton::Left) => app.testlist.press(ccol, crow),
+            MouseEventKind::ScrollUp => app.testlist.wheel(ccol, crow, -1),
+            MouseEventKind::ScrollDown => app.testlist.wheel(ccol, crow, 1),
+            _ => false,
+        };
+        if used {
+            return true;
+        }
+    }
     if app.pack_open() {
         use crate::pack::Mouse;
         let kind = match m.kind {

@@ -24,6 +24,7 @@ use std::time::{Duration, Instant};
 mod finds;
 mod indoors;
 pub use indoors::{Frame as IndoorFrame, Press as IndoorPress};
+mod testlist;
 mod trinkets;
 mod wayfarers;
 
@@ -793,6 +794,8 @@ pub struct App {
     wf_offer: Option<u64>,
     /// Parties that have given their gift or made their trade. Saved.
     pub wf_dealt: std::collections::BTreeSet<u64>,
+    /// The playtest checklist rail: see `testlist`.
+    pub testlist: testlist::TestList,
 }
 
 pub const TUTORIAL_STEPS: u32 = 10;
@@ -1009,6 +1012,7 @@ impl App {
             wf_hail: None,
             wf_offer: None,
             wf_dealt: Default::default(),
+            testlist: Default::default(),
         }
     }
 
@@ -3023,6 +3027,9 @@ impl App {
     }
 
     pub fn handle_key(&mut self, key: KeyEvent) {
+        if key.kind == KeyEventKind::Press && matches!(self.scene, Scene::Overworld) && self.testlist.key(key.code) {
+            return;
+        }
         if let Some(m) = self.menu.as_mut() {
             if key.kind == KeyEventKind::Press || key.kind == KeyEventKind::Repeat {
                 match key.code {
@@ -8449,6 +8456,10 @@ impl App {
         }
         if self.stats.catch_streak > 0 {
             render_streak_chip(frame, self.stats.catch_streak, self.stats.max_catch_streak);
+        }
+        if matches!(self.scene, Scene::Overworld) && self.menu.is_none() {
+            let area = viewport(frame);
+            self.testlist.render(frame, area, HUD_RAIL_H + 4);
         }
         // Perf overlay · drawn last so it sits above world + HUD without
         // pausing them. The world view above re-ran with all its scopes,

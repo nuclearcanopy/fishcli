@@ -1,0 +1,260 @@
+//! The playtest checklist: a rail on the right of the world view listing
+//! what was added and not yet tried, with what to look for. Ticks are
+//! kept beside the save, not in it.
+//!
+//! F9 hides or shows it, F7/F8 or the wheel move, F10 or a click ticks.
+
+use ratatui::layout::Rect;
+use ratatui::style::{Modifier, Style};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Clear, Paragraph};
+use ratatui::Frame;
+
+use crate::theme;
+
+/// (id, section, what to try, what to look for). Ids are what the tick
+/// file stores, so reword freely but never reuse one.
+const ITEMS: &[(&str, &str, &str, &str)] = &[
+    ("ppl-look", "People", "New chibi people", "Big heads, small bodies, eyes when facing you. Do they read well at normal zoom? Too boxy?"),
+    ("ppl-dress", "People", "Dress by trade", "Smith apron, cook toque, miner helm and pick, guards in helm and tabard, merchants with packs. Hats and hair varied?"),
+    ("ppl-me", "People", "Your own figure", "Red coat, teal bucket hat, mustard scarf, pack. Easy to pick out of a crowd?"),
+    ("ppl-click", "People", "Click people to talk", "Villagers, guards, named NPCs: does a click land on the new shape and open talk?"),
+    ("ppl-homes", "People", "Villagers live in houses", "3 to 4 per house at most, out by day, home at night. Any crowd standing about with nothing to do?"),
+    ("ppl-road", "People", "Travellers on roads", "Merchants and others walking the roads and crossing bridges, not loitering. Click one: trinkets, trades, shop menu."),
+    ("in-enter", "Interiors", "Walk into a house", "Cottage, L-house, two-storey, dirt hut, fisher hut. No teleport: roof lifts, camera zooms, outside blurs. Any hitch or snap?"),
+    ("in-move", "Interiors", "Move about inside", "Keys and clicks, a third of a tile a step. Walls and furniture block. Can you get stuck? Is leaving by the door smooth?"),
+    ("in-design", "Interiors", "Rooms and furniture", "Kitchen with hearth, bedroom, pantry, stairs. Floors and walls match the outside? Too sparse? Anything floating or clipped?"),
+    ("in-use", "Interiors", "Inspect and use", "x inspects and f uses furniture; clicking a piece walks you beside it."),
+    ("in-folk", "Interiors", "People at home", "Household indoors: in bed at night, at the table at mealtimes, by the hearth otherwise. Click to talk."),
+    ("in-night", "Interiors", "Inside at night", "Candles, lanterns and the fire should light the room. Too dark, too flat?"),
+    ("in-blur", "Interiors", "The blurred outside", "Is the dither blur heavy enough, and the zoom about right? Other houses' doors still say nobody answers (in progress)."),
+    ("rd-sparse", "Roads", "Fewer roads", "The screen should no longer be flooded with roads. Too few now? Any settlement cut off?"),
+    ("rd-follow", "Roads", "Road following", "Stand on a road, click far along it: you should keep to the road. Any snap back of the view when re-clicking?"),
+    ("rd-speed", "Roads", "Road speed boost", "A small boost on roads (about 15%). Noticeable, too much, too little?"),
+    ("rd-lake", "Roads", "Lake villages reachable", "A causeway of planks should lead out to every lake village. Walk one."),
+    ("w-pyramid", "World", "The pyramid", "Even courses all the way up and a gold capstone. Nearest: 1207,-1011."),
+    ("w-rare", "World", "Rare mines and portals", "You should walk a long way between them. Are mines now too rare?"),
+    ("w-apart", "World", "Structures keep apart", "No two wells (or mines, portals) near each other."),
+    ("w-church", "World", "One church per town", "Never two churches, never several shrines in a hamlet."),
+    ("w-dry", "World", "No water inside villages", "No lake or pond inside a land village, no water house on dry streets."),
+    ("w-roofs", "World", "Roofs one colour", "No two-toned roofs at the bend. Domes may now look like bell-curved hips: acceptable?"),
+    ("w-tundra", "World", "The tundra", "Snowy stands of trees, cairns, ice, reindeer and foxes. Still empty or ugly anywhere?"),
+    ("w-mill", "World", "Windmill pop-in", "Buildings and their shadows should slide on screen without a flicker. Sails may still shimmer a little."),
+    ("an-shadow", "Animals", "Animal shadows", "Every animal casts one by day, flying birds a displaced one, none at night."),
+    ("an-birds", "Animals", "High birds", "The V of birds should cross the world at a steady speed whichever way you walk."),
+    ("an-pop", "Animals", "No popping in or out", "Rabbits bolt down holes, deer and foxes run off and walk back, flocks fly away and return. Anything still blinking?"),
+    ("m-click", "Other", "Click hints", "Hints should say click, not press f, wherever the thing is clicked."),
+    ("m-debug", "Other", "Debug menu", "Type :supersecretdebugmenu to visit the other dimensions."),
+    ("m-lag", "Other", "Lag spikes", "Play a while, walk far, quit normally. Then say so: the spike log names what stalled."),
+];
+
+pub struct TestList {
+    done: std::collections::BTreeSet<String>,
+    hidden: bool,
+    cur: usize,
+    /// Where the panel and each item's rows were last drawn, for clicks.
+    rect: Rect,
+    rows: Vec<(u16, usize)>,
+}
+
+fn path() -> Option<std::path::PathBuf> {
+    if cfg!(test) {
+        return None;
+    }
+    dirs::data_dir().map(|d| d.join("fishcli").join("testlist.txt"))
+}
+
+impl Default for TestList {
+    fn default() -> Self {
+        let mut t = TestList { done: Default::default(), hidden: false, cur: 0, rect: Rect::default(), rows: Vec::new() };
+        if let Some(s) = path().and_then(|p| std::fs::read_to_string(p).ok()) {
+            for l in s.lines().map(str::trim).filter(|l| !l.is_empty()) {
+                match l {
+                    "hidden" => t.hidden = true,
+                    id => {
+                        t.done.insert(id.to_string());
+                    }
+                }
+            }
+        }
+        t.cur = ITEMS.iter().position(|i| !t.done.contains(i.0)).unwrap_or(0);
+        t
+    }
+}
+
+impl TestList {
+    fn store(&self) {
+        let Some(p) = path() else { return };
+        let mut s = String::new();
+        if self.hidden {
+            s.push_str("hidden\n");
+        }
+        for id in &self.done {
+            s.push_str(id);
+            s.push('\n');
+        }
+        if let Some(d) = p.parent() {
+            let _ = std::fs::create_dir_all(d);
+        }
+        let _ = std::fs::write(p, s);
+    }
+
+    fn tick(&mut self, i: usize) {
+        let id = ITEMS[i].0;
+        if !self.done.remove(id) {
+            self.done.insert(id.to_string());
+        }
+        self.cur = i;
+        self.store();
+    }
+
+    fn step(&mut self, by: i32) {
+        self.cur = (self.cur as i32 + by).clamp(0, ITEMS.len() as i32 - 1) as usize;
+    }
+
+    /// True when the key was the list's.
+    pub fn key(&mut self, code: crossterm::event::KeyCode) -> bool {
+        use crossterm::event::KeyCode::F;
+        match code {
+            F(9) => {
+                self.hidden = !self.hidden;
+                self.store();
+            }
+            _ if self.hidden => return false,
+            F(7) => self.step(-1),
+            F(8) => self.step(1),
+            F(10) => {
+                let i = self.cur;
+                self.tick(i);
+                if self.done.contains(ITEMS[i].0) {
+                    self.step(1);
+                }
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    fn over(&self, col: u16, row: u16) -> bool {
+        let r = self.rect;
+        !self.hidden && r.width > 0 && col >= r.x && col < r.x + r.width && row >= r.y && row < r.y + r.height
+    }
+
+    /// A press at a text cell. True when it landed on the panel.
+    pub fn press(&mut self, col: u16, row: u16) -> bool {
+        if !self.over(col, row) {
+            return false;
+        }
+        if let Some(&(_, i)) = self.rows.iter().find(|r| r.0 == row) {
+            if i == self.cur || self.done.contains(ITEMS[i].0) {
+                self.tick(i);
+            } else {
+                self.cur = i;
+            }
+        }
+        true
+    }
+
+    /// The wheel over the panel. True when it was used.
+    pub fn wheel(&mut self, col: u16, row: u16, by: i32) -> bool {
+        if !self.over(col, row) {
+            return false;
+        }
+        self.step(by);
+        true
+    }
+
+    pub fn render(&mut self, frame: &mut Frame, area: Rect, top: u16) {
+        self.rect = Rect::default();
+        self.rows.clear();
+        if self.hidden || area.width < 60 || area.height < top + 10 {
+            return;
+        }
+        let w = 44u16.min(area.width / 2);
+        let rect = Rect { x: area.x + area.width - w - 1, y: area.y + top, width: w, height: area.height - top - 1 };
+        let left = ITEMS.len() - ITEMS.iter().filter(|i| self.done.contains(i.0)).count();
+        let block = theme::frame().title(Line::from(vec![
+            Span::raw(" "),
+            Span::styled(format!(" to test: {left} left "), Style::default().fg(theme::GOLD).bg(theme::BG_HEAD)),
+            Span::raw(" "),
+        ]));
+        let inner = block.inner(rect);
+        let iw = inner.width as usize;
+        let dim = Style::default().fg(theme::DIM);
+
+        // Every line with the item it belongs to, then a window round
+        // the cursor's own lines.
+        let mut lines: Vec<(Line, Option<usize>)> = Vec::new();
+        let mut at = (0usize, 0usize);
+        let mut sect = "";
+        for (i, it) in ITEMS.iter().enumerate() {
+            if it.1 != sect {
+                sect = it.1;
+                lines.push((Line::from(Span::styled(sect.to_uppercase(), Style::default().fg(theme::ACCENT).add_modifier(Modifier::BOLD))), None));
+            }
+            let done = self.done.contains(it.0);
+            let here = i == self.cur;
+            let mut st = if done { dim.add_modifier(Modifier::CROSSED_OUT) } else { Style::default().fg(theme::TEXT) };
+            if here {
+                st = st.bg(theme::BG_SEL).add_modifier(Modifier::BOLD);
+            }
+            let mark = if done { "[x] " } else { "[ ] " };
+            let name: String = it.2.chars().take(iw.saturating_sub(4)).collect();
+            let start = lines.len();
+            lines.push((Line::from(vec![Span::styled(mark, if done { dim } else { Style::default().fg(theme::GOLD) }), Span::styled(name, st)]), Some(i)));
+            if here {
+                let mut row = String::new();
+                for word in it.3.split(' ') {
+                    if !row.is_empty() && row.chars().count() + 1 + word.chars().count() > iw.saturating_sub(4) {
+                        lines.push((Line::from(Span::styled(format!("    {row}"), dim)), Some(i)));
+                        row.clear();
+                    }
+                    if !row.is_empty() {
+                        row.push(' ');
+                    }
+                    row.push_str(word);
+                }
+                lines.push((Line::from(Span::styled(format!("    {row}"), dim)), Some(i)));
+                at = (start, lines.len());
+            }
+        }
+        let room = (inner.height as usize).saturating_sub(1);
+        let mut first = at.0.saturating_sub(room / 3);
+        if first + room > lines.len() {
+            first = lines.len().saturating_sub(room);
+        }
+        if at.1 > first + room {
+            first = at.1 - room;
+        }
+        frame.render_widget(Clear, rect);
+        frame.render_widget(block, rect);
+        let mut out = Vec::new();
+        for (k, (line, item)) in lines.into_iter().skip(first).take(room).enumerate() {
+            if let Some(i) = item {
+                self.rows.push((inner.y + k as u16, i));
+            }
+            out.push(line);
+        }
+        frame.render_widget(Paragraph::new(out), Rect { height: room as u16, ..inner });
+        let keys = Line::from(Span::styled("F7/F8 move  F10 or click: tick  F9 hide", dim));
+        frame.render_widget(Paragraph::new(keys), Rect { y: inner.y + room as u16, height: 1, ..inner });
+        self.rect = rect;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ids_are_unique_and_ticks_toggle() {
+        let mut seen = std::collections::BTreeSet::new();
+        assert!(ITEMS.iter().all(|i| seen.insert(i.0)), "a repeated id");
+        let mut t = TestList::default();
+        assert!(t.key(crossterm::event::KeyCode::F(10)));
+        assert!(t.done.contains(ITEMS[0].0) && t.cur == 1);
+        t.tick(0);
+        assert!(!t.done.contains(ITEMS[0].0));
+        assert!(t.key(crossterm::event::KeyCode::F(9)) && !t.key(crossterm::event::KeyCode::F(8)));
+    }
+}
