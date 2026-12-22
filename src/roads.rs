@@ -338,7 +338,7 @@ enum RoadKey {
 pub struct Road {
     /// `key_hash` of the road's key: a name every cell agrees on.
     id: u32,
-    /// Off the end of a bridge: `ways_near` joins these across the deck.
+    /// The cleared apron off a bridge end, which nobody walks.
     bridge: bool,
     pts: Vec<RP>,
     bbox: (f32, f32, f32, f32),
@@ -1084,17 +1084,17 @@ fn roads_for(x0: i32, y0: i32, x1: i32, y1: i32, seed: u32) -> Vec<Arc<Road>> {
 
 /// A road as somebody walking it sees it: the made, standable part of
 /// its centreline, in tile coordinates (a tile's centre is its integer
-/// point). A bridge is one way: up the road off one end, across the
-/// deck on a single lane and down the road off the other.
+/// point).
 pub struct Way {
     /// Stable for a seed: the road's key hash, and which run of it.
     pub id: u32,
     pub pts: Vec<(f32, f32)>,
 }
 
-/// Every way that passes through the rectangle. Link roads and gate stubs
-/// are cut where they fade or cross something a road cannot stand on;
-/// the two roads off a bridge are joined across its deck.
+/// Every way that passes through the rectangle. Link, stub and causeway
+/// roads are cut where they fade or cross something a road cannot stand
+/// on. A bridge is walked only where a link is routed over its deck; the
+/// cleared aprons off its ends are not ways.
 pub fn ways_near(x0: i32, y0: i32, x1: i32, y1: i32, seed: u32) -> Vec<Way> {
     let inside = |p: &(f32, f32)| p.0 >= x0 as f32 && p.0 <= x1 as f32 && p.1 >= y0 as f32 && p.1 <= y1 as f32;
     let made = |p: &RP| p.live && p.s >= 0.4;
@@ -1113,45 +1113,6 @@ pub fn ways_near(x0: i32, y0: i32, x1: i32, y1: i32, seed: u32) -> Vec<Way> {
                     k += 1;
                 }
             }
-        }
-    }
-    let rb = R_BRIDGE as i32 + MARGIN + 16;
-    for b in live_bridges(x0 - rb, y0 - rb, x1 + rb, y1 + rb, seed) {
-        if b.broken {
-            continue;
-        }
-        // One whole lane, so the walk across never sits on the seam
-        // between two. The aprons off each end are straight, so they
-        // are put on the same lane and the road takes over after them.
-        let lane = (b.wide / 2) as f32;
-        let side = |r: &Road| -> Vec<(f32, f32)> {
-            // The apron is kept whatever the cost field thought of the
-            // bank; the walk is checked tile by tile when it is sampled.
-            r.pts
-                .iter()
-                .enumerate()
-                .take_while(|(i, p)| *i < APRON || made(p))
-                .map(|(_, p)| p)
-                .enumerate()
-                .map(|(i, p)| match i < APRON {
-                    false => (p.x, p.y),
-                    true if b.ew => (p.x, b.y as f32 + lane),
-                    true => (b.x as f32 + lane, p.y),
-                })
-                .collect()
-        };
-        let mut pts = side(&bridge_road(&b, -1, seed));
-        pts.reverse();
-        for k in -b.hl..=b.hl {
-            pts.push(if b.ew {
-                ((b.x + k) as f32, b.y as f32 + lane)
-            } else {
-                (b.x as f32 + lane, (b.y + k) as f32)
-            });
-        }
-        pts.extend(side(&bridge_road(&b, 1, seed)));
-        if pts.len() >= 12 && pts.iter().any(inside) {
-            out.push(Way { id: world::hash2(b.x, b.y, seed ^ 0xB21D_0A75), pts });
         }
     }
     out
@@ -1611,30 +1572,41 @@ mod tests {
     /// road off one end, along a single lane of the deck, down the road
     /// off the other, with no gaps in it.
     #[test]
-    fn a_bridge_is_one_way_across() {
+    fn a_way_crosses_a_bridge_only_on_a_road() {
         let seed = 0xDEAD_BEEF;
         let (x0, y0, x1, y1) = (-400, -500, 400, -20);
         let ways = ways_near(x0, y0, x1, y1, seed);
-        let mut n = 0;
-        for b in live_bridges(x0, y0, x1, y1, seed).iter().filter(|b| !b.broken) {
-            let lane = (b.wide / 2) as f32;
-            let on = |p: &(f32, f32), k: i32| {
-                if b.ew {
-                    *p == ((b.x + k) as f32, b.y as f32 + lane)
-                } else {
-                    *p == (b.x as f32 + lane, (b.y + k) as f32)
-                }
-            };
-            let w = ways.iter().find(|w| w.pts.iter().any(|p| on(p, 0))).unwrap_or_else(|| panic!("no way over {b:?}"));
-            let i = w.pts.iter().position(|p| on(p, -b.hl)).expect("deck start");
-            assert!(i > 0 && i + 2 * b.hl as usize + 1 < w.pts.len(), "{b:?}: the way stops at the deck");
+        let deck = |p: &(f32, f32)| world::hydro_at(p.0.round() as i32, p.1.round() as i32, seed).deck();
+        let mut crossings = 0;
+        for w in &ways {
             for s in w.pts.windows(2) {
                 let d = (s[1].0 - s[0].0).hypot(s[1].1 - s[0].1);
-                assert!(d < 3.0, "{b:?}: a step of {d} tiles");
+                assert!(d < 3.0, "way {:x}: a step of {d} tiles at {:?}", w.id, s[0]);
             }
-            n += 1;
+            // Every run over a deck has road on both sides of it.
+            let mut i = 0;
+            while i < w.pts.len() {
+                if !deck(&w.pts[i]) {
+                    i += 1;
+                    continue;
+                }
+                let j = (i..w.pts.len()).find(|&j| !deck(&w.pts[j])).unwrap_or(w.pts.len());
+                assert!(i > 0 && j < w.pts.len(), "way {:x} stops on the deck at {:?}", w.id, w.pts[i]);
+                crossings += 1;
+                i = j;
+            }
         }
-        assert!(n >= 8, "{n} bridges");
+        assert!(crossings >= 1, "no road crosses a bridge in the window");
+        // A bridge no link is routed over keeps its aprons, which are
+        // not walked: no way touches its deck.
+        let links = roads_for(x0, y0, x1, y1, seed);
+        for b in live_bridges(x0, y0, x1, y1, seed) {
+            let on = |p: &(f32, f32)| (p.0 - b.x as f32).abs() <= b.hl as f32 + 1.0 && (p.1 - b.y as f32).abs() <= b.hl as f32 + 1.0 && deck(p);
+            let carried = links.iter().filter(|r| !r.bridge).any(|r| r.pts.iter().any(|p| p.live && on(&(p.x, p.y))));
+            if !carried {
+                assert!(!ways.iter().any(|w| w.pts.iter().any(|p| on(p))), "{b:?} has no road but is walked");
+            }
+        }
     }
 
     const SEEDS: [u32; 2] = [0xDEAD_BEEF, 7];
