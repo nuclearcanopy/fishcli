@@ -689,6 +689,9 @@ pub struct World {
     /// drawn by the renderer and found by the pick from this one list,
     /// so all three agree on who is on which tile. See `wayfarer`.
     pub people: std::sync::Arc<Vec<crate::wayfarer::Walker>>,
+    /// The player's camp as drawn, published by the app each tick
+    /// (`app/camp.rs`), read by `iso/camp.rs`.
+    pub camp: std::sync::Arc<crate::camp::Show>,
     /// Zero on the live world. On a `snapshot`, the cache generation it
     /// was taken at: once the live world moves on, this copy's view of
     /// chopped trees and chests may be stale, and it stops reading and
@@ -895,6 +898,7 @@ impl World {
             chopped: std::collections::HashMap::new(),
             opened_chests: std::collections::HashSet::new(),
             people: Default::default(),
+            camp: Default::default(),
             frozen: 0,
         }
     }
@@ -913,6 +917,7 @@ impl World {
             chopped: self.chopped.clone(),
             opened_chests: self.opened_chests.clone(),
             people: self.people.clone(),
+            camp: self.camp.clone(),
             frozen: GET_GEN.load(std::sync::atomic::Ordering::Relaxed) & 0xFF_FFFF,
         }
     }
