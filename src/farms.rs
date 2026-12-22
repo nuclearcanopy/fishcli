@@ -697,10 +697,11 @@ fn layout(v: &PVillage, seed: u32, biome: Biome, r: (i32, i32, i32, i32), rivals
     };
     let mut store = None;
     let mut store_step = (0, 0);
-    // Door on the south face over a step below, or on the north face
-    // over a step above. The margin may lean on the farm's own fence.
-    'find: for &(sx, sy) in track_path.iter().rev() {
-        for north in [false, true] {
+    // Door on the south face over a step below, which the camera sees
+    // into, or failing that on the north face over a step above. The
+    // margin may lean on the farm's own fence.
+    'find: for north in [false, true] {
+        for &(sx, sy) in track_path.iter().rev() {
             let bx0 = sx - sw / 2;
             let (by0, by1) = if north { (sy + 1, sy + sd) } else { (sy - sd, sy - 1) };
             let bx1 = bx0 + sw - 1;
@@ -939,7 +940,7 @@ mod tests {
         for f in sample(SEED) {
             let (x0, y0, x1, y1) = f.rect;
             println!(
-                "farm of {} {:?} {:?}: fence {x0},{y0}..{x1},{y1}, {} fields, {} tiles, {} farmers, hut door {:?}, store {:?}, {:?}",
+                "farm of {} {:?} {:?}: fence {x0},{y0}..{x1},{y1}, {} fields, {} tiles, {} farmers, hut door {:?}, store {:?}, {:?}, {:?}, yield {}/wk",
                 f.name(),
                 f.town,
                 if f.hamlet { "hamlet" } else { "town" },
@@ -948,7 +949,9 @@ mod tests {
                 f.farmers,
                 f.hut.door,
                 (f.store.x0, f.store.y0),
-                f.biome
+                f.biome,
+                ledger::terms(&f),
+                life::weekly_yield(&f)
             );
         }
     }

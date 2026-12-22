@@ -454,21 +454,21 @@ fn butt(farm: &Farm) -> (i32, i32) {
 fn method(j: Job, crop: &Crop) -> (f64, Gear, Act) {
     match j {
         Job::Manure => (0.22, Gear::Fork, Act::Manure),
-        Job::Plough => (0.40, Gear::Plough, Act::Plough),
+        Job::Plough => (0.42, Gear::Plough, Act::Plough),
         Job::Harrow => (0.22, Gear::Rake, Act::Harrow),
         Job::Poles => (0.30, Gear::Mallet, Act::Poles),
         Job::Sow if crop.family == Family::Grain && crop.form != Form::Maize => (0.16, Gear::SeedBag, Act::Broadcast),
         Job::Sow => (0.35, Gear::SeedBag, Act::Plant),
-        Job::Water => (0.26, Gear::Can, Act::Water),
-        Job::Hoe => (0.26, Gear::Hoe, Act::Hoe),
+        Job::Water => (0.25, Gear::Can, Act::Water),
+        Job::Hoe => (0.27, Gear::Hoe, Act::Hoe),
         Job::Harvest => match crop.reap {
-            Reap::Scythe => (0.30, Gear::Scythe, Act::Scythe),
+            Reap::Scythe => (0.32, Gear::Scythe, Act::Scythe),
             Reap::Dig => (0.55, Gear::Spade, Act::Dig),
             Reap::Pick => (0.40, Gear::Basket, Act::Pick),
-            Reap::Cut => (0.36, Gear::Knife, Act::Cut),
-            Reap::Pull => (0.34, Gear::Basket, Act::Pull),
+            Reap::Cut => (0.37, Gear::Knife, Act::Cut),
+            Reap::Pull => (0.35, Gear::Basket, Act::Pull),
         },
-        Job::Gather => (1.0, Gear::Barrow, Act::Stook),
+        Job::Gather => (0.8, Gear::Barrow, Act::Stook),
     }
 }
 
@@ -519,8 +519,23 @@ fn farmer_day(farm: &Farm, me: u8, day: i64, rain: f32, storm: bool, passes: &mu
         b.stand(until - b.t, Act::Rest, (0.0, 1.0));
     };
     let mut threshed = false;
+    // Storms and downpours keep him in but for what cannot wait.
+    let indoors = storm || rain >= 0.8;
+    // Pace: an easy day is worked steadily, a heavy one briskly, so the
+    // day's work fits between the morning feed and about five.
+    let load: f64 = todo
+        .iter()
+        .filter(|(j, _)| !indoors || j.critical())
+        .filter_map(|&(j, fi)| {
+            let f = &farm.fields[fi];
+            let crop = cycle(farm, f, day).crop?;
+            let n = if j == Job::Gather { f.order.iter().filter(|&&(x, y)| stook(f, x, y)).count() } else { f.order.len() };
+            Some(method(j, crop).0 * n as f64)
+        })
+        .sum();
+    let pace = if load > 0.0 { (7.0 * 60.0 / load).clamp(1.0, 2.2) } else { 1.0 };
     for (j, fi) in todo {
-        if storm && !j.critical() {
+        if indoors && !j.critical() {
             continue;
         }
         if !j.critical() && b.t > 17.0 * 60.0 {
@@ -533,6 +548,7 @@ fn farmer_day(farm: &Farm, me: u8, day: i64, rain: f32, storm: bool, passes: &mu
         let cy = cycle(farm, f, day);
         let Some(crop) = cy.crop else { continue };
         let (per, gear, act) = method(j, crop);
+        let per = per * pace;
         let n = f.order.len();
         match j {
             Job::Plough => {
@@ -589,8 +605,15 @@ fn farmer_day(farm: &Farm, me: u8, day: i64, rain: f32, storm: bool, passes: &mu
         b.stand(2.0, Act::Fetch, face(farm.rack_step, lean_to(farm)));
         b.gear = Gear::None;
     }
+    if indoors && b.t < 17.0 * 60.0 {
+        // In by the fire until the evening round.
+        b.walk(farm.door_step, None, Act::Walk);
+        b.stand(1.0, Act::None, (0.0, -1.0));
+        b.push(17.0 * 60.0 - b.t, Way::In, Act::None);
+        b.stand(2.0, Act::None, (0.0, 1.0));
+    }
     let mut odd = 0u64;
-    while b.t < 17.2 * 60.0 && !storm {
+    while b.t < 17.2 * 60.0 && !indoors {
         if b.t > 11.6 * 60.0 {
             rest(&mut b, &mut rested);
             if b.t >= 17.2 * 60.0 {
@@ -630,10 +653,12 @@ fn farmer_day(farm: &Farm, me: u8, day: i64, rain: f32, storm: bool, passes: &mu
         b.stand(8.0, Act::Feed, (0.0, -1.0));
         b.gear = Gear::None;
     }
-    b.walk(farm.door_step, None, Act::Walk);
-    if b.t < bed {
-        b.stand(bed - b.t, Act::Rest, (0.0, 1.0));
+    // An hour on the bench at dusk, then in; straight in when wet.
+    if !indoors && b.t < bed {
+        b.walk(farm.bench, None, Act::Walk);
+        b.stand((bed - b.t).min(70.0), Act::Rest, (0.0, 1.0));
     }
+    b.walk(farm.door_step, None, Act::Walk);
     b.stand(2.0, Act::None, (0.0, -1.0));
     let t = b.t;
     b.push((DAY - t).max(0.0), Way::In, Act::None);
@@ -927,6 +952,34 @@ mod tests {
             Stage::Growing(p) => 1.0 + p,
             Stage::Ripe => 3.0,
             _ => -1.0,
+        }
+    }
+
+    /// A farmer's day, segment by segment, for picking stills:
+    /// FISHCLI_FARM="x,y" (the town) and FISHCLI_FARM_DAY.
+    #[test]
+    #[ignore]
+    fn print_farmer_day() {
+        let at: Vec<i32> = std::env::var("FISHCLI_FARM").unwrap_or_else(|_| "-501,-231".into()).split(',').map(|v| v.trim().parse().unwrap()).collect();
+        let day: i64 = std::env::var("FISHCLI_FARM_DAY").ok().and_then(|s| s.parse().ok()).unwrap_or(52);
+        let farm = farms_in(at[0] - 120, at[1] - 120, at[0] + 120, at[1] + 120, SEED).into_iter().find(|f| f.town == (at[0], at[1])).expect("no farm there");
+        let plan = day_plan(&farm, day, SEED);
+        println!("day {day} rain {:.2} storm {} store {:?} gate {:?}", plan.rain, plan.storm, farm.store_step, farm.gate);
+        let w = World::new(SEED);
+        println!("  track {:?}", farm.track_path.iter().map(|&(x, y)| (x, y, w.get(x, y))).collect::<Vec<_>>());
+        for (i, f) in farm.fields.iter().enumerate() {
+            let c = cycle(&farm, f, day);
+            println!("  field {i} {:?} k={} {:?}", f.rect, day - c.start, c.crop.map(|c| c.id));
+        }
+        for (k, segs) in plan.farmers.iter().enumerate() {
+            let mut last = Act::None;
+            for s in segs {
+                if s.act != last {
+                    let tile = match &s.way { Way::Walk(p) => p[0], Way::At { tile, .. } => *tile, Way::In => (0, 0) };
+                    println!("  f{k} {:02}:{:02} {:?} {:?} at {:?}", (s.t0 / 60.0) as u32, (s.t0 % 60.0) as u32, s.act, s.gear, tile);
+                    last = s.act;
+                }
+            }
         }
     }
 
