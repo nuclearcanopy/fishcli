@@ -23013,6 +23013,66 @@ mod tests {
         assert!(bad.is_empty(), "{} pops:\n{}", bad.len(), bad.join("\n"));
     }
 
+    /// The first phase from `from` at which a skein is near `p`, and
+    /// its birds' world positions then.
+    fn skein_near(world: &World, p: (i32, i32), from: f64) -> (f64, Vec<((i32, i32, i32), f32, f32, f32)>) {
+        (0..400)
+            .map(|k| from + k as f64 * 150.0)
+            .find_map(|ph| {
+                fauna_frame(world, p, ph);
+                let b = fauna::aloft_now();
+                (!b.is_empty()).then_some((ph, b))
+            })
+            .expect("no skein over this ground all day")
+    }
+
+    /// The birds overhead are in the world: seen from two tiles a few
+    /// apart at one moment, each is at the same world point.
+    #[test]
+    fn skein_birds_stay_put_as_the_window_moves() {
+        let world = World::new(0xDEAD_BEEF);
+        let a = find_biome(&world, Biome::Meadow).expect("a meadow");
+        let b = (a.0 + 4, a.1 - 3);
+        let (ph, pa) = skein_near(&world, a, 100.0);
+        fauna_frame(&world, b, ph);
+        let pb = fauna::aloft_now();
+        let mut n = 0;
+        for &(k, x, y, z) in &pa {
+            if let Some(&(_, x2, y2, z2)) = pb.iter().find(|q| q.0 == k) {
+                n += 1;
+                assert!((x - x2).abs() < 1e-3 && (y - y2).abs() < 1e-3 && (z - z2).abs() < 1e-3, "{k:?}: ({x},{y},{z}) from {a:?} but ({x2},{y2},{z2}) from {b:?}");
+            }
+        }
+        assert!(n > 0, "the same skein was not seen from both tiles");
+    }
+
+    /// And a bird flies at its own speed over the ground, whichever way
+    /// the player walked meanwhile: its world step over a fixed time is
+    /// the same walking east as walking north.
+    #[test]
+    fn skein_birds_keep_their_speed_whichever_way_you_walk() {
+        let world = World::new(0xDEAD_BEEF);
+        let a = find_biome(&world, Biome::Meadow).expect("a meadow");
+        let (ph, p0) = skein_near(&world, a, 100.0);
+        let step = |to: (i32, i32)| {
+            fauna_frame(&world, a, ph);
+            fauna_frame(&world, to, ph + 40.0);
+            fauna::aloft_now()
+        };
+        let (e, nth) = (step((a.0 + 5, a.1)), step((a.0, a.1 - 5)));
+        let mut n = 0;
+        for &(k, x, _, z) in &p0 {
+            let at = |v: &Vec<((i32, i32, i32), f32, f32, f32)>| v.iter().find(|q| q.0 == k).map(|q| (q.1 - x, q.3 - z));
+            if let (Some(de), Some(dn)) = (at(&e), at(&nth)) {
+                n += 1;
+                let d = (de.0 * de.0 + de.1 * de.1).sqrt();
+                assert!(d > 1.0, "{k:?} did not move: {de:?}");
+                assert!((de.0 - dn.0).abs() < 1e-2 && (de.1 - dn.1).abs() < 1e-2, "{k:?} moved {de:?} walking east but {dn:?} walking north");
+            }
+        }
+        assert!(n > 0, "the skein was lost");
+    }
+
     /// An animal in the sun throws a shadow: the ground where each was
     /// cast is darker than in the same frame drawn without them.
     #[test]

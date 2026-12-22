@@ -1117,6 +1117,8 @@ pub(super) fn draw(env: &Env, t: &mut Target, look: &Look) {
     SEEN.with(|c| *c.borrow_mut() = (t.w, t.h, Vec::new()));
     #[cfg(test)]
     CAST.with(|c| c.borrow_mut().clear());
+    #[cfg(test)]
+    ALOFT.with(|c| c.borrow_mut().clear());
     WROTE.with(|w| w.borrow_mut().clear());
     SITES.with(|c| {
         let mut s = c.borrow_mut();
@@ -2292,45 +2294,68 @@ impl Pass<'_> {
         FADE.with(|c| c.set(1.0));
     }
 
-    /// A skein passing over now and then, by day: nothing to do with
-    /// the ground, just a reminder that there is more world than this.
+    /// A skein passing over now and then, by day. In the world, not on
+    /// the screen: each flies a fixed lane across the map at its own
+    /// speed, so walking under one never changes how fast it goes.
+    /// Lanes run two ways per world, `LANE` tiles apart; along each a
+    /// skein every `LOOP` tiles, about half of them flown.
     fn skein(&self, t: &mut Target) {
         let e = self.env;
-        if !(7.0..19.0).contains(&e.hour) {
+        let day = smoothab(7.0, 7.6, e.hour) * (1.0 - smoothab(18.4, 19.0, e.hour));
+        if day <= 0.0 {
             return;
         }
-        const PER: f64 = 2400.0;
-        const RUN: f32 = 420.0;
-        let slot = (e.phase / PER).floor() as i32;
+        const LANE: f32 = 48.0;
+        const LOOP: f64 = 900.0;
+        const SPEED: f64 = 0.17;
         let seed = e.seed as i32;
-        if r01(slot, seed, 0x5CE1) > 0.45 {
-            return;
-        }
-        let u = (e.phase - slot as f64 * PER) as f32;
-        if u > RUN {
-            return;
-        }
-        let a = r01(slot, seed, 0x5CE2) * TAU;
-        let (dx, dz) = (a.cos(), a.sin());
-        let off_side = (r01(slot, seed, 0x5CE3) - 0.5) * 14.0;
-        let along = -36.0 + 72.0 * u / RUN;
-        let (cx, cz) = (e.eye.0 + dx * along - dz * off_side, e.eye.1 + dz * along + dx * off_side);
+        let (ex, ez) = e.eye_world();
+        let reach = e.radius as f32 + 16.0;
         let l = self.look.light;
         let c = lit([0.20, 0.19, 0.18], l);
         let pale = lit([0.55, 0.52, 0.48], l);
-        let n = 5 + (h2(slot, seed, 0x5CE4) % 5) as i32;
-        for i in 0..n {
-            // A loose V: alternate sides, each a step further back.
-            let rank = ((i + 1) / 2) as f32;
-            let side = if i % 2 == 0 { 1.0 } else { -1.0 };
-            let (bx, bz) = (cx - dx * rank * 0.7 - dz * side * rank * 0.6, cz - dz * rank * 0.7 + dx * side * rank * 0.6);
-            let (sx, sy, d) = self.proj(bx, 7.5 + 0.2 * r01(slot, i, 0x5CE5), bz);
-            if off(t, sx, sy, 6.0) {
-                continue;
+        for fam in 0..2 {
+            let a = r01(fam, seed, 0x5CE2) * TAU;
+            let (dx, dz) = (a.cos(), a.sin());
+            // The eye in the lane frame: along and across.
+            let (ue, ve) = (ex * dx + ez * dz, -ex * dz + ez * dx);
+            for j in ((ve - reach) / LANE).floor() as i32..=((ve + reach) / LANE).floor() as i32 {
+                let lane = j * 2 + fam;
+                let v = (j as f32 + 0.2 + 0.6 * r01(j, fam, e.seed ^ 0x5CE3)) * LANE;
+                // Copy k is at base + k LOOP along the lane, for all time.
+                let base = r01(j, fam, e.seed ^ 0x5CE6) as f64 * LOOP + SPEED * e.phase;
+                let k0 = ((ue as f64 - reach as f64 - base) / LOOP).ceil() as i64;
+                let k1 = ((ue as f64 + reach as f64 - base) / LOOP).floor() as i64;
+                for k in k0..=k1 {
+                    let k = k as i32;
+                    if r01(lane, k, e.seed ^ 0x5CE1) > 0.5 {
+                        continue;
+                    }
+                    let du = (base + k as f64 * LOOP - ue as f64) as f32;
+                    let dv = v - ve;
+                    let (cx, cz) = (ex + du * dx - dv * dz, ez + du * dz + dv * dx);
+                    let n = 5 + (h2(lane, k, 0x5CE4) % 5) as i32;
+                    for i in 0..n {
+                        // A loose V: alternate sides, each a step further back.
+                        let rank = ((i + 1) / 2) as f32;
+                        let side = if i % 2 == 0 { 1.0 } else { -1.0 };
+                        let (wx, wz) = (cx - dx * rank * 0.7 - dz * side * rank * 0.6, cz - dz * rank * 0.7 + dx * side * rank * 0.6);
+                        let wy = 7.5 + 0.2 * r01(lane * 64 + i, k, 0x5CE5);
+                        #[cfg(test)]
+                        ALOFT.with(|q| q.borrow_mut().push(((lane, k, i), wx, wy, wz)));
+                        let (bx, bz) = e.local(wx, wz);
+                        // Faint: high up, and the sun is not a point.
+                        self.cast_aloft(bx, wy, bz, 0.15, 0.35 * day);
+                        let (sx, sy, d) = self.proj(bx, wy, bz);
+                        if off(t, sx, sy, 6.0) {
+                            continue;
+                        }
+                        seen_going(8, lane, k, i, sx, sy, day < 0.25);
+                        let lift = (e.phase as f32 * 0.22 + i as f32 * 0.9).sin();
+                        faded(day, || wings(t, sx, sy, d - 1.0, 3, lift, c, c, pale));
+                    }
+                }
             }
-            seen(8, slot, 0, i, sx, sy);
-            let lift = (e.phase as f32 * 0.22 + i as f32 * 0.9).sin();
-            wings(t, sx, sy, d - 1.0, 3, lift, c, c, pale);
         }
     }
 }
@@ -2371,6 +2396,13 @@ thread_local! {
     static FADE: Cell<f32> = const { Cell::new(1.0) };
 }
 
+/// Every skein bird this frame, in world coordinates, by (lane, copy,
+/// place in the V), whether on screen or not.
+#[cfg(test)]
+pub(super) fn aloft_now() -> Vec<((i32, i32, i32), f32, f32, f32)> {
+    ALOFT.with(|c| c.borrow().clone())
+}
+
 /// Where each shadow cast this frame was centred, on the render target.
 #[cfg(test)]
 pub(super) fn casts_now() -> Vec<(f32, f32)> {
@@ -2380,6 +2412,7 @@ pub(super) fn casts_now() -> Vec<(f32, f32)> {
 #[cfg(test)]
 thread_local! {
     static CAST: RefCell<Vec<(f32, f32)>> = const { RefCell::new(Vec::new()) };
+    static ALOFT: RefCell<Vec<((i32, i32, i32), f32, f32, f32)>> = const { RefCell::new(Vec::new()) };
     /// Leave the animals' shadows out, to compare with them in.
     pub(super) static NO_CAST: Cell<bool> = const { Cell::new(false) };
     static SEEN: RefCell<(i32, i32, Vec<Seen>)> = const { RefCell::new((0, 0, Vec::new())) };
