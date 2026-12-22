@@ -459,7 +459,7 @@ fn d_item(d: &mut Draft, k: Furn, x: i32, y: i32, f: Side) -> Item {
 }
 
 /// Where the household is drawn, read off what was placed.
-fn spots(d: &mut Draft) {
+pub(super) fn spots(d: &mut Draft) {
     let items = d.items.clone();
     for it in items {
         let (cx, cy) = it.centre();

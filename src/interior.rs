@@ -23,6 +23,9 @@ mod house;
 mod sacred;
 // ---- sacred ----
 pub use sacred::{DAIS_H, ORGAN_TOWN};
+// ---- civic and roman ----
+mod civic;
+mod roman;
 
 use crate::world::{Build, BuildKind, Tile, World};
 use std::sync::Arc;
@@ -107,6 +110,21 @@ pub enum Purpose {
     /// The floor of a shrine round its figure.
     Sanctum,
     // ---- end sacred ----
+    // ---- civic and roman ----
+    /// A Roman dining room: three couches round a little table.
+    Triclinium,
+    /// A Roman bedroom.
+    Cubiculum,
+    /// A store: a warehouse floor, a Roman passage of amphorae.
+    Store,
+    /// Where the boats are kept.
+    Boatshed,
+    /// Where the guards sit.
+    Guardroom,
+    /// A prison's row of cells.
+    Cells,
+    /// The ground floor of a tower: the watch's room, the keeper's room.
+    Watchroom,
 }
 
 /// What a floor is laid with. The renderer picks the colours, from the
@@ -121,6 +139,9 @@ pub enum FloorMat {
     Earth,
     /// Brick on edge, herringbone.
     Brick,
+    // ---- civic and roman ----
+    /// Tesserae: a border band round a patterned field.
+    Mosaic,
 }
 
 // Fields and methods here are the model's whole surface: designers for
@@ -252,6 +273,98 @@ pub enum Furn {
     // ---- smithy ---------------------------------------------------------
     // ---- tavern ---------------------------------------------------------
     // ---- other trades -------------------------------------------------
+    // ---- civic and roman ------------------------------------------------
+    // Richer houses.
+    /// A framed picture.
+    Picture,
+    /// Coat pegs with a coat and a hat on them.
+    Pegs,
+    /// A pair of boots by the door.
+    Boots,
+    /// Split logs stacked against a wall.
+    Woodpile,
+    /// A rocking cradle.
+    Cradle,
+    /// A child's toys on the floor.
+    Toys,
+    Bookshelf,
+    /// Something on a table: a bowl, a jug, sewing, a book.
+    Clutter,
+    /// A longcase clock.
+    Clock,
+    /// A high-backed settle by the fire.
+    Settle,
+    // Roman.
+    /// A dining couch with a bolster at its head.
+    Couch,
+    /// A little round table on three legs.
+    Mensa,
+    /// A masonry cooking bench with charcoal on it.
+    Focus,
+    /// A hand mill.
+    Quern,
+    /// Amphorae leaning on a wall.
+    Amphora,
+    /// A bronze tripod brazier.
+    Brazier,
+    /// The household shrine: a painted niche.
+    Lararium,
+    /// A painted wall panel.
+    Fresco,
+    // Warehouse.
+    /// Crates stacked two or three high.
+    Crates,
+    /// Heavy shelving to the wall head.
+    Rack,
+    /// Barrels lying on a gantry.
+    Casks,
+    /// A windlass and a rope up to a pulley.
+    Hoist,
+    /// A clerk's sloped desk with a ledger.
+    TallyDesk,
+    /// A two-wheeled handcart.
+    Cart,
+    // Boathouse.
+    /// A boat on a cradle.
+    Boat,
+    /// Oars on wall pegs.
+    Oars,
+    /// A tar pot over a little fire.
+    TarPot,
+    /// A coil of rope.
+    Rope,
+    /// A carpenter's bench with a vice.
+    Workbench,
+    /// A furled sail on brackets.
+    Sail,
+    // Prison and towers.
+    /// Iron bars from floor to wall head.
+    Bars,
+    /// A barred cell door, standing open.
+    CellDoor,
+    /// A slop bucket.
+    Bucket,
+    WeaponRack,
+    /// A ring of keys on a hook.
+    Keys,
+    /// Chains and manacles on the wall.
+    Shackles,
+    /// A narrow loophole through the wall.
+    Slit,
+    /// A ladder up through a trap.
+    TrapLadder,
+    /// A signal horn on a peg.
+    Horn,
+    /// Sheaves of arrows in a tub.
+    Arrows,
+    /// A stair winding up round a newel.
+    SpiralStair,
+    /// A cask of lamp oil.
+    OilCask,
+    /// A bench of spare lamp parts.
+    LampBench,
+    /// The keeper's logbook, open.
+    Logbook,
 }
 
 /// How tall a piece stands, for the placement rules: anything `Tall`
@@ -312,6 +425,33 @@ impl Furn {
             OfferingTable => (3, 1),
             Mat => (3, 2),
             Votives => (3, 1),
+            // ---- civic and roman ----
+            Picture | Pegs | Woodpile | Bookshelf => (2, 1),
+            Boots | Toys | Clutter | Clock => (1, 1),
+            Cradle => (2, 1),
+            Settle => (3, 1),
+            Couch => (3, 2),
+            Mensa | Quern | Amphora | Brazier => (1, 1),
+            Focus => (3, 1),
+            Lararium => (2, 1),
+            Fresco => (3, 1),
+            Crates => (2, 2),
+            Rack => (3, 1),
+            Casks => (3, 1),
+            Hoist => (2, 2),
+            TallyDesk => (2, 1),
+            Cart => (3, 4),
+            Boat => (3, 8),
+            Oars => (3, 1),
+            TarPot | Rope => (1, 1),
+            Workbench => (3, 1),
+            Sail => (3, 1),
+            Bars | CellDoor | Bucket | Keys | Slit | Horn | Arrows | OilCask | Logbook => (1, 1),
+            WeaponRack => (2, 1),
+            Shackles => (2, 1),
+            TrapLadder => (2, 1),
+            SpiralStair => (3, 3),
+            LampBench => (2, 1),
         }
     }
 
@@ -326,6 +466,10 @@ impl Furn {
             Dais | Runner | Mat => Height::Flat,
             Organ | Ladder | Idol | Votives => Height::Tall,
             BellRope | Vestments | HymnBoard | Banner | Notices | ShrineBell => Height::Wall,
+            // ---- civic and roman ----
+            Boots | Toys | CellDoor => Height::Flat,
+            Picture | Pegs | Lararium | Fresco | Oars | Sail | Keys | Shackles | Slit | Horn => Height::Wall,
+            Bookshelf | Clock | Rack | Hoist | WeaponRack | TrapLadder | SpiralStair => Height::Tall,
             _ => Height::Low,
         }
     }
@@ -346,6 +490,14 @@ impl Furn {
             Pew => SEAT,
             Desk => TABLE_TOP,
             OfferingTable => 0.30,
+            // ---- civic and roman ----
+            Workbench | LampBench => TABLE_TOP,
+            TallyDesk => 0.50,
+            Mensa => 0.36,
+            Focus => 0.42,
+            Crates => 0.60,
+            Settle => SEAT,
+            Couch => 0.24,
             _ => 0.40,
         }
     }
@@ -419,6 +571,51 @@ impl Furn {
             Mat => "A woven mat, worn at the knees.",
             ShrineBell => "A bronze bell under the canopy, green with salt.",
             Votives => "Votive tablets on cords, each with a boat painted on it and a name.",
+            // ---- civic and roman ----
+            Picture => pick(&["A little painting of a boat in a storm.", "A portrait of someone stern, long dead.", "A framed print of the harbour.", "A pressed-flower picture under glass."]),
+            Pegs => pick(&["Coats on pegs, still damp at the hem.", "A shawl and a hat hung by the door."]),
+            Boots => pick(&["Muddy boots, left by the door.", "A pair of clogs, toes to the wall."]),
+            Woodpile => pick(&["Split logs, stacked to dry.", "Firewood and a hatchet."]),
+            Cradle => "A rocking cradle with a knitted blanket.",
+            Toys => pick(&["A wooden horse on wheels and some carved animals.", "A rag ball and a whittled boat."]),
+            Bookshelf => pick(&["Shelves of books, almanacs and a family bible.", "Books, ledgers and a stuffed bird."]),
+            Clutter => pick(&["A bowl of apples.", "A jug and two cups.", "Mending, with the needle left in.", "A book, open face down.", "A pipe and a tobacco jar.", "Bread under a cloth."]),
+            Clock => "A longcase clock, ticking. It runs a little slow.",
+            Settle => "A high-backed settle, out of the draught.",
+            Couch => pick(&["A dining couch, the cushions dented where someone reclined.", "A couch with a bronze-capped headrest and a striped cover."]),
+            Mensa => pick(&["A little three-legged table with a bowl of figs.", "A round table, a wine jug and cups on it."]),
+            Focus => "The cooking bench: charcoal glowing under a gridiron.",
+            Quern => "A hand quern, flour in the groove.",
+            Amphora => pick(&["Amphorae of oil, stoppered with clay.", "Wine amphorae, their necks painted with the vintage.", "Amphorae of fish sauce. You can smell it."]),
+            Brazier => "A bronze brazier on lion's feet.",
+            Lararium => "The household shrine: little bronze gods in a painted niche.",
+            Fresco => pick(&["A painted panel: a garden with birds.", "Red panels framed in black, a little landscape in each."]),
+            Crates => pick(&["Crates stencilled with a merchant's mark.", "Crates of salt fish, nailed shut.", "Crates of pottery packed in straw."]),
+            Rack => pick(&["Racking to the rafters: bolts of cloth and boxed tackle.", "Shelves of crocks, coils and bundles, each tagged."]),
+            Casks => pick(&["Casks of oil on a gantry, chalk marks on the heads.", "Barrels on their sides, tapped and chalked."]),
+            Hoist => "A windlass and a rope up to a pulley. A bale hangs on the hook.",
+            TallyDesk => pick(&["A sloped desk. The ledger is open at today's tally.", "A desk, an inkpot and a ledger of names."]),
+            Cart => "A handcart, sacks still in it.",
+            Boat => pick(&["A clinker-built boat on a cradle, half re-caulked.", "A rowing boat on its cradle, fresh paint on the strakes."]),
+            Oars => "Oars on pegs, the blades worn pale.",
+            TarPot => "A pot of tar on a little fire. It smells wonderful.",
+            Rope => "A coil of tarred rope.",
+            Workbench => pick(&["A bench with a vice, shavings and a plane.", "A bench, a half-shaped thole pin in the vice."]),
+            Sail => "A furled sail on brackets, patched in two places.",
+            Bars => "Iron bars, cold and flaking.",
+            CellDoor => "A barred door, standing open. The cell is empty.",
+            Bucket => "A slop bucket. You do not look in.",
+            WeaponRack => pick(&["A rack of spears and a crossbow.", "Halberds and a pair of short swords."]),
+            Keys => "A great ring of keys on a hook.",
+            Shackles => "Chains and manacles, fixed to the wall.",
+            Slit => "A loophole, narrow on the outside and splayed in here.",
+            TrapLadder => "A ladder up through a trapdoor to the top.",
+            Horn => "A signal horn on a peg.",
+            Arrows => "Sheaves of arrows in a tub.",
+            SpiralStair => "Stone steps winding up round a newel, to the lamp.",
+            OilCask => pick(&["A cask of lamp oil.", "A cask of colza oil, a tap in its head."]),
+            LampBench => "Spare wicks, chimney glasses and a cleaned brass burner.",
+            Logbook => "The keeper's log: wind, weather, ships passed, oil used.",
         }
     }
 }
@@ -498,6 +695,10 @@ pub struct Input {
     pub town: u32,
     /// People in the household (0 for a building nobody lives in).
     pub household: u32,
+    // ---- civic and roman ----
+    /// The end a boathouse is open to the water at, as the exterior
+    /// settles it.
+    pub open_end: Option<Side>,
 }
 
 /// A finished interior.
@@ -638,19 +839,82 @@ pub fn designer(kind: BuildKind) -> Option<fn(&mut Draft)> {
         // ---- sacred ----
         Church => Some(sacred::church),
         Shrine => Some(sacred::shrine),
+        // ---- civic and roman ----
+        Roman => Some(roman::design),
+        Warehouse => Some(civic::warehouse),
+        Boathouse => Some(civic::boathouse),
+        Prison => Some(civic::prison),
+        Watchtower => Some(civic::watchtower),
+        Lighthouse => Some(civic::lighthouse),
         _ => None,
     }
 }
 
 /// Cells of a building's footprint its exterior leaves as open ground:
-/// a church's nave is narrower than its plot. Plan cells there are
-/// `Cell::Out`.
+/// a church's nave is narrower than its plot, an L has its notch, a
+/// Roman house its court, a tower the ground round it. Plan cells there
+/// are `Cell::Out`; `Draft::shell` walls round the rest.
 pub fn open_ground(b: &Build, c: (i32, i32)) -> bool {
     match b.kind {
         // ---- sacred ----
         BuildKind::Church => !sacred::church_mask(b, c),
-        _ => false,
+        // ---- civic and roman ----
+        _ => !in_shell(b, c),
     }
+}
+
+/// Whether cell `c` of `b`'s plan is under the building: its tile is one
+/// the world builds (not an L's notch, a Roman court or its street
+/// gap), and for a tower, inside the tower's own wall.
+fn in_shell(b: &Build, c: (i32, i32)) -> bool {
+    let (tx, ty) = (c.0.div_euclid(SUB), c.1.div_euclid(SUB));
+    if tx < 0 || ty < 0 || tx >= b.w() || ty >= b.h() {
+        return false;
+    }
+    if !matches!(crate::world::build_tile(b, b.x0 + tx, b.y0 + ty), Some(Tile::Wall | Tile::Roof) | Some(Tile::DoorHouse | Tile::DoorRod | Tile::DoorSchool)) {
+        return false;
+    }
+    // ---- civic and roman ----
+    civic::in_tower(b, c)
+}
+
+// ---- civic and roman ----
+
+/// Who works in a building nobody lives in, and what they are called:
+/// the guards in a prison, the watch in a tower, the lighthouse keeper.
+pub fn staff(kind: BuildKind) -> Option<(u32, &'static str)> {
+    match kind {
+        BuildKind::Prison => Some((2, "guard")),
+        BuildKind::Watchtower => Some((1, "watchman")),
+        BuildKind::Lighthouse => Some((1, "keeper")),
+        _ => None,
+    }
+}
+
+/// The staff on duty at `hour`, as walkers to seat at the plan's spots:
+/// at night all but one of them asleep.
+pub fn staff_now(plan: &Plan, door: (i32, i32), hour: f32) -> Vec<(crate::wayfarer::Walker, bool)> {
+    let Some((n, _)) = staff(plan.kind) else { return Vec::new() };
+    let night = !(6.0..21.0).contains(&hour);
+    (0..n)
+        .map(|k| {
+            let who = 0x5EA7_0000_0000_0000u64 ^ ((door.0 as u32 as u64) << 20) ^ ((door.1 as u32 as u64) << 40) ^ (k as u64 * 0x9E37_79B9) | 1;
+            let w = crate::wayfarer::Walker {
+                who,
+                fig: 0,
+                kind: crate::wayfarer::Kind::Resident,
+                tile: (door.0, door.1 + 1),
+                pos: (door.0 as f32 + 0.5, door.1 as f32 + 1.5),
+                face: (0.0, 1.0),
+                walked: 0.0,
+                moving: false,
+                home: None,
+            };
+            // The keeper sleeps by day: his watch is the night.
+            let asleep = if plan.kind == BuildKind::Lighthouse { (9.0..15.0).contains(&hour) } else { night && k > 0 };
+            (w, asleep)
+        })
+        .collect()
 }
 
 /// Whether a building can be walked into.
@@ -683,8 +947,11 @@ pub fn input_for(world: &World, b: &Build) -> Input {
         household: if crate::villagers::is_home(b.kind) {
             crate::villagers::household_size(world.seed, b.door)
         } else {
-            0
+            // ---- civic and roman ----
+            staff(b.kind).map_or(0, |s| s.0)
         },
+        // ---- civic and roman ----
+        open_end: civic::open_end(world, b),
     }
 }
 
@@ -779,17 +1046,7 @@ impl<'a> Draft<'a> {
         let b = self.inp.build;
         // Footprint cells from the world's own mask, so the plan covers
         // exactly what the exterior stands on.
-        let notch = crate::world::l_notch(&b);
-        let inside = |tx: i32, ty: i32| -> bool {
-            if tx < 0 || ty < 0 || tx >= b.w() || ty >= b.h() {
-                return false;
-            }
-            match notch {
-                Some((x0, y0, x1, y1)) => !((x0..=x1).contains(&tx) && (y0..=y1).contains(&ty)),
-                None => true,
-            }
-        };
-        let foot = |cx: i32, cy: i32| inside(cx.div_euclid(SUB), cy.div_euclid(SUB));
+        let foot = |cx: i32, cy: i32| !open_ground(&b, (cx, cy));
         for cy in 0..self.h {
             for cx in 0..self.w {
                 if !foot(cx, cy) {

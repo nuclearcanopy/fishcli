@@ -117,6 +117,62 @@ pub(crate) fn shell(b: &Build, stilt: bool) -> Shell {
         // plinth's kerb and the eave the canopy's.
         BuildKind::Shrine => masses.push(Mass { eave: 1.72, wall: [0.60, 0.57, 0.51], stack: false, open: Open::Door, ..base }),
         // ---- end sacred ----
+        // ---- civic and roman ----
+        // Copied from the building pass. Only the masses that carry
+        // windows matter for a Roman house: its side ranges are blind.
+        BuildKind::Roman => {
+            let low = 0.92;
+            let rp = Roof::Pitch { along_x: true, slope: 0.44, over: 0.22 };
+            masses.push(Mass { r: (0.0, 0.0, bw, 2.0), tr: (0, 0, w - 1, 1), eave: low + 0.76, roof: rp, stack: false, ..base });
+            masses.push(Mass { r: (0.0, bd - 1.0, bw, bd), tr: (0, h - 1, w - 1, h - 1), eave: low, roof: rp, stack: false, salt: 1, ..base });
+        }
+        BuildKind::Warehouse => masses.push(Mass {
+            eave: 1.94,
+            wall: plank,
+            timber: true,
+            open: Open::Cart,
+            stack: false,
+            roof: Roof::Pitch { along_x: bw >= bd, slope: 0.56, over: 0.30 },
+            ..base
+        }),
+        BuildKind::Boathouse => masses.push(Mass {
+            eave: 1.62,
+            wall: plank,
+            timber: true,
+            open: Open::Blind,
+            stack: false,
+            roof: Roof::Pitch { along_x: bw >= bd, slope: 0.72, over: 0.28 },
+            ..base
+        }),
+        BuildKind::Prison => masses.push(Mass {
+            eave: 2.64,
+            band: Some(1.52),
+            wall: [stone[0] * 0.86, stone[1] * 0.88, stone[2] * 0.92],
+            open: Open::Slits,
+            stack: false,
+            roof: Roof::Hip { slope: 0.34, over: 0.14 },
+            ..base
+        }),
+        // The towers' ground floors: the room stops at the first floor's
+        // joists, well under the tower's head.
+        BuildKind::Watchtower => masses.push(Mass {
+            eave: 4.0,
+            band: Some(1.52),
+            wall: [stone[0] * 0.92, stone[1] * 0.94, stone[2] * 0.98],
+            open: Open::Slits,
+            stack: false,
+            roof: Roof::Bare,
+            ..base
+        }),
+        BuildKind::Lighthouse => masses.push(Mass {
+            eave: 5.1,
+            band: Some(1.52),
+            wall: [0.80, 0.78, 0.74],
+            open: Open::Blind,
+            stack: false,
+            roof: Roof::Bare,
+            ..base
+        }),
         _ => masses.push(base),
     }
     if let Some(st) = standing {

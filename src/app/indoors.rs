@@ -496,7 +496,11 @@ impl App {
             self.indoor_folk = sacred_folk(&plan, door, self.world.seed, hour);
             return;
         }
-        let home = self.villagers.home_now(door, now, &hour_at);
+        let mut home = self.villagers.home_now(door, now, &hour_at);
+        // ---- civic and roman ----
+        if home.is_empty() {
+            home = crate::interior::staff_now(&plan, door, hour);
+        }
         self.indoor_folk = place_folk(&plan, &home, hour);
     }
 
@@ -544,6 +548,19 @@ impl App {
             Some(Hit::Person(k)) => {
                 let w = self.indoor_folk[k].w;
                 self.talk_indoor(w);
+                // ---- civic and roman ----
+                let staff = self.indoors.as_ref().and_then(|i| crate::interior::staff(i.plan.kind)).filter(|_| w.home.is_none());
+                if let Some((_, what)) = staff {
+                    let line = match (what, self.indoor_folk[k].act) {
+                        (_, Act::Sleep) => "Asleep. You let them be.".to_string(),
+                        ("guard", _) => "The guard looks you over. \"No visitors for the cells. Mind how you go.\"".to_string(),
+                        ("watchman", _) => "The watchman nods. \"Quiet out there today. Quiet is good.\"".to_string(),
+                        _ => "The keeper glances up from his log. \"Mind the oil on the stair.\"".to_string(),
+                    };
+                    self.narrator.say(line);
+                    return;
+                }
+                self.talk_walker(w);
             }
             Some(Hit::Item(k)) => self.use_item(k),
             _ => {
@@ -572,6 +589,16 @@ impl App {
             return;
         }
         let words: String = match h {
+            // ---- civic and roman ----
+            Some(Hit::Person(k)) if self.indoor_folk[k].w.home.is_none() && crate::interior::staff(i.plan.kind).is_some() => {
+                let what = crate::interior::staff(i.plan.kind).map_or("guard", |s| s.1);
+                match self.indoor_folk[k].act {
+                    Act::Sleep => format!("The {what}, asleep."),
+                    Act::Sit => format!("The {what}, sitting down to it."),
+                    Act::Work => format!("The {what}, at work."),
+                    _ => format!("The {what}, on duty."),
+                }
+            }
             Some(Hit::Person(k)) => {
                 let f = &self.indoor_folk[k];
                 match f.act {
@@ -596,6 +623,8 @@ impl App {
                     crate::interior::FloorMat::Flags => "Flagstones, worn hollow by the hearth.".into(),
                     crate::interior::FloorMat::Brick => "A brick floor.".into(),
                     crate::interior::FloorMat::Earth => "Beaten earth, strewn with rushes.".into(),
+                    // ---- civic and roman ----
+                    crate::interior::FloorMat::Mosaic => "A mosaic floor, every tessera laid by hand.".into(),
                 },
                 crate::interior::Cell::Out => "Nothing there.".into(),
             },

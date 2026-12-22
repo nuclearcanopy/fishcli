@@ -108,6 +108,10 @@ where
         churchyard(&base, t, plan);
     }
     walls(&base, t, plan, sh, top, mec, night);
+    // ---- civic and roman ----
+    if plan.kind == crate::world::BuildKind::Roman {
+        roman_bath(&base, t, plan);
+    }
 
     // Furniture, each on a site of its own, centred and turned.
     for it in &plan.items {
@@ -233,6 +237,11 @@ where
         s.face(t, [[x0, y, z0], [x1, y, z0], [x1, y, z1], [x0, y, z1]], up, c, false);
     };
     let seed = plan.key;
+    // ---- civic and roman ----
+    if plan.kind == crate::world::BuildKind::Lighthouse {
+        round_floor(s, t, plan, sh);
+        return;
+    }
     for (ri, room) in plan.rooms.iter().enumerate() {
         let (cx0, cz0, cx1, cz1) = room.rect;
         let (x0, z0, x1, z1) = (cx0 as f32 * k, cz0 as f32 * k, (cx1 + 1) as f32 * k, (cz1 + 1) as f32 * k);
@@ -327,6 +336,8 @@ where
                     s.limb(t, [px, y + 0.002, pz], [px + dx, y + 0.002, pz + dz], 0.5, [0.62, 0.55, 0.32]);
                 }
             }
+            // ---- civic and roman ----
+            FloorMat::Mosaic => mosaic(s, t, (x0, z0, x1, z1), rs),
         }
     }
     // Thresholds in the doorways.
@@ -338,6 +349,225 @@ where
     }
 }
 
+// ---- civic and roman ----
+
+/// A Roman floor: a dark border band and a red one inside it, then a
+/// field of tesserae in one of three patterns round a square emblem.
+fn mosaic<SH, G>(s: &Site<'_, SH, G>, t: &mut Mesh, r: (f32, f32, f32, f32), rs: u32)
+where
+    SH: Fn(V3, [f32; 3], f32) -> [f32; 3],
+    G: Fn(f32, f32) -> f32,
+{
+    let (x0, z0, x1, z1) = r;
+    let up = V3::new(0.0, 1.0, 0.0);
+    let quad = |t: &mut Mesh, a: f32, b: f32, c: f32, d: f32, y: f32, col: [f32; 3]| {
+        s.face(t, [[a, y, b], [c, y, b], [c, y, d], [a, y, d]], up, col, false);
+    };
+    let white = [0.88, 0.85, 0.77];
+    let black = [0.16, 0.15, 0.15];
+    let red = [0.62, 0.24, 0.17];
+    let ochre = [0.78, 0.58, 0.28];
+    quad(t, x0, z0, x1, z1, 0.002, white);
+    // Border bands.
+    let (b0, b1) = (0.05, 0.09);
+    for (inset, w, c) in [(b0, 0.035, black), (b1, 0.025, red)] {
+        let (a, b, cc, d) = (x0 + inset, z0 + inset, x1 - inset, z1 - inset);
+        quad(t, a, b, cc, b + w, 0.004, c);
+        quad(t, a, d - w, cc, d, 0.004, c);
+        quad(t, a, b, a + w, d, 0.004, c);
+        quad(t, cc - w, b, cc, d, 0.004, c);
+    }
+    let (fx0, fz0, fx1, fz1) = (x0 + 0.14, z0 + 0.14, x1 - 0.14, z1 - 0.14);
+    let q = 0.10;
+    let nx = ((fx1 - fx0) / q).floor().max(1.0) as i32;
+    let nz = ((fz1 - fz0) / q).floor().max(1.0) as i32;
+    let (ox, oz) = (fx0 + ((fx1 - fx0) - nx as f32 * q) * 0.5, fz0 + ((fz1 - fz0) - nz as f32 * q) * 0.5);
+    let pat = rs % 3;
+    for j in 0..nz {
+        for i in 0..nx {
+            let (a, b) = (ox + i as f32 * q, oz + j as f32 * q);
+            let c = jit(black, i, j, rs ^ 0x51, 0.10);
+            match pat {
+                // Chequer.
+                0 if (i + j) % 2 == 0 => quad(t, a + 0.008, b + 0.008, a + q - 0.008, b + q - 0.008, 0.004, c),
+                // Crosslets on white.
+                1 if i % 2 == 0 && j % 2 == 0 => {
+                    let m = q * 0.5;
+                    quad(t, a + m - 0.012, b + 0.015, a + m + 0.012, b + q - 0.015, 0.004, c);
+                    quad(t, a + 0.015, b + m - 0.012, a + q - 0.015, b + m + 0.012, 0.004, c);
+                }
+                // Lozenges: diagonal bands.
+                2 if (i + j) % 4 == 0 || (i - j).rem_euclid(4) == 0 => quad(t, a + 0.02, b + 0.02, a + q - 0.02, b + q - 0.02, 0.004, jit(red, i, j, rs ^ 0x52, 0.08)),
+                _ => {}
+            }
+        }
+    }
+    // The emblem: a square of colour in the middle with a rosette.
+    let (mx, mz) = ((x0 + x1) * 0.5, (z0 + z1) * 0.5);
+    let e = ((x1 - x0).min(z1 - z0) * 0.22).min(0.26);
+    quad(t, mx - e - 0.03, mz - e - 0.03, mx + e + 0.03, mz + e + 0.03, 0.005, black);
+    quad(t, mx - e, mz - e, mx + e, mz + e, 0.006, white);
+    quad(t, mx - e * 0.7, mz - e * 0.7, mx + e * 0.7, mz + e * 0.7, 0.007, ochre);
+    for k in 0..8 {
+        let a = k as f32 * TAU / 8.0;
+        let (px, pz) = (mx + a.cos() * e * 0.42, mz + a.sin() * e * 0.42);
+        quad(t, px - 0.022, pz - 0.022, px + 0.022, pz + 0.022, 0.008, red);
+    }
+    quad(t, mx - 0.03, mz - 0.03, mx + 0.03, mz + 0.03, 0.008, black);
+}
+
+/// The kerb round a Roman house's bath, which the building pass draws
+/// with the rest of the house and so has to be drawn here too. Same
+/// tiles as the exterior: the two west of the court, from its back row
+/// to its front.
+fn roman_bath<SH, G>(s: &Site<'_, SH, G>, t: &mut Mesh, plan: &Plan)
+where
+    SH: Fn(V3, [f32; 3], f32) -> [f32; 3],
+    G: Fn(f32, f32) -> f32,
+{
+    let h = plan.h / SUB;
+    let (rx0, rz0, rx1, rz1) = (1.0f32, 2.0f32, 3.0f32, (h - 1) as f32);
+    let kerb = [0.72, 0.70, 0.65];
+    let k = 0.11;
+    s.bx(t, [rx0 - k, -0.05, rz0 - k], [rx1 + k, 0.30, rz0 + k], kerb);
+    s.bx(t, [rx0 - k, -0.05, rz1 - k], [rx1 + k, 0.30, rz1 + k], kerb);
+    s.bx(t, [rx0 - k, -0.05, rz0 + k], [rx0 + k, 0.30, rz1 - k], kerb);
+    s.bx(t, [rx1 - k, -0.05, rz0 + k], [rx1 + k, 0.30, rz1 - k], kerb);
+}
+
+/// A Roman house's side and front ranges are lower than its back range,
+/// as outside, and the walls of theirs that face the court from the
+/// camera's side come down like a near wall, or they hide the court.
+fn roman_wall(plan: &Plan, c: (i32, i32), tall: bool, top: f32) -> (bool, f32) {
+    if plan.kind != crate::world::BuildKind::Roman || c.1 < 2 * SUB {
+        return (tall, top);
+    }
+    let court = |d: (i32, i32)| plan.at(d) == Cell::Out && d.0 > 0 && d.1 > 0 && d.0 < plan.w - 1 && d.1 < plan.h - 1;
+    let cut = court((c.0 - 1, c.1)) || court((c.0, c.1 - 1)) || court((c.0 - 1, c.1 - 1));
+    (tall && !cut, top.min(1.0))
+}
+
+/// Middle and radii of a lighthouse's round room, plan-local tiles: the
+/// floor's edge and the wall's outer face.
+fn round_room(plan: &Plan) -> ((f32, f32), f32, f32) {
+    let k = 1.0 / SUB as f32;
+    let (cx, cz) = (plan.w as f32 * k * 0.5, plan.h as f32 * k * 0.5);
+    let mut r: f32 = 0.0;
+    for cy in 0..plan.h {
+        for cxx in 0..plan.w {
+            if matches!(plan.at((cxx, cy)), Cell::Floor(_)) {
+                for (dx, dz) in [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)] {
+                    let (x, z) = ((cxx as f32 + dx) * k - cx, (cy as f32 + dz) * k - cz);
+                    r = r.max((x * x + z * z).sqrt());
+                }
+            }
+        }
+    }
+    ((cx, cz), r, r + 0.30)
+}
+
+/// A round room's floor: flags laid in rings round the middle.
+fn round_floor<SH, G>(s: &Site<'_, SH, G>, t: &mut Mesh, plan: &Plan, sh: &Shell)
+where
+    SH: Fn(V3, [f32; 3], f32) -> [f32; 3],
+    G: Fn(f32, f32) -> f32,
+{
+    let ((cx, cz), rf, _) = round_room(plan);
+    let up = V3::new(0.0, 1.0, 0.0);
+    let stone = mix(sh.wall, [0.52, 0.50, 0.46], 0.6);
+    let p = |a: f32, r: f32, y: f32| [cx + a.cos() * r, y, cz + a.sin() * r];
+    let n = 24;
+    for i in 0..n {
+        let (a0, a1) = (i as f32 * TAU / n as f32, (i + 1) as f32 * TAU / n as f32);
+        s.face(t, [p(a0, 0.0, 0.002), p(a0, rf + 0.02, 0.002), p(a1, rf + 0.02, 0.002), p(a1, 0.0, 0.002)], up, sc(stone, 0.55), false);
+    }
+    let rings = 3;
+    for j in 0..rings {
+        let (r0, r1) = (rf * j as f32 / rings as f32, rf * (j + 1) as f32 / rings as f32);
+        let m = 5 + 6 * j;
+        let off = r01(j, 0, plan.key ^ 0x7301) * TAU;
+        for i in 0..m {
+            let (a0, a1) = (off + i as f32 * TAU / m as f32, off + (i + 1) as f32 * TAU / m as f32);
+            let c = jit(stone, i, j, plan.key ^ 0x7302, 0.12);
+            let (e, g) = (0.012 / r1.max(0.1), 0.012);
+            s.face(t, [p(a0 + e, r0 + g, 0.004), p(a0 + e, r1 - g, 0.004), p(a1 - e, r1 - g, 0.004), p(a1 - e, r0 + g, 0.004)], up, c, false);
+        }
+    }
+    // The threshold.
+    for o in &plan.doors {
+        let k = 1.0 / SUB as f32;
+        let (x0, z0) = (o.cell.0 as f32 * k, o.cell.1 as f32 * k);
+        s.face(t, [[x0, 0.006, z0], [x0 + k, 0.006, z0], [x0 + k, 0.006, z0 + k], [x0, 0.006, z0 + k]], up, mix(sh.wall, [0.5, 0.5, 0.5], 0.3), false);
+    }
+}
+
+/// A lighthouse's wall, round rather than stepped round the cells: the
+/// far half standing with two small windows in it, the near half cut to
+/// a stub, a gap at the door.
+fn round_wall<SH, G>(s: &Site<'_, SH, G>, t: &mut Mesh, plan: &Plan, sh: &Shell, top: f32, night: f32)
+where
+    SH: Fn(V3, [f32; 3], f32) -> [f32; 3],
+    G: Fn(f32, f32) -> f32,
+{
+    let ((cx, cz), ri, ro) = round_room(plan);
+    let finish = mix(sh.wall, CREAM, 0.5);
+    let section = mix(sc(sh.wall, 0.42), [0.16, 0.12, 0.10], 0.3);
+    let p = |a: f32, r: f32, y: f32| [cx + a.cos() * r, y, cz + a.sin() * r];
+    let up = V3::new(0.0, 1.0, 0.0);
+    // The door's angle, from the middle to the front door cell.
+    let k = 1.0 / SUB as f32;
+    let f = plan.front();
+    let da = ((f.1 as f32 + 0.5) * k - cz).atan2((f.0 as f32 + 0.5) * k - cx);
+    let half_door = (0.5 * k / ri).asin() * 1.15;
+    let n = 40;
+    let day = 1.0 - night;
+    let glass = mix([0.06, 0.08, 0.16], [0.56, 0.71, 0.88], day);
+    for i in 0..n {
+        let (a0, a1) = (i as f32 * TAU / n as f32, (i + 1) as f32 * TAU / n as f32);
+        let am = (a0 + a1) * 0.5;
+        let dd = (am - da + std::f32::consts::PI).rem_euclid(TAU) - std::f32::consts::PI;
+        if dd.abs() < half_door {
+            continue;
+        }
+        let (nx, nz) = (am.cos(), am.sin());
+        let far = nx * TOCAM.x + nz * TOCAM.z < 0.0;
+        let h = if far { top } else { STUB };
+        // Footing, inner face, the cut top, and the outer face of a stub.
+        s.face(t, [p(a0, ri, h), p(a1, ri, h), p(a1, ri, 0.0), p(a0, ri, 0.0)], V3::new(-nx, 0.0, -nz), finish, false);
+        s.face(t, [p(a0, ri, h), p(a0, ro, h), p(a1, ro, h), p(a1, ri, h)], up, jit(section, i, 1, 0x7303, 0.06), false);
+        if !far {
+            s.face(t, [p(a0, ro, h), p(a1, ro, h), p(a1, ro, -0.4), p(a0, ro, -0.4)], V3::new(nx, 0.0, nz), sh.wall, true);
+        } else {
+            // Skirting along the foot, the joists of the floor above
+            // showing along the head.
+            s.face(t, [p(a0, ri - 0.002, 0.10), p(a1, ri - 0.002, 0.10), p(a1, ri - 0.002, 0.0), p(a0, ri - 0.002, 0.0)], V3::new(-nx, 0.0, -nz), sc(finish, 0.78), false);
+            s.face(t, [p(a0, ri - 0.002, h), p(a1, ri - 0.002, h), p(a1, ri - 0.002, h - 0.10), p(a0, ri - 0.002, h - 0.10)], V3::new(-nx, 0.0, -nz), [0.30, 0.20, 0.13], false);
+        }
+    }
+    // Two small deep-set windows in the far wall, either side of the
+    // back.
+    let back = (-TOCAM.z).atan2(-TOCAM.x);
+    for off in [-0.75f32, 0.75] {
+        let a = back + off;
+        let w = 0.07 / ri;
+        let (y0, y1) = (top * 0.42, top * 0.78);
+        let q = [p(a - w, ri - 0.004, y1), p(a + w, ri - 0.004, y1), p(a + w, ri - 0.004, y0), p(a - w, ri - 0.004, y0)];
+        s.face(t, q, V3::new(-a.cos(), 0.0, -a.sin()), sc(finish, 0.62), false);
+        let w2 = w * 0.55;
+        let q = [p(a - w2, ri - 0.006, y1 - 0.03), p(a + w2, ri - 0.006, y1 - 0.03), p(a + w2, ri - 0.006, y0 + 0.03), p(a - w2, ri - 0.006, y0 + 0.03)];
+        t.quad(q.map(|v| s.p(v[0], v[1], v[2])), glass);
+        if day > 0.2 {
+            let (sa, sb) = (p(a, ri - 0.05, 0.006), p(a, ri - 0.55, 0.006));
+            let side = [-a.sin() * 0.08, a.cos() * 0.08];
+            t.quad_blend(
+                [s.p(sa[0] - side[0], 0.006, sa[2] - side[1]), s.p(sa[0] + side[0], 0.006, sa[2] + side[1]), s.p(sb[0] + side[0], 0.006, sb[2] + side[1]), s.p(sb[0] - side[0], 0.006, sb[2] - side[1])],
+                [1.0, 0.94, 0.80],
+                0.10 * day,
+            );
+        }
+    }
+}
+
 /// Every wall cell: far walls whole with their windows, near walls as a
 /// stub, partitions whole or stubbed by which side of them `me` is on.
 #[allow(clippy::too_many_arguments)]
@@ -346,6 +576,11 @@ where
     SH: Fn(V3, [f32; 3], f32) -> [f32; 3],
     G: Fn(f32, f32) -> f32,
 {
+    // ---- civic and roman ----
+    if plan.kind == crate::world::BuildKind::Lighthouse {
+        round_wall(s, t, plan, sh, top, night);
+        return;
+    }
     let k = 1.0 / SUB as f32;
     let open = |c: (i32, i32)| matches!(plan.at(c), Cell::Floor(_) | Cell::Gap);
     let out = |c: (i32, i32)| plan.at(c) == Cell::Out;
@@ -372,6 +607,8 @@ where
             let south_open = open((cx, cy + 1));
             let east_open = open((cx + 1, cy));
             let tall = stands(plan, c, me);
+            // ---- civic and roman ----
+            let (tall, top) = roman_wall(plan, c, tall, top);
             if !outer {
                 // A partition is thinner than the cell it blocks.
                 let th = 0.085;

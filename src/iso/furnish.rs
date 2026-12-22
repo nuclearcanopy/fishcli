@@ -156,6 +156,51 @@ where
             Furn::Mat => self.fur_mat(t, hx, hz, lk),
             Furn::ShrineBell => self.fur_shrinebell(t, lk),
             Furn::Votives => self.fur_votives(t, hx, hz, lk, it.var),
+            // ---- civic and roman ----
+            Furn::Picture => self.fur_picture(t, hz, lk, it.var),
+            Furn::Pegs => self.fur_pegs(t, hx, hz, lk, it.var),
+            Furn::Boots => self.fur_boots(t, lk, it.var),
+            Furn::Woodpile => self.fur_woodpile(t, hx, hz, lk),
+            Furn::Cradle => self.fur_cradle(t, hx, hz, lk),
+            Furn::Toys => self.fur_toys(t, lk, it.var),
+            Furn::Bookshelf => self.fur_bookshelf(t, hx, hz, lk),
+            Furn::Clutter => self.fur_clutter(t, lk, it.var),
+            Furn::Clock => self.fur_clock(t, hz, lk),
+            Furn::Settle => self.fur_settle(t, hx, hz, lk),
+            Furn::Couch => self.fur_couch(t, hx, hz, lk, it.var),
+            Furn::Mensa => self.fur_mensa(t, lk),
+            Furn::Focus => self.fur_focus(t, hx, hz, lk),
+            Furn::Quern => self.fur_quern(t, lk),
+            Furn::Amphora => self.fur_amphora(t, hz, it.var),
+            Furn::Brazier => self.fur_brazier(t, lk),
+            Furn::Lararium => self.fur_lararium(t, hx, hz, lk),
+            Furn::Fresco => self.fur_fresco(t, hx, hz, lk, it.var),
+            Furn::Crates => self.fur_crates(t, hx, hz, lk, it.var),
+            Furn::Rack => self.fur_rack(t, hx, hz, lk, it.var),
+            Furn::Casks => self.fur_casks(t, hx, lk, it.var),
+            Furn::Hoist => self.fur_hoist(t, hx, hz, lk),
+            Furn::TallyDesk => self.fur_tally_desk(t, hx, hz, lk),
+            Furn::Cart => self.fur_cart(t, hx, hz, lk),
+            Furn::Boat => self.fur_boat(t, hx, hz, lk, it.var),
+            Furn::Oars => self.fur_oars(t, hx, hz, lk),
+            Furn::TarPot => self.fur_tarpot(t, lk),
+            Furn::Rope => self.fur_rope(t),
+            Furn::Workbench => self.fur_workbench(t, hx, hz, lk),
+            Furn::Sail => self.fur_sail(t, hx, hz, lk),
+            Furn::Bars => self.fur_bars(t, hx, lk),
+            Furn::CellDoor => self.fur_celldoor(t, hx, lk),
+            Furn::Bucket => self.fur_bucket(t, lk),
+            Furn::WeaponRack => self.fur_weapons(t, hx, hz, lk),
+            Furn::Keys => self.fur_keys(t, hz, lk),
+            Furn::Shackles => self.fur_shackles(t, hz, lk),
+            Furn::Slit => self.fur_slit(t, hz, lk),
+            Furn::TrapLadder => self.fur_trap_ladder(t, hx, hz, lk),
+            Furn::Horn => self.fur_horn(t, hz, lk),
+            Furn::Arrows => self.fur_arrows(t, lk),
+            Furn::SpiralStair => self.fur_spiral(t, hx, lk),
+            Furn::OilCask => self.fur_oilcask(t, lk),
+            Furn::LampBench => self.fur_lampbench(t, hx, hz, lk),
+            Furn::Logbook => self.fur_logbook(t),
         }
     }
 
@@ -752,12 +797,21 @@ where
         }
     }
 
+    /// Two sacks standing against each other: a bellied body, the
+    /// shoulders slumped, the neck tied off.
     fn fur_sacks(&self, t: &mut Mesh, lk: &Look) {
-        let burlap = [0.58, 0.49, 0.34];
+        let burlap = [0.70, 0.60, 0.42];
         for (i, x) in [-0.15f32, 0.15].iter().enumerate() {
             let c = jit(burlap, self.wx + i as i32, self.wy, 0x7001, 0.08);
-            blob(t, self.cam, self.v(*x, 0.14, 0.0), 0.13, 0.15, 6, h2(self.wx + i as i32, self.wy, 0x7002), c, self.occ, self.shade);
-            self.pole(t, [*x, 0.26, 0.0], [*x, 0.32, 0.0], 0.03, 0.05, k(c, 0.9));
+            let lean = if i == 0 { 0.02 } else { -0.02 };
+            let h = 0.30 + 0.05 * r01(self.wx + i as i32, self.wy, 0x7002);
+            self.bx(t, [x - 0.12, 0.0, -0.10], [x + 0.12, h * 0.55, 0.10], c);
+            self.bx(t, [x - 0.11 + lean, h * 0.55, -0.09], [x + 0.11 + lean, h * 0.85, 0.09], k(c, 1.05));
+            self.bx(t, [x - 0.07 + lean * 2.0, h * 0.85, -0.06], [x + 0.07 + lean * 2.0, h * 0.95, 0.06], k(c, 0.95));
+            self.pole(t, [x + lean * 2.0, h * 0.95, 0.0], [x + lean * 3.0, h + 0.06, 0.0], 0.035, 0.05, k(c, 0.85));
+            self.pole(t, [x + lean * 2.0, h * 0.95, 0.0], [x + lean * 2.0, h * 0.95 + 0.02, 0.0], 0.04, 0.04, [0.40, 0.30, 0.18]);
+            // A stencilled stripe.
+            self.front(t, x - 0.10, h * 0.25, x + 0.10, h * 0.32, 0.102, k(c, 0.72));
         }
         let _ = lk;
     }
@@ -1379,4 +1433,1092 @@ where
 // ---- sacred ----
 fn mix3(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
     [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t]
+}
+
+// ---- civic and roman --------------------------------------------------------
+//
+// The pieces the warehouse, boathouse, prison, towers and the Roman house
+// are furnished with, and the dressing that tells one plain house from
+// another.
+
+impl<SH, G> Site<'_, SH, G>
+where
+    SH: Fn(V3, [f32; 3], f32) -> [f32; 3],
+    G: Fn(f32, f32) -> f32,
+{
+    /// A triangle in model space, shaded as a face.
+    fn tri3(&self, t: &mut Mesh, a: [f32; 3], b: [f32; 3], c: [f32; 3], n: V3, col: [f32; 3]) {
+        self.face(t, [a, b, c, c], n, col, false);
+    }
+
+    /// A ring of short poles: a hoop, a wheel rim, a key ring. In the
+    /// plane through `c` spanned by `u` and `v`.
+    #[allow(clippy::too_many_arguments)]
+    fn hoop(&self, t: &mut Mesh, c: [f32; 3], u: [f32; 3], v: [f32; 3], r: f32, w: f32, n: usize, col: [f32; 3]) {
+        let pt = |a: f32| [c[0] + (u[0] * a.cos() + v[0] * a.sin()) * r, c[1] + (u[1] * a.cos() + v[1] * a.sin()) * r, c[2] + (u[2] * a.cos() + v[2] * a.sin()) * r];
+        for i in 0..n {
+            let (a0, a1) = (i as f32 * TAU / n as f32, (i + 1) as f32 * TAU / n as f32);
+            self.pole(t, pt(a0), pt(a1), w, w, col);
+        }
+    }
+
+    // ---- house dressing ---------------------------------------------------
+
+    fn fur_picture(&self, t: &mut Mesh, hz: f32, lk: &Look, var: u32) {
+        let z = -hz + 0.006;
+        let (x0, x1, y0, y1) = (-0.19, 0.19, 0.60, 0.88);
+        let frame = if var & 4 != 0 { [0.66, 0.52, 0.24] } else { lk.dark };
+        self.front(t, x0, y0, x1, y1, z, frame);
+        let (a, b, c, d) = (x0 + 0.03, y0 + 0.03, x1 - 0.03, y1 - 0.03);
+        let z = z + 0.003;
+        let ym = (b + d) * 0.5;
+        match var % 4 {
+            0 => {
+                // A boat in a storm.
+                self.front(t, a, ym, c, d, z, [0.46, 0.50, 0.54]);
+                self.front(t, a, b, c, ym, z, [0.18, 0.26, 0.34]);
+                self.front(t, -0.05, ym - 0.02, 0.06, ym + 0.01, z + 0.002, [0.32, 0.20, 0.12]);
+                self.front(t, -0.01, ym + 0.01, 0.04, ym + 0.08, z + 0.002, [0.86, 0.82, 0.72]);
+                self.front(t, a, ym - 0.03, -0.07, ym, z + 0.002, [0.78, 0.82, 0.84]);
+            }
+            1 => {
+                // A stern ancestor.
+                self.front(t, a, b, c, d, z, [0.20, 0.16, 0.12]);
+                self.front(t, -0.08, b, 0.08, ym - 0.01, z + 0.002, [0.10, 0.10, 0.12]);
+                self.front(t, -0.045, ym - 0.01, 0.045, ym + 0.08, z + 0.002, [0.80, 0.66, 0.52]);
+                self.front(t, -0.05, ym + 0.06, 0.05, ym + 0.095, z + 0.003, [0.34, 0.30, 0.28]);
+            }
+            2 => {
+                // The harbour: sky, a row of houses, the water.
+                self.front(t, a, ym, c, d, z, [0.62, 0.72, 0.82]);
+                self.front(t, a, b, c, ym - 0.03, z, [0.26, 0.40, 0.52]);
+                for i in 0..5 {
+                    let x = a + 0.01 + i as f32 * 0.062;
+                    let col = [[0.82, 0.78, 0.66], [0.66, 0.36, 0.28], [0.74, 0.70, 0.52]][i % 3];
+                    self.front(t, x, ym - 0.03, x + 0.05, ym + 0.03 + 0.012 * (i % 2) as f32, z + 0.002, col);
+                }
+            }
+            _ => {
+                // Pressed flowers on cream.
+                self.front(t, a, b, c, d, z, [0.86, 0.82, 0.70]);
+                for (i, (fx, fy)) in [(-0.08f32, 0.05f32), (0.02, 0.09), (0.09, 0.03), (-0.02, -0.04), (0.07, -0.06)].iter().enumerate() {
+                    let col = [[0.72, 0.30, 0.34], [0.40, 0.46, 0.70], [0.82, 0.66, 0.30]][i % 3];
+                    self.front(t, fx - 0.018, ym + fy - 0.018, fx + 0.018, ym + fy + 0.018, z + 0.002, col);
+                    self.front(t, fx - 0.004, ym + fy - 0.08, fx + 0.004, ym + fy - 0.018, z + 0.001, [0.34, 0.46, 0.26]);
+                }
+            }
+        }
+    }
+
+    fn fur_pegs(&self, t: &mut Mesh, hx: f32, hz: f32, lk: &Look, var: u32) {
+        let z = -hz;
+        let y = 0.86;
+        self.bx(t, [-hx + 0.04, y - 0.03, z], [hx - 0.04, y + 0.03, z + 0.03], lk.dark);
+        let n = 3;
+        for i in 0..n {
+            let x = -hx + 0.10 + (2.0 * hx - 0.20) * i as f32 / (n - 1) as f32;
+            self.pole(t, [x, y, z + 0.03], [x, y + 0.02, z + 0.09], 0.012, 0.012, lk.oak);
+        }
+        // A coat hanging off the first peg, a hat or a shawl on the last.
+        let coat = [[0.30, 0.28, 0.24], [0.42, 0.24, 0.18], [0.24, 0.30, 0.38], [0.46, 0.40, 0.28]][(var % 4) as usize];
+        let cx = -hx + 0.10;
+        self.bx(t, [cx - 0.09, y - 0.46, z + 0.02], [cx + 0.09, y - 0.02, z + 0.09], coat);
+        self.bx(t, [cx - 0.10, y - 0.50, z + 0.03], [cx + 0.10, y - 0.40, z + 0.10], k(coat, 0.9));
+        self.bx(t, [cx - 0.04, y - 0.10, z + 0.09], [cx + 0.04, y - 0.02, z + 0.10], k(coat, 0.75));
+        let hx2 = hx - 0.10;
+        if var & 8 != 0 {
+            self.bx(t, [hx2 - 0.08, y - 0.30, z + 0.02], [hx2 + 0.08, y - 0.01, z + 0.06], lk.rag[2]);
+        } else {
+            self.pole(t, [hx2, y + 0.01, z + 0.06], [hx2, y + 0.08, z + 0.06], 0.07, 0.06, [0.20, 0.18, 0.16]);
+            self.disc(t, hx2, y + 0.012, z + 0.06, 0.10, 8, [0.22, 0.20, 0.18], 1.0);
+        }
+    }
+
+    fn fur_boots(&self, t: &mut Mesh, lk: &Look, var: u32) {
+        let leather = if var & 1 == 0 { [0.26, 0.18, 0.12] } else { [0.48, 0.36, 0.22] };
+        let _ = lk;
+        for (i, x) in [-0.06f32, 0.07].iter().enumerate() {
+            let tilt = if i == 1 && var & 2 != 0 { 0.03 } else { 0.0 };
+            self.bx(t, [x - 0.035, 0.0, -0.08], [x + 0.035, 0.03, 0.08], k(leather, 0.7));
+            self.bx(t, [x - 0.032, 0.03, -0.06 + tilt], [x + 0.032, 0.20, tilt], leather);
+            self.bx(t, [x - 0.03, 0.03, 0.0], [x + 0.03, 0.07, 0.07], leather);
+        }
+    }
+
+    fn fur_woodpile(&self, t: &mut Mesh, hx: f32, hz: f32, lk: &Look) {
+        let bark = [0.34, 0.25, 0.17];
+        let end = [0.74, 0.60, 0.42];
+        let r = 0.045;
+        let mut y = r;
+        for row in 0..4 {
+            let n = 6 - row;
+            for i in 0..n {
+                let x = -hx + 0.07 + r * row as f32 + i as f32 * (2.0 * r + 0.01);
+                if x > hx - 0.05 {
+                    break;
+                }
+                let c = jit(bark, self.wx + i, self.wy + row, 0x7A01, 0.12);
+                self.pole(t, [x, y, -hz + 0.02], [x, y, hz - 0.04], r, r, c);
+                self.disc_v(t, [x, y, hz - 0.04], r * 0.9, jit(end, self.wx + i, row, 0x7A02, 0.10));
+            }
+            y += r * 1.8;
+        }
+        // A hatchet in the top log.
+        self.pole(t, [hx - 0.12, y, 0.0], [hx - 0.04, y + 0.14, 0.02], 0.01, 0.01, lk.pine);
+        self.bx(t, [hx - 0.16, y - 0.02, -0.01], [hx - 0.10, y + 0.03, 0.02], lk.iron);
+    }
+
+    fn fur_cradle(&self, t: &mut Mesh, hx: f32, hz: f32, lk: &Look) {
+        let w = lk.oak;
+        let (ax, az) = (hx - 0.08, hz - 0.03);
+        for x in [-ax + 0.03, ax - 0.03] {
+            self.face(t, [[x, 0.06, -az], [x, 0.06, az], [x, 0.0, az * 0.6], [x, 0.0, -az * 0.6]], V3::new(1.0, 0.0, 0.0), k(w, 0.8), false);
+        }
+        self.bx(t, [-ax, 0.06, -az + 0.02], [ax, 0.30, az - 0.02], w);
+        self.bx(t, [-ax + 0.03, 0.22, -az + 0.04], [ax - 0.03, 0.305, az - 0.04], lk.linen);
+        self.bx(t, [-ax + 0.03, 0.24, -az + 0.06], [ax * 0.3, 0.31, az - 0.05], lk.rag[1]);
+        // Hood over the head end.
+        self.bx(t, [ax - 0.10, 0.30, -az + 0.02], [ax, 0.44, az - 0.02], k(w, 0.9));
+    }
+
+    fn fur_toys(&self, t: &mut Mesh, lk: &Look, var: u32) {
+        let pale = [0.82, 0.78, 0.70];
+        if var & 1 == 0 {
+            // A horse on a wheeled board.
+            self.bx(t, [-0.10, 0.02, -0.04], [0.08, 0.035, 0.04], lk.pine);
+            for (x, z) in [(-0.08f32, -0.045f32), (0.06, -0.045), (-0.08, 0.045), (0.06, 0.045)] {
+                self.disc_v(t, [x, 0.02, z], 0.02, lk.dark);
+            }
+            self.bx(t, [-0.07, 0.07, -0.025], [0.05, 0.12, 0.025], pale);
+            for x in [-0.06f32, 0.04] {
+                self.bx(t, [x - 0.01, 0.035, -0.02], [x + 0.01, 0.07, 0.02], pale);
+            }
+            self.bx(t, [0.04, 0.11, -0.02], [0.09, 0.17, 0.02], pale);
+            self.bx(t, [0.03, 0.13, -0.022], [0.05, 0.17, 0.022], [0.30, 0.20, 0.12]);
+        } else {
+            // A rag ball and a whittled boat.
+            blob(t, self.cam, self.v(-0.07, 0.05, 0.03), 0.05, 0.05, 6, h2(self.wx, self.wy, 0x7B01), lk.rag[0], 0.0, self.shade);
+            self.bx(t, [0.0, 0.0, -0.06], [0.08, 0.04, 0.06], lk.pine);
+            self.pole(t, [0.04, 0.04, 0.0], [0.04, 0.16, 0.0], 0.006, 0.006, lk.dark);
+            self.front(t, 0.04, 0.07, 0.10, 0.15, 0.0, lk.linen);
+        }
+        // Blocks.
+        for (i, (x, z)) in [(0.10f32, -0.08f32), (-0.12, -0.10), (0.13, 0.06)].iter().enumerate() {
+            self.bx(t, [x - 0.025, 0.0, z - 0.025], [x + 0.025, 0.05, z + 0.025], lk.rag[i % 3]);
+        }
+    }
+
+    fn fur_bookshelf(&self, t: &mut Mesh, hx: f32, hz: f32, lk: &Look) {
+        let w = lk.dark;
+        let top = 1.02;
+        let back = -hz;
+        self.bx(t, [-hx + 0.02, 0.0, back], [hx - 0.02, top, back + 0.03], k(w, 0.7));
+        for x in [-hx + 0.02, hx - 0.05] {
+            self.bx(t, [x, 0.0, back], [x + 0.03, top, hz - 0.02], w);
+        }
+        self.bx(t, [-hx, top, back], [hx, top + 0.04, hz], k(w, 1.1));
+        let books = [[0.46, 0.18, 0.14], [0.20, 0.26, 0.40], [0.26, 0.36, 0.22], [0.52, 0.40, 0.22], [0.30, 0.18, 0.24], [0.64, 0.58, 0.46]];
+        for (si, y) in [0.04f32, 0.30, 0.56, 0.80].iter().enumerate() {
+            self.bx(t, [-hx + 0.05, *y - 0.025, back], [hx - 0.05, *y, hz - 0.02], w);
+            let mut x = -hx + 0.06;
+            let mut i = 0;
+            while x < hx - 0.08 {
+                let r = r01(self.wx * 3 + i, self.wy + si as i32, 0x7C01);
+                let bw = 0.022 + 0.02 * r;
+                let bh = 0.13 + 0.07 * r01(i, si as i32, 0x7C02 ^ self.wx as u32);
+                if r < 0.08 {
+                    x += 0.04;
+                } else {
+                    let c = books[((r * 37.0) as usize) % books.len()];
+                    self.bx(t, [x, *y, back + 0.04], [x + bw, *y + bh, hz - 0.04], c);
+                    x += bw + 0.004;
+                }
+                i += 1;
+            }
+        }
+    }
+
+    /// What is left on a table. Same order as `Furn::words`.
+    fn fur_clutter(&self, t: &mut Mesh, lk: &Look, var: u32) {
+        match var % 6 {
+            0 => {
+                self.pole(t, [0.0, 0.0, 0.0], [0.0, 0.04, 0.0], 0.06, 0.08, lk.crock);
+                for (dx, dz, c) in [(-0.03f32, 0.0f32, [0.70, 0.20, 0.16]), (0.03, 0.02, [0.62, 0.66, 0.24]), (0.0, -0.03, [0.74, 0.28, 0.16])] {
+                    blob(t, self.cam, self.v(dx, 0.06, dz), 0.028, 0.028, 5, h2(self.wx, self.wy, 0x7D01), c, 0.0, self.shade);
+                }
+            }
+            1 => {
+                self.pole(t, [-0.05, 0.0, 0.0], [-0.05, 0.13, 0.0], 0.045, 0.035, lk.crock);
+                for x in [0.04f32, 0.09] {
+                    self.pole(t, [x, 0.0, 0.03], [x, 0.05, 0.03], 0.025, 0.025, lk.plate);
+                }
+            }
+            2 => {
+                self.bx(t, [-0.10, 0.0, -0.06], [0.06, 0.02, 0.06], lk.rag[2]);
+                self.pole(t, [0.08, 0.0, -0.02], [0.08, 0.05, -0.02], 0.045, 0.05, k(lk.straw, 0.85));
+                blob(t, self.cam, self.v(0.08, 0.06, -0.02), 0.03, 0.025, 5, h2(self.wx, self.wy, 0x7D02), lk.rag[0], 0.0, self.shade);
+            }
+            3 => {
+                self.bx(t, [-0.10, 0.0, -0.06], [0.10, 0.012, 0.07], [0.36, 0.16, 0.12]);
+                self.face(t, [[-0.09, 0.03, -0.05], [0.0, 0.015, -0.05], [0.0, 0.015, 0.06], [-0.09, 0.03, 0.06]], V3::new(0.2, 1.0, 0.0).norm(), [0.86, 0.82, 0.70], false);
+                self.face(t, [[0.0, 0.015, -0.05], [0.09, 0.03, -0.05], [0.09, 0.03, 0.06], [0.0, 0.015, 0.06]], V3::new(-0.2, 1.0, 0.0).norm(), [0.82, 0.78, 0.66], false);
+            }
+            4 => {
+                self.pole(t, [-0.04, 0.0, 0.0], [-0.04, 0.08, 0.0], 0.035, 0.035, [0.40, 0.46, 0.50]);
+                self.pole(t, [0.02, 0.01, 0.02], [0.10, 0.012, 0.03], 0.006, 0.006, lk.dark);
+                self.pole(t, [0.02, 0.0, 0.02], [0.02, 0.03, 0.02], 0.014, 0.012, lk.dark);
+            }
+            _ => {
+                self.bx(t, [-0.08, 0.0, -0.05], [0.06, 0.05, 0.05], [0.68, 0.48, 0.26]);
+                self.bx(t, [-0.09, 0.03, -0.06], [0.02, 0.055, 0.06], lk.linen);
+            }
+        }
+    }
+
+    fn fur_clock(&self, t: &mut Mesh, hz: f32, lk: &Look) {
+        let w = lk.dark;
+        let back = -hz;
+        self.bx(t, [-0.10, 0.0, back], [0.10, 0.08, back + 0.20], k(w, 0.85));
+        self.bx(t, [-0.08, 0.08, back], [0.08, 0.86, back + 0.15], w);
+        self.bx(t, [-0.11, 0.86, back], [0.11, 1.12, back + 0.19], w);
+        self.bx(t, [-0.12, 1.12, back], [0.12, 1.15, back + 0.20], k(w, 1.15));
+        let zf = back + 0.19 + 0.002;
+        self.front(t, -0.03, 0.30, 0.03, 0.70, back + 0.152, k(w, 1.2));
+        self.disc_v(t, [0.0, 0.99, zf], 0.075, [0.88, 0.85, 0.74]);
+        let a = (self.wx as f32 * 0.7).sin() * 2.0;
+        self.pole(t, [0.0, 0.99, zf + 0.003], [a.cos() * 0.05, 0.99 + a.sin() * 0.05, zf + 0.003], 0.004, 0.004, [0.1, 0.1, 0.1]);
+        self.pole(t, [0.0, 0.99, zf + 0.003], [0.0, 1.05, zf + 0.003], 0.004, 0.004, [0.1, 0.1, 0.1]);
+        self.disc_v(t, [0.0, 0.40, back + 0.154], 0.025, [0.78, 0.62, 0.26]);
+    }
+
+    fn fur_settle(&self, t: &mut Mesh, hx: f32, hz: f32, lk: &Look) {
+        let w = lk.dark;
+        // High back against the wall, arms, a box seat.
+        self.bx(t, [-hx + 0.03, 0.0, -hz + 0.02], [hx - 0.03, 0.86, -hz + 0.07], w);
+        self.bx(t, [-hx + 0.03, 0.0, -hz + 0.07], [hx - 0.03, SEAT, hz - 0.04], k(w, 0.9));
+        self.bx(t, [-hx + 0.02, SEAT - 0.03, -hz + 0.07], [hx - 0.02, SEAT, hz - 0.02], k(w, 1.1));
+        for x in [-hx + 0.03, hx - 0.07] {
+            self.bx(t, [x, 0.0, -hz + 0.07], [x + 0.04, 0.46, hz - 0.03], w);
+        }
+        for i in 0..4 {
+            let x = -hx + 0.12 + (2.0 * hx - 0.24) * i as f32 / 3.0;
+            self.front(t, x - 0.05, 0.36, x + 0.05, 0.80, -hz + 0.072, k(w, 1.15));
+        }
+        self.bx(t, [-hx + 0.10, SEAT, -hz + 0.10], [0.0, SEAT + 0.05, hz - 0.06], lk.rag[0]);
+    }
+
+    // ---- roman --------------------------------------------------------------
+
+    fn fur_couch(&self, t: &mut Mesh, hx: f32, hz: f32, lk: &Look, var: u32) {
+        let wood = if var & 1 == 0 { lk.dark } else { [0.42, 0.24, 0.14] };
+        let bronze = [0.62, 0.46, 0.22];
+        let (ax, az) = (hx - 0.03, hz - 0.04);
+        // Turned legs.
+        for (sx, sz) in [(-1.0f32, -1.0f32), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
+            let (x, z) = (sx * (ax - 0.04), sz * (az - 0.04));
+            self.pole(t, [x, 0.0, z], [x, 0.08, z], 0.025, 0.035, k(wood, 0.8));
+            self.pole(t, [x, 0.08, z], [x, 0.15, z], 0.035, 0.022, wood);
+        }
+        self.bx(t, [-ax, 0.13, -az], [ax, 0.17, az], wood);
+        self.front(t, -ax, 0.13, ax, 0.17, az + 0.002, bronze);
+        // Mattress under a striped cover.
+        let cover = [[0.62, 0.20, 0.16], [0.24, 0.30, 0.48], [0.66, 0.52, 0.24]][(var as usize >> 2) % 3];
+        self.bx(t, [-ax + 0.02, 0.17, -az + 0.02], [ax - 0.02, 0.24, az - 0.02], [0.86, 0.82, 0.70]);
+        for i in 0..5 {
+            let x0 = -ax + 0.04 + (2.0 * ax - 0.08) * i as f32 / 5.0;
+            let x1 = x0 + (2.0 * ax - 0.08) / 10.0;
+            self.top(t, x0, -az + 0.02, x1, az - 0.02, 0.242, cover);
+            self.front(t, x0, 0.17, x1, 0.24, az - 0.018, cover);
+        }
+        // Fulcrum: the curved headrest at the left end, bronze-capped.
+        let ex = -ax + 0.02;
+        self.bx(t, [ex, 0.17, -az + 0.02], [ex + 0.05, 0.34, az - 0.02], wood);
+        self.pole(t, [ex + 0.03, 0.34, -az + 0.04], [ex + 0.03, 0.34, az - 0.04], 0.03, 0.03, wood);
+        self.disc_v(t, [ex + 0.03, 0.34, az - 0.03], 0.035, bronze);
+        // A bolster and a cushion.
+        self.pole(t, [ex + 0.10, 0.27, -az + 0.05], [ex + 0.10, 0.27, az - 0.05], 0.045, 0.045, lk.rag[1]);
+        self.bx(t, [0.05, 0.24, -az + 0.06], [0.22, 0.28, 0.02], lk.rag[2]);
+    }
+
+    fn fur_mensa(&self, t: &mut Mesh, lk: &Look) {
+        let bronze = [0.56, 0.40, 0.20];
+        let y = 0.36;
+        for a in [0.4f32, 2.5, 4.6] {
+            let (c, s) = (a.cos(), a.sin());
+            self.pole(t, [c * 0.12, 0.0, s * 0.12], [c * 0.07, y * 0.5, s * 0.07], 0.016, 0.012, bronze);
+            self.pole(t, [c * 0.07, y * 0.5, s * 0.07], [c * 0.10, y - 0.02, s * 0.10], 0.012, 0.012, bronze);
+            self.disc(t, c * 0.12, 0.01, s * 0.12, 0.025, 6, k(bronze, 0.8), 1.0);
+        }
+        self.pole(t, [0.0, y - 0.025, 0.0], [0.0, y, 0.0], 0.15, 0.15, [0.62, 0.60, 0.56]);
+        self.disc(t, 0.0, y + 0.001, 0.0, 0.15, 10, [0.78, 0.76, 0.72], 1.0);
+        // A wine jug, a bowl of figs.
+        self.pole(t, [-0.07, y, 0.03], [-0.07, y + 0.09, 0.03], 0.03, 0.022, [0.60, 0.32, 0.20]);
+        self.pole(t, [0.06, y, -0.04], [0.06, y + 0.03, -0.04], 0.035, 0.05, [0.66, 0.40, 0.24]);
+        for (dx, dz) in [(0.05f32, -0.05f32), (0.07, -0.03), (0.06, -0.06)] {
+            self.disc(t, dx, y + 0.035, dz, 0.014, 5, [0.36, 0.20, 0.28], 1.0);
+        }
+        let _ = lk;
+    }
+
+    fn fur_focus(&self, t: &mut Mesh, hx: f32, hz: f32, lk: &Look) {
+        let plaster = [0.80, 0.74, 0.62];
+        let y = 0.42;
+        self.bx(t, [-hx + 0.02, 0.0, -hz], [hx - 0.02, y, hz - 0.01], plaster);
+        // Arched fuel stores under the bench, logs in them.
+        for x in [-0.30f32, 0.05] {
+            self.front(t, x, 0.0, x + 0.22, 0.20, hz - 0.008, [0.12, 0.10, 0.09]);
+            self.front(t, x + 0.03, 0.20, x + 0.19, 0.24, hz - 0.008, [0.12, 0.10, 0.09]);
+            for i in 0..3 {
+                self.disc_v(t, [x + 0.05 + 0.06 * i as f32, 0.05, hz - 0.006], 0.025, [0.62, 0.48, 0.32]);
+            }
+        }
+        self.front(t, -hx + 0.02, 0.36, hx - 0.02, 0.38, hz - 0.006, [0.62, 0.26, 0.18]);
+        // The charcoal bed and its glow.
+        self.top(t, -hx + 0.06, -hz + 0.04, 0.10, hz - 0.05, y + 0.003, [0.10, 0.09, 0.08]);
+        let fl = 0.85 + 0.15 * (lk.wave * 1.6).sin();
+        for (dx, dz) in [(-0.30f32, -0.02f32), (-0.18, 0.03), (-0.06, -0.03), (0.04, 0.02)] {
+            self.glow(t, dx, y + 0.02, dz, 0.025, [1.0, 0.45, 0.14], 0.9 * fl);
+        }
+        self.glow(t, -0.12, y + 0.05, 0.0, 0.16, [1.0, 0.50, 0.18], 0.14 * fl);
+        self.flame(t, -0.12, y + 0.10, 0.04, FIRE_LIGHT, 3.0);
+        // A gridiron with a pan on it, a pot on a trivet.
+        for i in 0..5 {
+            let x = -0.34 + i as f32 * 0.04;
+            self.pole(t, [x, y + 0.05, -0.08], [x, y + 0.05, 0.08], 0.006, 0.006, lk.iron);
+        }
+        self.pole(t, [-0.26, y + 0.055, 0.0], [-0.26, y + 0.09, 0.0], 0.08, 0.08, k(lk.copper, 0.85));
+        self.pole(t, [-0.05, y + 0.03, 0.0], [-0.05, y + 0.13, 0.0], 0.07, 0.08, [0.56, 0.32, 0.20]);
+        // Cool end: bowls and a jug.
+        self.pole(t, [0.24, y, 0.0], [0.24, y + 0.12, 0.0], 0.04, 0.03, [0.60, 0.34, 0.22]);
+        self.pole(t, [0.36, y, 0.02], [0.36, y + 0.04, 0.02], 0.04, 0.06, [0.70, 0.46, 0.30]);
+    }
+
+    fn fur_quern(&self, t: &mut Mesh, lk: &Look) {
+        let stone = [0.50, 0.48, 0.46];
+        self.pole(t, [0.0, 0.0, 0.0], [0.0, 0.08, 0.0], 0.15, 0.15, k(lk.oak, 0.8));
+        self.disc(t, 0.0, 0.081, 0.0, 0.15, 10, [0.90, 0.88, 0.82], 0.7);
+        self.pole(t, [0.0, 0.08, 0.0], [0.0, 0.15, 0.0], 0.13, 0.13, k(stone, 0.9));
+        self.pole(t, [0.0, 0.15, 0.0], [0.0, 0.22, 0.0], 0.12, 0.11, stone);
+        self.disc(t, 0.0, 0.222, 0.0, 0.03, 6, [0.24, 0.22, 0.20], 1.0);
+        self.pole(t, [0.08, 0.22, 0.0], [0.08, 0.34, 0.0], 0.012, 0.012, lk.pine);
+    }
+
+    fn fur_amphora(&self, t: &mut Mesh, hz: f32, var: u32) {
+        let clay = jit([0.66, 0.40, 0.26], self.wx, self.wy, 0x7E01 ^ var, 0.08);
+        let n = if var & 1 == 0 { 2 } else { 1 };
+        for i in 0..n {
+            let x = if n == 1 { 0.0 } else { -0.07 + 0.14 * i as f32 };
+            let (zb, zt) = (-hz + 0.14, -hz + 0.05);
+            let c = jit(clay, self.wx + i, self.wy, 0x7E02, 0.06);
+            // Toe, belly, shoulder, neck, rim, leaning on the wall.
+            self.pole(t, [x, 0.0, zb], [x, 0.08, zb - 0.01], 0.012, 0.05, c);
+            self.pole(t, [x, 0.08, zb - 0.01], [x, 0.30, zt + 0.03], 0.05, 0.065, c);
+            self.pole(t, [x, 0.30, zt + 0.03], [x, 0.40, zt + 0.01], 0.065, 0.03, k(c, 1.05));
+            self.pole(t, [x, 0.40, zt + 0.01], [x, 0.52, zt], 0.022, 0.022, c);
+            self.pole(t, [x, 0.52, zt], [x, 0.545, zt], 0.03, 0.03, k(c, 0.9));
+            for s in [-1.0f32, 1.0] {
+                self.limb(t, [x + s * 0.025, 0.50, zt], [x + s * 0.05, 0.42, zt + 0.01], 0.8, k(c, 0.85));
+            }
+            if var & 2 != 0 {
+                self.disc_v(t, [x, 0.33, zt + 0.10], 0.02, [0.86, 0.82, 0.70]);
+            }
+        }
+    }
+
+    fn fur_brazier(&self, t: &mut Mesh, lk: &Look) {
+        let bronze = [0.54, 0.38, 0.20];
+        let y = 0.30;
+        for a in [0.5f32, 2.6, 4.7] {
+            let (c, s) = (a.cos(), a.sin());
+            self.pole(t, [c * 0.13, 0.0, s * 0.13], [c * 0.09, y, s * 0.09], 0.012, 0.012, bronze);
+            self.disc(t, c * 0.13, 0.012, s * 0.13, 0.025, 6, k(bronze, 0.8), 1.0);
+        }
+        self.pole(t, [0.0, y, 0.0], [0.0, y + 0.06, 0.0], 0.08, 0.13, bronze);
+        self.disc(t, 0.0, y + 0.058, 0.0, 0.11, 9, [0.14, 0.11, 0.10], 1.0);
+        let fl = 0.85 + 0.15 * (lk.wave * 2.1 + self.wx as f32).sin();
+        for (dx, dz) in [(-0.04f32, 0.02f32), (0.03, -0.03), (0.04, 0.04), (-0.02, -0.05)] {
+            self.glow(t, dx, y + 0.07, dz, 0.022, [1.0, 0.46, 0.14], 0.95 * fl);
+        }
+        self.glow(t, 0.0, y + 0.10, 0.0, 0.14, [1.0, 0.50, 0.18], 0.16 * fl);
+        self.flame(t, 0.0, y + 0.14, 0.0, FIRE_LIGHT, 3.4);
+    }
+
+    fn fur_lararium(&self, t: &mut Mesh, hx: f32, hz: f32, lk: &Look) {
+        let z = -hz + 0.004;
+        let red = [0.62, 0.22, 0.16];
+        let (x0, x1, y0, y1) = (-hx + 0.10, hx - 0.10, 0.62, 1.00);
+        self.front(t, x0, y0, x1, y1, z, red);
+        // The niche, dark, with two little gods in it.
+        self.front(t, x0 + 0.06, y0 + 0.06, x1 - 0.06, y1 - 0.04, z + 0.002, [0.16, 0.10, 0.08]);
+        for x in [-0.06f32, 0.06] {
+            self.pole(t, [x, y0 + 0.07, z + 0.03], [x, y0 + 0.17, z + 0.03], 0.015, 0.012, [0.56, 0.42, 0.20]);
+            self.disc_v(t, [x, y0 + 0.19, z + 0.03], 0.016, [0.56, 0.42, 0.20]);
+        }
+        // Pediment over it, a ledge under it with a lamp.
+        self.tri3(t, [x0 - 0.02, y1, z + 0.004], [x1 + 0.02, y1, z + 0.004], [0.0, y1 + 0.12, z + 0.004], V3::new(0.0, 0.0, 1.0), [0.80, 0.74, 0.62]);
+        self.bx(t, [x0 - 0.02, y0 - 0.03, z], [x1 + 0.02, y0, z + 0.08], [0.80, 0.74, 0.62]);
+        self.pole(t, [0.0, y0, z + 0.05], [0.0, y0 + 0.025, z + 0.05], 0.03, 0.02, [0.66, 0.42, 0.26]);
+        if lk.night > 0.3 {
+            self.glow(t, 0.03, y0 + 0.04, z + 0.06, 0.012, [1.0, 0.86, 0.50], 1.0);
+            self.flame(t, 0.03, y0 + 0.05, z + 0.08, LAMP_LIGHT, 2.0);
+        }
+        // The painted serpent below, the household's genius.
+        let green = [0.30, 0.42, 0.22];
+        let mut p = [x0, y0 - 0.16, z + 0.002];
+        for i in 1..8 {
+            let x = x0 + (x1 - x0) * i as f32 / 7.0;
+            let q = [x, y0 - 0.16 + 0.03 * ((i as f32) * 1.7).sin(), z + 0.002];
+            self.limb(t, p, q, 1.0, green);
+            p = q;
+        }
+    }
+
+    fn fur_fresco(&self, t: &mut Mesh, hx: f32, hz: f32, lk: &Look, var: u32) {
+        let z = -hz + 0.004;
+        // Pompeian red mostly, ochre and black now and then.
+        let g = [0, 0, 1, 0, 2, 0][(var % 6) as usize];
+        let ground = [[0.60, 0.20, 0.15], [0.74, 0.54, 0.24], [0.14, 0.13, 0.13]][g];
+        let line = if g == 2 { [0.66, 0.24, 0.16] } else { [0.10, 0.08, 0.08] };
+        let top = (lk.head - 0.10).min(1.20);
+        let (x0, x1) = (-hx + 0.01, hx - 0.01);
+        // Dado, then the main panel framed by a dark line.
+        self.front(t, x0, 0.06, x1, 0.30, z, k(ground, 0.55));
+        self.front(t, x0, 0.30, x1, top, z, ground);
+        self.front(t, x0, 0.30, x1, 0.33, z + 0.001, line);
+        let (a, b, c, d) = (x0 + 0.08, 0.40, x1 - 0.08, top - 0.08);
+        for (p, q, r, s) in [(a, b, c, b + 0.012), (a, d - 0.012, c, d), (a, b, a + 0.012, d), (c - 0.012, b, c, d)] {
+            self.front(t, p, q, r, s, z + 0.002, line);
+        }
+        // A little landscape in the middle of the panel.
+        let (mx, my) = ((a + c) * 0.5, (b + d) * 0.5);
+        self.front(t, mx - 0.12, my - 0.08, mx + 0.12, my + 0.08, z + 0.003, [0.70, 0.74, 0.62]);
+        self.front(t, mx - 0.12, my - 0.08, mx + 0.12, my - 0.02, z + 0.004, [0.38, 0.48, 0.30]);
+        self.front(t, mx - 0.03, my - 0.02, mx + 0.03, my + 0.04, z + 0.005, [0.86, 0.80, 0.66]);
+        self.front(t, mx + 0.05, my - 0.02, mx + 0.07, my + 0.06, z + 0.005, [0.30, 0.38, 0.22]);
+    }
+
+    // ---- warehouse ------------------------------------------------------------
+
+    fn fur_crates(&self, t: &mut Mesh, hx: f32, hz: f32, lk: &Look, var: u32) {
+        let wood = jit(lk.pine, self.wx, self.wy, 0x7F01, 0.08);
+        #[allow(clippy::too_many_arguments)]
+        fn one<SH, G>(me: &Site<'_, SH, G>, t: &mut Mesh, wood: [f32; 3], a: [f32; 3], b: [f32; 3], salt: i32)
+        where
+            SH: Fn(V3, [f32; 3], f32) -> [f32; 3],
+            G: Fn(f32, f32) -> f32,
+        {
+            let c = jit(wood, me.wx + salt, me.wy, 0x7F02, 0.10);
+            me.bx(t, a, b, c);
+            let (x0, y0, x1, y1, z1) = (a[0], a[1], b[0], b[1], b[2]);
+            // Battens round the face and a merchant's mark.
+            let d = k(c, 0.78);
+            me.front(t, x0, y1 - 0.03, x1, y1, z1 + 0.002, d);
+            me.front(t, x0, y0, x1, y0 + 0.03, z1 + 0.002, d);
+            me.front(t, x0, y0, x0 + 0.03, y1, z1 + 0.002, d);
+            me.front(t, x1 - 0.03, y0, x1, y1, z1 + 0.002, d);
+            let (m, ym) = ((x0 + x1) * 0.5, (y0 + y1) * 0.5);
+            me.front(t, m - 0.04, ym - 0.03, m + 0.04, ym + 0.03, z1 + 0.003, [0.18, 0.14, 0.12]);
+            me.front(t, m - 0.025, ym - 0.015, m + 0.025, ym + 0.015, z1 + 0.004, c);
+        }
+        let (ax, az) = (hx - 0.03, hz - 0.03);
+        one(self, t, wood, [-ax, 0.0, -az], [-0.01, 0.30, az], 1);
+        one(self, t, wood, [0.01, 0.0, -az], [ax, 0.28, az - 0.04], 2);
+        one(self, t, wood, [-ax + 0.04, 0.30, -az + 0.04], [-0.03, 0.58, az - 0.06], 3);
+        if var & 1 == 0 {
+            one(self, t, wood, [0.04, 0.28, -az + 0.02], [ax - 0.03, 0.52, az - 0.10], 4);
+        } else {
+            // A bale in sacking on top instead.
+            blob(t, self.cam, self.v(0.16, 0.38, 0.0), 0.13, 0.10, 6, h2(self.wx, self.wy, 0x7F03), [0.58, 0.49, 0.34], 0.0, self.shade);
+        }
+    }
+
+    fn fur_rack(&self, t: &mut Mesh, hx: f32, hz: f32, lk: &Look, var: u32) {
+        let w = k(lk.oak, 0.9);
+        let top = (lk.head - 0.08).max(1.1);
+        let back = -hz;
+        for x in [-hx + 0.02, hx - 0.06] {
+            self.bx(t, [x, 0.0, back], [x + 0.04, top, back + 0.04], w);
+            self.bx(t, [x, 0.0, hz - 0.06], [x + 0.04, top, hz - 0.02], w);
+        }
+        let shelves = [0.06f32, top * 0.36, top * 0.68, top - 0.04];
+        let goods = [[0.58, 0.49, 0.34], [0.36, 0.30, 0.44], [0.62, 0.56, 0.44], [0.44, 0.24, 0.18], [0.30, 0.38, 0.30]];
+        for (si, y) in shelves.iter().enumerate() {
+            self.bx(t, [-hx + 0.02, *y - 0.03, back], [hx - 0.02, *y, hz - 0.02], k(w, 1.1));
+            if si == 3 {
+                break;
+            }
+            let room = shelves[si + 1] - *y - 0.05;
+            let mut x = -hx + 0.07;
+            let mut i = 0;
+            while x < hx - 0.12 {
+                let r = r01(self.wx * 5 + i, self.wy + si as i32, 0x8001 ^ var);
+                let c = goods[((r * 41.0) as usize) % goods.len()];
+                let wdt = 0.10 + 0.10 * r;
+                if r < 0.35 {
+                    // Bolts of cloth, lying along.
+                    for j in 0..2 {
+                        let yy = *y + 0.045 + 0.08 * j as f32;
+                        if yy + 0.04 < *y + room {
+                            self.pole(t, [x, yy, -0.02], [x + wdt, yy, -0.02], 0.04, 0.04, jit(c, i, j, 0x8002, 0.1));
+                        }
+                    }
+                } else if r < 0.7 {
+                    self.bx(t, [x, *y, back + 0.03], [x + wdt, *y + room.min(0.24) * (0.6 + 0.4 * r), hz - 0.05], jit(lk.pine, i, si as i32, 0x8003, 0.12));
+                } else {
+                    blob(t, self.cam, self.v(x + wdt * 0.5, *y + 0.08, 0.0), wdt * 0.5, 0.08, 6, h2(i, si as i32, 0x8004), c, 0.0, self.shade);
+                }
+                x += wdt + 0.03;
+                i += 1;
+            }
+        }
+    }
+
+    fn fur_casks(&self, t: &mut Mesh, hx: f32, lk: &Look, var: u32) {
+        let staves = jit([0.60, 0.40, 0.22], self.wx, self.wy, 0x8101, 0.08);
+        let r = 0.125;
+        // The gantry: two rails along x, the barrels lying across them.
+        for z in [-0.10f32, 0.10] {
+            self.bx(t, [-hx + 0.02, 0.0, z - 0.03], [hx - 0.02, 0.06, z + 0.03], k(lk.oak, 0.7));
+        }
+        let n = 3;
+        for i in 0..n {
+            let x = -hx + (2.0 * hx) * (i as f32 + 0.5) / n as f32;
+            let c = jit(staves, self.wx + i, self.wy, 0x8102, 0.08);
+            let y = 0.06 + r;
+            self.pole(t, [x, y, -0.15], [x, y, 0.0], r * 0.92, r, c);
+            self.pole(t, [x, y, 0.0], [x, y, 0.15], r, r * 0.92, c);
+            for z in [-0.10f32, 0.10] {
+                self.pole(t, [x, y, z], [x, y, z + 0.02], r * 0.99, r * 0.99, lk.iron);
+            }
+            self.disc_v(t, [x, y, 0.152], r * 0.9, k(c, 1.15));
+            if (var >> i) & 1 == 0 {
+                self.front(t, x - 0.05, y + 0.02, x + 0.05, y + 0.035, 0.156, [0.86, 0.84, 0.78]);
+            }
+            self.disc_v(t, [x, y - 0.06, 0.155], 0.015, lk.dark);
+        }
+        // A second tier nestled in the first.
+        for i in 0..n - 1 {
+            let x = -hx + (2.0 * hx) * (i as f32 + 1.0) / n as f32;
+            let c = jit(staves, self.wx + i + 7, self.wy, 0x8103, 0.08);
+            let y = 0.06 + r + r * 1.7;
+            self.pole(t, [x, y, -0.14], [x, y, 0.14], r * 0.95, r * 0.95, c);
+            self.pole(t, [x, y, 0.08], [x, y, 0.10], r, r, lk.iron);
+            self.disc_v(t, [x, y, 0.142], r * 0.86, k(c, 1.15));
+        }
+    }
+
+    fn fur_hoist(&self, t: &mut Mesh, hx: f32, hz: f32, lk: &Look) {
+        let w = lk.oak;
+        let top = lk.head;
+        // The windlass: two A-frames and a drum with a crank.
+        for x in [-hx + 0.08, hx - 0.08] {
+            self.pole(t, [x, 0.0, -0.20], [x, 0.40, 0.0], 0.025, 0.025, k(w, 0.85));
+            self.pole(t, [x, 0.0, 0.20], [x, 0.40, 0.0], 0.025, 0.025, k(w, 0.85));
+            self.bx(t, [x - 0.02, 0.0, -0.22], [x + 0.02, 0.04, 0.22], k(w, 0.7));
+        }
+        self.pole(t, [-hx + 0.08, 0.38, 0.0], [hx - 0.08, 0.38, 0.0], 0.07, 0.07, w);
+        for i in 0..6 {
+            let x = -0.20 + i as f32 * 0.04;
+            self.pole(t, [x, 0.38, 0.0], [x + 0.02, 0.38, 0.0], 0.075, 0.075, [0.62, 0.52, 0.34]);
+        }
+        self.pole(t, [hx - 0.06, 0.38, 0.0], [hx + 0.02, 0.38, 0.0], 0.012, 0.012, lk.iron);
+        self.pole(t, [hx + 0.02, 0.38, 0.0], [hx + 0.02, 0.24, 0.08], 0.012, 0.012, lk.iron);
+        // A beam out from the wall head with a pulley block, the rope down
+        // to a hook and a bale slung from it.
+        let by = top + 0.12;
+        self.bx(t, [-0.04, by - 0.06, -hz], [0.04, by + 0.04, hz + 0.10], k(w, 0.8));
+        self.bx(t, [-0.03, by - 0.18, hz - 0.04], [0.03, by - 0.06, hz + 0.04], lk.dark);
+        self.disc_v(t, [0.0, by - 0.13, hz + 0.042], 0.04, k(w, 1.1));
+        let rope = [0.62, 0.52, 0.34];
+        self.limb(t, [-0.06, 0.42, 0.04], [-0.02, by - 0.13, hz], 0.8, rope);
+        let hy = 0.95;
+        self.limb(t, [0.03, by - 0.13, hz + 0.04], [0.03, hy, hz + 0.04], 0.8, rope);
+        self.pole(t, [0.03, hy, hz + 0.04], [0.03, hy - 0.06, hz + 0.06], 0.01, 0.01, lk.iron);
+        blob(t, self.cam, self.v(0.03, hy - 0.20, hz + 0.06), 0.14, 0.13, 6, h2(self.wx, self.wy, 0x8201), [0.58, 0.49, 0.34], 0.0, self.shade);
+        for s in [-1.0f32, 1.0] {
+            self.limb(t, [0.03, hy - 0.06, hz + 0.06], [0.03 + s * 0.11, hy - 0.16, hz + 0.08], 0.6, rope);
+        }
+    }
+
+    fn fur_tally_desk(&self, t: &mut Mesh, hx: f32, hz: f32, lk: &Look) {
+        let w = lk.dark;
+        let (yb, yf) = (0.56, 0.47);
+        self.legs(t, hx - 0.04, hz - 0.03, yf - 0.06, 0.02, k(w, 0.8));
+        self.bx(t, [-hx + 0.04, 0.10, -hz + 0.03], [hx - 0.04, 0.12, hz - 0.04], k(w, 0.85));
+        self.bx(t, [-hx + 0.02, yf - 0.08, -hz + 0.02], [hx - 0.02, yf - 0.02, hz - 0.02], w);
+        let n = V3::new(0.0, 1.0, 0.5).norm();
+        self.face(t, [[-hx + 0.01, yb, -hz + 0.01], [hx - 0.01, yb, -hz + 0.01], [hx - 0.01, yf, hz - 0.01], [-hx + 0.01, yf, hz - 0.01]], n, k(w, 1.15), false);
+        self.bx(t, [-hx + 0.01, yb - 0.02, -hz], [hx - 0.01, yb + 0.03, -hz + 0.05], k(w, 1.05));
+        // An open ledger, ruled, an inkpot and a quill.
+        let lift = |z: f32| yb + (yf - yb) * (z + hz) / (2.0 * hz) + 0.004;
+        let (z0, z1) = (-0.08, 0.10);
+        for (a, b) in [(-0.20f32, -0.01f32), (0.01, 0.20)] {
+            self.face(t, [[a, lift(z0), z0], [b, lift(z0), z0], [b, lift(z1), z1], [a, lift(z1), z1]], n, [0.86, 0.82, 0.70], false);
+            for j in 0..4 {
+                let z = z0 + 0.03 + 0.04 * j as f32;
+                self.face(t, [[a + 0.02, lift(z) + 0.001, z], [b - 0.02, lift(z) + 0.001, z], [b - 0.02, lift(z) + 0.001, z + 0.006], [a + 0.02, lift(z) + 0.001, z + 0.006]], n, [0.42, 0.40, 0.44], false);
+            }
+        }
+        self.pole(t, [0.26, yb + 0.03, -hz + 0.025], [0.26, yb + 0.07, -hz + 0.025], 0.02, 0.02, [0.10, 0.10, 0.12]);
+        self.limb(t, [0.26, yb + 0.07, -hz + 0.025], [0.20, yb + 0.20, -hz + 0.05], 1.0, [0.88, 0.86, 0.80]);
+    }
+
+    fn fur_cart(&self, t: &mut Mesh, hx: f32, hz: f32, lk: &Look) {
+        let w = lk.pine;
+        let wheel = k(lk.oak, 0.8);
+        let (r, wy) = (0.24, 0.24);
+        // The bed, sides and tail.
+        let (bx0, bx1, bz0, bz1) = (-hx + 0.12, hx - 0.12, -hz + 0.06, hz - 0.40);
+        self.bx(t, [bx0, 0.26, bz0], [bx1, 0.30, bz1], k(w, 0.9));
+        for x in [bx0, bx1 - 0.03] {
+            self.bx(t, [x, 0.30, bz0], [x + 0.03, 0.46, bz1], w);
+        }
+        self.bx(t, [bx0, 0.30, bz0], [bx1, 0.46, bz0 + 0.03], w);
+        self.bx(t, [bx0, 0.30, bz1 - 0.03], [bx1, 0.42, bz1], w);
+        // Wheels outside the sides, on the axle under the middle.
+        let az = (bz0 + bz1) * 0.5 + 0.06;
+        for s in [-1.0f32, 1.0] {
+            let x = s * (hx - 0.06);
+            self.hoop(t, [x, wy, az], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], r, 0.022, 12, wheel);
+            for i in 0..6 {
+                let a = i as f32 * TAU / 6.0;
+                self.limb(t, [x, wy, az], [x, wy + a.sin() * r, az + a.cos() * r], 1.0, k(wheel, 0.9));
+            }
+            self.pole(t, [x - 0.03, wy, az], [x + 0.03, wy, az], 0.04, 0.04, lk.dark);
+        }
+        self.pole(t, [-hx + 0.06, wy, az], [hx - 0.06, wy, az], 0.02, 0.02, lk.iron);
+        // Shafts out of the front, resting on the floor.
+        for x in [bx0 + 0.04, bx1 - 0.04] {
+            self.pole(t, [x, 0.28, bz1], [x * 0.9, 0.03, hz - 0.02], 0.022, 0.018, w);
+        }
+        // A leg to stand on at the tail.
+        self.pole(t, [0.0, 0.26, bz0 + 0.06], [0.0, 0.0, bz0 + 0.04], 0.02, 0.02, k(w, 0.8));
+        // Sacks still in it.
+        for (i, (x, z)) in [(-0.14f32, -0.30f32), (0.14, -0.26), (0.0, 0.02)].iter().enumerate() {
+            let c = jit([0.58, 0.49, 0.34], self.wx + i as i32, self.wy, 0x8301, 0.08);
+            blob(t, self.cam, self.v(*x, 0.40, *z), 0.13, 0.11, 6, h2(self.wx + i as i32, self.wy, 0x8302), c, 0.0, self.shade);
+        }
+    }
+
+    // ---- boathouse -----------------------------------------------------------
+
+    fn fur_boat(&self, t: &mut Mesh, hx: f32, hz: f32, lk: &Look, var: u32) {
+        // Bow at +z, toward the water. Cross sections down the length,
+        // a strake at a time, both sides.
+        let paint = [[0.82, 0.80, 0.74], [0.24, 0.38, 0.52], [0.56, 0.22, 0.18], [0.30, 0.44, 0.32]][(var % 4) as usize];
+        let sheer = [[0.24, 0.38, 0.52], [0.82, 0.80, 0.74], [0.86, 0.74, 0.40], [0.82, 0.80, 0.74]][(var % 4) as usize];
+        let tar = [0.14, 0.12, 0.11];
+        let inner = [0.50, 0.38, 0.26];
+        let keel = 0.20;
+        let gun = 0.56;
+        let beam = hx - 0.06;
+        let len = hz - 0.04;
+        let n = 10;
+        let half = |f: f32| -> f32 {
+            // f from -1 (stern) to 1 (bow): a transom stern, a fine bow.
+            let g = if f > 0.0 { 1.0 - f.powf(1.8) } else { 1.0 - 0.35 * f * f };
+            beam * g.max(0.0)
+        };
+        let rise = |f: f32| if f > 0.6 { (f - 0.6) * 0.20 } else { 0.0 };
+        let strakes = 4;
+        // Half-width grows toward the gunwale: a round bilge.
+        let sw = |w: f32, u: f32| 0.04 + (w - 0.04) * (1.0 - (1.0 - u).powi(2));
+        for i in 0..n {
+            let (fa, fb) = (-1.0 + 2.0 * i as f32 / n as f32, -1.0 + 2.0 * (i + 1) as f32 / n as f32);
+            let (za, zb) = (fa * len, fb * len);
+            let (wa, wb) = (half(fa), half(fb));
+            for s in 0..strakes {
+                let (u0, u1) = (s as f32 / strakes as f32, (s + 1) as f32 / strakes as f32);
+                let ya0 = keel + (gun + rise(fa) - keel) * u0;
+                let ya1 = keel + (gun + rise(fa) - keel) * u1;
+                let yb0 = keel + (gun + rise(fb) - keel) * u0;
+                let yb1 = keel + (gun + rise(fb) - keel) * u1;
+                let col = if s == strakes - 1 { sheer } else if s == 0 { tar } else { jit(paint, i, s, 0x8401 ^ var, 0.04) };
+                let col = if s % 2 == 1 { k(col, 0.92) } else { col };
+                for side in [-1.0f32, 1.0] {
+                    let q = [[side * sw(wa, u0), ya0, za], [side * sw(wb, u0), yb0, zb], [side * sw(wb, u1), yb1, zb], [side * sw(wa, u1), ya1, za]];
+                    self.face(t, q, V3::new(side, -0.3 + 0.6 * u0, 0.0).norm(), col, true);
+                    // The inside of the far side, seen over the gunwale.
+                    self.face(t, q, V3::new(-side, 0.3, 0.0).norm(), k(inner, 0.8 + 0.1 * u0), true);
+                }
+            }
+            // Bottom boards inside.
+            let fy = keel + 0.08;
+            let (ia, ib) = (half(fa) * 0.55, half(fb) * 0.55);
+            self.face(t, [[-ia, fy, za], [-ib, fy, zb], [ib, fy, zb], [ia, fy, za]], V3::new(0.0, 1.0, 0.0), [0.44, 0.32, 0.21], false);
+        }
+        // Transom, stem, gunwale rails, thwarts.
+        let tw = half(-1.0);
+        let tq = [[-tw, gun, -len], [tw, gun, -len], [0.04, keel, -len], [-0.04, keel, -len]];
+        self.face(t, tq, V3::new(0.0, 0.0, -1.0), k(paint, 0.85), true);
+        self.face(t, tq, V3::new(0.0, 0.2, 1.0).norm(), k(inner, 0.85), true);
+        self.pole(t, [0.0, keel, len - 0.02], [0.0, gun + rise(1.0) + 0.06, len + 0.02], 0.02, 0.02, lk.dark);
+        for i in 0..n {
+            let (fa, fb) = (-1.0 + 2.0 * i as f32 / n as f32, -1.0 + 2.0 * (i + 1) as f32 / n as f32);
+            for side in [-1.0f32, 1.0] {
+                self.limb(t, [side * half(fa), gun + rise(fa) + 0.01, fa * len], [side * half(fb), gun + rise(fb) + 0.01, fb * len], 1.2, lk.dark);
+            }
+        }
+        for f in [-0.55f32, -0.05, 0.40] {
+            let w = half(f) - 0.02;
+            self.bx(t, [-w, gun - 0.10, f * len - 0.05], [w, gun - 0.07, f * len + 0.05], lk.pine);
+        }
+        // Oars shipped along the thwarts.
+        for x in [-0.08f32, 0.06] {
+            self.pole(t, [x, gun - 0.05, -len * 0.7], [x + 0.02, gun - 0.04, len * 0.5], 0.012, 0.012, lk.pine);
+            self.bx(t, [x - 0.025, gun - 0.055, len * 0.3], [x + 0.045, gun - 0.04, len * 0.5], lk.pine);
+        }
+        // The cradle: two trestles under the hull, and chocks.
+        for f in [-0.5f32, 0.45] {
+            let z = f * len;
+            self.bx(t, [-beam * 0.8, 0.0, z - 0.04], [beam * 0.8, 0.06, z + 0.04], k(lk.oak, 0.7));
+            for s in [-1.0f32, 1.0] {
+                self.bx(t, [s * beam * 0.55 - 0.03, 0.06, z - 0.03], [s * beam * 0.55 + 0.03, keel + 0.10, z + 0.03], k(lk.oak, 0.8));
+            }
+            self.bx(t, [-0.05, 0.06, z - 0.035], [0.05, keel, z + 0.035], k(lk.oak, 0.75));
+        }
+    }
+
+    fn fur_oars(&self, t: &mut Mesh, hx: f32, hz: f32, lk: &Look) {
+        let z = -hz + 0.04;
+        for x in [-hx + 0.10, hx - 0.10] {
+            for y in [0.62f32, 0.86] {
+                self.pole(t, [x, y, -hz], [x, y + 0.02, z + 0.05], 0.012, 0.012, lk.dark);
+            }
+        }
+        for (i, y) in [0.64f32, 0.88].iter().enumerate() {
+            let c = jit(lk.pine, self.wx + i as i32, self.wy, 0x8501, 0.08);
+            self.pole(t, [-hx + 0.02, y + 0.02, z + 0.02], [hx - 0.20, y + 0.02, z + 0.02], 0.016, 0.016, c);
+            self.bx(t, [hx - 0.24, y - 0.02, z], [hx - 0.01, y + 0.06, z + 0.02], c);
+            self.bx(t, [-hx + 0.02, *y, z], [-hx + 0.10, y + 0.04, z + 0.035], k(c, 0.8));
+        }
+    }
+
+    fn fur_tarpot(&self, t: &mut Mesh, lk: &Look) {
+        for i in 0..3 {
+            let a = i as f32 * TAU / 3.0 + 0.3;
+            self.stone_at(t, a.cos() * 0.10, 0.0, a.sin() * 0.10, 0.045, 0.06, 0.4, k(lk.stone, 0.8), 0x8601 + i as u32);
+        }
+        let fl = 0.8 + 0.2 * (lk.wave * 2.3).sin();
+        self.glow(t, 0.0, 0.03, 0.0, 0.05, [1.0, 0.50, 0.16], 0.9 * fl);
+        self.flame(t, 0.0, 0.06, 0.04, FIRE_LIGHT, 2.2);
+        self.pole(t, [0.0, 0.07, 0.0], [0.0, 0.18, 0.0], 0.08, 0.09, lk.iron);
+        self.disc(t, 0.0, 0.181, 0.0, 0.08, 9, [0.05, 0.05, 0.05], 1.0);
+        self.pole(t, [0.02, 0.17, 0.0], [0.12, 0.34, -0.04], 0.01, 0.01, lk.pine);
+        self.pole(t, [0.0, 0.17, 0.0], [0.03, 0.20, 0.0], 0.02, 0.015, [0.10, 0.08, 0.06]);
+    }
+
+    fn fur_rope(&self, t: &mut Mesh) {
+        let rope = jit([0.46, 0.36, 0.22], self.wx, self.wy, 0x8701, 0.08);
+        for (i, y) in [0.0f32, 0.045, 0.09].iter().enumerate() {
+            let r = 0.13 - 0.012 * i as f32;
+            self.pole(t, [0.0, *y, 0.0], [0.0, y + 0.045, 0.0], r, r, k(rope, 0.9 + 0.05 * i as f32));
+        }
+        self.disc(t, 0.0, 0.136, 0.0, 0.11, 10, rope, 1.0);
+        self.disc(t, 0.0, 0.138, 0.0, 0.045, 8, [0.12, 0.10, 0.08], 1.0);
+        for i in 0..3 {
+            let r = 0.06 + 0.02 * i as f32;
+            self.hoop(t, [0.0, 0.139, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0], r, 0.004, 10, k(rope, 0.7));
+        }
+        // The free end trailing off.
+        self.limb(t, [0.10, 0.13, 0.05], [0.18, 0.0, 0.14], 1.2, rope);
+    }
+
+    fn fur_workbench(&self, t: &mut Mesh, hx: f32, hz: f32, lk: &Look) {
+        let w = lk.oak;
+        let y = TABLE_TOP;
+        self.legs(t, hx - 0.02, hz - 0.01, y - 0.06, 0.03, k(w, 0.8));
+        self.bx(t, [-hx + 0.04, 0.10, -hz + 0.02], [hx - 0.04, 0.12, hz - 0.03], k(w, 0.8));
+        self.bx(t, [-hx + 0.01, y - 0.06, -hz], [hx - 0.01, y, hz - 0.005], w);
+        // A vice at the right end.
+        self.bx(t, [hx - 0.14, y - 0.14, hz - 0.01], [hx - 0.02, y + 0.03, hz + 0.04], lk.dark);
+        self.pole(t, [hx - 0.08, y - 0.08, hz + 0.04], [hx - 0.08, y - 0.08, hz + 0.12], 0.01, 0.01, lk.iron);
+        self.pole(t, [hx - 0.14, y - 0.08, hz + 0.12], [hx - 0.02, y - 0.08, hz + 0.12], 0.008, 0.008, lk.iron);
+        // A plane, a mallet, shavings; tools racked on the wall behind.
+        self.bx(t, [-0.10, y, -0.04], [0.08, y + 0.05, 0.03], lk.pine);
+        self.bx(t, [-0.04, y + 0.05, -0.02], [0.0, y + 0.08, 0.01], lk.dark);
+        self.pole(t, [-0.32, y + 0.03, 0.04], [-0.20, y + 0.03, 0.02], 0.03, 0.03, lk.oak);
+        self.pole(t, [-0.20, y + 0.03, 0.02], [-0.12, y + 0.02, 0.06], 0.008, 0.008, lk.pine);
+        for i in 0..7 {
+            let (x, z) = (0.12 + 0.05 * r01(self.wx + i, 0, 0x8801), -0.06 + 0.14 * r01(self.wy + i, 1, 0x8801));
+            self.disc(t, x, y + 0.005, z, 0.02, 5, [0.86, 0.76, 0.54], 1.0);
+        }
+        self.bx(t, [-hx + 0.06, y + 0.30, -hz], [hx - 0.06, y + 0.33, -hz + 0.03], lk.dark);
+        for i in 0..5 {
+            let x = -hx + 0.14 + i as f32 * 0.14;
+            self.pole(t, [x, y + 0.12, -hz + 0.04], [x, y + 0.32, -hz + 0.04], 0.008, 0.008, if i % 2 == 0 { lk.iron } else { lk.pine });
+        }
+        // A saw hung on the end.
+        self.face(t, [[-hx + 0.05, y + 0.40, -hz + 0.01], [-hx + 0.30, y + 0.36, -hz + 0.01], [-hx + 0.30, y + 0.30, -hz + 0.01], [-hx + 0.05, y + 0.32, -hz + 0.01]], V3::new(0.0, 0.0, 1.0), [0.62, 0.64, 0.66], false);
+    }
+
+    fn fur_sail(&self, t: &mut Mesh, hx: f32, hz: f32, lk: &Look) {
+        let z = -hz;
+        let y = 0.92;
+        for x in [-hx + 0.10, hx - 0.10] {
+            self.bx(t, [x - 0.02, y - 0.10, z], [x + 0.02, y, z + 0.16], lk.dark);
+        }
+        let canvas = [0.80, 0.72, 0.58];
+        self.pole(t, [-hx + 0.03, y + 0.06, z + 0.10], [hx - 0.03, y + 0.06, z + 0.10], 0.06, 0.06, canvas);
+        self.pole(t, [-hx + 0.02, y + 0.06, z + 0.10], [hx - 0.01, y + 0.06, z + 0.10], 0.02, 0.02, lk.pine);
+        for i in 0..4 {
+            let x = -hx + 0.20 + i as f32 * 0.20;
+            self.hoop(t, [x, y + 0.06, z + 0.10], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], 0.065, 0.006, 8, [0.42, 0.34, 0.22]);
+        }
+        // A patch, and the clew hanging loose.
+        self.front(t, -0.10, y + 0.02, 0.02, y + 0.11, z + 0.161, [0.72, 0.42, 0.30]);
+        self.face(t, [[hx - 0.20, y + 0.04, z + 0.16], [hx - 0.06, y + 0.04, z + 0.16], [hx - 0.10, y - 0.30, z + 0.10], [hx - 0.16, y - 0.24, z + 0.12]], V3::new(0.0, 0.0, 1.0), k(canvas, 0.92), false);
+    }
+
+    // ---- prison and towers ----------------------------------------------------
+
+    fn fur_bars(&self, t: &mut Mesh, hx: f32, lk: &Look) {
+        let iron = k(lk.iron, 1.3);
+        let top = lk.head;
+        for y in [0.08f32, 0.62, top - 0.06] {
+            self.bx(t, [-hx, y, -0.02], [hx, y + 0.04, 0.02], iron);
+        }
+        for i in 0..4 {
+            let x = -hx + (2.0 * hx) * (i as f32 + 0.5) / 4.0;
+            self.pole(t, [x, 0.0, 0.0], [x, top, 0.0], 0.014, 0.014, iron);
+        }
+    }
+
+    fn fur_celldoor(&self, t: &mut Mesh, hx: f32, lk: &Look) {
+        let iron = k(lk.iron, 1.3);
+        let top = (lk.head - 0.06).min(1.05);
+        // The frame in the bar line, and the door swung out into the
+        // passage on its hinge at the left.
+        for x in [-hx, hx - 0.03] {
+            self.bx(t, [x, 0.0, -0.025], [x + 0.03, lk.head, 0.025], iron);
+        }
+        self.bx(t, [-hx, top, -0.02], [hx, top + 0.04, 0.02], iron);
+        let (x0, z0) = (-hx + 0.03, 0.02);
+        let len = 2.0 * hx - 0.06;
+        let (dx, dz) = (-0.17f32, 0.98f32);
+        let at = |f: f32| [x0 + dx * f * len, z0 + dz * f * len];
+        for y in [0.06f32, 0.50, top - 0.04] {
+            let (a, b) = (at(0.0), at(1.0));
+            self.pole(t, [a[0], y, a[1]], [b[0], y, b[1]], 0.016, 0.016, iron);
+        }
+        for i in 0..4 {
+            let p = at((i as f32 + 0.5) / 4.0);
+            self.pole(t, [p[0], 0.04, p[1]], [p[0], top, p[1]], 0.012, 0.012, iron);
+        }
+        let l = at(0.9);
+        self.bx(t, [l[0] - 0.03, 0.44, l[1] - 0.04], [l[0] + 0.03, 0.56, l[1] + 0.04], k(lk.iron, 1.6));
+    }
+
+    fn fur_bucket(&self, t: &mut Mesh, lk: &Look) {
+        let w = jit(lk.pine, self.wx, self.wy, 0x8901, 0.08);
+        self.pole(t, [0.0, 0.0, 0.0], [0.0, 0.20, 0.0], 0.08, 0.10, w);
+        for y in [0.03f32, 0.16] {
+            self.pole(t, [0.0, y, 0.0], [0.0, y + 0.02, 0.0], 0.085 + y * 0.1, 0.087 + y * 0.1, lk.iron);
+        }
+        self.disc(t, 0.0, 0.17, 0.0, 0.09, 9, [0.20, 0.18, 0.12], 1.0);
+        self.hoop(t, [0.0, 0.20, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], 0.10, 0.005, 6, lk.iron);
+    }
+
+    fn fur_weapons(&self, t: &mut Mesh, hx: f32, hz: f32, lk: &Look) {
+        let w = lk.dark;
+        let back = -hz;
+        // A rack: a base with holes, a rail at shoulder height.
+        self.bx(t, [-hx + 0.02, 0.0, back + 0.04], [hx - 0.02, 0.10, back + 0.18], w);
+        self.bx(t, [-hx + 0.02, 0.70, back], [hx - 0.02, 0.75, back + 0.08], w);
+        for x in [-hx + 0.02, hx - 0.06] {
+            self.bx(t, [x, 0.0, back], [x + 0.04, 0.80, back + 0.04], w);
+        }
+        let steel = [0.70, 0.72, 0.74];
+        // Spears and a halberd upright in it.
+        for i in 0..4 {
+            let x = -hx + 0.10 + i as f32 * 0.13;
+            let tip = 1.28 + 0.06 * (i % 2) as f32;
+            self.pole(t, [x, 0.04, back + 0.11], [x, tip, back + 0.06], 0.012, 0.012, lk.oak);
+            if i == 2 {
+                self.face(t, [[x, tip - 0.14, back + 0.06], [x + 0.10, tip - 0.10, back + 0.06], [x + 0.10, tip - 0.24, back + 0.06], [x, tip - 0.20, back + 0.06]], V3::new(0.0, 0.0, 1.0), steel, false);
+            }
+            self.tri3(t, [x - 0.02, tip, back + 0.06], [x + 0.02, tip, back + 0.06], [x, tip + 0.10, back + 0.06], V3::new(0.0, 0.0, 1.0), steel);
+        }
+        // A round shield hung on the rail.
+        self.disc_v(t, [hx - 0.14, 0.52, back + 0.10], 0.14, [0.52, 0.22, 0.18]);
+        self.disc_v(t, [hx - 0.14, 0.52, back + 0.103], 0.04, [0.62, 0.58, 0.52]);
+    }
+
+    fn fur_keys(&self, t: &mut Mesh, hz: f32, lk: &Look) {
+        let z = -hz + 0.02;
+        let iron = k(lk.iron, 1.5);
+        self.pole(t, [0.0, 0.92, -hz], [0.0, 0.92, z + 0.02], 0.01, 0.01, iron);
+        self.hoop(t, [0.0, 0.84, z + 0.02], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], 0.06, 0.006, 10, iron);
+        for i in 0..5 {
+            let a = -1.9 + i as f32 * 0.45;
+            let (x, y) = (a.cos() * 0.06, 0.84 + a.sin() * 0.06);
+            self.limb(t, [x, y, z + 0.025], [x * 1.3, y - 0.12, z + 0.03], 1.0, iron);
+            self.bx(t, [x * 1.3 - 0.012, y - 0.13, z + 0.025], [x * 1.3 + 0.02, y - 0.11, z + 0.035], iron);
+        }
+    }
+
+    fn fur_shackles(&self, t: &mut Mesh, hz: f32, lk: &Look) {
+        let z = -hz + 0.01;
+        let iron = k(lk.iron, 1.4);
+        for x in [-0.16f32, 0.16] {
+            self.bx(t, [x - 0.03, 0.80, -hz], [x + 0.03, 0.86, z + 0.01], iron);
+            self.hoop(t, [x, 0.79, z + 0.02], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], 0.025, 0.005, 8, iron);
+            let mut p = [x, 0.77, z + 0.02];
+            for i in 1..6 {
+                let f = i as f32 / 5.0;
+                let q = [x * (1.0 - 0.4 * f), 0.77 - 0.34 * f + 0.06 * (f * 3.1).sin(), z + 0.03];
+                self.limb(t, p, q, 1.0, iron);
+                p = q;
+            }
+            self.hoop(t, [p[0], p[1] - 0.02, z + 0.035], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], 0.03, 0.008, 8, iron);
+        }
+    }
+
+    fn fur_slit(&self, t: &mut Mesh, hz: f32, lk: &Look) {
+        let z = -hz + 0.002;
+        let (y0, y1) = (0.62, 1.12);
+        // The splay: lighter reveals narrowing to the slot.
+        let reveal = k(lk.stone, 1.1);
+        self.front(t, -0.09, y0 - 0.04, 0.09, y1 + 0.04, z, k(lk.stone, 0.62));
+        self.face(t, [[-0.09, y1, z + 0.004], [-0.025, y1 - 0.02, z + 0.004], [-0.025, y0 + 0.02, z + 0.004], [-0.09, y0, z + 0.004]], V3::new(0.4, 0.0, 1.0).norm(), reveal, false);
+        self.face(t, [[0.025, y1 - 0.02, z + 0.004], [0.09, y1, z + 0.004], [0.09, y0, z + 0.004], [0.025, y0 + 0.02, z + 0.004]], V3::new(-0.4, 0.0, 1.0).norm(), k(reveal, 0.85), false);
+        self.face(t, [[-0.09, y0, z + 0.005], [0.09, y0, z + 0.005], [0.03, y0 + 0.03, z + 0.005], [-0.03, y0 + 0.03, z + 0.005]], V3::new(0.0, 1.0, 0.4).norm(), reveal, false);
+        let day = 1.0 - lk.night;
+        let sky = [0.10 + 0.70 * day, 0.12 + 0.76 * day, 0.18 + 0.78 * day];
+        self.front(t, -0.022, y0 + 0.03, 0.022, y1 - 0.03, z + 0.006, sky);
+        if day > 0.3 {
+            self.glow(t, 0.0, (y0 + y1) * 0.5, z + 0.03, 0.06, [1.0, 0.96, 0.86], 0.10 * day);
+        }
+    }
+
+    fn fur_trap_ladder(&self, t: &mut Mesh, hx: f32, hz: f32, lk: &Look) {
+        let w = lk.pine;
+        let top = lk.head + 0.08;
+        let (zb, zt) = (hz - 0.04, -hz + 0.04);
+        for x in [-hx + 0.12, hx - 0.12] {
+            self.pole(t, [x, 0.0, zb], [x, top + 0.20, zt], 0.022, 0.022, w);
+        }
+        let n = ((top / 0.16) as i32).max(4);
+        for i in 1..=n {
+            let f = i as f32 / (n + 1) as f32;
+            let (y, z) = (top * f, zb + (zt - zb) * f);
+            self.pole(t, [-hx + 0.12, y, z], [hx - 0.12, y, z], 0.012, 0.012, k(w, 0.9));
+        }
+        // The trap above, open: its frame in the joists and the lid
+        // standing up against the wall.
+        let y = lk.head;
+        self.bx(t, [-hx, y, -hz], [hx, y + 0.06, -hz + 0.05], lk.dark);
+        self.bx(t, [-hx, y, hz - 0.05], [hx, y + 0.06, hz], lk.dark);
+        self.face(t, [[-hx + 0.02, y + 0.06, -hz], [hx - 0.02, y + 0.06, -hz], [hx - 0.02, y + 0.40, -hz - 0.02], [-hx + 0.02, y + 0.40, -hz - 0.02]], V3::new(0.0, 0.0, 1.0), k(lk.oak, 0.9), false);
+    }
+
+    fn fur_horn(&self, t: &mut Mesh, hz: f32, lk: &Look) {
+        let z = -hz + 0.05;
+        self.pole(t, [0.0, 0.90, -hz], [0.0, 0.90, z], 0.012, 0.012, lk.dark);
+        let horn = [0.82, 0.74, 0.58];
+        let pts = [[-0.14f32, 0.84f32], [-0.06, 0.78], [0.04, 0.78], [0.12, 0.84], [0.16, 0.92]];
+        for i in 0..4 {
+            let r0 = 0.012 + 0.012 * i as f32;
+            self.pole(t, [pts[i][0], pts[i][1], z], [pts[i + 1][0], pts[i + 1][1], z], r0, r0 + 0.012, if i == 0 { [0.30, 0.24, 0.18] } else { horn });
+        }
+        self.disc_v(t, [0.16, 0.92, z + 0.01], 0.05, [0.24, 0.20, 0.16]);
+        self.limb(t, [-0.12, 0.84, z], [0.0, 0.90, z], 0.8, [0.36, 0.22, 0.12]);
+        self.limb(t, [0.12, 0.84, z], [0.0, 0.90, z], 0.8, [0.36, 0.22, 0.12]);
+    }
+
+    fn fur_arrows(&self, t: &mut Mesh, lk: &Look) {
+        self.pole(t, [0.0, 0.0, 0.0], [0.0, 0.22, 0.0], 0.10, 0.11, jit(lk.oak, self.wx, self.wy, 0x8A01, 0.08));
+        self.pole(t, [0.0, 0.18, 0.0], [0.0, 0.20, 0.0], 0.112, 0.112, lk.iron);
+        for i in 0..14 {
+            let a = r01(self.wx + i, self.wy, 0x8A02) * TAU;
+            let r = 0.07 * r01(self.wx, self.wy + i, 0x8A03).sqrt();
+            let (x, z) = (a.cos() * r, a.sin() * r);
+            let top = [x * 1.8, 0.56 + 0.04 * r01(i, 0, 0x8A04), z * 1.8];
+            self.limb(t, [x, 0.10, z], top, 0.7, [0.62, 0.50, 0.32]);
+            let c = if i % 3 == 0 { [0.80, 0.78, 0.74] } else { [0.52, 0.22, 0.18] };
+            self.limb(t, [top[0], top[1] - 0.08, top[2]], top, 1.6, c);
+        }
+    }
+
+    fn fur_spiral(&self, t: &mut Mesh, hx: f32, lk: &Look) {
+        let stone = lk.stone;
+        let top = lk.head;
+        let r = hx - 0.02;
+        self.pole(t, [0.0, 0.0, 0.0], [0.0, top + 0.1, 0.0], 0.06, 0.06, k(stone, 0.85));
+        let n = 12;
+        let rise = top / n as f32;
+        let da = TAU * 0.85 / n as f32;
+        // The first step at the front, climbing round.
+        let a0 = std::f32::consts::FRAC_PI_2;
+        let p = |ang: f32, rr: f32, yy: f32| [ang.cos() * rr, yy, ang.sin() * rr];
+        for i in 0..n {
+            let (a, b) = (a0 + da * i as f32, a0 + da * (i + 1) as f32);
+            let y = rise * (i + 1) as f32;
+            let c = jit(stone, self.wx + i, self.wy, 0x8B01, 0.08);
+            self.face(t, [p(a, 0.06, y), p(a, r, y), p(b, r, y), p(b, 0.06, y)], V3::new(0.0, 1.0, 0.0), c, false);
+            // Riser, and the soffit under the outer edge so the flight
+            // reads as solid.
+            self.face(t, [p(a, 0.06, y), p(a, r, y), p(a, r, y - rise), p(a, 0.06, y - rise)], V3::new(-a.sin(), 0.0, a.cos()), k(c, 0.8), false);
+            let m = (a + b) * 0.5;
+            self.face(t, [p(a, r, y), p(b, r, y), p(b, r, y - rise * 1.6), p(a, r, y - rise * 1.6)], V3::new(m.cos(), 0.0, m.sin()), k(c, 0.7), true);
+        }
+        // A rope rail up the newel.
+        self.limb(t, [0.0, 0.5, 0.07], [0.0, top, 0.07], 0.8, [0.56, 0.44, 0.28]);
+    }
+
+    fn fur_oilcask(&self, t: &mut Mesh, lk: &Look) {
+        // On its side on a little cradle, a brass tap in its head.
+        let staves = jit([0.46, 0.32, 0.18], self.wx, self.wy, 0x8C01, 0.08);
+        let r = 0.11;
+        for z in [-0.08f32, 0.08] {
+            self.bx(t, [-0.10, 0.0, z - 0.025], [0.10, 0.07, z + 0.025], k(lk.oak, 0.7));
+        }
+        let y = 0.05 + r;
+        self.pole(t, [0.0, y, -0.15], [0.0, y, 0.0], r * 0.9, r, staves);
+        self.pole(t, [0.0, y, 0.0], [0.0, y, 0.15], r, r * 0.9, staves);
+        for z in [-0.11f32, 0.09] {
+            self.pole(t, [0.0, y, z], [0.0, y, z + 0.02], r * 0.98, r * 0.98, lk.iron);
+        }
+        self.disc_v(t, [0.0, y, 0.152], r * 0.85, k(staves, 1.2));
+        self.front(t, -0.05, y + 0.02, 0.05, y + 0.04, 0.155, [0.90, 0.88, 0.82]);
+        self.pole(t, [0.0, y - 0.04, 0.152], [0.0, y - 0.04, 0.20], 0.012, 0.012, [0.78, 0.62, 0.28]);
+        self.pole(t, [0.0, y - 0.04, 0.20], [0.0, y - 0.08, 0.20], 0.01, 0.008, [0.78, 0.62, 0.28]);
+        self.pole(t, [0.0, 0.0, 0.20], [0.0, 0.02, 0.20], 0.04, 0.045, [0.40, 0.42, 0.44]);
+    }
+
+    fn fur_lampbench(&self, t: &mut Mesh, hx: f32, hz: f32, lk: &Look) {
+        let w = lk.oak;
+        let y = TABLE_TOP;
+        self.legs(t, hx - 0.02, hz - 0.02, y - 0.04, 0.022, k(w, 0.8));
+        self.bx(t, [-hx + 0.01, y - 0.04, -hz], [hx - 0.01, y, hz - 0.01], w);
+        let brass = [0.80, 0.64, 0.28];
+        let glass = [0.78, 0.86, 0.88];
+        // Chimney glasses, a burner, wicks, an oil can, a rag.
+        for (i, x) in [-0.22f32, -0.12].iter().enumerate() {
+            let z = -0.04 + 0.05 * i as f32;
+            self.pole(t, [*x, y, z], [*x, y + 0.16, z], 0.03, 0.022, glass);
+        }
+        self.pole(t, [0.02, y, 0.0], [0.02, y + 0.05, 0.0], 0.05, 0.04, brass);
+        self.pole(t, [0.02, y + 0.05, 0.0], [0.02, y + 0.08, 0.0], 0.025, 0.03, brass);
+        self.pole(t, [0.14, y, -0.05], [0.14, y + 0.03, -0.05], 0.035, 0.035, [0.92, 0.90, 0.84]);
+        self.pole(t, [0.24, y, 0.03], [0.24, y + 0.08, 0.03], 0.035, 0.035, [0.40, 0.44, 0.46]);
+        self.pole(t, [0.24, y + 0.07, 0.03], [0.30, y + 0.12, 0.05], 0.006, 0.004, [0.40, 0.44, 0.46]);
+        self.bx(t, [0.06, y, 0.04], [0.16, y + 0.012, 0.10], [0.70, 0.62, 0.50]);
+        // A spare lens leaning on the wall behind.
+        self.disc_v(t, [-0.02, y + 0.14, -hz + 0.03], 0.11, [0.70, 0.80, 0.82]);
+        self.disc_v(t, [-0.02, y + 0.14, -hz + 0.032], 0.07, [0.82, 0.90, 0.92]);
+        self.hoop(t, [-0.02, y + 0.14, -hz + 0.034], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], 0.11, 0.006, 12, brass);
+    }
+
+    fn fur_logbook(&self, t: &mut Mesh) {
+        self.bx(t, [-0.12, 0.0, -0.08], [0.12, 0.015, 0.08], [0.26, 0.18, 0.12]);
+        self.face(t, [[-0.11, 0.025, -0.07], [0.0, 0.018, -0.07], [0.0, 0.018, 0.07], [-0.11, 0.025, 0.07]], V3::new(0.1, 1.0, 0.0).norm(), [0.88, 0.84, 0.72], false);
+        self.face(t, [[0.0, 0.018, -0.07], [0.11, 0.025, -0.07], [0.11, 0.025, 0.07], [0.0, 0.018, 0.07]], V3::new(-0.1, 1.0, 0.0).norm(), [0.84, 0.80, 0.68], false);
+        for j in 0..4 {
+            let z = -0.05 + 0.03 * j as f32;
+            self.top(t, -0.10, z, -0.02, z + 0.005, 0.027, [0.30, 0.28, 0.34]);
+        }
+        self.pole(t, [0.15, 0.0, -0.04], [0.15, 0.05, -0.04], 0.02, 0.02, [0.10, 0.10, 0.12]);
+        self.limb(t, [0.04, 0.03, 0.02], [0.14, 0.06, 0.06], 1.0, [0.86, 0.84, 0.78]);
+    }
 }

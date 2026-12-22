@@ -119,15 +119,13 @@ fn the_plan_fills_the_exterior_footprint() {
     for (b, p) in plans() {
         assert_eq!(p.origin, (b.x0, b.y0));
         assert_eq!((p.w, p.h), (b.w() * SUB, b.h() * SUB), "{:?} at {:?}", b.kind, b.door);
-        let notch = crate::world::l_notch(&b);
         for ty in 0..b.h() {
             for tx in 0..b.w() {
-                let cut = notch.is_some_and(|(x0, y0, x1, y1)| (x0..=x1).contains(&tx) && (y0..=y1).contains(&ty));
                 for k in 0..SUB * SUB {
                     let c = (tx * SUB + k % SUB, ty * SUB + k / SUB);
-                    // An exterior narrower than its plot (a church) leaves
-                    // open ground the plan does not cover.
-                    let cut = cut || open_ground(&b, c);
+                    // Off the footprint: an L's notch, a Roman court, the
+                    // ground round a tower, a churchyard.
+                    let cut = open_ground(&b, c);
                     assert_eq!(p.at(c) == Cell::Out, cut, "{:?} at {:?}: cell {c:?} of tile {:?}", b.kind, b.door, (tx, ty));
                 }
             }
