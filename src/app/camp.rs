@@ -1008,7 +1008,7 @@ impl App {
         let (w, h) = (cw as i32 * cpw, ch as i32 * cph);
         let Some((cx, cy)) = self.camp_centre() else { return (w as f32 * 0.5, h as f32 * 0.5) };
         let (dx, dy) = Part::Kitchen.offset();
-        screen_of(
+        crate::iso::screen_at(
             &self.world,
             (self.player.x, self.player.y),
             w,
@@ -1401,14 +1401,6 @@ impl App {
             frame.render_widget(Paragraph::new(Line::styled(format!(" {}", row.note), Style::default().fg(crate::theme::DIM))).wrap(ratatui::widgets::Wrap { trim: true }), d);
         }
     }
-}
-
-/// Stand-in until the renderer's `iso::screen_of` is merged: the camera
-/// centres on the player, who cooks from the camp centre, so the pot is
-/// about a tile up the screen from the middle.
-#[allow(clippy::too_many_arguments)]
-fn screen_of(_: &World, _: (i32, i32), w: i32, h: i32, _: (f32, f32), _: (f32, f32), _: f32) -> (f32, f32) {
-    (w as f32 * 0.5 - 11.0, h as f32 * 0.5 - 22.0)
 }
 
 fn part_name(p: Part, t: u8) -> &'static str {

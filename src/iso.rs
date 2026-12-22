@@ -33,11 +33,13 @@ use crate::world::{Biome, BuildKind, Tile, WallPart, WallTier, World};
 use rayon::prelude::*;
 
 mod bridge;
+mod camp;
 mod fauna;
 mod furnish;
 mod inside;
 mod pick;
 mod shell;
+pub use camp::screen_at;
 pub use pick::pick_object;
 #[cfg(test)]
 pub(crate) use pick::screen_of;
@@ -7773,6 +7775,7 @@ pub fn has_model(world: &World, x: i32, y: i32) -> bool {
         || is_building(t)
         || fitting_at(t).is_some()
         || crate::npc::npc_at_dim(x, y, world.dim, world.seed).is_some()
+        || world.camp.piece_at(x, y).is_some()
 }
 
 fn is_tree(t: Tile) -> bool {
@@ -12190,6 +12193,8 @@ pub fn render_into(
         // town's population in its streets rather than its houses and
         // stood anglers in a picket line along every bridge.
         let here = out_and_about.get(&(wx, wy));
+        // camp hook: a piece of the player's camp stands on open ground.
+        let camp_here = world.camp.piece_at(wx, wy);
         if !is_struct
             && !is_rock
             && !is_deck
@@ -12202,6 +12207,7 @@ pub fn render_into(
             && who.is_none()
             && here.is_none()
             && kerb.is_none()
+            && camp_here.is_none()
             && !(dx == 0 && dy == 0)
         {
             return;
@@ -12546,6 +12552,27 @@ pub fn render_into(
                 turn: SOUTH,
             };
             site.find(&mut *t, sh, prop, spent);
+        }
+
+        // camp hook: the player's camp, see `camp.rs`.
+        if let Some((part, piece)) = camp_here {
+            let site = Site {
+                cam: &cam,
+                shade: &shade,
+                ground: &floor_at,
+                cx: x0 + 0.5,
+                cz: z0 + 0.5,
+                gy,
+                wx,
+                wy,
+                occ: shadowed(&occh, &at, radius, dx, dy, gy + 0.4, sun_dir, throw.soft),
+                wave,
+                detail: true,
+                throw,
+                shadow,
+                turn: SOUTH,
+            };
+            site.camp(&mut *t, sh, part, piece, &world.camp);
         }
 
         // ---- a village fitting --------------------------------------
@@ -18962,6 +18989,8 @@ pub fn render_into(
                 }
                 _ => (0.0, 1.0),
             };
+            // camp hook: a work pose while building or cooking at camp.
+            let (kit, work, face) = camp::player_pose(world, (wx, wy)).unwrap_or((Kit::None, 0.0, face));
             site.person(
                 &mut *t,
                 &mut Mesh::default(),
@@ -18994,9 +19023,11 @@ pub fn render_into(
                     skirt: 0,
                     back: Back::Pack([0.33, 0.25, 0.17], [0.52, 0.44, 0.32]),
                     // The player's own tackle is drawn after the
-                    // objects, out of `marks.cast`: see the rod section.
-                    kit: Kit::None,
-                    work: 0.0,
+                    // objects, out of `marks.cast`, and is a great
+                    // deal more than a stick: see the rod section.
+                    // camp hook: work pose while building or cooking.
+                    kit,
+                    work,
                 },
             );
         }

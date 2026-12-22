@@ -19,11 +19,11 @@ Code: `src/camp.rs`, `src/app/camp.rs`, `src/iso/camp.rs`. Cooking: `cooking.md`
 ## Placement (`camp::check_site`)
 - Surface only, not on a boat, one camp at a time (saved at its world tile).
 - No settlement box within `SETTLEMENT_MARGIN` = 24 tiles (`world::settlements_near`).
-- Footprint: 4x4 around the centre (x-2..x+1, y-2..y+1) must be Grass/Sand/
+- Footprint: x-2..x+1, y-3..y+1 around the centre must be Grass/Sand/
   Flower/Pebble, no water, no road or Path, no person or find.
 - Farms: `camp::Ground::farm` returns false. TODO(farms merge): wire
   `crate::farms` in `AppGround` (`app/camp.rs`).
-- Pieces stand at centre + `Part::offset()`: shelter (-1,-1), kitchen (0,-1),
+- Pieces stand at centre + `Part::offset()`: shelter (-1,-2), kitchen (0,-1),
   P.D.S. (-1,0). The player works and cooks from the centre. Pieces block walking.
 
 ## Weather (`camp::weather_need`, `sheltered`)

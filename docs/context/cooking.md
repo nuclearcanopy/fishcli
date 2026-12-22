@@ -52,7 +52,7 @@ Code: `src/cooking.rs`, glue `src/app/camp.rs`. Camp rules: `camping.md`.
   samples within 12 px of it and jumps over 0.8 PI. Works on terminal cells
   and on kitty pixel reports (1016, already on). `main.rs` hands every mouse
   event to `camp_mouse` before motion coalescing while cooking.
-- Pivot: `iso::screen_of` on the kitchen tile.
+- Pivot: `iso::screen_at` on the kitchen tile.
 
 ## Grades (`cooking::GRADES`, mean step score)
 - Scorched <0.30 x0.5, Homely x0.8, Hearty >=0.52 x1.0, Golden >=0.72 x1.25,
