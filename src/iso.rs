@@ -7913,6 +7913,141 @@ impl Roof {
     }
 }
 
+/// What a householder's roof is laid with, as rolled by `roof_roll`.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Cover {
+    Thatch,
+    Rust,
+    Sheet,
+    Clay,
+    Slate,
+    Lead,
+}
+
+/// The roof a household's standing buys: covering, pitch and shape,
+/// rolled off the building's corner. Shared by the building pass and by
+/// `shell`, which needs the same answer to put the hearth under the
+/// chimney.
+#[derive(Clone, Copy)]
+struct RoofRoll {
+    cover: Cover,
+    skin: Skin,
+    flat: bool,
+    slope: f32,
+    hipped: bool,
+    domed: bool,
+    turned: bool,
+    over: f32,
+    parapet: f32,
+}
+
+/// The deck it is rolled off is the building's standing: see the
+/// building pass. Pitch comes off the covering.
+fn roof_roll(st: i32, kx: i32, kz: i32) -> RoofRoll {
+    // (covering, skin, shallowest, steepest, how often it is not laid
+    // on a slope at all).
+    let sel = r01(kx, kz, 0x9150);
+    let (cover, skin, lo, hi, flatp) = match st {
+        0 => match sel {
+            s if s < 0.44 => (Cover::Thatch, Skin::Thatch, 0.62, 0.92, 0.0),
+            s if s < 0.74 => (Cover::Rust, Skin::Rust, 0.16, 0.42, 0.40),
+            _ => (Cover::Sheet, Skin::Sheet, 0.16, 0.42, 0.40),
+        },
+        1 => match sel {
+            s if s < 0.32 => (Cover::Clay, Skin::Tile, 0.40, 0.66, 0.0),
+            s if s < 0.54 => (Cover::Thatch, Skin::Thatch, 0.60, 0.88, 0.0),
+            s if s < 0.70 => (Cover::Slate, Skin::Tile, 0.38, 0.60, 0.0),
+            s if s < 0.86 => (Cover::Rust, Skin::Rust, 0.14, 0.40, 0.42),
+            _ => (Cover::Sheet, Skin::Sheet, 0.14, 0.40, 0.42),
+        },
+        2 => match sel {
+            s if s < 0.46 => (Cover::Clay, Skin::Tile, 0.38, 0.62, 0.0),
+            s if s < 0.78 => (Cover::Slate, Skin::Tile, 0.34, 0.58, 0.0),
+            _ => (Cover::Lead, Skin::Tile, 0.0, 0.0, 1.0),
+        },
+        _ => match sel {
+            s if s < 0.36 => (Cover::Sheet, Skin::Sheet, 0.12, 0.34, 0.45),
+            s if s < 0.64 => (Cover::Rust, Skin::Rust, 0.12, 0.34, 0.45),
+            s if s < 0.86 => (Cover::Slate, Skin::Tile, 0.30, 0.52, 0.0),
+            _ => (Cover::Thatch, Skin::Thatch, 0.55, 0.80, 0.0),
+        },
+    };
+    let flat = r01(kx, kz, 0x9152) < flatp;
+    let slope = lo + (hi - lo) * r01(kx, kz, 0x9151);
+    // A hip now and then, because a street where every roof is a gable
+    // has one silhouette repeated down it however the pitches vary.
+    let hipped = !flat && r01(kx, kz, 0x9153) < 0.26;
+    // Rounded roofs on the better-built houses only, and a gable turned
+    // to face the street on a fair share of the rest, so a row of houses
+    // stops sharing one ridge.
+    let domed = !flat && !hipped && st >= 2 && r01(kx, kz, 0x9156) < 0.30
+        || !flat && !hipped && st == 1 && r01(kx, kz, 0x9156) < 0.12;
+    let turned = r01(kx, kz, 0x9157) < 0.40;
+    let over = 0.16 + 0.22 * r01(kx, kz, 0x9154);
+    let parapet = 0.18 + 0.22 * r01(kx, kz, 0x9155);
+    RoofRoll { cover, skin, flat, slope, hipped, domed, turned, over, parapet }
+}
+
+impl RoofRoll {
+    /// Put this roof on a pitched mass. False, and nothing changed, for
+    /// any other mass.
+    fn apply(&self, m: &mut Mass) -> bool {
+        let Roof::Pitch { along_x, .. } = m.roof else {
+            return false;
+        };
+        let (slope, over) = (self.slope, self.over);
+        m.skin = self.skin;
+        m.roof = if self.flat {
+            // The wall carries the storey the pitch would have
+            // enclosed, or the house reads as one that lost its roof.
+            m.eave += 0.26;
+            Roof::Flat { parapet: self.parapet }
+        } else if self.hipped {
+            Roof::Hip { slope, over }
+        } else if self.domed {
+            Roof::Dome { over }
+        } else {
+            Roof::Pitch {
+                along_x: along_x ^ self.turned,
+                slope,
+                over,
+            }
+        };
+        true
+    }
+}
+
+/// Where a mass's chimney stands, in the mass's own coordinates, or
+/// `None` if it has none. `kx`, `kz` are the building's corner plus the
+/// mass's salt, the keys every roll of the mass is made on.
+fn chimney_spot(m: &Mass, kx: i32, kz: i32) -> Option<(f32, f32)> {
+    if !m.stack || r01(kx, kz, 0x9200) >= 0.86 {
+        return None;
+    }
+    let (ax0, az0, ax1, az1) = m.r;
+    let (bw, bd) = (ax1 - ax0, az1 - az0);
+    let (mx, mz) = ((ax0 + ax1) * 0.5, (az0 + az1) * 0.5);
+    match m.roof {
+        Roof::Bare => None,
+        Roof::Flat { .. } => {
+            let f = 0.28 + 0.44 * r01(kx, kz, 0x9201);
+            Some((ax0 + 0.5 + f * (bw - 1.0), (mz + 0.24).min(az1 - 0.4)))
+        }
+        _ => {
+            let along_x = match m.roof {
+                Roof::Pitch { along_x, .. } => along_x,
+                _ => bw >= bd,
+            };
+            let f = 0.26 + 0.46 * r01(kx, kz, 0x9201);
+            Some(if along_x {
+                (ax0 + 0.45 + f * (bw - 0.9), mz + 0.26)
+            } else {
+                (mx + 0.26, az0 + 0.45 + f * (bd - 0.9))
+            })
+        }
+    }
+}
+
 /// What a roof is covered in.
 ///
 /// Colour alone will not carry this: at a tile and a half to the inch a
@@ -13347,17 +13482,8 @@ pub fn render_into(
                     // this a town that rolled a run of flat roofs lost
                     // its chimneys with them, and a skyline with no
                     // stacks on it is a model village.
-                    if m.stack && r01(kx, kz, 0x9200) < 0.86 {
-                        let f = 0.28 + 0.44 * r01(kx, kz, 0x9201);
-                        chimney(
-                            t,
-                            ax0 + 0.5 + f * (bw - 1.0),
-                            (mz + 0.24).min(az1 - 0.4),
-                            eave - 0.04,
-                            occ,
-                            kx,
-                            kz,
-                        );
+                    if let Some((cxp, czp)) = chimney_spot(m, kx, kz) {
+                        chimney(t, cxp, czp, eave - 0.04, occ, kx, kz);
                     }
                     // Coping along the two visible parapet tops, which
                     // is the line that says parapet rather than a wall
@@ -13738,13 +13864,7 @@ pub fn render_into(
                     }
                     // Chimney, sitting on the roof rather than beside
                     // it.
-                    if m.stack && r01(kx, kz, 0x9200) < 0.86 {
-                        let f = 0.26 + 0.46 * r01(kx, kz, 0x9201);
-                        let (cxp, czp) = if along_x {
-                            (ax0 + 0.45 + f * (bw - 0.9), mz + 0.26)
-                        } else {
-                            (mx + 0.26, az0 + 0.45 + f * (bd - 0.9))
-                        };
+                    if let Some((cxp, czp)) = chimney_spot(m, kx, kz) {
                         chimney(t, cxp, czp, roof_y(cxp, czp) - 0.06, occ, kx, kz);
                     }
                 }
@@ -14532,72 +14652,19 @@ pub fn render_into(
             }
 
             if let Some(st) = standing {
-                // (covering, colour, shallowest, steepest, how often
-                // it is not laid on a slope at all).
-                let sel = r01(kx, kz, 0x9150);
-                let (skin, rc, lo, hi, flatp) = match st {
-                    0 => match sel {
-                        s if s < 0.44 => (Skin::Thatch, thatch, 0.62, 0.92, 0.0),
-                        s if s < 0.74 => (Skin::Rust, rustc, 0.16, 0.42, 0.40),
-                        _ => (Skin::Sheet, sheetc, 0.16, 0.42, 0.40),
-                    },
-                    1 => match sel {
-                        s if s < 0.32 => (Skin::Tile, clay, 0.40, 0.66, 0.0),
-                        s if s < 0.54 => (Skin::Thatch, thatch, 0.60, 0.88, 0.0),
-                        s if s < 0.70 => (Skin::Tile, slate, 0.38, 0.60, 0.0),
-                        s if s < 0.86 => (Skin::Rust, rustc, 0.14, 0.40, 0.42),
-                        _ => (Skin::Sheet, sheetc, 0.14, 0.40, 0.42),
-                    },
-                    2 => match sel {
-                        s if s < 0.46 => (Skin::Tile, clay, 0.38, 0.62, 0.0),
-                        s if s < 0.78 => (Skin::Tile, slate, 0.34, 0.58, 0.0),
-                        _ => (Skin::Tile, lead, 0.0, 0.0, 1.0),
-                    },
-                    _ => match sel {
-                        s if s < 0.36 => (Skin::Sheet, sheetc, 0.12, 0.34, 0.45),
-                        s if s < 0.64 => (Skin::Rust, rustc, 0.12, 0.34, 0.45),
-                        s if s < 0.86 => (Skin::Tile, slate, 0.30, 0.52, 0.0),
-                        _ => (Skin::Thatch, thatch, 0.55, 0.80, 0.0),
-                    },
+                let roll = roof_roll(st, kx, kz);
+                let rc = match roll.cover {
+                    Cover::Thatch => thatch,
+                    Cover::Rust => rustc,
+                    Cover::Sheet => sheetc,
+                    Cover::Clay => clay,
+                    Cover::Slate => slate,
+                    Cover::Lead => lead,
                 };
-                let flat = r01(kx, kz, 0x9152) < flatp;
-                let slope = lo + (hi - lo) * r01(kx, kz, 0x9151);
-                // A hip now and then, because a street where every
-                // roof is a gable has one silhouette repeated down
-                // it however the pitches vary.
-                let hipped = !flat && r01(kx, kz, 0x9153) < 0.26;
-                // Rounded roofs on the better-built houses only, and a
-                // gable turned to face the street on a fair share of
-                // the rest, so a row of houses stops sharing one ridge.
-                let domed = !flat && !hipped && st >= 2 && r01(kx, kz, 0x9156) < 0.30
-                    || !flat && !hipped && st == 1 && r01(kx, kz, 0x9156) < 0.12;
-                let turned = r01(kx, kz, 0x9157) < 0.40;
-                let over = 0.16 + 0.22 * r01(kx, kz, 0x9154);
                 for m in masses.iter_mut().flatten() {
-                    let Roof::Pitch { along_x, .. } = m.roof else {
-                        continue;
-                    };
-                    m.skin = skin;
-                    m.roofc = rc;
-                    m.roof = if flat {
-                        // The wall carries the storey the pitch would
-                        // have enclosed, or the house reads as one
-                        // that lost its roof.
-                        m.eave += 0.26;
-                        Roof::Flat {
-                            parapet: 0.18 + 0.22 * r01(kx, kz, 0x9155),
-                        }
-                    } else if hipped {
-                        Roof::Hip { slope, over }
-                    } else if domed {
-                        Roof::Dome { over }
-                    } else {
-                        Roof::Pitch {
-                            along_x: along_x ^ turned,
-                            slope,
-                            over,
-                        }
-                    };
+                    if roll.apply(m) {
+                        m.roofc = rc;
+                    }
                 }
             }
 
