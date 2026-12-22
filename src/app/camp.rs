@@ -100,9 +100,9 @@ pub(crate) struct Rt {
 
 /// Camera magnification while building: the piece and the player both
 /// fill the view.
-pub(crate) const BUILD_ZOOM: f32 = 2.2;
+pub(crate) const BUILD_ZOOM: f32 = 2.5;
 /// Closer on the fire while cooking.
-pub(crate) const COOK_ZOOM: f32 = 2.8;
+pub(crate) const COOK_ZOOM: f32 = 3.0;
 /// Seconds to ease in or out, as the house interiors do.
 const LENS_EASE: f32 = 0.45;
 
@@ -1299,9 +1299,11 @@ impl App {
             s.work = j.anim;
             s.face = face_of(j.part);
         } else if let Some(r) = &self.camp_rt.run {
-            s.cook = Some(r.show());
+            let c = r.show();
+            s.cook = Some(c);
             s.pose = r.pose();
-            s.work = r.t * 6.0;
+            // The stirring hand goes round with the spoon's real sweep.
+            s.work = if s.pose == Pose::Stir { -c.swirl } else { r.t * 6.0 };
             s.face = face_of(Part::Kitchen);
         }
         self.world.camp = std::sync::Arc::new(s);

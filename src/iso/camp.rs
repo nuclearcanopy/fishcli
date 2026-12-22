@@ -25,6 +25,10 @@ const ASH: [f32; 3] = [0.16, 0.14, 0.13];
 /// The P.D.S.'s faint and frankly unlicensed glow.
 const WEIRD: [f32; 3] = [0.72, 0.56, 1.0];
 
+/// Where the field kitchen's pan sits: on the ring stones at the fire's
+/// right, the one side the player and the tripod legs leave clear.
+const PAN: (f32, f32) = (0.34, 0.10);
+
 /// How far into phase `k` a piece is, 0..1.
 fn st(b: f32, k: usize) -> f32 {
     (b - k as f32).clamp(0.0, 1.0)
@@ -33,6 +37,10 @@ fn st(b: f32, k: usize) -> f32 {
 fn mix(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
     let t = t.clamp(0.0, 1.0);
     [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t]
+}
+
+fn sc(c: [f32; 3], s: f32) -> [f32; 3] {
+    [c[0] * s, c[1] * s, c[2] * s]
 }
 
 /// Raw food browning to golden, then to charcoal.
@@ -87,11 +95,14 @@ pub(super) fn player_pose(world: &World, at: (i32, i32)) -> Option<(Kit, f32, (f
     }
     let kit = match s.pose {
         Pose::Idle => return None,
-        Pose::Hammer | Pose::Chop | Pose::Mash => Kit::Hammer,
+        // Blows (pegs, flint, knife, masher, dough) rise and fall; a
+        // held-out arm is the spit or the pour; reaching out and back is
+        // fanning, shaking or a flip; only the stir circles.
+        Pose::Hammer | Pose::Strike | Pose::Chop | Pose::Mash | Pose::Knead => Kit::Hammer,
         Pose::Haul => Kit::Load,
-        Pose::Roast => Kit::Rod,
-        Pose::Shake | Pose::Fan => Kit::Wares,
-        Pose::Crouch | Pose::Strike | Pose::Stir | Pose::Pour | Pose::Flip | Pose::Knead => Kit::Ladle,
+        Pose::Roast | Pose::Pour => Kit::Rod,
+        Pose::Shake | Pose::Fan | Pose::Flip => Kit::Wares,
+        Pose::Crouch | Pose::Stir => Kit::Ladle,
     };
     let (fx, fz) = s.face;
     let l = (fx * fx + fz * fz).sqrt();
@@ -184,53 +195,56 @@ where
 
     fn hay_bed(&self, t: &mut Mesh, sh: &mut Mesh, b: f32) {
         let (hw, hd) = (0.30, 0.44);
+        // Four short pegs mark the corners; no frame, so the heap that
+        // goes on them reads as straw and not as a mattress.
         let stakes = st(b, 0);
         for (k, (sx, sz)) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)].into_iter().enumerate() {
-            self.peg(t, sx * (hw + 0.05), sz * (hd + 0.05), 0.16, (stakes * 4.0 - k as f32).clamp(0.0, 1.0));
-        }
-        if stakes >= 1.0 {
-            // Twine round the stakes: the bed's border.
-            let c = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)];
-            for k in 0..4 {
-                let (a, bb) = (c[k], c[(k + 1) % 4]);
-                let pa = [a.0 * (hw + 0.05), 0.12, a.1 * (hd + 0.05)];
-                let pb = [bb.0 * (hw + 0.05), 0.12, bb.1 * (hd + 0.05)];
-                self.limb(t, pa, pb, 0.5, ROPE);
-            }
+            self.peg(t, sx * (hw + 0.06), sz * (hd + 0.06), 0.09, (stakes * 4.0 - k as f32).clamp(0.0, 1.0));
         }
         let hay = st(b, 1);
+        let h = 0.10 * hay;
         if hay > 0.0 {
-            let h = 0.13 * hay;
-            self.bx(t, [-hw, 0.0, -hd * hay.max(0.4)], [hw, h, hd * hay.max(0.4)], jit(HAY, self.wx, self.wy, 0xCA01, 0.05));
-            // Lumps forked on top, so it reads as a heap and not a crate.
-            for k in 0..4u32 {
-                let z = (-0.30 + 0.20 * k as f32) * hay.max(0.4);
-                let x = (self.r(0xCA02 + k) - 0.5) * 0.16;
-                self.stone_at(t, x, h * 0.7, z, 0.19, 0.14 * hay, 0.15, jit([0.84, 0.66, 0.28], k as i32, self.wy, 0xCA03, 0.06), 0xCA04 + k);
+            let k = hay.max(0.4);
+            // A low bed of straw, then lumps forked over it and past its
+            // edges, so the outline is ragged.
+            self.bx(t, [-hw * 0.8, 0.0, -hd * 0.85 * k], [hw * 0.8, h, hd * 0.85 * k], jit(HAY, self.wx, self.wy, 0xCA01, 0.05));
+            for i in 0..9u32 {
+                let (col, row) = ((i % 3) as f32 - 1.0, (i / 3) as f32 - 1.0);
+                let x = col * hw * 0.62 + (self.r(0xCA02 + i) - 0.5) * 0.08;
+                let z = row * hd * 0.62 * k + (self.r(0xCA05 + i) - 0.5) * 0.08;
+                let shade = jit([0.86, 0.68, 0.30], i as i32, self.wy, 0xCA03, 0.08);
+                self.stone_at(t, x, h * 0.5, z, 0.15 + 0.04 * self.r(0xCA06 + i), 0.10 * hay, 0.15, shade, 0xCA04 + i);
             }
-            // Tufts sticking up out of the heap.
-            for k in 0..7u32 {
-                let x = (self.r(0xCA10 + k) - 0.5) * hw * 1.8;
-                let z = (self.r(0xCA20 + k) - 0.5) * hd * 1.8 * hay.max(0.4);
-                let lean = (self.r(0xCA30 + k) - 0.5) * 0.12;
-                self.pole(t, [x, h, z], [x + lean, h + 0.07 * hay, z + lean], Self::THIN, Self::THIN, [0.95, 0.84, 0.46]);
+            // Straw sticking out every way, pale against the heap.
+            for i in 0..14u32 {
+                let a = TAU * self.r(0xCA10 + i);
+                let (x, z) = (a.cos() * hw * (0.7 + 0.4 * self.r(0xCA20 + i)), a.sin() * hd * (0.7 + 0.3 * self.r(0xCA28 + i)) * k);
+                let (ox, oz) = (a.cos() * 0.10, a.sin() * 0.10);
+                self.pole(t, [x, h * 0.6, z], [x + ox, h * 0.6 + 0.05 * hay, z + oz], Self::THIN, Self::THIN, [0.98, 0.90, 0.56]);
             }
-            // Pillow of hay at the head.
-            self.bx(t, [-hw * 0.8, h, -hd], [hw * 0.8, h + 0.05 * hay, -hd + 0.16], [0.94, 0.86, 0.60]);
-            self.slab_shadow(sh, -hw, -hd, hw, hd, h);
+            self.lozenge(sh, 0.0, 0.0, 0.36, h + 0.10, 0.25, 0.6);
         }
         let blanket = st(b, 2);
         if blanket > 0.0 {
-            let h = 0.20;
-            let z0 = -0.02;
-            let z1 = z0 + (hd + 0.02 - z0) * blanket;
-            self.bx(t, [-hw - 0.03, 0.02, z0], [hw + 0.03, h, z1], BLANKET);
+            // Thrown over the foot of the heap, a stripe across it, the
+            // top edge turned back; hay shows round it on every side.
+            let top = h + 0.09;
+            let (x0, x1) = (-hw * 0.72, hw * 0.72);
+            let z0 = -0.06;
+            let z1 = z0 + (hd * 0.80 - z0) * blanket;
+            self.bx(t, [x0, top - 0.035, z0], [x1, top, z1], BLANKET);
+            // The sides hang over the straw.
+            self.bx(t, [x0 - 0.02, h * 0.6, z0 + 0.02], [x0 + 0.01, top - 0.01, z1 - 0.02], sc(BLANKET, 0.82));
+            self.bx(t, [x1 - 0.01, h * 0.6, z0 + 0.02], [x1 + 0.02, top - 0.01, z1 - 0.02], sc(BLANKET, 0.82));
             if blanket > 0.5 {
-                let zs = z0 + (z1 - z0) * 0.6;
-                self.bx(t, [-hw - 0.021, h - 0.031, zs - 0.03], [hw + 0.021, h + 0.002, zs + 0.03], STRIPE);
+                let zs = z0 + (z1 - z0) * 0.62;
+                self.bx(t, [x0 - 0.021, top - 0.03, zs - 0.035], [x1 + 0.021, top + 0.004, zs + 0.035], STRIPE);
             }
-            // The turned-down edge.
-            self.bx(t, [-hw - 0.031, h - 0.03, z0 - 0.02], [hw + 0.031, h + 0.012, z0 + 0.05], [0.92, 0.88, 0.80]);
+            self.bx(t, [x0 - 0.01, top - 0.01, z0 - 0.05], [x1 + 0.01, top + 0.025, z0 + 0.03], [0.94, 0.90, 0.82]);
+            // A rolled-cloth pillow on the bare hay at the head.
+            if blanket >= 1.0 {
+                self.bx(t, [-hw * 0.45, h + 0.02, -hd * 0.78], [hw * 0.45, h + 0.10, -hd * 0.50], [0.92, 0.90, 0.84]);
+            }
         }
     }
 
@@ -368,18 +382,23 @@ where
         if p.tier >= 2 {
             let legs = st(b, 3);
             for k in 0..3 {
-                let a = TAU * k as f32 / 3.0 + 0.5;
-                let foot = [a.cos() * 0.30, 0.0, a.sin() * 0.30];
-                let apex = [0.0, 0.66, 0.0];
+                let a = TAU * k as f32 / 3.0 + std::f32::consts::FRAC_PI_2;
+                let foot = [a.cos() * 0.36, 0.0, a.sin() * 0.36];
+                let apex = [0.0, 0.76, 0.0];
                 let f = (legs * 3.0 - k as f32).clamp(0.0, 1.0);
                 if f > 0.0 {
-                    s.pole(t, foot, mix(foot, apex, f), 0.024, Self::THIN, [0.30, 0.28, 0.30]);
+                    // Past the apex a little, the way lashed poles cross.
+                    let tip = if f >= 1.0 { [-a.cos() * 0.06, 0.84, -a.sin() * 0.06] } else { mix(foot, apex, f) };
+                    s.pole(t, foot, tip, Self::THIN * 1.4, Self::THIN * 1.1, [0.42, 0.28, 0.16]);
                 }
+            }
+            if legs >= 1.0 {
+                s.drum(t, 0.0, 0.0, 0.035, 0.035, 0.72, 0.78, 6, ROPE);
             }
             let hang = st(b, 4);
             if hang > 0.0 {
                 let drop = (1.0 - hang) * 0.22;
-                s.limb(t, [0.0, 0.66, 0.0], [0.0, 0.46 + drop, 0.0], 0.5, IRON);
+                s.limb(t, [0.0, 0.74, 0.0], [0.0, 0.46 + drop, 0.0], 0.5, IRON);
                 let c = cook.filter(|c| matches!(c.vessel, Vessel::Pot));
                 s.pot(t, 0.34 + drop, c);
             }
@@ -390,8 +409,11 @@ where
             let grid = st(b, 6);
             if grid > 0.0 {
                 let y = 0.12 + (1.0 - grid) * 0.15;
-                s.bx(t, [0.10, y, 0.06], [0.30, y + 0.02, 0.28], [0.16, 0.16, 0.17]);
-                s.limb(t, [0.30, y + 0.01, 0.17], [0.40, y + 0.03, 0.17], 0.5, DARKWOOD);
+                let (px, pz) = PAN;
+                s.disc(t, px, 0.014, pz, 0.15, 8, [0.60, 0.22, 0.08], 1.0);
+                s.drum(t, px, pz, 0.15, 0.17, y - 0.01, y + 0.04, 9, [0.16, 0.16, 0.17]);
+                s.disc(t, px, y + 0.005, pz, 0.15, 9, [0.32, 0.32, 0.34], 1.0);
+                s.pole(t, [px, y + 0.03, pz + 0.17], [px, y + 0.08, pz + 0.40], Self::THIN * 1.4, Self::THIN * 1.4, DARKWOOD);
                 if let Some(c) = cook.filter(|c| matches!(c.vessel, Vessel::Pan)) {
                     s.pan_food(t, y + 0.02, c);
                 }
@@ -452,7 +474,10 @@ where
             self.glow(t, 0.02 * lick, 0.15 + 0.04 * lick, 0.0, (0.09 + 0.03 * lick) * f, [1.0, 0.62, 0.18], 0.90);
             self.glow(t, -0.03 * lick2, 0.24 + 0.06 * lick2, 0.01, 0.05 * f, [1.0, 0.88, 0.46], 0.85);
             self.flame(t, 0.0, 0.30, 0.0, FIRE_LIGHT, 1.2 + 2.8 * f);
-            self.plume(t, 0.0, 0.42, 0.0, 4, 1.1, [0.56, 0.56, 0.58], 0.30 * f, 0xCA61);
+            let hung = p.tier >= 2 && b >= 4.0;
+            if !hung {
+                self.plume(t, 0.0, 0.48, 0.0, 3, 1.1, [0.56, 0.56, 0.58], 0.18 * f, 0xCA61);
+            }
             // Embers drifting up.
             for k in 0..3u32 {
                 let ph = (self.wave * 0.6 + k as f32 / 3.0 + self.r(0xCA62 + k)) % 1.0;
@@ -476,22 +501,29 @@ where
 
     fn pot(&self, t: &mut Mesh, y: f32, c: Option<Cook>) {
         // A round belly: two drums, wider at the waist.
-        self.drum(t, 0.0, 0.0, 0.13, 0.20, y - 0.18, y - 0.06, 8, IRON);
-        self.drum(t, 0.0, 0.0, 0.20, 0.17, y - 0.06, y + 0.06, 8, [0.24, 0.24, 0.26]);
-        self.disc(t, 0.0, y + 0.06, 0.0, 0.18, 10, [0.26, 0.25, 0.26], 1.0);
+        self.drum(t, 0.0, 0.0, 0.14, 0.23, y - 0.14, y - 0.04, 9, IRON);
+        self.drum(t, 0.0, 0.0, 0.23, 0.20, y - 0.04, y + 0.06, 9, [0.24, 0.24, 0.26]);
+        self.disc(t, 0.0, y + 0.06, 0.0, 0.21, 10, [0.56, 0.56, 0.58], 1.0);
+        // Two lugs and the bail the chain hangs it by.
+        for sx in [-1.0f32, 1.0] {
+            self.bx(t, [sx * 0.22 - 0.02, y + 0.02, -0.02], [sx * 0.22 + 0.02, y + 0.07, 0.02], IRON);
+        }
+        self.limb(t, [-0.22, y + 0.07, 0.0], [0.0, y + 0.13, 0.0], 0.5, IRON);
+        self.limb(t, [0.22, y + 0.07, 0.0], [0.0, y + 0.13, 0.0], 0.5, IRON);
         let (food, level, swirl, steam) = match c {
             Some(c) => (c.food, c.level, c.swirl, c.steam),
             None => ([0.42, 0.34, 0.20], 0.5, 0.0, 0.25),
         };
         let fy = y - 0.04 + 0.095 * level.clamp(0.0, 1.0);
-        self.disc(t, 0.0, fy, 0.0, 0.15, 10, food, 1.0);
+        self.disc(t, 0.0, fy, 0.0, 0.19, 10, food, 1.0);
         if c.is_some() {
             // The spoon's wake going round with the stirring.
             let (sx, sz) = (swirl.cos() * 0.08, swirl.sin() * 0.08);
             self.disc(t, sx, fy + 0.004, sz, 0.045, 6, mix(food, [1.0, 1.0, 0.95], 0.35), 1.0);
             self.pole(t, [sx, fy, sz], [sx * 2.2 + 0.05, fy + 0.30, sz * 2.2 + 0.08], Self::THIN, Self::THIN, WOOD);
         }
-        self.plume(t, 0.0, y + 0.12, 0.0, 3 + (steam * 3.0) as u32, 0.9, [0.88, 0.88, 0.86], 0.20 + 0.30 * steam, 0xCA80);
+        // Above the rim, thin: steam in front of the pot hid it.
+        self.plume(t, 0.0, y + 0.30, 0.0, 2 + (steam * 2.0) as u32, 0.7, [0.92, 0.92, 0.90], 0.10 + 0.18 * steam, 0xCA80);
     }
 
     fn bench(&self, t: &mut Mesh, sh: &mut Mesh, f: f32) {
@@ -514,11 +546,14 @@ where
             }
             if k >= 1.0 {
                 self.limb(t, [x0 + 0.02, top - 0.03, z1 - 0.02], [x0 + 0.02, top - 0.10, z1 - 0.02], 0.5, ROPE);
-                // The spice box: too many drawers.
-                self.bx(t, [x1 - 0.20, top, z0 + 0.02], [x1 - 0.02, top + 0.09, z0 + 0.16], [0.52, 0.34, 0.20]);
-                for (k, col) in [[0.80, 0.30, 0.12], [0.86, 0.72, 0.20], [0.40, 0.56, 0.24]].into_iter().enumerate() {
-                    let x = x1 - 0.185 + k as f32 * 0.057;
-                    self.bx(t, [x, top + 0.02, z0 + 0.161], [x + 0.045, top + 0.07, z0 + 0.165], col);
+                // The spice box: an open tray of jars, red, yellow and
+                // green, corked, so it reads as spices from above.
+                self.bx(t, [x1 - 0.26, top, z0 + 0.01], [x1 - 0.01, top + 0.04, z0 + 0.15], [0.58, 0.38, 0.22]);
+                for (k, col) in [[0.86, 0.28, 0.12], [0.94, 0.78, 0.20], [0.42, 0.64, 0.26]].into_iter().enumerate() {
+                    let x = x1 - 0.215 + k as f32 * 0.08;
+                    self.drum(t, x, z0 + 0.08, 0.032, 0.032, top + 0.03, top + 0.11, 6, col);
+                    self.disc(t, x, top + 0.11, z0 + 0.08, 0.032, 6, mix(col, [1.0, 1.0, 1.0], 0.25), 1.0);
+                    self.disc(t, x, top + 0.125, z0 + 0.08, 0.018, 5, [0.72, 0.56, 0.36], 1.0);
                 }
             }
             self.slab_shadow(sh, x0, z0, x1, z1, top);
@@ -526,16 +561,17 @@ where
     }
 
     fn pan_food(&self, t: &mut Mesh, y: f32, c: Cook) {
+        let (px, pz) = PAN;
         let n = 3;
         for k in 0..n {
-            let x = 0.11 + k as f32 * 0.065;
+            let x = px - 0.11 + k as f32 * 0.078;
             let d = if k % 2 == 0 { c.done } else { c.done2.max(c.done * 0.8) };
             let col = browned(c.food, d);
-            let lift = (c.turn.sin().abs()) * 0.04 * (k == 1) as i32 as f32;
-            self.bx(t, [x, y + lift, 0.10], [x + 0.055, y + 0.035 + lift, 0.25], col);
+            let lift = (c.turn.sin().abs()) * 0.06 * (k == 1) as i32 as f32;
+            self.bx(t, [x, y + lift, pz - 0.08], [x + 0.065, y + 0.045 + lift, pz + 0.08], col);
         }
         if c.heat > 0.3 {
-            self.plume(t, 0.20, y + 0.04, 0.17, 2, 0.4, [0.90, 0.90, 0.88], 0.25, 0xCAA0);
+            self.plume(t, px, y + 0.20, pz, 2, 0.4, [0.90, 0.90, 0.88], 0.15, 0xCAA0);
         }
     }
 
@@ -578,12 +614,14 @@ where
             // Smoke shelf: a rail on two posts with fish hung on it.
             let (sx0, sx1, sz) = (ox - 0.20, ox + 0.20, oz - 0.40);
             for x in [sx0, sx1] {
-                self.pole(t, [x, 0.0, sz], [x, 0.66, sz], Self::THIN * 1.2, Self::THIN * 1.2, DARKWOOD);
+                self.pole(t, [x, 0.0, sz], [x, 0.54, sz], Self::THIN * 1.2, Self::THIN * 1.2, DARKWOOD);
             }
-            self.pole(t, [sx0, 0.66, sz], [sx1, 0.66, sz], Self::THIN, Self::THIN, DARKWOOD);
+            self.pole(t, [sx0 - 0.03, 0.54, sz], [sx1 + 0.03, 0.54, sz], Self::THIN, Self::THIN, DARKWOOD);
             for k in 0..4 {
                 let x = sx0 + 0.06 + k as f32 * 0.09;
-                self.bx(t, [x - 0.02, 0.44, sz - 0.015], [x + 0.02, 0.64, sz + 0.015], [0.74, 0.48, 0.24]);
+                let fish = [0.86, 0.62, 0.32];
+                self.bx(t, [x - 0.025, 0.36, sz - 0.015], [x + 0.025, 0.50, sz + 0.015], fish);
+                self.face(t, [[x, 0.36, sz + 0.016], [x + 0.04, 0.31, sz + 0.016], [x - 0.04, 0.31, sz + 0.016], [x, 0.36, sz + 0.016]], V3::new(0.0, 0.0, 1.0), sc(fish, 0.85), false);
             }
         }
         self.lozenge(sh, ox, oz, 0.32, 0.42 * dome, 0.25, 1.0);
@@ -614,19 +652,21 @@ where
 
     /// The chopping board: on the bench at tier 3, else a flat stone.
     fn board(&self, t: &mut Mesh, c: Cook, bench: bool) {
-        let (x, y, z) = if bench { (0.64, 0.30, 0.10) } else { (0.30, 0.0, 0.26) };
-        let base = if bench { [0.74, 0.58, 0.38] } else { STONE };
-        self.bx(t, [x - 0.12, y, z - 0.07], [x + 0.12, y + 0.025, z + 0.07], base);
+        let (x, y, z) = if bench { (0.62, 0.30, 0.12) } else { (0.30, 0.0, 0.26) };
+        let base = if bench { [0.88, 0.74, 0.52] } else { [0.74, 0.72, 0.68] };
+        self.bx(t, [x - 0.16, y, z - 0.10], [x + 0.16, y + 0.035, z + 0.10], base);
+        self.bx(t, [x - 0.16, y, z + 0.09], [x + 0.16, y + 0.036, z + 0.10], sc(base, 0.78));
         let n = c.cuts as usize + 1;
-        let span = 0.16;
+        let span = 0.20;
         let w = span / n as f32;
         for k in 0..n {
             let gap = if k > 0 { 0.008 * k as f32 } else { 0.0 };
             let x0 = x - span * 0.5 + k as f32 * w + gap;
-            self.bx(t, [x0, y + 0.025, z - 0.035], [x0 + w - 0.006, y + 0.07, z + 0.035], c.food);
+            self.bx(t, [x0, y + 0.035, z - 0.05], [x0 + w - 0.008, y + 0.095, z + 0.05], c.food);
         }
         // The knife, resting beside the cuts.
-        self.limb(t, [x + 0.13, y + 0.03, z + 0.05], [x + 0.13, y + 0.03, z - 0.06], 0.5, [0.86, 0.88, 0.90]);
+        self.bx(t, [x + 0.12, y + 0.035, z - 0.08], [x + 0.14, y + 0.045, z + 0.02], [0.90, 0.92, 0.94]);
+        self.bx(t, [x + 0.115, y + 0.035, z + 0.02], [x + 0.145, y + 0.055, z + 0.08], DARKWOOD);
     }
 
     /// The finished dish held up: a plate rising, glowing gold.
@@ -662,9 +702,9 @@ where
         let open = st(b, 1);
         let leather = [0.50, 0.32, 0.18];
         if open > 0.0 {
-            let h = 0.06 + 0.26 * open;
-            self.drum(t, 0.0, 0.0, 0.18, 0.22, 0.0, h * 0.55, 9, leather);
-            self.drum(t, 0.0, 0.0, 0.22, 0.10, h * 0.55, h, 9, mix(leather, [0.66, 0.46, 0.28], 0.4));
+            let h = 0.08 + 0.34 * open;
+            self.drum(t, 0.0, 0.0, 0.22, 0.27, 0.0, h * 0.55, 9, leather);
+            self.drum(t, 0.0, 0.0, 0.27, 0.12, h * 0.55, h, 9, mix(leather, [0.70, 0.50, 0.30], 0.45));
             self.disc(t, 0.0, h, 0.0, 0.10, 8, [0.12, 0.08, 0.10], 1.0);
             self.lozenge(sh, 0.0, 0.0, 0.24, h, 0.15, 0.8);
             if open >= 1.0 {
@@ -673,8 +713,8 @@ where
         }
         let tie = st(b, 2);
         if tie > 0.0 {
-            let h = 0.32;
-            self.drum(t, 0.0, 0.0, 0.11, 0.09, h - 0.05, h - 0.01, 6, ROPE);
+            let h = 0.42;
+            self.drum(t, 0.0, 0.0, 0.13, 0.11, h - 0.06, h - 0.01, 6, ROPE);
             // The label, on a string: "P.D.S. (do not climb in)".
             self.limb(t, [0.07, h - 0.02, 0.02], [0.13, h - 0.08 * tie, 0.10], 0.5, ROPE);
             self.bx(t, [0.11, h - 0.13 * tie, 0.09], [0.17, h - 0.08 * tie, 0.11], [0.96, 0.94, 0.86]);
@@ -830,7 +870,7 @@ mod tests {
             ((b.0 - a.0).powi(2) + (b.1 - a.1).powi(2)).sqrt()
         };
         let flat = span(&world, (0.0, 0.0));
-        for (zoom, focus) in [(2.2, (-0.5, -1.0)), (2.8, (0.0, -0.7)), (1.6, (0.3, 0.2))] {
+        for (zoom, focus) in [(2.5, (-0.5, -1.0)), (3.0, (0.0, -0.7)), (1.6, (0.3, 0.2))] {
             world.camp = std::sync::Arc::new(Show { at: Some(me), zoom, focus, ..Default::default() });
             assert_eq!(lens(&world), (zoom, focus));
             for slide in [(0.0, 0.0), (0.35, 0.0), (0.0, -0.6)] {
