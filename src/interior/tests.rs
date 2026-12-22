@@ -125,6 +125,9 @@ fn the_plan_fills_the_exterior_footprint() {
                 let cut = notch.is_some_and(|(x0, y0, x1, y1)| (x0..=x1).contains(&tx) && (y0..=y1).contains(&ty));
                 for k in 0..SUB * SUB {
                     let c = (tx * SUB + k % SUB, ty * SUB + k / SUB);
+                    // An exterior narrower than its plot (a church) leaves
+                    // open ground the plan does not cover.
+                    let cut = cut || open_ground(&b, c);
                     assert_eq!(p.at(c) == Cell::Out, cut, "{:?} at {:?}: cell {c:?} of tile {:?}", b.kind, b.door, (tx, ty));
                 }
             }
@@ -170,5 +173,101 @@ fn the_hearth_stands_under_the_chimney_line() {
         let (hx, hy) = h.centre();
         let off = if h.face == Side::S { (hx - cx).abs() } else { 0.0 };
         assert!(off <= 1.5, "{:?} at {:?}: hearth at {:?} for a stack at x {cx}", b.kind, b.door, (hx, hy));
+    }
+}
+
+// ---- sacred -------------------------------------------------------------
+
+/// Churches and shrines nearest the origin: rarer than houses, so
+/// searched for on their own.
+fn sacred() -> (World, Vec<Build>) {
+    let world = World::new(0xDEAD_BEEF);
+    let mut out: Vec<Build> = Vec::new();
+    let (mut ch, mut sh) = (0, 0);
+    'scan: for r in 0..600i32 {
+        for i in -r..=r {
+            for (x, y) in [(i, -r), (i, r), (-r, i), (r, i)] {
+                if world.get_cached(x, y) != Tile::DoorHouse {
+                    continue;
+                }
+                let Some(b) = crate::world::build_at(x, y, world.seed) else { continue };
+                if b.door != (x, y) || !enterable(&b) || out.iter().any(|o| o.door == b.door) {
+                    continue;
+                }
+                match b.kind {
+                    BuildKind::Church if ch < 4 => ch += 1,
+                    BuildKind::Shrine if sh < 3 => sh += 1,
+                    _ => continue,
+                }
+                out.push(b);
+                if ch >= 4 && sh >= 3 {
+                    break 'scan;
+                }
+            }
+        }
+    }
+    (world, out)
+}
+
+#[test]
+fn churches_and_shrines_are_laid_out_and_walkable() {
+    let (world, bs) = sacred();
+    assert!(bs.iter().any(|b| b.kind == BuildKind::Church), "no church near the origin");
+    assert!(bs.iter().any(|b| b.kind == BuildKind::Shrine), "no shrine near the origin");
+    for b in &bs {
+        let inp = input_for(&world, b);
+        let p = plan(&inp).unwrap();
+        let again = plan(&input_for(&World::new(world.seed), b)).unwrap();
+        assert_eq!(format!("{p:?}"), format!("{again:?}"), "{:?} at {:?} planned two ways", b.kind, b.door);
+        // The footprint: inside the exterior's masses, nothing else.
+        for cy in 0..p.h {
+            for cx in 0..p.w {
+                assert_eq!(p.at((cx, cy)) == Cell::Out, open_ground(b, (cx, cy)), "{:?} at {:?}: cell {:?}", b.kind, b.door, (cx, cy));
+            }
+        }
+        assert_eq!(p.tile_of(p.front()), b.door);
+        assert_eq!(p.at((p.front().0, p.front().1 + 1)), Cell::Out);
+        let mut clear = Vec::new();
+        for o in &p.doors {
+            let (dx, dy) = if o.along_x { (0, 1) } else { (1, 0) };
+            clear.extend([o.cell, (o.cell.0 + dx, o.cell.1 + dy), (o.cell.0 - dx, o.cell.1 - dy)]);
+        }
+        let seen = reach(&p);
+        let ok = |c: (i32, i32)| c.0 >= 0 && c.1 >= 0 && c.0 < p.w && c.1 < p.h && seen[(c.1 * p.w + c.0) as usize];
+        for it in &p.items {
+            let rooms: Vec<_> = it.cells().map(|c| p.at(c)).collect();
+            assert!(rooms.iter().all(|c| matches!(c, Cell::Floor(_))), "{:?} off the floor in {:?} at {:?}", it.kind, b.kind, b.door);
+            assert!(rooms.windows(2).all(|w| w[0] == w[1]), "{:?} across two rooms in {:?}", it.kind, b.kind);
+            if it.solid {
+                assert!(it.cells().all(|c| !clear.contains(&c)), "{:?} in a doorway of {:?} at {:?}", it.kind, b.kind, b.door);
+                let by = it.cells().any(|c| [Side::N, Side::E, Side::S, Side::W].iter().any(|s| ok((c.0 + s.step().0, c.1 + s.step().1))));
+                assert!(by, "{:?} at {:?} in {:?} cannot be reached", it.kind, (it.x, it.y), b.kind);
+            }
+        }
+        for (i, r) in p.rooms.iter().enumerate() {
+            let (x0, y0, x1, y1) = r.rect;
+            assert!((y0..=y1).any(|y| (x0..=x1).any(|x| p.at((x, y)) == Cell::Floor(i as u8) && ok((x, y)))), "{:?} of {:?} unreachable", r.purpose, b.kind);
+        }
+        for w in &p.windows {
+            let (dx, dy) = w.side.step();
+            assert_eq!(p.at(w.cell), Cell::Wall);
+            assert_eq!(p.at((w.cell.0 + dx, w.cell.1 + dy)), Cell::Out, "window {w:?} of {:?} not in an outer wall", b.kind);
+        }
+        let has = |k: Furn| p.items.iter().any(|i| i.kind == k);
+        if b.kind == BuildKind::Church {
+            // A three-tile chapel has room for an altar and a bell; a
+            // church for everything.
+            let big: &[Furn] = if p.w >= 18 { &[Furn::Altar, Furn::Pew, Furn::Font, Furn::Pulpit, Furn::BellRope] } else { &[Furn::Altar, Furn::BellRope] };
+            for &k in big {
+                assert!(has(k), "church at {:?} has no {k:?}", b.door);
+            }
+            assert_eq!(has(Furn::Organ), inp.town >= ORGAN_TOWN, "church at {:?} in a town of {}", b.door, inp.town);
+            assert!(p.spots.iter().any(|s| s.act == Act::Stand), "no place for the priest at {:?}", b.door);
+            assert!(p.w < 18 || p.spots.iter().any(|s| s.act == Act::Sit), "no seat in the church at {:?}", b.door);
+        } else {
+            for k in [Furn::Idol, Furn::OfferingTable, Furn::Mat, Furn::ShrineBell] {
+                assert!(has(k), "shrine at {:?} has no {k:?}", b.door);
+            }
+        }
     }
 }

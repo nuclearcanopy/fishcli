@@ -106,6 +106,17 @@ pub(crate) fn shell(b: &Build, stilt: bool) -> Shell {
                 ..base
             });
         }
+        // ---- sacred ----
+        // The nave is the mass whose wall the inside stands to; the plan
+        // itself (tower, chancel, porch) is `church` below.
+        BuildKind::Church => {
+            let ch = church(b);
+            masses.push(Mass { r: ch.nave, eave: ch.nave_eave, wall: jit([0.66, 0.65, 0.61], kx, kz, 0x910A, 0.05), stack: false, open: Open::Lancet, ..base });
+        }
+        // A plinth under a canopy on four posts: the "wall" is the
+        // plinth's kerb and the eave the canopy's.
+        BuildKind::Shrine => masses.push(Mass { eave: 1.72, wall: [0.60, 0.57, 0.51], stack: false, open: Open::Door, ..base }),
+        // ---- end sacred ----
         _ => masses.push(base),
     }
     if let Some(st) = standing {
@@ -161,3 +172,56 @@ pub(crate) fn shell(b: &Build, stilt: bool) -> Shell {
         brick: jit([0.44, 0.33, 0.28], kx, kz, 0x7202, 0.10),
     }
 }
+
+// ---- sacred -----------------------------------------------------------
+
+/// A church's masses as the building pass lays them out (`church_plan`),
+/// in plan-local tiles, so the inside has the same tower, nave, chancel
+/// and porch.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Church {
+    pub nave: (f32, f32, f32, f32),
+    pub chancel: Option<(f32, f32, f32, f32)>,
+    pub porch: Option<(f32, f32, f32, f32)>,
+    pub tower: (f32, f32, f32, f32),
+    /// The nave runs along x.
+    pub along: bool,
+    pub nave_eave: f32,
+}
+
+pub(crate) fn church(b: &Build) -> Church {
+    let (bw, bd) = (b.w() as f32, b.h() as f32);
+    let door = ((b.door.0 - b.x0) as f32 + 0.5, (b.door.1 - b.y0) as f32 + 0.5);
+    let cp = church_plan((0.0, 0.0, bw, bd), 0.0, b.var, door);
+    Church { nave: cp.nave, chancel: cp.chancel, porch: cp.porch, tower: cp.tower, along: cp.along, nave_eave: cp.nave_eave }
+}
+
+/// Lancets of a church, as the wall builder puts them: one in every
+/// tile bay of each face of the nave and the chancel. Each is the face
+/// and the point along it (plan-local tiles) at the bay's middle.
+pub(crate) fn lancets(b: &Build) -> Vec<(Side, (f32, f32))> {
+    let ch = church(b);
+    let mut out = Vec::new();
+    let (w, h) = (b.w(), b.h());
+    let tr = |r: (f32, f32, f32, f32)| {
+        let c = |a: f32, hi: i32| (a.floor() as i32).clamp(0, hi);
+        (c(r.0 + 0.001, w - 1), c(r.1 + 0.001, h - 1), c(r.2 - 0.001, w - 1), c(r.3 - 0.001, h - 1))
+    };
+    for r in [Some(ch.nave), ch.chancel].into_iter().flatten() {
+        let (tx0, tz0, tx1, tz1) = tr(r);
+        let nx = (tx1 - tx0 + 1).clamp(1, 8);
+        let nz = (tz1 - tz0 + 1).clamp(1, 8);
+        for k in 0..nx {
+            let u = r.0 + (r.2 - r.0) * (k as f32 + 0.5) / nx as f32;
+            out.push((Side::N, (u, r.1)));
+            out.push((Side::S, (u, r.3)));
+        }
+        for k in 0..nz {
+            let v = r.1 + (r.3 - r.1) * (k as f32 + 0.5) / nz as f32;
+            out.push((Side::W, (r.0, v)));
+            out.push((Side::E, (r.2, v)));
+        }
+    }
+    out
+}
+// ---- end sacred ---------------------------------------------------------

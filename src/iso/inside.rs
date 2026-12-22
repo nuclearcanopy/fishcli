@@ -103,6 +103,10 @@ where
     let mec = ((me.0 * SUB as f32).floor() as i32, (me.1 * SUB as f32).floor() as i32);
 
     floors(&base, t, plan, sh);
+    // ---- sacred ----
+    if plan.kind == crate::world::BuildKind::Church {
+        churchyard(&base, t, plan);
+    }
     walls(&base, t, plan, sh, top, mec, night);
 
     // Furniture, each on a site of its own, centred and turned.
@@ -146,7 +150,7 @@ where
         w.pos = (0.5, 0.5);
         w.face = f.face;
         w.moving = false;
-        let mut fo = walker_folk(&w, 0, 0);
+        let mut fo = if f.w.fig == CLERIC_FIG { cleric(&w) } else { walker_folk(&w, 0, 0) };
         fo.hat = Hat::None;
         fo.back = Back::None;
         fo.face = f.face;
@@ -351,6 +355,9 @@ where
     // The cut face of the masonry, dark as a drawn section is, so a
     // wall cut down to a stub reads against the floor.
     let section = mix(sc(sh.wall, 0.42), [0.16, 0.12, 0.10], 0.3);
+    if plan.kind == crate::world::BuildKind::Shrine {
+        return pavilion(s, t, plan, sh);
+    }
     let windows: std::collections::HashMap<(i32, i32), Side> = plan.windows.iter().map(|w| (w.cell, w.side)).collect();
     let (wsill, whead) = (sill(plan), plan.eave * 0.72);
     for cy in 0..plan.h {
@@ -388,6 +395,10 @@ where
             let fz = if face_in_z { finish } else { sh.wall };
             let fx = if face_in_x { finish } else { sh.wall };
             if let (true, Some(side)) = (tall, windows.get(&c)) {
+                if plan.kind == crate::world::BuildKind::Church {
+                    lancet(s, t, (bx0, bz0, bx1, bz1), *side, (plan.eave * 0.22, plan.eave * 0.84, h), fz, fx, section, night, cx * 7 + cy);
+                    continue;
+                }
                 window(s, t, (bx0, bz0, bx1, bz1), *side, (wsill, whead.min(h - 0.06), h), fz, fx, section, night);
                 continue;
             }
@@ -730,3 +741,216 @@ pub fn eye_y(world: &World, player: (i32, i32), w: i32, h: i32, slide: (f32, f32
 
 #[cfg(test)]
 mod tests;
+
+// ---- sacred -----------------------------------------------------------
+
+/// `Walker::fig` of the priest drawn in a church or at a shrine: dressed
+/// as a cleric rather than as a villager.
+pub const CLERIC_FIG: u8 = 9;
+
+/// The priest: cassock and stole.
+fn cleric(w: &Walker) -> Folk {
+    let key = w.who as i32;
+    let kk = |s: u32| r01(key, (w.who >> 32) as i32, s);
+    let mut f = dress(&kk, Role::Cleric, [0.13, 0.12, 0.15]);
+    f.scarf = Some(if w.who & 2 == 0 { [0.92, 0.90, 0.84] } else { [0.62, 0.16, 0.14] });
+    f.apron = None;
+    f.glasses = w.who & 4 == 0;
+    f.face = w.face;
+    f.kit = Kit::None;
+    f
+}
+
+/// Leaded panes of a lancet, by row and light.
+const GLASS: [[f32; 3]; 5] = [[0.20, 0.32, 0.74], [0.74, 0.16, 0.16], [0.90, 0.70, 0.24], [0.22, 0.56, 0.32], [0.56, 0.28, 0.62]];
+
+/// A church's window: tall and narrow under a pointed head, glazed in
+/// coloured panes, and by day throwing their colours on the floor.
+#[allow(clippy::too_many_arguments)]
+fn lancet<SH, G>(s: &Site<'_, SH, G>, t: &mut Mesh, r: (f32, f32, f32, f32), side: Side, (sill, head, h): (f32, f32, f32), fz: [f32; 3], fx: [f32; 3], top: [f32; 3], night: f32, salt: i32)
+where
+    SH: Fn(V3, [f32; 3], f32) -> [f32; 3],
+    G: Fn(f32, f32) -> f32,
+{
+    let (x0, z0, x1, z1) = r;
+    let head = head.min(h - 0.08);
+    let along_x = matches!(side, Side::N | Side::S);
+    wall_box(s, t, r, sill, top, fx, fz, false, 0);
+    let up = V3::new(0.0, 1.0, 0.0);
+    s.face(t, [[x0, h, z0], [x1, h, z0], [x1, h, z1], [x0, h, z1]], up, top, false);
+    if along_x {
+        s.face(t, [[x0, h, z1], [x1, h, z1], [x1, head, z1], [x0, head, z1]], V3::new(0.0, 0.0, 1.0), fz, false);
+    } else {
+        s.face(t, [[x1, h, z0], [x1, h, z1], [x1, head, z1], [x1, head, z0]], V3::new(1.0, 0.0, 0.0), fx, false);
+    }
+    // Deep jambs: the light is a slot in a thick wall.
+    let j = 0.075;
+    let (a, b) = if along_x { (x0 + j, x1 - j) } else { (z0 + j, z1 - j) };
+    if along_x {
+        s.bx(t, [x0, sill, z0], [a, head, z1], fz);
+        s.bx(t, [b, sill, z0], [x1, head, z1], fz);
+    } else {
+        s.bx(t, [x0, sill, z0], [x1, head, a], fx);
+        s.bx(t, [x0, sill, b], [x1, head, z1], fx);
+    }
+    // Glazed near the inner face: set back in a slot this narrow, the
+    // glass is hidden by its own reveal at the camera's pitch.
+    let back = match side {
+        Side::N => z1 - 0.07,
+        Side::W => x1 - 0.07,
+        Side::S => z0 + 0.07,
+        Side::E => x0 + 0.07,
+    };
+    let quad = |t: &mut Mesh, a: f32, b: f32, y0: f32, y1: f32, off: f32, c: [f32; 3]| {
+        let q = if along_x {
+            [(a, y1, back + off), (b, y1, back + off), (b, y0, back + off), (a, y0, back + off)]
+        } else {
+            [(back + off, y1, a), (back + off, y1, b), (back + off, y0, b), (back + off, y0, a)]
+        };
+        t.quad(q.map(|(x, y, z)| s.p(x, y, z)), c);
+    };
+    let day = 1.0 - night;
+    // The lead, then the panes in it: two lights wide, rows of colour.
+    quad(t, a, b, sill, head, 0.0, [0.06, 0.06, 0.07]);
+    let spring = sill + (head - sill) * 0.80;
+    let mid = (a + b) * 0.5;
+    let rows = ((head - sill) / 0.13).round().max(3.0) as i32;
+    for rj in 0..rows {
+        let y0 = sill + (head - sill) * rj as f32 / rows as f32 + 0.008;
+        let y1 = sill + (head - sill) * (rj + 1) as f32 / rows as f32 - 0.008;
+        for (ci, (pa, pb)) in [(a + 0.008, mid - 0.006), (mid + 0.006, b - 0.008)].iter().enumerate() {
+            let c = GLASS[(rj as usize + ci * 2 + salt.unsigned_abs() as usize) % GLASS.len()];
+            // Dark at night: nothing outside to light it.
+            let lit = mix(sc(c, 0.16), sc(c, 1.15), day);
+            quad(t, *pa, *pb, y0, y1, 0.001, lit);
+        }
+    }
+    // The pointed head: the wall closes in over the springing in steps.
+    let hw = (b - a) * 0.5;
+    for k in 0..3 {
+        let f0 = k as f32 / 3.0;
+        let f1 = (k + 1) as f32 / 3.0;
+        let w = hw * (1.0 - f1 * 0.9);
+        let (y0, y1) = (spring + (head - spring) * f0, spring + (head - spring) * f1);
+        if along_x {
+            s.bx(t, [a, y0, z0], [mid - w, y1, z1], fz);
+            s.bx(t, [mid + w, y0, z0], [b, y1, z1], fz);
+        } else {
+            s.bx(t, [x0, y0, a], [x1, y1, mid - w], fx);
+            s.bx(t, [x0, y0, mid + w], [x1, y1, b], fx);
+        }
+    }
+    // A stone sill, and the colours on the floor.
+    let st = mix(top, [0.70, 0.68, 0.62], 0.5);
+    if along_x {
+        s.bx(t, [a - 0.01, sill - 0.03, z0], [b + 0.01, sill + 0.004, z1 + 0.03], st);
+    } else {
+        s.bx(t, [x0, sill - 0.03, a - 0.01], [x1 + 0.03, sill + 0.004, b + 0.01], st);
+    }
+    if day > 0.2 {
+        let n = 4;
+        for k in 0..n {
+            let (f0, f1) = (0.04 + 0.30 * k as f32, 0.04 + 0.30 * (k + 1) as f32);
+            let sh = 0.18 * k as f32;
+            let c = GLASS[(k + salt as usize) % GLASS.len()];
+            let q = if along_x {
+                [s.p(a + sh, 0.006, z1 + f0), s.p(b + sh, 0.006, z1 + f0), s.p(b + sh + 0.18, 0.006, z1 + f1), s.p(a + sh + 0.18, 0.006, z1 + f1)]
+            } else {
+                [s.p(x1 + f0, 0.006, a + sh), s.p(x1 + f0, 0.006, b + sh), s.p(x1 + f1, 0.006, b + sh + 0.18), s.p(x1 + f1, 0.006, a + sh + 0.18)]
+            };
+            t.quad_blend(q, mix(c, [1.0, 0.96, 0.86], 0.35), 0.16 * day);
+        }
+    }
+}
+
+/// A shrine's ring is not walls but the plinth's kerb, with the four
+/// posts of the canopy standing at the corners and its beams along the
+/// two far sides.
+fn pavilion<SH, G>(s: &Site<'_, SH, G>, t: &mut Mesh, plan: &Plan, sh: &Shell)
+where
+    SH: Fn(V3, [f32; 3], f32) -> [f32; 3],
+    G: Fn(f32, f32) -> f32,
+{
+    let k = 1.0 / SUB as f32;
+    let kerb = 0.12;
+    for cy in 0..plan.h {
+        for cx in 0..plan.w {
+            if plan.at((cx, cy)) != Cell::Wall {
+                continue;
+            }
+            let (x0, z0) = (cx as f32 * k, cy as f32 * k);
+            let c = jit(sh.wall, cx, cy, 0x7B01, 0.06);
+            s.bx(t, [x0, -0.5, z0], [x0 + k, 0.0, z0 + k], sc(c, 0.85));
+            s.bx(t, [x0 + 0.004, 0.0, z0 + 0.004], [x0 + k - 0.004, kerb, z0 + k - 0.004], c);
+        }
+    }
+    let (w, d) = (plan.w as f32 * k, plan.h as f32 * k);
+    let py = plan.eave;
+    let wood = [0.38, 0.26, 0.17];
+    let r = 0.075;
+    for (x, z) in [(r, r), (w - r, r), (r, d - r), (w - r, d - r)] {
+        s.pole(t, [x, kerb, z], [x, py, z], r, r, wood);
+        s.bx(t, [x - 0.11, 0.0, z - 0.11], [x + 0.11, kerb + 0.04, z + 0.11], sc(sh.wall, 1.08));
+    }
+    let beam = sc(wood, 0.86);
+    s.bx(t, [0.0, py - 0.16, 0.0], [w, py, 0.15], beam);
+    s.bx(t, [0.0, py - 0.16, 0.0], [0.15, py, d], beam);
+    // Strings of prayer flags from the beams, as shrines on the coast
+    // are hung.
+    let flags = [[0.80, 0.24, 0.20], [0.92, 0.78, 0.30], [0.26, 0.42, 0.66], [0.90, 0.88, 0.82], [0.30, 0.56, 0.34]];
+    let n = 9;
+    for i in 0..n {
+        let u = (i as f32 + 0.5) / n as f32;
+        let sag = 0.14 * (1.0 - (2.0 * u - 1.0).powi(2));
+        let x = u * w;
+        let y = py - 0.18 - sag;
+        let c = flags[i % flags.len()];
+        s.face(t, [[x - 0.04, y, 0.10], [x + 0.04, y, 0.10], [x + 0.04, y - 0.10, 0.11], [x - 0.04, y - 0.10, 0.11]], V3::new(0.0, 0.0, 1.0), c, false);
+        let z = u * d;
+        s.face(t, [[0.10, y, z - 0.04], [0.10, y, z + 0.04], [0.11, y - 0.10, z + 0.04], [0.11, y - 0.10, z - 0.04]], V3::new(1.0, 0.0, 0.0), flags[(i + 2) % flags.len()], false);
+    }
+}
+
+/// The ground a church's plot leaves round its walls: turf, and the
+/// village's dead under their stones.
+fn churchyard<SH, G>(s: &Site<'_, SH, G>, t: &mut Mesh, plan: &Plan)
+where
+    SH: Fn(V3, [f32; 3], f32) -> [f32; 3],
+    G: Fn(f32, f32) -> f32,
+{
+    let k = 1.0 / SUB as f32;
+    let up = V3::new(0.0, 1.0, 0.0);
+    let seed = plan.key;
+    let near_wall = |cx: i32, cy: i32| (-1..=1).any(|dy| (-1..=1).any(|dx| plan.at((cx + dx, cy + dy)) == Cell::Wall));
+    for cy in 0..plan.h {
+        for cx in 0..plan.w {
+            if plan.at((cx, cy)) != Cell::Out {
+                continue;
+            }
+            let (x0, z0) = (cx as f32 * k, cy as f32 * k);
+            let g = jit([0.36, 0.48, 0.26], cx, cy, seed ^ 0x7C01, 0.10);
+            s.face(t, [[x0, 0.003, z0], [x0 + k, 0.003, z0], [x0 + k, 0.003, z0 + k], [x0, 0.003, z0 + k]], up, g, false);
+            for i in 0..3 {
+                let (px, pz) = (x0 + k * r01(cx * 3 + i, cy, seed ^ 0x7C02), z0 + k * r01(cx, cy * 3 + i, seed ^ 0x7C03));
+                let blade = (s.shade)(V3::new(0.0, 1.0, 0.0), sc(g, 1.2), 0.0);
+                s.limb(t, [px, 0.004, pz], [px + 0.01, 0.05, pz], 0.5, blade);
+            }
+            // A headstone in one cell in six, kept off the wall foot and
+            // in rows, as a churchyard is laid.
+            if near_wall(cx, cy) || cx % 2 != 0 || r01(cx, cy, seed ^ 0x7C04) > 0.45 {
+                continue;
+            }
+            let (mx, mz) = (x0 + k * 0.5, z0 + k * 0.4);
+            let st = jit([0.62, 0.62, 0.60], cx, cy, seed ^ 0x7C05, 0.10);
+            let hgt = 0.16 + 0.08 * r01(cx, cy, seed ^ 0x7C06);
+            s.bx(t, [mx - 0.08, 0.0, mz - 0.025], [mx + 0.08, hgt, mz + 0.025], st);
+            s.bx(t, [mx - 0.06, hgt, mz - 0.025], [mx + 0.06, hgt + 0.03, mz + 0.025], sc(st, 1.06));
+            if r01(cx, cy, seed ^ 0x7C07) < 0.3 {
+                // A cross rather than a slab.
+                s.bx(t, [mx - 0.07, hgt - 0.06, mz - 0.02], [mx + 0.07, hgt - 0.03, mz + 0.02], st);
+            }
+            // The grave before it, the turf a shade greener.
+            s.face(t, [[mx - 0.08, 0.005, mz + 0.03], [mx + 0.08, 0.005, mz + 0.03], [mx + 0.08, 0.005, mz + 0.30], [mx - 0.08, 0.005, mz + 0.30]], up, sc(g, 1.12), false);
+        }
+    }
+}

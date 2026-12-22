@@ -20,6 +20,9 @@
 //! of the floor off from the front door.
 
 mod house;
+mod sacred;
+// ---- sacred ----
+pub use sacred::{DAIS_H, ORGAN_TOWN};
 
 use crate::world::{Build, BuildKind, Tile, World};
 use std::sync::Arc;
@@ -33,6 +36,8 @@ pub const TABLE_TOP: f32 = 0.46;
 pub const STAND_TOP: f32 = 0.34;
 pub const BED_TOP: f32 = 0.27;
 pub const SEAT: f32 = 0.26;
+/// An altar's mensa.
+pub const ALTAR_TOP: f32 = 0.58;
 
 /// One cell of a plan.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -91,6 +96,17 @@ pub enum Purpose {
     Parlour,
     Pantry,
     // ---- trade and civic kinds add theirs below ----
+    // ---- sacred ----
+    /// A church's body, where the congregation sits.
+    Nave,
+    /// The east end round the altar.
+    Chancel,
+    /// Under the tower: bell ropes, and the vestry kept there.
+    TowerBase,
+    Porch,
+    /// The floor of a shrine round its figure.
+    Sanctum,
+    // ---- end sacred ----
 }
 
 /// What a floor is laid with. The renderer picks the colours, from the
@@ -189,6 +205,50 @@ pub enum Furn {
     /// Small table by a bed.
     Nightstand,
     // ---- church ---------------------------------------------------------
+    Pew,
+    /// Stone altar under a cloth, cross and candlesticks on it.
+    Altar,
+    /// The raised step of a sanctuary, laid over its floor; any size.
+    Dais,
+    /// A length of communion rail.
+    AltarRail,
+    Pulpit,
+    /// Lectern with the great book open on it.
+    Lectern,
+    Font,
+    /// Iron pricket stand of votive candles.
+    CandleStand,
+    /// A bell rope hanging down the tower, its sally striped.
+    BellRope,
+    /// Ladder up to the ringing chamber.
+    Ladder,
+    /// Robes and surplices on pegs.
+    Vestments,
+    /// The vestry desk with the register on it.
+    Desk,
+    HymnBoard,
+    AlmsBox,
+    Banner,
+    /// Pipe organ: console, bench and a case of pipes.
+    Organ,
+    Harmonium,
+    /// Long runner down an aisle; any length.
+    Runner,
+    /// Parish notices on a board, in the porch.
+    Notices,
+    // ---- shrine ---------------------------------------------------------
+    /// The figure on its pedestal.
+    Idol,
+    OfferingTable,
+    OfferingBowl,
+    /// Incense burner.
+    Incense,
+    /// Woven mat to kneel on.
+    Mat,
+    /// Bronze bell hung from the canopy beam.
+    ShrineBell,
+    /// Frame of votive tablets hung on cords.
+    Votives,
     // ---- smithy ---------------------------------------------------------
     // ---- tavern ---------------------------------------------------------
     // ---- other trades -------------------------------------------------
@@ -238,6 +298,20 @@ impl Furn {
             Stairs => (2, 5),
             Sacks => (2, 1),
             Nets => (2, 1),
+            // ---- sacred ----
+            Pew => (3, 1),
+            Altar => (3, 1),
+            Dais => (2, 3),
+            AltarRail | Lectern | CandleStand | BellRope | Ladder | HymnBoard | AlmsBox | Notices | OfferingBowl | Incense | ShrineBell => (1, 1),
+            Pulpit => (2, 2),
+            Font => (2, 2),
+            Vestments | Desk | Harmonium | Banner => (2, 1),
+            Organ => (3, 2),
+            Runner => (1, 3),
+            Idol => (3, 2),
+            OfferingTable => (3, 1),
+            Mat => (3, 2),
+            Votives => (3, 1),
         }
     }
 
@@ -248,6 +322,10 @@ impl Furn {
             Cupboard | Dresser | Loom | Stairs => Height::Tall,
             Shelf | Hanging | Herbs | Lantern => Height::Wall,
             Hearth => Height::Tall,
+            // ---- sacred ----
+            Dais | Runner | Mat => Height::Flat,
+            Organ | Ladder | Idol | Votives => Height::Tall,
+            BellRope | Vestments | HymnBoard | Banner | Notices | ShrineBell => Height::Wall,
             _ => Height::Low,
         }
     }
@@ -263,6 +341,11 @@ impl Furn {
             Bed | Cot => BED_TOP,
             Bench | Chair | Stool => SEAT,
             Barrel => 0.44,
+            // ---- sacred ----
+            Altar => ALTAR_TOP,
+            Pew => SEAT,
+            Desk => TABLE_TOP,
+            OfferingTable => 0.30,
             _ => 0.40,
         }
     }
@@ -309,6 +392,33 @@ impl Furn {
             Broom => "A birch broom.",
             Nets => "Nets and cork floats, hung to dry.",
             Nightstand => "A little table with a candle stub.",
+            // ---- sacred ----
+            Pew => pick(&["An oak pew, the seat polished by Sundays.", "A pew with a hassock on the ledge.", "A box pew, its little door off the latch."]),
+            Altar => pick(&["The altar under its fair linen, the cross between two candles.", "A stone altar, a green frontal hanging to the floor.", "The altar. A plain cross stands on it, as on the steeple."]),
+            Dais => "The sanctuary step, worn in the middle.",
+            AltarRail => "The communion rail, the kneeler under it stitched with fish.",
+            Pulpit => pick(&["The pulpit, six steps up. The sermons here run long.", "A carved pulpit with an hourglass on the ledge."]),
+            Lectern => pick(&["A brass eagle lectern, the great book open on its wings.", "The lectern. The book is open at the calming of the storm."]),
+            Font => pick(&["The font, older than the walls round it.", "A stone font under a wooden lid, a carved fish on its bowl."]),
+            CandleStand => "A stand of votive candles, stubs of wax among them.",
+            BellRope => pick(&["A bell rope, its red and white sally looped up.", "A bell rope. The sally is worn smooth with hands."]),
+            Ladder => "A ladder up to the ringing chamber.",
+            Vestments => "A cassock and a surplice on their pegs.",
+            Desk => "The vestry desk: the parish register, a pen, a sand box.",
+            HymnBoard => pick(&["The hymn board: 112, 47, 309.", "The hymn board: 8, 260, 33. Someone has hung the 6 upside down.", "The hymn board: 201, 17, 94."]),
+            AlmsBox => "An alms box bound in iron, three locks on its lid.",
+            Banner => pick(&["A banner of the guild of fishermen, a boat on blue.", "A banner of the mothers' union, gold on red.", "A faded banner, a net and a star."]),
+            Organ => "The organ. A case of pipes in tin and oak, the console under a dust sheet of hymn books.",
+            Harmonium => "A harmonium, its pedals worn through to the wood.",
+            Runner => "A long red runner down the aisle.",
+            Notices => "Notices: banns of marriage, the fish supper, a lost dog.",
+            Idol => pick(&["A small stone figure, its face smoothed away by hands.", "The sea mother, garlanded with dried flowers and net floats.", "A weathered figure holding a fish to its breast."]),
+            OfferingTable => "A low table for offerings.",
+            OfferingBowl => pick(&["A bowl of rice.", "A bowl with a dried fish in it.", "A bowl of salt.", "A little bowl of shells."]),
+            Incense => "An incense burner, a stick smouldering in the ash.",
+            Mat => "A woven mat, worn at the knees.",
+            ShrineBell => "A bronze bell under the canopy, green with salt.",
+            Votives => "Votive tablets on cords, each with a boat painted on it and a name.",
         }
     }
 }
@@ -525,7 +635,21 @@ pub fn designer(kind: BuildKind) -> Option<fn(&mut Draft)> {
         DirtHut => Some(house::hut),
         FishersHut => Some(house::fisher),
         // ---- add a kind here: `Church => Some(church::design)` ----
+        // ---- sacred ----
+        Church => Some(sacred::church),
+        Shrine => Some(sacred::shrine),
         _ => None,
+    }
+}
+
+/// Cells of a building's footprint its exterior leaves as open ground:
+/// a church's nave is narrower than its plot. Plan cells there are
+/// `Cell::Out`.
+pub fn open_ground(b: &Build, c: (i32, i32)) -> bool {
+    match b.kind {
+        // ---- sacred ----
+        BuildKind::Church => !sacred::church_mask(b, c),
+        _ => false,
     }
 }
 

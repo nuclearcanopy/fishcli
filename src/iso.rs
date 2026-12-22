@@ -45,6 +45,9 @@ pub use pick::pick_object;
 pub(crate) use pick::screen_of;
 pub use inside::{eye_y, floor_of, unproject, Indoor, InsideView};
 pub(crate) use shell::{shell, Shell};
+// ---- sacred ----
+pub(crate) use shell::{church, lancets};
+pub use inside::CLERIC_FIG;
 
 // ---- camera -----------------------------------------------------------
 

@@ -408,7 +408,7 @@ impl App {
                         }
                         if let Some(f) = self.indoor_folk.iter().find(|f| f.w.who == who) {
                             let w = f.w;
-                            self.talk_walker(w);
+                            self.talk_indoor(w);
                         }
                     }
                     Some(Then::Leave(t)) => {
@@ -491,6 +491,11 @@ impl App {
         let secs = self.total_play_secs() as i64;
         let hour_at = |t: u64| crate::gametime::hour_f((secs + (t as i64 - now as i64) / 20).max(0) as u64);
         let hour = hour_at(now);
+        // ---- sacred ----
+        if is_sacred(&plan) {
+            self.indoor_folk = sacred_folk(&plan, door, self.world.seed, hour);
+            return;
+        }
         let home = self.villagers.home_now(door, now, &hour_at);
         self.indoor_folk = place_folk(&plan, &home, hour);
     }
@@ -538,7 +543,7 @@ impl App {
         match self.hit_cell(c) {
             Some(Hit::Person(k)) => {
                 let w = self.indoor_folk[k].w;
-                self.talk_walker(w);
+                self.talk_indoor(w);
             }
             Some(Hit::Item(k)) => self.use_item(k),
             _ => {
@@ -561,6 +566,11 @@ impl App {
 
     fn describe_hit(&mut self, h: Option<Hit>, c: (i32, i32)) {
         let Some(i) = &self.indoors else { return };
+        // ---- sacred ----
+        if let Some(w) = sacred_words(&i.plan, &self.indoor_folk, h, c) {
+            self.narrator.say(w);
+            return;
+        }
         let words: String = match h {
             Some(Hit::Person(k)) => {
                 let f = &self.indoor_folk[k];
@@ -598,6 +608,11 @@ impl App {
         let Some(it) = i.plan.items.get(k).copied() else { return };
         use crate::interior::Furn::*;
         let night = !(6.0..20.0).contains(&crate::gametime::hour_f(self.total_play_secs()));
+        // ---- sacred ----
+        if let Some(l) = sacred_use(it, night) {
+            self.narrator.say(l);
+            return;
+        }
         let line: String = match it.kind {
             Bed | Cot | Pallet => if night { "Not your bed. You would sleep better in your own." } else { "The bed is made. It is not yours to lie on." }.into(),
             Chest | Cupboard => "It is not yours to open.".into(),
@@ -766,6 +781,196 @@ pub(crate) fn place_folk(plan: &Plan, home: &[(Walker, bool)], hour: f32) -> Vec
     }
     out
 }
+
+// ---- sacred -------------------------------------------------------------
+
+fn is_sacred(plan: &Plan) -> bool {
+    matches!(plan.kind, crate::world::BuildKind::Church | crate::world::BuildKind::Shrine)
+}
+
+fn sacred_mix(mut z: u64) -> u64 {
+    z = z.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^ (z >> 31)
+}
+
+/// Who is in a church or at a shrine at an hour. Nobody lives there, so
+/// these are the building's own people, the same faces at the same
+/// hours: the priest (or the shrine's keeper), the congregation at the
+/// morning service and at evensong, the organist, and now and then
+/// someone come in to pray alone.
+pub(crate) fn sacred_folk(plan: &Plan, door: (i32, i32), seed: u32, hour: f32) -> Vec<Indoor> {
+    use crate::interior::{Furn, Purpose, Spot};
+    let base = sacred_mix(((seed as u64) << 32) ^ ((door.0 as u32 as u64) << 16) ^ (door.1 as u32 as u64) ^ 0x5AC2_ED00);
+    let half = (hour * 2.0) as u64;
+    let purpose = |s: &Spot| plan.room_of(s.cell).map(|r| plan.rooms[r].purpose);
+    let on = |s: &Spot, k: Furn| plan.items.iter().any(|i| i.kind == k && i.covers(s.cell));
+    let mut used = vec![false; plan.spots.len()];
+    let mut out: Vec<Indoor> = Vec::new();
+    let pick = |used: &mut Vec<bool>, out: &mut Vec<Indoor>, ok: &dyn Fn(&Spot) -> bool, who: u64, fig: u8| -> bool {
+        let n = plan.spots.len();
+        if n == 0 || out.len() >= FOLK_MAX {
+            return false;
+        }
+        let off = (sacred_mix(who ^ half) % n as u64) as usize;
+        let Some(k) = (0..n).map(|j| (j + off) % n).find(|&k| !used[k] && ok(&plan.spots[k])) else { return false };
+        used[k] = true;
+        let s = plan.spots[k];
+        let w = Walker {
+            who,
+            fig,
+            kind: crate::wayfarer::Kind::Resident,
+            tile: plan.tile_of(s.cell),
+            pos: (0.5, 0.5),
+            face: s.face,
+            walked: 0.0,
+            moving: false,
+            home: None,
+        };
+        out.push(Indoor { w, act: s.act, at: (plan.origin.0 as f32 + s.at.0, plan.origin.1 as f32 + s.at.1), face: s.face });
+        true
+    };
+    let priest = base | 1;
+    let roll = |k: u64| (sacred_mix(base ^ k.wrapping_mul(0x2545_F491_4F6C_DD1D)) >> 11) as f32 / (1u64 << 53) as f32;
+    if plan.kind == crate::world::BuildKind::Shrine {
+        // The keeper tends it at first light and at dusk.
+        if (6.0..9.0).contains(&hour) || (16.5..20.0).contains(&hour) {
+            pick(&mut used, &mut out, &|s| s.act == Act::Stand, priest, crate::iso::CLERIC_FIG);
+        }
+        // Someone kneeling on the mat, most hours of the day.
+        if (5.5..21.5).contains(&hour) && roll(half) < 0.55 {
+            pick(&mut used, &mut out, &|s| s.act == Act::Sit, base ^ 0x51 ^ (half / 3), 0);
+        }
+        return out;
+    }
+    if !(6.5..21.0).contains(&hour) {
+        return out;
+    }
+    let service = (8.0..10.0).contains(&hour);
+    let evensong = (17.5..18.5).contains(&hour);
+    // The priest: at the altar or the lectern in a service, at the
+    // vestry desk in the late morning and the afternoon, saying the
+    // office at the altar at noon, otherwise about the church.
+    let in_room = |p: Purpose| move |s: &Spot| purpose(s) == Some(p);
+    let placed = if service || evensong {
+        let at_altar = half % 2 == 0;
+        pick(&mut used, &mut out, &|s| s.act == Act::Stand && (purpose(s) == Some(Purpose::Chancel)) == at_altar, priest, crate::iso::CLERIC_FIG)
+    } else if (10.0..12.0).contains(&hour) || (14.0..16.5).contains(&hour) {
+        pick(&mut used, &mut out, &|s| s.act == Act::Sit && in_room(Purpose::TowerBase)(s), priest, crate::iso::CLERIC_FIG)
+    } else {
+        false
+    };
+    if !placed {
+        pick(&mut used, &mut out, &|s| s.act == Act::Stand, priest, crate::iso::CLERIC_FIG);
+    }
+    let pews = plan.items.iter().filter(|i| i.kind == Furn::Pew).count() as u64;
+    let n = if service {
+        // The organist, then the faithful.
+        pick(&mut used, &mut out, &|s| s.act == Act::Sit && on(s, Furn::Bench), base ^ 0x0A, 0);
+        (pews / 2 + 2).min(4)
+    } else if evensong {
+        1 + (roll(0xE5) < 0.5) as u64
+    } else {
+        (roll(half) < 0.3) as u64
+    };
+    for k in 0..n {
+        pick(&mut used, &mut out, &|s| s.act == Act::Sit && purpose(s) == Some(Purpose::Nave) && !on(s, Furn::Bench), base ^ (0x100 + k), 0);
+    }
+    out
+}
+
+impl App {
+    /// Talking to someone indoors: in a church or at a shrine nobody
+    /// stops to chat, they answer in a line.
+    pub(crate) fn talk_indoor(&mut self, w: Walker) {
+        let Some(i) = &self.indoors else { return };
+        if !is_sacred(&i.plan) {
+            return self.talk_walker(w);
+        }
+        let shrine = i.plan.kind == crate::world::BuildKind::Shrine;
+        let pick = |v: &[&'static str]| v[(w.who as usize >> 3) % v.len()];
+        let line = if w.fig == crate::iso::CLERIC_FIG {
+            if shrine {
+                pick(&["The keeper bows. \"She watches the boats. Leave her a little salt.\"", "\"Ring the bell if you are going out,\" says the keeper. \"She likes to know.\""])
+            } else {
+                pick(&[
+                    "The priest smiles. \"Stay as long as you like. The pews are free.\"",
+                    "\"Mind the third step of the pulpit,\" says the priest. \"It has opinions.\"",
+                    "The priest looks up. \"Christenings on Thursday, if you know anyone.\"",
+                ])
+            }
+        } else {
+            pick(&["They are praying. You leave them to it.", "A nod, and a finger to the lips.", "\"For my brother's boat,\" they whisper, and go back to it."])
+        };
+        self.narrator.say(line);
+    }
+}
+
+/// What is said of a person, a wall or a floor in a sacred building, if
+/// it differs from a house's.
+fn sacred_words(plan: &Plan, folk: &[Indoor], h: Option<Hit>, c: (i32, i32)) -> Option<String> {
+    use crate::interior::{Cell, FloorMat};
+    if !is_sacred(plan) {
+        return None;
+    }
+    let shrine = plan.kind == crate::world::BuildKind::Shrine;
+    let s: &str = match h {
+        Some(Hit::Person(k)) => match (folk.get(k)?.w.fig == crate::iso::CLERIC_FIG, shrine) {
+            (true, true) => "The shrine's keeper, in a plain grey robe.",
+            (true, false) => "The priest, in a black cassock, a stole round the neck.",
+            (false, _) if folk[k].act == Act::Sit => "Someone at prayer, head bowed.",
+            _ => "Someone come in out of the weather.",
+        },
+        Some(Hit::Item(_)) => return None,
+        _ => match plan.at(c) {
+            Cell::Wall if shrine => "The kerb of the plinth, worn smooth by bare feet.",
+            Cell::Wall if plan.windows.iter().any(|w| w.cell == c) => "A lancet of coloured glass: a boat, a net full of fish, a star.",
+            Cell::Wall => "Dressed stone, cold to the touch.",
+            Cell::Gap if c == plan.front() => if shrine { "The way down off the plinth." } else { "The porch door, studded with iron." },
+            Cell::Gap => "The south door into the nave.",
+            Cell::Floor(r) => match (shrine, plan.rooms[r as usize].floor) {
+                (true, _) => "Flagstones, swept clean.",
+                (false, FloorMat::Brick) => "Red and yellow tiles laid in a pattern of fishes.",
+                _ => "Flagstones, a name and a date cut into one of them.",
+            },
+            Cell::Out => return None,
+        },
+    };
+    Some(s.into())
+}
+
+/// What using a sacred piece does: a line, nothing more.
+fn sacred_use(it: crate::interior::Item, night: bool) -> Option<String> {
+    use crate::interior::Furn::*;
+    let s = match it.kind {
+        Pew => "You sit in a pew a while. The quiet settles on you.",
+        Altar => "You stand before the altar a moment, then step back.",
+        AltarRail => "You kneel at the rail a moment.",
+        Pulpit => "You think better of climbing into the pulpit.",
+        Lectern => "You read a verse: \"They that go down to the sea in ships, that do business in great waters.\"",
+        Font => "You dip your fingers in the font. The water is cold as the stone.",
+        CandleStand => "You light a candle from another and set it on a pricket.",
+        BellRope if night => "Not at this hour. The village is asleep.",
+        BellRope => "You haul on the sally. High in the tower a bell speaks once, and the walls hum.",
+        Ladder => "The ladder climbs into the dark of the ringing chamber. You stay down here.",
+        Vestments => "Not yours to wear.",
+        Desk => "The parish register lies open: births, banns and burials, in a careful hand.",
+        AlmsBox => "You rattle the box. Not much in it.",
+        Organ => "You press a key. Nothing: the bellows want someone to pump them.",
+        Harmonium => "You pump the pedals and press a chord. It wheezes, then sings.",
+        Idol => "You touch the worn stone for luck, as the fishers do.",
+        OfferingTable | OfferingBowl => "You leave the offerings as they are.",
+        Incense => "You light a stick of incense from the one burning. The smoke climbs straight up.",
+        Mat => "You kneel on the mat a moment. The sea is very loud from here.",
+        ShrineBell if night => "You lay a hand on the bell to still it. Not at night.",
+        ShrineBell => "You strike the bell. The note goes out over the water and takes its time coming back.",
+        Votives => "You read the names on the tablets. Boats, mostly, and who sailed them.",
+        _ => return None,
+    };
+    Some(s.into())
+}
+// ---- end sacred ---------------------------------------------------------
 
 #[cfg(test)]
 mod tests {

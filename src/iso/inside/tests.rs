@@ -111,6 +111,13 @@ fn dump_interior() {
         };
         folk[k] = Some(Indoor { w, act: s.act, at: (plan.origin.0 as f32 + s.at.0, plan.origin.1 as f32 + s.at.1), face: s.face });
     }
+    // ---- sacred ---- nobody lives in a church: its own people.
+    if plan.household == 0 {
+        eprintln!("  Town of {} buildings", crate::world::settlement_size_at(b.door.0, b.door.1, seed));
+        for (k, f) in crate::app::sacred_folk(&plan, b.door, seed, hour).into_iter().take(6).enumerate() {
+            folk[k] = Some(f);
+        }
+    }
     let iv = InsideView { build: b, cut: true, focus, face: (0.0, 1.0), step: 0.0, gait: 0.0, folk };
     let marks = Marks { slide, inside: Some(iv), ..Marks::default() };
     let (w, h) = (1500, 1000);

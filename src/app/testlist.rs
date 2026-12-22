@@ -28,6 +28,8 @@ const ITEMS: &[(&str, &str, &str, &str)] = &[
     ("in-folk", "Interiors", "People at home", "Household indoors: in bed at night, at the table at mealtimes, by the hearth otherwise. Click to talk."),
     ("in-night", "Interiors", "Inside at night", "Candles, lanterns and the fire should light the room. Too dark, too flat?"),
     ("in-blur", "Interiors", "The blurred outside", "Is the dither blur heavy enough, and the zoom about right? Other houses' doors still say nobody answers (in progress)."),
+    ("in-church", "Interiors", "Inside a church", "Pews, aisle runner, altar, pulpit, font, bell ropes in the tower, coloured window light. Pipe organ in towns of 14+ buildings, harmonium from 6. Priest and a congregation at 8 to 10."),
+    ("in-shrine", "Interiors", "Inside a shrine", "Open pavilion: idol, offering table, incense, mat, bell, votive tablets. Does it read as a shrine?"),
     ("rd-sparse", "Roads", "Fewer roads", "The screen should no longer be flooded with roads. Too few now? Any settlement cut off?"),
     ("rd-follow", "Roads", "Road following", "Stand on a road, click far along it: you should keep to the road. Any snap back of the view when re-clicking?"),
     ("rd-speed", "Roads", "Road speed boost", "A small boost on roads (about 15%). Noticeable, too much, too little?"),

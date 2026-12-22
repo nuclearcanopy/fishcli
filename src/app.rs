@@ -26,6 +26,9 @@ mod finds;
 mod indoors;
 pub use indoors::{Frame as IndoorFrame, Press as IndoorPress};
 mod testlist;
+// ---- sacred ----
+#[cfg(test)]
+pub(crate) use indoors::sacred_folk;
 mod trinkets;
 mod wayfarers;
 
