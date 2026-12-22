@@ -133,10 +133,10 @@ impl App {
             return None;
         }
         let (build, focus) = self.focus()?;
-        let mut folk = [None; FOLK_MAX];
+        let mut folk = [None; crate::iso::INDOOR_FOLK];
         let (face, step, gait) = match &self.indoors {
             Some(i) => {
-                for (k, f) in self.indoor_folk.iter().take(FOLK_MAX).enumerate() {
+                for (k, f) in self.indoor_folk.iter().take(crate::iso::INDOOR_FOLK).enumerate() {
                     folk[k] = Some(*f);
                 }
                 let t = self.indoor_t(self.frac());
@@ -222,9 +222,32 @@ impl App {
         });
         self.fade = Some(Fade { build: b, from: level, to: 1.0, at: Instant::now() });
         self.refresh_folk();
+        // ---- trade ----
+        if crate::interior::trade::sells_rods(&b) {
+            self.narrator.say("You step into the tavern. Rods are sold over the bar: use the bar or talk to the keeper.");
+            return true;
+        }
+        // ---- end trade ----
         self.narrator.say("You step inside.");
         true
     }
+
+    // ---- trade ----
+    /// Open the rod rack over a tavern's bar, if this tavern sells rods
+    /// (its door was the rod shop's). True if it opened.
+    pub(crate) fn tavern_rods(&mut self) -> bool {
+        let Some(i) = &self.indoors else { return false };
+        if !crate::interior::trade::sells_rods(&i.build) {
+            return false;
+        }
+        self.narrator.say("The keeper reaches down the rod rack from behind the bar.");
+        let last = (crate::rod::rods().len() as u32).saturating_sub(1);
+        let cursor = self.player.rods.max_owned.min(last);
+        self.scene = crate::app::Scene::RodShop { cursor };
+        self.mode = crate::app::Mode::Insert;
+        true
+    }
+    // ---- end trade ----
 
     /// Back on the overworld, on the doorstep.
     fn finish_leave(&mut self) {
@@ -502,6 +525,9 @@ impl App {
             home = crate::interior::staff_now(&plan, door, hour);
         }
         self.indoor_folk = place_folk(&plan, &home, hour);
+        // ---- trade ----
+        self.indoor_folk.extend(crate::iso::staff_folk(&plan, hour));
+        // ---- end trade ----
     }
 
     // ---- using things -------------------------------------------------
@@ -546,21 +572,9 @@ impl App {
         let Some(c) = self.faced() else { return };
         match self.hit_cell(c) {
             Some(Hit::Person(k)) => {
+                // Faced or clicked, everyone goes through `talk_indoor`.
                 let w = self.indoor_folk[k].w;
                 self.talk_indoor(w);
-                // ---- civic and roman ----
-                let staff = self.indoors.as_ref().and_then(|i| crate::interior::staff(i.plan.kind)).filter(|_| w.home.is_none());
-                if let Some((_, what)) = staff {
-                    let line = match (what, self.indoor_folk[k].act) {
-                        (_, Act::Sleep) => "Asleep. You let them be.".to_string(),
-                        ("guard", _) => "The guard looks you over. \"No visitors for the cells. Mind how you go.\"".to_string(),
-                        ("watchman", _) => "The watchman nods. \"Quiet out there today. Quiet is good.\"".to_string(),
-                        _ => "The keeper glances up from his log. \"Mind the oil on the stair.\"".to_string(),
-                    };
-                    self.narrator.say(line);
-                    return;
-                }
-                self.talk_walker(w);
             }
             Some(Hit::Item(k)) => self.use_item(k),
             _ => {
@@ -601,6 +615,13 @@ impl App {
             }
             Some(Hit::Person(k)) => {
                 let f = &self.indoor_folk[k];
+                // ---- trade ----
+                if let Some(tr) = f.trade {
+                    let rods = tr == crate::interior::Trade::Keeper && crate::interior::trade::sells_rods(&i.build);
+                    self.narrator.say(if rods { format!("{} Talk to him for rods.", tr.words()) } else { tr.words().to_string() });
+                    return;
+                }
+                // ---- end trade ----
                 match f.act {
                     Act::Sleep => "Asleep. Best not to wake them.".into(),
                     Act::Sit => "One of the household, sitting.".into(),
@@ -611,7 +632,12 @@ impl App {
             }
             Some(Hit::Item(k)) => {
                 let it = i.plan.items[k];
-                it.kind.words(it.var).into()
+                // ---- trade ----
+                if matches!(it.kind, crate::interior::Furn::Bar | crate::interior::Furn::Taps) && crate::interior::trade::sells_rods(&i.build) {
+                    format!("{} Rods hang racked behind it: use the bar to buy.", it.kind.words(it.var))
+                } else {
+                    it.kind.words(it.var).into()
+                }
             }
             _ => match i.plan.at(c) {
                 crate::interior::Cell::Wall if i.plan.windows.iter().any(|w| w.cell == c) => "A small window onto the street.".into(),
@@ -625,6 +651,9 @@ impl App {
                     crate::interior::FloorMat::Earth => "Beaten earth, strewn with rushes.".into(),
                     // ---- civic and roman ----
                     crate::interior::FloorMat::Mosaic => "A mosaic floor, every tessera laid by hand.".into(),
+                    // ---- trade ----
+                    crate::interior::FloorMat::Cinder => "Beaten earth, black with cinders and scale.".into(),
+                    // ---- end trade ----
                 },
                 crate::interior::Cell::Out => "Nothing there.".into(),
             },
@@ -642,6 +671,11 @@ impl App {
             self.narrator.say(l);
             return;
         }
+        // ---- trade ----
+        if matches!(it.kind, Bar | Taps | Bottles) && self.tavern_rods() {
+            return;
+        }
+        // ---- end trade ----
         let line: String = match it.kind {
             Bed | Cot | Pallet => if night { "Not your bed. You would sleep better in your own." } else { "The bed is made. It is not yours to lie on." }.into(),
             Chest | Cupboard => "It is not yours to open.".into(),
@@ -806,6 +840,7 @@ pub(crate) fn place_folk(plan: &Plan, home: &[(Walker, bool)], hour: f32) -> Vec
             act: s.act,
             at: (plan.origin.0 as f32 + s.at.0, plan.origin.1 as f32 + s.at.1),
             face: s.face,
+            trade: None,
         });
     }
     out
@@ -857,7 +892,7 @@ pub(crate) fn sacred_folk(plan: &Plan, door: (i32, i32), seed: u32, hour: f32) -
             moving: false,
             home: None,
         };
-        out.push(Indoor { w, act: s.act, at: (plan.origin.0 as f32 + s.at.0, plan.origin.1 as f32 + s.at.1), face: s.face });
+        out.push(Indoor { w, act: s.act, at: (plan.origin.0 as f32 + s.at.0, plan.origin.1 as f32 + s.at.1), face: s.face, trade: None });
         true
     };
     let priest = base | 1;
@@ -913,6 +948,30 @@ impl App {
     /// Talking to someone indoors: in a church or at a shrine nobody
     /// stops to chat, they answer in a line.
     pub(crate) fn talk_indoor(&mut self, w: Walker) {
+        let Some(i) = &self.indoors else { return };
+        let f = self.indoor_folk.iter().find(|f| f.w.who == w.who).copied();
+        // ---- trade ---- the keeper of a rod-selling tavern opens the
+        // rod rack; anyone else at work answers in a line.
+        if let Some(tr) = f.and_then(|f| f.trade) {
+            if tr == crate::interior::Trade::Keeper && self.tavern_rods() {
+                return;
+            }
+            self.narrator.say(tr.greeting(w.who ^ self.anim_tick / 200));
+            return;
+        }
+        // ---- civic and roman ----
+        let staff = crate::interior::staff(i.plan.kind).filter(|_| w.home.is_none());
+        if let (Some((_, what)), Some(f)) = (staff, f) {
+            let line = match (what, f.act) {
+                (_, Act::Sleep) => "Asleep. You let them be.",
+                ("guard", _) => "The guard looks you over. \"No visitors for the cells. Mind how you go.\"",
+                ("watchman", _) => "The watchman nods. \"Quiet out there today. Quiet is good.\"",
+                _ => "The keeper glances up from his log. \"Mind the oil on the stair.\"",
+            };
+            self.narrator.say(line);
+            return;
+        }
+        // ---- end civic and roman ----
         let Some(i) = &self.indoors else { return };
         if !is_sacred(&i.plan) {
             return self.talk_walker(w);
@@ -1120,4 +1179,67 @@ mod tests {
         let it = plan.items[k];
         assert!(it.cells().any(|t| (t.0 - c.0).abs() + (t.1 - c.1).abs() == 1), "stopped at {c:?}, not beside {:?}", (it.x, it.y));
     }
+    // ---- trade ----
+    /// The nearest `kind` whose door is `tile`, with open ground on its
+    /// doorstep.
+    fn door_of(app: &App, kind: crate::world::BuildKind, tile: crate::world::Tile) -> Build {
+        let (px, py) = (app.player.x, app.player.y);
+        for r in 0..400i32 {
+            for i in -r..=r {
+                for (x, y) in [(px + i, py - r), (px + i, py + r), (px - r, py + i), (px + r, py + i)] {
+                    let Some(b) = crate::world::build_at(x, y, app.world.seed) else { continue };
+                    if b.kind == kind && b.door_tile == tile && b.door == (x, y) && app.world.get_cached(x, y + 1).walkable() {
+                        return b;
+                    }
+                }
+            }
+        }
+        panic!("no {kind:?} near the start");
+    }
+
+    fn knock(app: &mut App, b: &Build) {
+        app.player.x = b.door.0;
+        app.player.y = b.door.1 + 1;
+        app.player.facing = (0, -1);
+        app.interact_facing();
+    }
+
+    #[test]
+    fn a_tavern_door_walks_in_and_the_bar_sells_rods() {
+        let mut app = App::fresh();
+        let b = door_of(&app, crate::world::BuildKind::Tavern, crate::world::Tile::DoorRod);
+        knock(&mut app, &b);
+        assert!(app.indoors.is_some(), "the tavern door did not open");
+        assert!(matches!(app.scene, Scene::Overworld), "the door opened a menu, not the taproom");
+        let plan = app.indoors.as_ref().unwrap().plan.clone();
+        let k = plan.items.iter().position(|i| i.kind == crate::interior::Furn::Bar).expect("a taproom without a bar");
+        app.use_item(k);
+        assert!(matches!(app.scene, Scene::RodShop { .. }), "the bar did not open the rods");
+        app.exit_subscene();
+        assert!(app.indoors.is_some(), "leaving the rod rack left the tavern");
+        // The keeper does the same.
+        if let Some(f) = app.indoor_folk.iter().find(|f| f.trade == Some(crate::interior::Trade::Keeper)).copied() {
+            app.talk_indoor(f.w);
+            assert!(matches!(app.scene, Scene::RodShop { .. }), "the keeper did not open the rods");
+            app.exit_subscene();
+        }
+    }
+
+    #[test]
+    fn rod_shop_and_school_doors_still_open_their_menus() {
+        use crate::world::{BuildKind, Tile};
+        for (kind, tile) in [(BuildKind::RodShop, Tile::DoorRod), (BuildKind::FishingSchool, Tile::DoorSchool)] {
+            let rods = tile == Tile::DoorRod;
+            let mut app = App::fresh();
+            let b = door_of(&app, kind, tile);
+            knock(&mut app, &b);
+            assert!(app.indoors.is_none(), "{kind:?} was walked into");
+            if rods {
+                assert!(matches!(app.scene, Scene::RodShop { .. }), "{kind:?} did not open the rod shop");
+            } else {
+                assert!(matches!(app.scene, Scene::FishingSchool { .. }), "{kind:?} did not open the school");
+            }
+        }
+    }
+    // ---- end trade ----
 }

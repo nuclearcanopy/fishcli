@@ -17,7 +17,8 @@ pub(crate) fn find_kind(world: &World, kind: &str, nth: usize) -> Option<crate::
     for r in 0..600i32 {
         for i in -r..=r {
             for (x, y) in [(i, -r), (i, r), (-r, i), (r, i)] {
-                if world.get_cached(x, y) != Tile::DoorHouse {
+                // ---- trade ---- a tavern's DoorRod opens too.
+                if !matches!(world.get_cached(x, y), Tile::DoorHouse | Tile::DoorRod) {
                     continue;
                 }
                 let Some(b) = crate::world::build_at(x, y, world.seed) else { continue };
@@ -90,7 +91,7 @@ fn dump_interior() {
     let slide = (pos.0 - player.0 as f32 - 0.5, pos.1 - player.1 as f32 - 0.5);
     // The household where the hour has them.
     let night = !(6.0..21.0).contains(&hour);
-    let mut folk = [None; 6];
+    let mut folk = [None; FOLK_MAX];
     let mut used = vec![false; plan.spots.len()];
     for k in 0..plan.household.min(6) as usize {
         let order: &[Act] = if night { &[Act::Sleep] } else { &[Act::Cook, Act::Sit, Act::Work, Act::Stand] };
@@ -109,7 +110,7 @@ fn dump_interior() {
             moving: false,
             home: Some(b.door),
         };
-        folk[k] = Some(Indoor { w, act: s.act, at: (plan.origin.0 as f32 + s.at.0, plan.origin.1 as f32 + s.at.1), face: s.face });
+        folk[k] = Some(Indoor { w, act: s.act, at: (plan.origin.0 as f32 + s.at.0, plan.origin.1 as f32 + s.at.1), face: s.face, trade: None });
     }
     // ---- sacred ---- nobody lives in a church: its own people.
     if plan.household == 0 {
@@ -118,6 +119,19 @@ fn dump_interior() {
             folk[k] = Some(f);
         }
     }
+    // ---- trade ----
+    let mut n = folk.iter().flatten().count();
+    for s in &plan.spots {
+        eprintln!("  spot {:?} at {:?} cell {:?}", s.act, s.at, s.cell);
+    }
+    for f in staff_folk(&plan, hour) {
+        eprintln!("  staff {:?} {:?} at {:?}", f.trade, f.act, f.at);
+        if n < FOLK_MAX {
+            folk[n] = Some(f);
+            n += 1;
+        }
+    }
+    // ---- end trade ----
     let iv = InsideView { build: b, cut: true, focus, face: (0.0, 1.0), step: 0.0, gait: 0.0, folk };
     let marks = Marks { slide, inside: Some(iv), ..Marks::default() };
     let (w, h) = (1500, 1000);

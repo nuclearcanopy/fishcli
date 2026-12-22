@@ -18,6 +18,10 @@
 use super::*;
 use crate::interior::{Furn, Item, BED_TOP, SEAT, STAND_TOP, SUB, TABLE_TOP};
 
+// ---- trade ----
+mod trade;
+// ---- end trade ----
+
 /// A house's colours for its furniture, rolled once per house.
 #[derive(Clone, Copy)]
 pub(crate) struct Look {
@@ -201,6 +205,40 @@ where
             Furn::OilCask => self.fur_oilcask(t, lk),
             Furn::LampBench => self.fur_lampbench(t, hx, hz, lk),
             Furn::Logbook => self.fur_logbook(t),
+            // ---- trade ----
+            Furn::Forge => self.fur_forge(t, hx, hz, lk, it.var),
+            Furn::Bellows => self.fur_bellows(t, hx, hz, lk, it.var),
+            Furn::Anvil => self.fur_anvil(t, lk),
+            Furn::Quench => self.fur_quench(t, hx, hz, lk),
+            Furn::Tools => self.fur_tools(t, hx, hz, lk, it.var),
+            Furn::Vise => self.fur_vise(t, hx, hz, lk, it.var),
+            Furn::Grindstone => self.fur_grindstone(t, hx, hz, lk),
+            Furn::CoalBin => self.fur_coalbin(t, hx, hz, lk),
+            Furn::BarStock => self.fur_barstock(t, hz, lk, it.var),
+            Furn::Ironwork => self.fur_ironwork(t, hx, hz, lk, it.var),
+            Furn::Apron => self.fur_apron(t, hz, lk),
+            Furn::Swage => self.fur_swage(t, lk),
+            Furn::Wheel => self.fur_wheel_cart(t, hz, lk),
+            Furn::Scrap => self.fur_scrap(t, hx, hz, lk, it.var),
+            Furn::Bar => self.fur_bar(t, hx, hz, lk, it.var),
+            Furn::Taps => self.fur_taps(t, hx, hz, lk),
+            Furn::Bottles => self.fur_bottles(t, hx, hz, lk, it.var),
+            Furn::Spit => self.fur_spit(t, hx, hz, lk, it.var),
+            Furn::Dartboard => self.fur_dartboard(t, hz, lk),
+            Furn::Trophy => self.fur_trophy(t, hx, hz, lk),
+            Furn::Music => self.fur_music(t, hx, hz, lk),
+            Furn::Hatch => self.fur_hatch(t, hx, hz, lk),
+            Furn::Mugs => self.fur_mugs(t, lk, it.var),
+            Furn::Millstones => self.fur_millstones(t, hx, hz, lk, it.var),
+            Furn::Shaft => self.fur_shaft(t, lk, it.var),
+            Furn::SackHoist => self.fur_sack_hoist(t, hx, hz, lk, it.var),
+            Furn::MillLadder => self.fur_mill_ladder(t, hz, lk),
+            Furn::Scales => self.fur_scales(t, hx, hz, lk),
+            Furn::Sieve => self.fur_sieve(t, hx, hz, lk),
+            Furn::MillDesk => self.fur_mill_desk(t, hx, hz, lk),
+            Furn::Flour => self.fur_flour(t, lk),
+            Furn::Dust => self.fur_dust(t, hx, hz, it.var),
+            // ---- end trade ----
         }
     }
 

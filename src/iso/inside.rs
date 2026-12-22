@@ -19,6 +19,8 @@ use crate::wayfarer::Walker;
 pub const ZOOM: f32 = 2.5;
 /// Height a cut wall is left at.
 pub const STUB: f32 = 0.28;
+/// People drawn in one building at most: a full taproom.
+pub const FOLK_MAX: usize = 10;
 
 /// Someone at home, as the app places them.
 #[derive(Clone, Copy)]
@@ -28,6 +30,8 @@ pub struct Indoor {
     /// World tiles.
     pub at: (f32, f32),
     pub face: (f32, f32),
+    /// Someone at work in a trade building rather than a householder.
+    pub trade: Option<crate::interior::Trade>,
 }
 
 /// What the renderer needs to draw a building from inside, and the
@@ -44,7 +48,7 @@ pub struct InsideView {
     pub face: (f32, f32),
     pub step: f32,
     pub gait: f32,
-    pub folk: [Option<Indoor>; 6],
+    pub folk: [Option<Indoor>; FOLK_MAX],
 }
 
 impl InsideView {
@@ -158,6 +162,11 @@ where
         fo.hat = Hat::None;
         fo.back = Back::None;
         fo.face = f.face;
+        // ---- trade ----
+        if let Some(tr) = f.trade {
+            trade::dress(&mut fo, tr, f.w.who, wave);
+        }
+        // ---- end trade ----
         let drop = match f.act {
             Act::Sit => 0.25 * fo.tall / FOLK_H,
             _ => 0.0,
@@ -169,6 +178,11 @@ where
         let low = move |_: f32, _: f32| floor_y - drop;
         let ps = site(s.cam, &ishade, &low, s.cx + lx, s.cz + lz, floor_y, (f.w.who as i32, (f.w.who >> 32) as i32), s.wave, s.throw, SOUTH);
         ps.person(t, &mut Mesh::default(), &fo);
+        // ---- trade ----
+        if f.trade == Some(crate::interior::Trade::Musician) {
+            trade::fiddle(&ps, t, &fo, wave);
+        }
+        // ---- end trade ----
     }
 
     // The player, dressed as the overworld dresses him (see the player
@@ -240,6 +254,10 @@ where
     // ---- civic and roman ----
     if plan.kind == crate::world::BuildKind::Lighthouse {
         round_floor(s, t, plan, sh);
+        return;
+    }
+    // ---- trade ---- the mill's floor goes down with its round wall.
+    if plan.kind == crate::world::BuildKind::Mill {
         return;
     }
     for (ri, room) in plan.rooms.iter().enumerate() {
@@ -319,6 +337,9 @@ where
                     }
                 }
             }
+            // ---- trade ----
+            FloorMat::Cinder => trade::cinder(s, t, (x0, z0, x1, z1), plan, rs),
+            // ---- end trade ----
             FloorMat::Earth => {
                 let earth = jit([0.40, 0.31, 0.21], plan.origin.0, plan.origin.1, rs ^ 0x41, 0.08);
                 quad(t, x0, z0, x1, z1, y, earth);
@@ -581,12 +602,21 @@ where
         round_wall(s, t, plan, sh, top, night);
         return;
     }
+    // ---- trade ----
+    if plan.kind == crate::world::BuildKind::Mill {
+        trade::round(s, t, plan, sh, top, night);
+        return;
+    }
+    // ---- end trade ----
     let k = 1.0 / SUB as f32;
     let open = |c: (i32, i32)| matches!(plan.at(c), Cell::Floor(_) | Cell::Gap);
     let out = |c: (i32, i32)| plan.at(c) == Cell::Out;
     // Inner finish: limewash over stone, the boards themselves in a
     // timber house, daub left bare.
     let finish = if sh.timber { sh.wall } else { mix(sh.wall, CREAM, 0.55) };
+    // ---- trade ----
+    let finish = trade::finish(plan, finish, sh);
+    // ---- end trade ----
     // The cut face of the masonry, dark as a drawn section is, so a
     // wall cut down to a stub reads against the floor.
     let section = mix(sc(sh.wall, 0.42), [0.16, 0.12, 0.10], 0.3);
@@ -975,6 +1005,11 @@ pub fn unproject(world: &World, player: (i32, i32), w: i32, h: i32, slide: (f32,
 pub fn eye_y(world: &World, player: (i32, i32), w: i32, h: i32, slide: (f32, f32), zoom: f32) -> f32 {
     View::zoomed(world, player, w, h, slide, zoom).cam.origin.y
 }
+
+// ---- trade ----
+mod trade;
+pub use trade::staff_folk;
+// ---- end trade ----
 
 #[cfg(test)]
 mod tests;

@@ -173,6 +173,51 @@ pub(crate) fn shell(b: &Build, stilt: bool) -> Shell {
             roof: Roof::Bare,
             ..base
         }),
+        // ---- trade ----
+        // The smithy: brick to a flat deck. Its stack is the forge's,
+        // placed below rather than rolled.
+        BuildKind::Blacksmith => masses.push(Mass {
+            eave: 1.86,
+            wall: jit([0.52, 0.31, 0.25], kx, kz, 0x910B, 0.07),
+            roof: Roof::Flat { parapet: 0.30 },
+            stack: false,
+            ..base
+        }),
+        // The tavern: a stone ground floor under a jettied timber
+        // storey, whose roof carries the chimney. Only the ground
+        // floor's windows are the taproom's.
+        BuildKind::Tavern => {
+            masses.push(Mass {
+                eave: 1.44,
+                band: Some(1.34),
+                wall: [stone[0] * 0.94, stone[1] * 0.92, stone[2] * 0.9],
+                roof: Roof::Bare,
+                stack: false,
+                ..base
+            });
+            masses.push(Mass {
+                r: (0.0, 0.0, bw + 0.24, bd + 0.24),
+                floor: 1.40,
+                eave: 2.74,
+                wall: plank,
+                timber: true,
+                band: Some(1.42),
+                salt: 1,
+                open: Open::Blind,
+                roof: Roof::Pitch { along_x: bw >= bd, slope: 0.80, over: 0.26 },
+                ..base
+            });
+        }
+        // The mill: a round stone tower with no windows at the meal
+        // floor, its first floor joists overhead.
+        BuildKind::Mill => masses.push(Mass {
+            eave: 1.92,
+            band: Some(1.82),
+            stack: false,
+            open: Open::Blind,
+            ..base
+        }),
+        // ---- end trade ----
         _ => masses.push(base),
     }
     if let Some(st) = standing {
@@ -182,7 +227,13 @@ pub(crate) fn shell(b: &Build, stilt: bool) -> Shell {
         }
     }
     let m0 = masses[0];
-    let chimney = masses.iter().find_map(|m| chimney_spot(m, kx + m.salt, kz + m.salt * 7));
+    let mut chimney = masses.iter().find_map(|m| chimney_spot(m, kx + m.salt, kz + m.salt * 7));
+    // ---- trade ----
+    if b.kind == BuildKind::Blacksmith {
+        // The forge stack, where the building pass stands it.
+        chimney = Some((bw * 0.28, bd * 0.32));
+    }
+    // ---- end trade ----
     let mut windows = Vec::new();
     for m in &masses {
         if m.open != Open::Tiles {

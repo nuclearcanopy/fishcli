@@ -26,6 +26,10 @@ pub use sacred::{DAIS_H, ORGAN_TOWN};
 // ---- civic and roman ----
 mod civic;
 mod roman;
+// ---- trade ----
+pub mod trade;
+pub use trade::Trade;
+// ---- end trade ----
 
 use crate::world::{Build, BuildKind, Tile, World};
 use std::sync::Arc;
@@ -41,6 +45,8 @@ pub const BED_TOP: f32 = 0.27;
 pub const SEAT: f32 = 0.26;
 /// An altar's mensa.
 pub const ALTAR_TOP: f32 = 0.58;
+/// A tavern's bar, chest high to a drinker.
+pub const BAR_TOP: f32 = 0.62;
 
 /// One cell of a plan.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -125,6 +131,14 @@ pub enum Purpose {
     Cells,
     /// The ground floor of a tower: the watch's room, the keeper's room.
     Watchroom,
+    // ---- trade ----
+    /// The smith's shop floor: forge, anvil and the work.
+    Smithy,
+    /// The tavern's public room.
+    Taproom,
+    /// The mill's ground floor, where the meal comes down.
+    MealFloor,
+    // ---- end trade ----
 }
 
 /// What a floor is laid with. The renderer picks the colours, from the
@@ -142,6 +156,10 @@ pub enum FloorMat {
     // ---- civic and roman ----
     /// Tesserae: a border band round a patterned field.
     Mosaic,
+    // ---- trade ----
+    /// Beaten earth black with cinders and scale: a smithy's.
+    Cinder,
+    // ---- end trade ----
 }
 
 // Fields and methods here are the model's whole surface: designers for
@@ -271,7 +289,68 @@ pub enum Furn {
     /// Frame of votive tablets hung on cords.
     Votives,
     // ---- smithy ---------------------------------------------------------
+    /// Brick forge under the stack: raised hearth, glowing coals, a hood.
+    Forge,
+    /// The great bellows beside the forge, on a rocking lever.
+    Bellows,
+    /// An anvil on an elm stump.
+    Anvil,
+    /// Stone quench trough, black water.
+    Quench,
+    /// Rack of hammers and tongs on the wall.
+    Tools,
+    /// Bench with a leg vise and files.
+    Vise,
+    Grindstone,
+    CoalBin,
+    /// Iron bar stock leaning in a rack.
+    BarStock,
+    /// Board of finished work: shoes, blades, tools, a shield.
+    Ironwork,
+    /// A leather apron on a peg.
+    Apron,
+    /// A swage block on its stand, a cone mandrel beside it.
+    Swage,
+    /// A cart wheel leaning on the wall, waiting for its tyre.
+    Wheel,
+    /// A heap of scrap iron kept for the reworking.
+    Scrap,
     // ---- tavern ---------------------------------------------------------
+    /// A length of the bar counter.
+    Bar,
+    /// Kegs on a cradle with their taps.
+    Taps,
+    /// Shelves of bottles and mugs.
+    Bottles,
+    /// The great hearth with a spit and a cauldron.
+    Spit,
+    Dartboard,
+    /// A pike mounted on a board.
+    Trophy,
+    /// The musician's corner: a low dais, a stool, a fiddle and a drum.
+    Music,
+    /// Trapdoor to the cellar.
+    Hatch,
+    /// Mugs on a table.
+    Mugs,
+    // ---- mill -----------------------------------------------------------
+    /// The stones in their wooden tun, hopper over, spout to a bin.
+    Millstones,
+    /// The main upright shaft and the great spur wheel overhead.
+    Shaft,
+    /// The sack hoist: a trap in the floor, a rope down through it.
+    SackHoist,
+    MillLadder,
+    /// Beam scales with their weights.
+    Scales,
+    /// The bolter: a sieve box on a trestle.
+    Sieve,
+    /// The miller's desk, a ledger open on it.
+    MillDesk,
+    /// Sacks of flour, white with it.
+    Flour,
+    /// Flour fallen on the floor.
+    Dust,
     // ---- other trades -------------------------------------------------
     // ---- civic and roman ------------------------------------------------
     // Richer houses.
@@ -452,6 +531,15 @@ impl Furn {
             TrapLadder => (2, 1),
             SpiralStair => (3, 3),
             LampBench => (2, 1),
+            // ---- trade ----
+            Forge | Spit => (3, 2),
+            Bellows | Music | SackHoist | Hatch => (2, 2),
+            Anvil | Quench | Tools | Grindstone | CoalBin | Trophy | Bottles | MillLadder | Scales | Sieve | MillDesk | Flour => (2, 1),
+            BarStock | Apron | Dartboard | Mugs | Shaft | Swage => (1, 1),
+            Wheel | Scrap => (2, 1),
+            Vise | Ironwork | Bar | Taps => (3, 1),
+            Millstones | Dust => (3, 3),
+            // ---- end trade ----
         }
     }
 
@@ -470,6 +558,11 @@ impl Furn {
             Boots | Toys | CellDoor => Height::Flat,
             Picture | Pegs | Lararium | Fresco | Oars | Sail | Keys | Shackles | Slit | Horn => Height::Wall,
             Bookshelf | Clock | Rack | Hoist | WeaponRack | TrapLadder | SpiralStair => Height::Tall,
+            // ---- trade ----
+            Forge | Taps | Spit | MillLadder => Height::Tall,
+            Tools | Ironwork | Apron | Bottles | Dartboard | Trophy => Height::Wall,
+            Hatch | Dust => Height::Flat,
+            // ---- end trade ----
             _ => Height::Low,
         }
     }
@@ -498,6 +591,12 @@ impl Furn {
             Crates => 0.60,
             Settle => SEAT,
             Couch => 0.24,
+            // ---- trade ----
+            Vise | MillDesk => TABLE_TOP,
+            Bar => BAR_TOP,
+            Anvil => 0.40,
+            Quench => 0.30,
+            // ---- end trade ----
             _ => 0.40,
         }
     }
@@ -616,6 +715,40 @@ impl Furn {
             OilCask => pick(&["A cask of lamp oil.", "A cask of colza oil, a tap in its head."]),
             LampBench => "Spare wicks, chimney glasses and a cleaned brass burner.",
             Logbook => "The keeper's log: wind, weather, ships passed, oil used.",
+            // ---- trade ----
+            Forge => pick(&["The forge. The coals breathe orange under the hood.", "A brick forge, the firebed heaped with glowing coke."]),
+            Bellows => "The great bellows, patched leather on an ash frame. A pull on the lever and the forge roars.",
+            Anvil => pick(&["An anvil on an elm stump, its face polished by the hammer.", "A heavy anvil, the horn worn bright."]),
+            Quench => "The slack tub: black water, a skin of scale on it. It hisses when the iron goes in.",
+            Tools => "Hammers by weight, tongs by the jaw: flat, hoop, bolt and pick-up.",
+            Vise => "A bench with a leg vise, files and a half-made hinge in the jaws.",
+            Grindstone => "A sandstone wheel in a trough, a treadle under it.",
+            CoalBin => "A bin of coal and coke, the shovel left in it.",
+            BarStock => "Iron bar stock, flat and round, leaning in the rack.",
+            Ironwork => pick(&["Finished work: horseshoes, a pair of blades, hinges, a shield.", "Shoes by the dozen, a billhook, a sickle and a round shield waiting to be collected."]),
+            Apron => "A leather apron on a peg, scorched through in places.",
+            Swage => "A swage block on an oak stand, a cone mandrel beside it for rings and hoops.",
+            Wheel => "A cart wheel waiting for its new tyre.",
+            Scrap => "Scrap iron: old shoes, a broken hoe, chain. Nothing is wasted.",
+            Bar => pick(&["The bar, oak gone black with elbows and spilt ale.", "A long bar counter, ring-marked and sticky."]),
+            Taps => "Casks on a cradle, a brass tap in each: ale, stout and cider.",
+            Bottles => "Shelves of bottles, pewter mugs hung by their handles.",
+            Spit => pick(&["The great hearth. A joint turns on the spit and the cauldron simmers.", "A fireplace you could stand in, a spit across it, dripping."]),
+            Dartboard => "A dartboard of elm, the treble twenty chewed to splinters.",
+            Trophy => "A pike as long as a man's arm, mounted. The plate says it was caught by the landlord.",
+            Music => "The musician's corner: a fiddle on the stool, a drum beside it.",
+            Hatch => "The cellar hatch, iron ringed. Cool air comes up round its edges.",
+            Mugs => "Pewter mugs, not quite empty.",
+            Millstones => pick(&["The millstones in their tun, the hopper over them full of grain.", "The stones, grinding. The floor hums with them."]),
+            Shaft => "The main shaft, an oak trunk turning, the great spur wheel overhead.",
+            SackHoist => "The sack trap, its flaps open. The hoist rope runs up through every floor.",
+            MillLadder => "A ladder up to the stone floor.",
+            Scales => "Beam scales, iron weights stacked beside them.",
+            Sieve => "The bolter: a sieve box on a trestle, white with flour.",
+            MillDesk => "The miller's desk. The ledger lists every sack, and whose it was.",
+            Flour => "Sacks of flour, ready to go out.",
+            Dust => "Flour, everywhere. It gets into everything.",
+            // ---- end trade ----
         }
     }
 }
@@ -846,6 +979,11 @@ pub fn designer(kind: BuildKind) -> Option<fn(&mut Draft)> {
         Prison => Some(civic::prison),
         Watchtower => Some(civic::watchtower),
         Lighthouse => Some(civic::lighthouse),
+        // ---- trade ----
+        Blacksmith => Some(trade::smithy),
+        Tavern => Some(trade::tavern),
+        Mill => Some(trade::mill),
+        // ---- end trade ----
         _ => None,
     }
 }
@@ -919,7 +1057,10 @@ pub fn staff_now(plan: &Plan, door: (i32, i32), hour: f32) -> Vec<(crate::wayfar
 
 /// Whether a building can be walked into.
 pub fn enterable(b: &Build) -> bool {
-    b.door_tile == Tile::DoorHouse && designer(b.kind).is_some()
+    // ---- trade ---- a tavern's rod-shop door opens on the taproom;
+    // the rods are sold over its bar (`trade::sells_rods`).
+    let door = b.door_tile == Tile::DoorHouse || b.kind == BuildKind::Tavern && b.door_tile == Tile::DoorRod;
+    door && designer(b.kind).is_some()
 }
 
 /// What the plan of `b` is built from: the parts of the exterior it has
@@ -1207,6 +1348,10 @@ impl<'a> Draft<'a> {
                     v.push((c.0 - ex, c.1 - ey));
                 }
             }
+        }
+        // ---- trade ---- where the trades stand to work stays clear.
+        if matches!(self.inp.build.kind, BuildKind::Blacksmith | BuildKind::Tavern | BuildKind::Mill) {
+            v.extend(self.spots.iter().filter(|s| s.act != Act::Sit).map(|s| s.cell));
         }
         v
     }

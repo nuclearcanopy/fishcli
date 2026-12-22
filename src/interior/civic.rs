@@ -28,6 +28,9 @@ pub fn in_tower(b: &Build, c: (i32, i32)) -> bool {
             let i = inset.max(0);
             c.0 >= i && c.0 <= w - 1 - i && c.1 >= i
         }
+        // ---- trade ----
+        BuildKind::Mill => super::trade::mill_foot(b, c),
+        // ---- end trade ----
         _ => true,
     }
 }

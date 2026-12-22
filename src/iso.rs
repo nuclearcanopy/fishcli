@@ -45,7 +45,7 @@ pub(crate) use camp::lens as camp_lens;
 pub use pick::pick_object;
 #[cfg(test)]
 pub(crate) use pick::screen_of;
-pub use inside::{eye_y, floor_of, unproject, Indoor, InsideView};
+pub use inside::{eye_y, floor_of, staff_folk, unproject, Indoor, InsideView, FOLK_MAX as INDOOR_FOLK};
 pub(crate) use shell::{shell, Shell};
 // ---- sacred ----
 pub(crate) use shell::{church, lancets};

@@ -5711,6 +5711,11 @@ impl App {
                     self.narrator.say("You leave the line slack and step away.");
                 }
             }
+            // ---- trade ----
+            Scene::RodShop { .. } if self.indoors.is_some() => {
+                self.narrator.say("You step back from the bar.");
+            }
+            // ---- end trade ----
             Scene::RodShop { .. } | Scene::FishingSchool { .. } => {
                 self.narrator.say("You step back outside.");
             }
@@ -6012,6 +6017,16 @@ impl App {
             self.stats.npcs_talked += 1;
             return;
         }
+        // ---- trade ---- a tavern's door is walked through; its rods are
+        // sold over the bar inside.
+        if self.world.get(nx, ny) == Tile::DoorRod && self.world.dim == crate::world::Dimension::Surface {
+            if let Some(b) = crate::world::build_at(nx, ny, self.world.seed).filter(crate::interior::enterable) {
+                if self.enter(b) {
+                    return;
+                }
+            }
+        }
+        // ---- end trade ----
         match self.world.get(nx, ny) {
             Tile::DoorRod => {
                 self.narrator.say("You step into the rod shop.");

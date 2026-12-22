@@ -269,3 +269,47 @@ fn churches_and_shrines_are_laid_out_and_walkable() {
         }
     }
 }
+
+// ---- trade ----
+/// Every tavern opens now, the village inns behind a rod-shop door
+/// included: each has a bar to buy at, a keeper's place behind it, and
+/// every piece reachable.
+#[test]
+fn every_tavern_has_a_reachable_bar_and_keeper() {
+    let world = World::new(0xDEAD_BEEF);
+    let mut out: Vec<Build> = Vec::new();
+    'scan: for r in 0..400i32 {
+        for i in -r..=r {
+            for (x, y) in [(i, -r), (i, r), (-r, i), (r, i)] {
+                if !matches!(world.get_cached(x, y), Tile::DoorHouse | Tile::DoorRod) {
+                    continue;
+                }
+                let Some(b) = crate::world::build_at(x, y, world.seed) else { continue };
+                if b.kind != BuildKind::Tavern || b.door != (x, y) || out.iter().any(|o| o.door == b.door) {
+                    continue;
+                }
+                assert!(enterable(&b), "tavern at {:?} ({:?}) cannot be entered", b.door, b.door_tile);
+                out.push(b);
+                if out.len() >= 5 {
+                    break 'scan;
+                }
+            }
+        }
+    }
+    assert!(out.iter().any(|b| b.door_tile == Tile::DoorRod), "no rod-shop tavern near the origin");
+    for b in out {
+        let p = plan(&input_for(&world, &b)).unwrap();
+        assert!(p.items.iter().any(|i| i.kind == Furn::Bar), "tavern at {:?} has no bar", b.door);
+        assert!(p.spots.iter().any(|s| s.act == Act::Work), "tavern at {:?} has no keeper's place", b.door);
+        let seen = reach(&p);
+        let ok = |c: (i32, i32)| c.0 >= 0 && c.1 >= 0 && c.0 < p.w && c.1 < p.h && seen[(c.1 * p.w + c.0) as usize];
+        for it in p.items.iter().filter(|it| it.solid && it.lift == 0.0) {
+            let by = it.cells().any(|c| [Side::N, Side::E, Side::S, Side::W].iter().any(|s| {
+                let (dx, dy) = s.step();
+                ok((c.0 + dx, c.1 + dy))
+            }));
+            assert!(by, "{:?} at {:?} in the tavern at {:?} cannot be reached", it.kind, (it.x, it.y), b.door);
+        }
+    }
+}
+// ---- end trade ----
