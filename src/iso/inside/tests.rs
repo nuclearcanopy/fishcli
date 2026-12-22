@@ -49,7 +49,12 @@ fn dump_interior() {
     let nth = env("FISHCLI_NTH").and_then(|s| s.parse().ok()).unwrap_or(0);
     let hour: f32 = env("FISHCLI_HOUR").and_then(|s| s.parse().ok()).unwrap_or(13.0);
     let focus: f32 = env("FISHCLI_FOCUS").and_then(|s| s.parse().ok()).unwrap_or(1.0);
-    let b = find_kind(&world, &kind, nth).expect("no such building near the origin");
+    // FISHCLI_DOOR=x,y: the building with its door there, anywhere.
+    let at_door = env("FISHCLI_DOOR").and_then(|s| {
+        let v: Vec<i32> = s.split(',').filter_map(|t| t.trim().parse().ok()).collect();
+        crate::world::build_at(*v.first()?, *v.get(1)?, seed)
+    });
+    let b = at_door.or_else(|| find_kind(&world, &kind, nth)).expect("no such building near the origin");
     let t0 = std::time::Instant::now();
     let plan = crate::interior::plan_for(&world, &b).unwrap();
     eprintln!("plan in {:.2} ms", t0.elapsed().as_secs_f64() * 1000.0);
