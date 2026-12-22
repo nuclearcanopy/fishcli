@@ -6,3 +6,4 @@ One line per topic file. Read this, then only the file that matches the task.
 - [camping.md](camping.md): camp set tiers and costs, placement and weather rules, the build tempo model, P.D.S., hooks.
 - [cooking.md](cooking.md): camp cooking: ingredient table, recipe tiers, the hands-on step kit, stirring input, grades.
 - [interiors-sacred.md](interiors-sacred.md): church and shrine interiors, their plans off the exterior's masses, organ threshold, the priest and congregation.
+- [camp-zoom.md](camp-zoom.md): the camera lens over building and cooking at camp, its hooks, why pick and screen_at stay exact.

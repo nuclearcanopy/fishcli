@@ -38,7 +38,7 @@ Code: `src/cooking.rs`, glue `src/app/camp.rs`. Camp rules: `camping.md`.
   a good fan heats the next roast).
 - 2 pot: Chop(n) (click as the sweeping knife crosses each mark: 1.0 within
   0.05, 0.7 within 0.12, else 0.35; 4 s idle is a 0 cut), Stir(revs) (circle
-  the pointer round the pot; sweet spot 0.6-1.5 turns/s), Pour (hold, let go
+  the pointer or tap A/D; sweet spot 0.6-1.5 turns/s), Pour (hold, let go
   in the band; presses toggle where releases are not reported).
 - 3 field kitchen: Flip(n) (two-sided pan pieces), Season (pinches, stop in
   band), Mash (A in rhythm: the build `Tempo`).
@@ -52,7 +52,8 @@ Code: `src/cooking.rs`, glue `src/app/camp.rs`. Camp rules: `camping.md`.
   samples within 12 px of it and jumps over 0.8 PI. Works on terminal cells
   and on kitty pixel reports (1016, already on). `main.rs` hands every mouse
   event to `camp_mouse` before motion coalescing while cooking.
-- Pivot: `iso::screen_at` on the kitchen tile.
+- Pivot: `iso::screen_at` on the kitchen tile, through the camp lens.
+- Keys: A/D or left/right in turn, each switch a quarter turn (2.4-6/s ideal).
 
 ## Grades (`cooking::GRADES`, mean step score)
 - Scorched <0.30 x0.5, Homely x0.8, Hearty >=0.52 x1.0, Golden >=0.72 x1.25,
