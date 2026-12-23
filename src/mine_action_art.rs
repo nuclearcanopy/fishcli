@@ -239,9 +239,9 @@ fn height(s: &Shape, x: f32, y: f32) -> (f32, Cell) {
     let off = (hf(c.id as i32, 3, s.seed) - 0.5) * 0.3;
     let taper = (dome / DOME).sqrt();
     let plane = (0.55 * gxr * (wx - c.c.0) + 0.55 * gyr * (wy - c.c.1) + off) * taper;
-    let groove = -0.04 * (1.0 - smooth(0.0, 0.05, c.f2 - c.f1)) * taper;
+    let groove = -0.02 * (1.0 - smooth(0.0, 0.04, c.f2 - c.f1)) * taper;
     let grain = 0.35 * fbm(x * 0.9, y * 0.9, s.seed ^ 0x71, 3) + 0.09 * fbm(x * 3.1, y * 3.1, s.seed ^ 0x77, 3) + 0.02 * vnoise(x * 13.0, y * 13.0, s.seed);
-    (dome + plane + groove + grain, c)
+    (dome + plane + groove + grain * taper.sqrt(), c)
 }
 
 /// What a pixel of the rock relief holds.
@@ -326,8 +326,8 @@ fn build_base(w: i32, h: i32, seed: u32, gem: bool) -> Base {
                     let (wx, wy) = (x * ZB / Z0, y * ZB / Z0);
                     let strata = (wy * 1.3 + 0.8 * fbm(wx * 0.3, wy * 0.3, seed ^ 3, 3)).sin() * 0.5 + 0.5;
                     let g = fbm(wx * 0.9, wy * 0.9, seed ^ 0x45, 4);
-                    p.alb = mul(lerp([0.07, 0.065, 0.06], [0.11, 0.09, 0.075], strata), 0.6 + 0.8 * g);
-                    p.h = 1.2 * g;
+                    p.alb = mul(lerp([0.06, 0.06, 0.06], [0.09, 0.085, 0.08], strata), 0.6 + 0.8 * g);
+                    p.h = 0.6 * g;
                 }
                 // Rock, with a soft silhouette.
                 let edge_w = 0.03;
@@ -343,7 +343,8 @@ fn build_base(w: i32, h: i32, seed: u32, gem: bool) -> Base {
                     let fleck = if hf(pxx, py, seed ^ 0xF1) > 0.985 { 1.8 } else { 1.0 };
                     let m = fbm(x * 1.7, y * 1.7, seed ^ 0x12, 3);
                     let rock = lerp([0.11, 0.10, 0.10], [0.20, 0.17, 0.14], m);
-                    p.alb = mul(rock, tone * fleck);
+                    // The rim turns away into the dark.
+                    p.alb = mul(rock, tone * fleck * (0.3 + 0.7 * smooth(0.0, 0.12, 1.0 - q)));
                     let wv = shape.vw(x);
                     let dv = (y - shape.vy(x)).abs() / wv;
                     // The vein thins out towards the rock's edge.
@@ -391,7 +392,7 @@ fn build_base(w: i32, h: i32, seed: u32, gem: bool) -> Base {
             let nn = norm([-(at(1, 0) - at(-1, 0)) / (2.0 * du), (at(0, 1) - at(0, -1)) / (2.0 * du), -1.0]);
             let z = Z0 - p.h;
             let m = Mat { alb: p.alb, spec: 0.08, shin: 14.0, metal: false, emit: [0.0; 3] };
-            mul(shade(&lights, [x * z / Z0, y * z / Z0, z], nn, &m), 0.55 + 0.45 * smooth(0.0, 0.1, p.edge))
+            mul(shade(&lights, [x * z / Z0, y * z / Z0, z], nn, &m), 0.8 + 0.2 * smooth(0.0, 0.06, p.edge))
         })
         .collect();
     Base { key: (w, h, seed, gem), shape, f, px, lit, cand }
@@ -512,6 +513,15 @@ impl Tgt<'_> {
         let y0 = s.iter().map(|v| v.1).fold(f32::MAX, f32::min).floor().max(0.0) as i32;
         let y1 = s.iter().map(|v| v.1).fold(f32::MIN, f32::max).ceil().min(self.h as f32 - 1.0) as i32;
         let iz = [1.0 / p[0][2], 1.0 / p[1][2], 1.0 / p[2][2]];
+        // A ghost is a smear: one colour for the whole triangle.
+        let ghost = (alpha < 1.0).then(|| {
+            let cen = mul(add(add(p[0], p[1]), p[2]), 1.0 / 3.0);
+            let mut nn = norm(add(add(n[0], n[1]), n[2]));
+            if dot(nn, cen) > 0.0 {
+                nn = mul(nn, -1.0);
+            }
+            shade(l, cen, nn, m)
+        });
         // A face seen from behind shows its other side.
         let fnrm = norm(cross(sub(p[1], p[0]), sub(p[2], p[0])));
         let flip = dot(fnrm, p[0]) > 0.0;
@@ -528,6 +538,10 @@ impl Tgt<'_> {
                 let z = 1.0 / izp;
                 let i = (y * self.w + x) as usize;
                 if z >= self.z[i] {
+                    continue;
+                }
+                if let Some(gc) = ghost {
+                    self.col[i] = lerp(self.col[i], gc, alpha);
                     continue;
                 }
                 let (a, b, c) = (w0 * iz[0] * z, w1 * iz[1] * z, w2 * iz[2] * z);
@@ -646,11 +660,11 @@ fn stroke(buf: &mut [f32], w: i32, h: i32, a: (f32, f32), b: (f32, f32), wd: f32
 /// Pickaxe head metal by tier: iron, copper, steel, silver, gold.
 fn head_metal(tier: u32) -> V3 {
     match tier {
-        0 | 1 => [0.45, 0.45, 0.47],
-        2 => [0.80, 0.42, 0.26],
-        3 => [0.62, 0.64, 0.68],
-        4 => [0.85, 0.87, 0.92],
-        _ => [0.95, 0.72, 0.30],
+        0 | 1 => [0.22, 0.22, 0.24],
+        2 => [0.62, 0.30, 0.17],
+        3 => [0.32, 0.33, 0.36],
+        4 => [0.62, 0.64, 0.68],
+        _ => [0.80, 0.58, 0.20],
     }
 }
 
@@ -706,12 +720,12 @@ struct PickFrame {
 const RAISED: f32 = 1.05;
 
 fn pick_frame(tgt: V3) -> PickFrame {
-    let s = [tgt[0] * 0.3 + 1.9, -5.6, 4.2];
+    let s = [tgt[0] * 0.2 + 2.1, -2.2, 1.0];
     let d0 = norm(sub(tgt, s));
     // The head moves into the rock across the handle, away from camera.
     let side0 = norm(cross(d0, [0.0, 1.0, 0.0]));
     let mut mv = norm(cross(side0, d0));
-    if mv[2] < 0.0 {
+    if mv[1] > 0.0 {
         mv = mul(mv, -1.0);
     }
     let c = sub(tgt, mul(mv, SPIKE));
@@ -719,7 +733,7 @@ fn pick_frame(tgt: V3) -> PickFrame {
     let mv = norm(sub(mv, mul(u, dot(mv, u))));
     let side = norm(cross(u, mv));
     // Raised: the head up near the top of the frame, over the shoulder.
-    let r = [0.9 + 0.3 * tgt[0], 2.6, 6.2];
+    let r = [1.2 + 0.3 * tgt[0], 1.0, 4.0];
     let (di, dr) = (norm(sub(c, s)), norm(sub(r, s)));
     let axis = norm(cross(di, dr));
     let full = dot(di, dr).clamp(-1.0, 1.0).acos();
@@ -789,19 +803,29 @@ fn draw_pick(tg: &mut Tgt, l: &Lights, tgt: V3, ang: f32, tier: u32, alpha: f32)
     tg.loft(&collar, &cc, false, &metal, l, alpha);
 }
 
-/// A rough rock lump: an octahedron with jittered radii.
+/// A rough rock lump: an icosahedron with jittered radii.
 fn draw_lump(tg: &mut Tgt, l: &Lights, at: V3, r: f32, spin: (V3, f32), seed: u32, m: &Mat) {
-    let dirs = [[1.0, 0.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, -1.0, 0.0], [0.0, 0.0, 1.0], [0.0, 0.0, -1.0]];
-    let v: Vec<V3> = dirs
+    let g = 1.618;
+    let base = [
+        [-1.0, g, 0.0], [1.0, g, 0.0], [-1.0, -g, 0.0], [1.0, -g, 0.0],
+        [0.0, -1.0, g], [0.0, 1.0, g], [0.0, -1.0, -g], [0.0, 1.0, -g],
+        [g, 0.0, -1.0], [g, 0.0, 1.0], [-g, 0.0, -1.0], [-g, 0.0, 1.0],
+    ];
+    let v: Vec<V3> = base
         .iter()
         .enumerate()
         .map(|(i, d)| {
-            let k = r * (0.6 + 0.8 * hf(i as i32, 3, seed));
-            add(at, rot(mul(*d, k), spin.0, spin.1))
+            let k = r * (0.65 + 0.6 * hf(i as i32, 3, seed)) / 1.902;
+            // Squashed a little: broken rock is flatter than round.
+            let d = [d[0], d[1] * 0.75, d[2]];
+            add(at, rot(mul(d, k), spin.0, spin.1))
         })
         .collect();
-    let faces = [(0, 2, 4), (2, 1, 4), (1, 3, 4), (3, 0, 4), (2, 0, 5), (1, 2, 5), (3, 1, 5), (0, 3, 5)];
-    for (a, b, c) in faces {
+    const F: [(usize, usize, usize); 20] = [
+        (0, 11, 5), (0, 5, 1), (0, 1, 7), (0, 7, 10), (0, 10, 11), (1, 5, 9), (5, 11, 4), (11, 10, 2), (10, 7, 6), (7, 1, 8),
+        (3, 9, 4), (3, 4, 2), (3, 2, 6), (3, 6, 8), (3, 8, 9), (4, 9, 5), (2, 4, 11), (6, 2, 10), (8, 6, 7), (9, 8, 1),
+    ];
+    for (a, b, c) in F {
         tg.flat([v[a], v[b], v[c]], m, l, 1.0);
     }
 }
@@ -1128,7 +1152,7 @@ pub fn draw(sc: &Scene, w: i32, h: i32, out: &mut [u8]) {
                             c = add(mul(c, 1.0 - 0.85 * crk), leak);
                         }
                         // Occlusion at grooves and pit walls.
-                        let ao = 0.55 + 0.45 * smooth(0.0, 0.1, p.edge);
+                        let ao = 0.8 + 0.2 * smooth(0.0, 0.06, p.edge);
                         let ao = if g && gone[p.cell2 as usize] == 0 { ao * (0.5 + 0.5 * smooth(0.0, 0.2, p.edge)) } else { ao };
                         c = mul(c, ao);
                         if p.cov < 1.0 {
@@ -1148,7 +1172,7 @@ pub fn draw(sc: &Scene, w: i32, h: i32, out: &mut [u8]) {
     let mut tg = Tgt { w, h, col: &mut col, z: &mut zb, cx, cy, f };
 
     // Rubble: chunks breaking away, then lying on the floor.
-    let rock = Mat { alb: [0.12, 0.105, 0.095], spec: 0.2, shin: 10.0, metal: false, emit: [0.0; 3] };
+    let rock = Mat { alb: [0.2, 0.175, 0.15], spec: 0.2, shin: 10.0, metal: false, emit: [0.0; 3] };
     for (i, c) in br.iter().enumerate() {
         let s = (sc.t.saturating_sub(c.3 + IMPACT_TICK)) as f32 / 20.0;
         let (hh, _) = height(&b.shape, c.1, c.2);
@@ -1206,9 +1230,9 @@ pub fn draw(sc: &Scene, w: i32, h: i32, out: &mut [u8]) {
         let ang = swing_angle(sw, hit, t);
         if let Some(s) = sw {
             if s <= IMPACT_TICK as f32 {
-                for g in 1..=2 {
-                    let a0 = swing_angle(Some(s - g as f32 * 0.4), hit, t);
-                    draw_pick(&mut tg, &lights, tp, a0, sc.pick_tier, 0.22);
+                for g in 1..=1 {
+                    let a0 = swing_angle(Some(s - g as f32 * 0.5), hit, t);
+                    draw_pick(&mut tg, &lights, tp, a0, sc.pick_tier, 0.3);
                 }
             }
         }
@@ -1447,7 +1471,9 @@ mod tests {
                 let p = pf.at(pf.c, ang);
                 let (x, y) = (w * 0.5 + b.f * p[0] / p[2], h * 0.47 - b.f * p[1] / p[2]);
                 println!("m {m} ang {ang}: head {p:?} -> ({x:.0}, {y:.0})");
-                assert!(p[2] > 0.5 && (0.0..w).contains(&x) && (0.0..h).contains(&y), "m {m} ang {ang}: {p:?} ({x}, {y})");
+                // Fully raised it may leave over the top edge.
+                let top = if ang > 1.0 { -0.25 * h } else { 0.0 };
+                assert!(p[2] > 0.5 && (0.0..w).contains(&x) && (top..h).contains(&y), "m {m} ang {ang}: {p:?} ({x}, {y})");
             }
         }
     }
