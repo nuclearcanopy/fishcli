@@ -92,6 +92,9 @@ const F_ALONG_X: u8 = 2;
 const F_LANE: u8 = 4;
 const F_WATER: u8 = 8;
 const F_FACE: u8 = 16;
+/// Middle of a niche on a railed gallery's north or west side: a cart
+/// stands there on a spur (blocking; props lay the spur).
+const F_SIDING: u8 = 32;
 
 #[derive(Clone, Copy)]
 struct Cell {
@@ -440,6 +443,11 @@ fn lay(w: &mut Win, p: &[(i32, i32)], f: Feature, wide: bool, rails: Option<(usi
                     for a in -1..=1 {
                         w.open(x + px * 2 + dx.signum() * a, y + py * 2 + dy.signum() * a, f);
                     }
+                    // On the side the camera sees, a railed gallery parks
+                    // a cart in its niche.
+                    if rails.is_some_and(|(a, b)| (a..b).contains(&i)) && px + py < 0 {
+                        w.flag(x + px * 2, y + py * 2, F_SIDING);
+                    }
                 }
             }
         }
@@ -646,6 +654,8 @@ fn finish(w: &mut Win, seed: u32) {
         let k = h(x, y, seed, 0x41B0_000D) % 100;
         let chance = match c.feat {
             Feature::Cavern | Feature::Pool => 7,
+            // The camp's kit: table, crates, barrels (`mine_props`).
+            Feature::Camp => 16,
             Feature::Grotto => 12,
             Feature::Lake => 3,
             _ => 0,
@@ -663,6 +673,24 @@ fn finish(w: &mut Win, seed: u32) {
             Feature::Shaft => true,
             _ => false,
         };
+    }
+    // A siding cart: only in a niche walled in behind, so it seals nothing.
+    for i in 0..n {
+        let (x, y) = xy(i);
+        let c = w.c[i];
+        if c.flags & F_SIDING == 0 || c.flags & F_LANE != 0 || c.feat != Feature::Gallery {
+            continue;
+        }
+        let rock = |dx: i32, dy: i32| w.get(x + dx, y + dy).is_some_and(|o| o.feat == Feature::Rock);
+        let open = |dx: i32, dy: i32| w.get(x + dx, y + dy).is_some_and(|o| o.feat != Feature::Rock && o.flags & F_WATER == 0);
+        // Walled to the north (west), open to the south (east) and both ends.
+        let ok = |(bx, by): (i32, i32)| {
+            let (sx, sy) = (by.abs(), bx.abs());
+            (-1..=1).all(|a| rock(bx + sx * a, by + sy * a)) && open(-bx, -by) && open(sx, sy) && open(-sx, -sy)
+        };
+        if ok((0, -1)) || ok((-1, 0)) {
+            block[i] = true;
+        }
     }
     for i in 0..n {
         let (x, y) = xy(i);
@@ -747,6 +775,7 @@ fn finish(w: &mut Win, seed: u32) {
             match c.feat {
                 Feature::Collapse | Feature::Shaft => Tile::Rock,
                 Feature::Cavern | Feature::Pool if k % 3 == 0 => Tile::Rock,
+                Feature::Camp | Feature::Gallery => Tile::Rock,
                 _ => Tile::Stalagmite,
             }
         } else if c.flags & F_LANE == 0 && c.rail == 0 && k < 45 && !matches!(c.feat, Feature::Crypt | Feature::Exit) {
