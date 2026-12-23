@@ -29,7 +29,7 @@ scatter `spot` closure, the ground `paint` closure, `fen_reeds`).
 Uniform scatter everywhere but the tundra; swamp ground was plain grass.
 
 ## Now
-- Bases: Meadow .030, Forest .090, Rocky .016, Scrub .016, Desert .005,
+- Bases (`grove` floors: Forest .65, Swamp .5): Meadow .030, Forest .090, Rocky .016, Scrub .016, Desert .005,
   Tundra .055 (stands), Swamp .065. `grove` noise (freq .075 per grid
   cell, floor 0.30-0.35 so open country is never bare) gives copses in open country, glades in woods, oases in desert.
 - Models per biome: Forest conifer/broadleaf/birch/pine; Meadow
@@ -49,9 +49,13 @@ Uniform scatter everywhere but the tundra; swamp ground was plain grass.
   noisy 0-5 tile margin. It used to cover the whole tile gate (up to 121
   square), which painted a straight-edged, treeless desert or scrub
   square into a forest round a town. Test: `town_biome_stops_at_its_margin`.
-- Still clear of trees by design: the home village zone, road verges
-  (`roads::clears_tree`, about 3.3-4.2 tiles), farms (`farms::clears`)
-  and entrance clearings.
+- Also thinned it: forest glade floor raised (grove floor .65), road
+  tree clearance cut to 2.9-3.7 tiles (just past the 2.8 verge), and
+  the gaps between lake-ring stands keep 0.6 of the land's density.
+- Still clear by design: home village zone, road verges, farms
+  (`farms::clears`), entrance clearings. The test compares open forest
+  land near settlements against forest far away: 9.4% vs 17.2% tree
+  tiles (seed DEADBEEF), asserted >= 0.5x. Rest of the gap not traced.
 
 ## Checks
 - `land_and_water_are_unchanged` (iso/shore.rs) pins walkability; tree
