@@ -16,6 +16,10 @@ use std::time::Instant;
 const FLOOR: f32 = 0.52;
 /// Beyond this many tiles from the player faces drop to half the rows.
 const LOD_FAR: f32 = 20.0;
+/// Height a front wall keeps over the sight line to the floor behind it.
+const FRONT: f32 = 0.55;
+/// How far behind a wall (cells each way) open ground pulls it down.
+const BEHIND: i32 = 6;
 
 pub(super) fn is_rock(t: Tile) -> bool {
     matches!(t, Tile::CaveWall | Tile::OreRock | Tile::Stalactite)
@@ -230,7 +234,20 @@ fn corner(e: &Env, cx: i32, cz: i32) -> Corner {
         + 0.45 * r01(wx, wz, 0x3C04)
         + if n == 4 { 0.4 * fbm(fx * 0.37, fz * 0.37, 0x3C05, 2) } else { 0.0 };
     let full = top;
-    let top = top.min(cap(x, z).max(FLOOR + 0.08));
+    // Front walls: with open ground close behind (away from the eye) rock
+    // stands only so high that the floor there, and a figure or a cart on
+    // it, still shows. Galleries read along their length, not just round
+    // the player.
+    let mut front = f32::MAX;
+    'behind: for d in 0..BEHIND * 2 - 1 {
+        for i in (d - BEHIND + 1).max(0)..=d.min(BEHIND - 1) {
+            if !is_rock((e.tile)(cx - 1 - i, cz - 1 - (d - i))) {
+                front = FLOOR + FRONT + 0.674 * (1 + d) as f32 * std::f32::consts::FRAC_1_SQRT_2;
+                break 'behind;
+            }
+        }
+    }
+    let top = top.min(front).min(cap(x, z).max(FLOOR + 0.08));
     Corner { x, z, top, full, ox, oz, wx, wz }
 }
 
