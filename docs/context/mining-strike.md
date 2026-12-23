@@ -36,5 +36,6 @@
 - Method: `mining_still` in a release test build (LTO off, 16 CGUs), panel 750x672 px; first
   draw, worker bake time, best of 20 cached frames, best of 5 on a 1-thread pool; phases in
   `PROF`. Host: 8 cores shared with parallel agent builds; load average logged per run.
-- See the latest numbers in the commit message that last touched this file; they are upper
-  bounds on a loaded host, not idle-machine figures.
+- 2026-12-23, load avg ~19-20 (upper bounds): first draw 85-123 ms (was 290-545 ms when the bake
+  shared the global pool); worker bake 0.5-0.8 s; cached frame best of 20: 14.6-29.7 ms
+  (idle, mid, impact, cracked, pop); tonemap dominates (~15 ms on one thread). Not measured idle.
