@@ -359,6 +359,11 @@ pub(crate) fn table(id: &str) -> Option<Jump> {
             s("a road bend with its fence, noon", &[Go(Road(Bend::Bend)), Hour(12.0)]),
             s("a hamlet palisade at dusk (no bright slots)", &[Go(Hamlet), Hour(18.5)]),
         ]),
+        "w-shore" => j!(&[
+            s("a lake village shore, noon", &[Go(LakeVillage), Hour(12.0)]),
+            s("a river bank at the nearest bridge", &[Go(Bridge), Hour(12.0)]),
+            s("the same bank at dusk", &[Go(Bridge), Hour(18.5)]),
+        ]),
         "w-bridge-style" => j!(&[
             s("the nearest bridge, noon", &[Go(Bridge), Hour(12.0)]),
             s("the nearest bridge, dusk", &[Go(Bridge), Hour(18.5)]),
