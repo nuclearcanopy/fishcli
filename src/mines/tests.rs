@@ -141,3 +141,46 @@ fn the_plan_is_the_same_from_any_side() {
     }
     assert!(a == b);
 }
+
+/// ASCII plan of the mines round `FISHCLI_AT=x,y` (default 0,0), for looking at.
+#[test]
+#[ignore]
+fn dump_plan() {
+    let seed = std::env::var("FISHCLI_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or(0xDEAD_BEEF);
+    let at: Vec<i32> = std::env::var("FISHCLI_AT").unwrap_or_else(|_| "0,0".into()).split(',').map(|t| t.trim().parse().unwrap()).collect();
+    let t0 = std::time::Instant::now();
+    for r in 0..16 {
+        let _ = build(100 + r % 4, 100 + r / 4, seed);
+    }
+    eprintln!("region build: {:.2} ms each", t0.elapsed().as_secs_f64() * 1000.0 / 16.0);
+    let w = mines(seed);
+    for y in at[1] - 40..at[1] + 40 {
+        let row: String = (at[0] - 80..at[0] + 80)
+            .map(|x| {
+                let t = w.get(x, y);
+                match t {
+                    Tile::CaveWall => match feature_at(x, y, seed) {
+                        _ if [(1, 0), (-1, 0), (0, 1), (0, -1)].iter().all(|(dx, dy)| !w.get(x + dx, y + dy).walkable()) => ' ',
+                        _ => '#',
+                    },
+                    Tile::OreRock => '*',
+                    Tile::Stalactite => '^',
+                    Tile::Stalagmite => 'i',
+                    Tile::Rock => 'o',
+                    Tile::MineralWater => '~',
+                    Tile::MineExit => 'E',
+                    Tile::LandmarkWall => 'X',
+                    _ if rail_at(x, y, seed).is_some() => '=',
+                    _ if timber_at(x, y, seed).is_some() => '+',
+                    _ => match feature_at(x, y, seed) {
+                        Feature::Camp => 'c',
+                        Feature::Junction => 'j',
+                        Feature::Grotto => 'g',
+                        _ => '.',
+                    },
+                }
+            })
+            .collect();
+        println!("{row}");
+    }
+}

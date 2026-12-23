@@ -146,6 +146,7 @@ pub fn hub(rx: i32, ry: i32, seed: u32) -> Hub {
 }
 
 /// Hubs of every region within `r` tiles of (x, y).
+#[allow(dead_code)] // for the render facets
 pub fn hubs_near(x: i32, y: i32, r: i32, seed: u32) -> Vec<Hub> {
     let (a0, a1) = ((x - r).div_euclid(REGION) - 1, (x + r).div_euclid(REGION) + 1);
     let (b0, b1) = ((y - r).div_euclid(REGION) - 1, (y + r).div_euclid(REGION) + 1);
@@ -427,6 +428,21 @@ fn lay(w: &mut Win, p: &[(i32, i32)], f: Feature, wide: bool, rails: Option<(usi
                 }
             }
         }
+        // Now and then a gallery widens into a niche to one side: room
+        // for a cart, a tool rack or a lamp.
+        if wide && i % 11 == 5 && i + 1 < p.len() && i > 0 {
+            let k = h(x, y, seed, 0x41B0_0010);
+            if k % 2 == 0 {
+                let (dx, dy) = (p[i + 1].0 - p[i - 1].0, p[i + 1].1 - p[i - 1].1);
+                if dx == 0 || dy == 0 {
+                    let s = if (k >> 1) % 2 == 0 { 1 } else { -1 };
+                    let (px, py) = (dy.signum() * s, dx.signum() * s);
+                    for a in -1..=1 {
+                        w.open(x + px * 2 + dx.signum() * a, y + py * 2 + dy.signum() * a, f);
+                    }
+                }
+            }
+        }
         w.flag(x, y, F_LANE);
         let prev = if i > 0 { Some(p[i - 1]) } else { None };
         let next = p.get(i + 1).copied();
@@ -470,7 +486,10 @@ fn link(w: &mut Win, a: &Hub, b: &Hub, k: u32, seed: u32) {
         }
         LinkKind::Gallery => {
             let p = straight_path(pa, pb, k);
-            lay(w, &p, Feature::Gallery, true, Some((0, p.len())), true, seed);
+            // Two in three galleries still carry track; the rest are
+            // older workings stripped of it.
+            let rails = ((k >> 12) % 3 != 0).then_some((0, p.len()));
+            lay(w, &p, Feature::Gallery, true, rails, true, seed);
         }
         LinkKind::Collapse => {
             let p = straight_path(pa, pb, k);
@@ -819,7 +838,19 @@ pub fn feature_at(x: i32, y: i32, seed: u32) -> Feature {
 /// Rail connections on a haulage centre line: 1 N (-y), 2 E (+x), 4 S
 /// (+y), 8 W (-x). A lone end has one bit.
 pub fn rail_at(x: i32, y: i32, seed: u32) -> Option<u8> {
-    let r = cell(x, y, seed).rail;
+    // A gallery run through the crypt hall stops at the crypt walls.
+    let wall = |x: i32, y: i32| crate::world::mines_crypt_at(x, y).is_some_and(|t| t != Tile::CaveFloor && t != Tile::LandmarkDoor);
+    if wall(x, y) {
+        return None;
+    }
+    let mut r = cell(x, y, seed).rail;
+    if in_crypt_hall(x, y) {
+        for (bit, dx, dy) in [(1u8, 0, -1), (2, 1, 0), (4, 0, 1), (8, -1, 0)] {
+            if r & bit != 0 && wall(x + dx, y + dy) {
+                r &= !bit;
+            }
+        }
+    }
     (r != 0).then_some(r)
 }
 
@@ -833,6 +864,12 @@ pub fn timber_at(x: i32, y: i32, seed: u32) -> Option<bool> {
 /// A centre line every route keeps clear (nothing may be placed on it).
 pub fn lane_at(x: i32, y: i32, seed: u32) -> bool {
     cell(x, y, seed).flags & F_LANE != 0
+}
+
+/// A wall cell facing a crystal grotto: its ore is a gem
+/// (`mining::ore_at_vein`).
+pub fn grotto_wall(x: i32, y: i32, seed: u32) -> bool {
+    [(1, 0), (-1, 0), (0, 1), (0, -1)].iter().any(|(dx, dy)| feature_at(x + dx, y + dy, seed) == Feature::Grotto)
 }
 
 #[cfg(test)]

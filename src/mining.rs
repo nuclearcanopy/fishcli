@@ -79,6 +79,17 @@ fn hash3(x: i32, y: i32, dim: u32, seed: u32) -> u32 {
 /// dimension + world seed · the same vein always yields the same ore.
 pub fn ore_at_vein(x: i32, y: i32, dim: Dimension, seed: u32) -> &'static OreDef {
     let h = hash3(x, y, dim as u32, seed);
+    // A crystal grotto's walls are gems.
+    if dim == Dimension::Mines && crate::mines::grotto_wall(x, y, seed) {
+        const GEMS: [(usize, u32); 6] = [(2, 30), (4, 28), (6, 14), (7, 12), (8, 11), (9, 5)];
+        let mut pick = h % GEMS.iter().map(|g| g.1).sum::<u32>();
+        for (idx, w) in GEMS {
+            if pick < w {
+                return &ORES[idx];
+            }
+            pick -= w;
+        }
+    }
     // Weighted lookup: commons (copper, iron) most likely; diamond rare.
     let weights: [(usize, u32); 10] = [
         (0, 30), // copper

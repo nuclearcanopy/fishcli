@@ -1453,7 +1453,7 @@ fn atlantis_satellite_city(x: i32, y: i32) -> Option<Tile> {
 
 /// The Crypt in the Mines. 11x7 rectangle around (0, 0), interior dotted
 /// with tombstones. Door at south. A smaller secondary crypt sits east.
-fn mines_crypt_at(x: i32, y: i32) -> Option<Tile> {
+pub(crate) fn mines_crypt_at(x: i32, y: i32) -> Option<Tile> {
     // Second crypt · east of central, smaller (7x5)
     let sx = x - 22;
     let sy = y;
@@ -6045,21 +6045,7 @@ fn cave_open_at(x: i32, y: i32, seed: u32) -> bool {
     v + jitter > -0.2
 }
 
-/// True when (x,y) is a mines wall (closed) cell that touches at least one
-/// open cell. Ores spawn only here so they hug the borders of wall masses.
-fn is_mines_wall_margin(x: i32, y: i32, seed: u32) -> bool {
-    if cave_open_at(x, y, seed) {
-        return false;
-    }
-    for (dx, dy) in [(-1, 0), (1, 0), (0, -1), (0, 1)] {
-        if cave_open_at(x + dx, y + dy, seed) {
-            return true;
-        }
-    }
-    false
-}
-
-/// Same idea as `is_mines_wall_margin` but for the inferno's cave_open noise.
+/// A closed cell of the inferno's cave noise that touches an open one.
 fn is_inferno_wall_margin(x: i32, y: i32, seed: u32) -> bool {
     if cave_open_at(x, y, seed) {
         return false;
@@ -6070,14 +6056,6 @@ fn is_inferno_wall_margin(x: i32, y: i32, seed: u32) -> bool {
         }
     }
     false
-}
-
-fn mineral_pool_at(x: i32, y: i32, seed: u32) -> bool {
-    let fx = x as f32;
-    let fy = y as f32;
-    let s = (fx * 0.18 + fy * 0.15 + (seed as f32 * 0.0011)).sin();
-    let t = (fx * 0.09 - fy * 0.22 + (seed as f32 * 0.0013)).cos();
-    s + t > 1.4
 }
 
 /// Lava pockets in the inferno: noticeably more common than mineral pools.
