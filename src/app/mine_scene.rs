@@ -390,7 +390,7 @@ mod tests {
         let ore = std::env::var("FISHCLI_MINE_ORE").unwrap_or("gold".into());
         let ore = crate::mining::ore_by_name(&ore).unwrap();
         let mut a = crate::app::menus_test::app();
-        let mut m = crate::mining::Mining::with(11, 4, a.world.dim, ore, 5, 20);
+        let mut m = crate::mining::Mining::with(11, 4, a.world.dim, ore, ore.min_pickaxe_tier, 20);
         let s = &mut m.act;
         for _ in 0..13 {
             s.tick();
@@ -456,6 +456,18 @@ mod tests {
             best = best.min(t0.elapsed().as_secs_f64() * 1000.0);
         }
         println!("frame {best:.1} ms best of 20 at {w}x{h}");
+        println!("phases {:?}", crate::mine_action_art::PROF.lock().unwrap());
+        // One core, so the figure means something on a busy machine.
+        let pool = rayon::ThreadPoolBuilder::new().num_threads(1).build().unwrap();
+        let mut one = f64::MAX;
+        for _ in 0..5 {
+            let _ = crate::app::menus_test::draw(&mut a, 150, 49);
+            let p = crate::kitty::take_panel().unwrap();
+            let t0 = std::time::Instant::now();
+            pool.install(|| (p.draw)(&mut px, w, h));
+            one = one.min(t0.elapsed().as_secs_f64() * 1000.0);
+        }
+        println!("frame {one:.1} ms best of 5 on one thread; phases {:?}", crate::mine_action_art::PROF.lock().unwrap());
         let f = std::fs::File::create(&out).unwrap();
         let mut e = png::Encoder::new(std::io::BufWriter::new(f), w as u32, h as u32);
         e.set_color(png::ColorType::Rgba);

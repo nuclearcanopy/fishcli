@@ -45,6 +45,12 @@ fn rot(v: V3, k: V3, ang: f32) -> V3 {
     let (s, c) = ang.sin_cos();
     add(add(mul(v, c), mul(cross(k, v), s)), mul(k, dot(k, v) * (1.0 - c)))
 }
+/// x^n for the specular lobe, cheaply: (1 - n(1-x)/4)^4.
+fn spow(x: f32, n: f32) -> f32 {
+    let t = (1.0 - n * (1.0 - x) * 0.25).max(0.0);
+    let t2 = t * t;
+    t2 * t2
+}
 fn smooth(a: f32, b: f32, x: f32) -> f32 {
     let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
@@ -126,7 +132,10 @@ fn voronoi(x: f32, y: f32, sc: f32, s: u32) -> Cell {
 const Z0: f32 = 10.0;
 const ZB: f32 = 15.0;
 const FLOOR: f32 = -3.3;
-const CHUNK_CELL: f32 = 1.05;
+const CHUNK_CELL: f32 = 1.3;
+const DOME: f32 = 3.4;
+/// Pick spike length from head centre to tip.
+const SPIKE: f32 = 1.15;
 
 /// Everything the picture shows, copied out of the game state.
 #[derive(Clone)]
@@ -184,8 +193,8 @@ impl Shape {
         let r = |k: u32| hf(k as i32, 7, seed) * 6.283;
         Shape {
             rx,
-            ry: 3.3,
-            cy: 0.05,
+            ry: 3.45,
+            cy: -0.1,
             g: rx * 0.74,
             ph: [r(1), r(2), r(3), r(4)],
             vy0: 0.25 + (hf(9, 9, seed) - 0.5) * 0.6,
@@ -209,10 +218,9 @@ impl Shape {
         let ex = x / self.rx;
         let ey = (y - self.cy) / self.ry;
         // The base flattens where it sits on the floor.
-        let ey = if ey < 0.0 { ey * (1.0 + 0.25 * (-ey)) } else { ey };
         let a = ey.atan2(ex);
         let q = (ex * ex + ey * ey) / self.rim(a).powi(2);
-        (q, 2.4 * (1.0 - q).max(0.0).powf(0.6))
+        (q, DOME * (1.0 - q).max(0.0).powf(0.42))
     }
     fn gx(&self, m: f32) -> f32 {
         -self.g + 2.0 * self.g * m
@@ -222,14 +230,17 @@ impl Shape {
 /// The relief at a face point, before any damage.
 fn height(s: &Shape, x: f32, y: f32) -> (f32, Cell) {
     let (_q, dome) = s.dome(x, y);
-    let c = voronoi(x, y, CHUNK_CELL, s.seed);
+    // Warped cells, so the facets are not a honeycomb.
+    let wx = x + 0.6 * (fbm(x * 0.7, y * 0.7, s.seed ^ 0x3A, 2) - 0.5);
+    let wy = y + 0.6 * (fbm(x * 0.7 + 5.0, y * 0.7, s.seed ^ 0x3B, 2) - 0.5);
+    let c = voronoi(wx, wy, CHUNK_CELL, s.seed);
     let gxr = hf(c.id as i32, 1, s.seed) - 0.5;
     let gyr = hf(c.id as i32, 2, s.seed) - 0.5;
     let off = (hf(c.id as i32, 3, s.seed) - 0.5) * 0.3;
-    let taper = (dome / 2.4).sqrt();
-    let plane = (0.7 * gxr * (x - c.c.0) + 0.7 * gyr * (y - c.c.1) + off) * taper;
-    let groove = -0.13 * (1.0 - smooth(0.0, 0.1, c.f2 - c.f1)) * taper;
-    let grain = 0.07 * fbm(x * 2.6, y * 2.6, s.seed ^ 0x77, 3) + 0.02 * vnoise(x * 11.0, y * 11.0, s.seed);
+    let taper = (dome / DOME).sqrt();
+    let plane = (0.55 * gxr * (wx - c.c.0) + 0.55 * gyr * (wy - c.c.1) + off) * taper;
+    let groove = -0.04 * (1.0 - smooth(0.0, 0.05, c.f2 - c.f1)) * taper;
+    let grain = 0.35 * fbm(x * 0.9, y * 0.9, s.seed ^ 0x71, 3) + 0.09 * fbm(x * 3.1, y * 3.1, s.seed ^ 0x77, 3) + 0.02 * vnoise(x * 13.0, y * 13.0, s.seed);
     (dome + plane + groove + grain, c)
 }
 
@@ -259,6 +270,9 @@ struct Base {
     shape: Shape,
     f: f32,
     px: Vec<Px>,
+    /// Undamaged relief and back wall under the steady lights at full
+    /// flicker, occlusion applied.
+    lit: Vec<V3>,
     /// Chunk candidates: cell key and centre, on or by the vein.
     cand: Vec<(u16, f32, f32)>,
 }
@@ -284,7 +298,7 @@ fn build_base(w: i32, h: i32, seed: u32, gem: bool) -> Base {
     let (cx, cy) = (w as f32 * 0.5, h as f32 * 0.47);
     let half_w = (w as f32 * 0.5) / f * Z0;
     let shape = Shape::new(seed, half_w);
-    let nug_sc = if gem { 0.3 } else { 0.24 };
+    let nug_sc = if gem { 0.34 } else { 0.3 };
     let px: Vec<Px> = (0..h)
         .into_par_iter()
         .flat_map_iter(|py| {
@@ -304,7 +318,7 @@ fn build_base(w: i32, h: i32, seed: u32, gem: bool) -> Base {
                     let peb = (1.0 - smooth(0.0, 0.12, pebble.f1 * 0.6)) * 0.0
                         + smooth(0.02, 0.06, pebble.f2 - pebble.f1) * 0.5;
                     let v = 0.55 + 0.5 * g + 0.25 * peb * hf(pebble.id as i32, 5, seed);
-                    p.alb = mul([0.16, 0.13, 0.10], v);
+                    p.alb = mul([0.10, 0.085, 0.07], v);
                     p.h = 0.08 * peb;
                 } else {
                     p.mat = 0;
@@ -312,7 +326,7 @@ fn build_base(w: i32, h: i32, seed: u32, gem: bool) -> Base {
                     let (wx, wy) = (x * ZB / Z0, y * ZB / Z0);
                     let strata = (wy * 1.3 + 0.8 * fbm(wx * 0.3, wy * 0.3, seed ^ 3, 3)).sin() * 0.5 + 0.5;
                     let g = fbm(wx * 0.9, wy * 0.9, seed ^ 0x45, 4);
-                    p.alb = mul(lerp([0.10, 0.09, 0.085], [0.15, 0.12, 0.10], strata), 0.6 + 0.8 * g);
+                    p.alb = mul(lerp([0.07, 0.065, 0.06], [0.11, 0.09, 0.075], strata), 0.6 + 0.8 * g);
                     p.h = 1.2 * g;
                 }
                 // Rock, with a soft silhouette.
@@ -328,14 +342,16 @@ fn build_base(w: i32, h: i32, seed: u32, gem: bool) -> Base {
                     let tone = 0.8 + 0.4 * hf(c.id as i32, 4, seed);
                     let fleck = if hf(pxx, py, seed ^ 0xF1) > 0.985 { 1.8 } else { 1.0 };
                     let m = fbm(x * 1.7, y * 1.7, seed ^ 0x12, 3);
-                    let rock = lerp([0.13, 0.12, 0.115], [0.19, 0.16, 0.13], m);
+                    let rock = lerp([0.11, 0.10, 0.10], [0.20, 0.17, 0.14], m);
                     p.alb = mul(rock, tone * fleck);
                     let wv = shape.vw(x);
                     let dv = (y - shape.vy(x)).abs() / wv;
                     // The vein thins out towards the rock's edge.
                     p.dv = dv / (1.0 - q).max(0.05).sqrt().min(1.0);
-                    let n = voronoi(x + 7.0, y, nug_sc, seed ^ 0xABC);
-                    p.nug = (1.0 - n.f1 / (nug_sc * 0.62)).max(0.0);
+                    let wn = 0.25 * fbm(x * 2.0, y * 2.0, seed ^ 0xA0, 2);
+                    let n = voronoi(x + 7.0 + wn, y + wn, nug_sc, seed ^ 0xABC);
+                    let keep = hf(n.id as i32, 11, seed) > 0.35;
+                    p.nug = if keep { (1.0 - n.f1 / (nug_sc * 0.7)).max(0.0) } else { 0.0 };
                     p.nv = hf(n.id as i32, 9, seed);
                 }
                 p
@@ -355,7 +371,30 @@ fn build_base(w: i32, h: i32, seed: u32, gem: bool) -> Base {
             }
         }
     }
-    Base { key: (w, h, seed, gem), shape, f, px, cand }
+    let du = Z0 / f;
+    let lights = lights_at(1.0);
+    let lit: Vec<V3> = (0..(w * h) as usize)
+        .into_par_iter()
+        .map(|i| {
+            let p = &px[i];
+            let (pxx, py) = ((i as i32 % w) as f32, (i as i32 / w) as f32);
+            let x = (pxx + 0.5 - cx) * du;
+            let y = -(py + 0.5 - cy) * du;
+            if p.mat != 2 {
+                return bg(&lights, x, y, p);
+            }
+            let at = |dx: i32, dy: i32| {
+                let (qx, qy) = ((i as i32 % w + dx).clamp(0, w - 1), (i as i32 / w + dy).clamp(0, h - 1));
+                let q = &px[(qy * w + qx) as usize];
+                if q.mat == 2 { q.h * q.cov } else { 0.0 }
+            };
+            let nn = norm([-(at(1, 0) - at(-1, 0)) / (2.0 * du), (at(0, 1) - at(0, -1)) / (2.0 * du), -1.0]);
+            let z = Z0 - p.h;
+            let m = Mat { alb: p.alb, spec: 0.08, shin: 14.0, metal: false, emit: [0.0; 3] };
+            mul(shade(&lights, [x * z / Z0, y * z / Z0, z], nn, &m), 0.55 + 0.45 * smooth(0.0, 0.1, p.edge))
+        })
+        .collect();
+    Base { key: (w, h, seed, gem), shape, f, px, lit, cand }
 }
 
 // ---- lights and shading ------------------------------------------------
@@ -378,6 +417,32 @@ struct Mat {
     emit: V3,
 }
 
+/// The steady lights: the player's lantern (scaled by its flicker), a
+/// cold rim from behind the rock, a little ambient.
+fn lights_at(flick: f32) -> Lights {
+    Lights {
+        lantern: ([-3.4, -1.6, 5.0], mul([1.0, 0.62, 0.32], 7.0 * flick)),
+        flash: None,
+        glow: None,
+        rim_d: norm([0.75, 0.45, 0.6]),
+        rim_c: [0.05, 0.09, 0.17],
+        amb: [0.012, 0.014, 0.022],
+    }
+}
+
+/// What the impact flash and nugget glow add on top of the steady lights.
+fn extra(l: &Lights, p: V3, n: V3, m: &Mat) -> V3 {
+    let v = norm(mul(p, -1.0));
+    let mut c = [0.0; 3];
+    if let Some((fp, fc)) = l.flash {
+        c = add(c, point(p, n, v, fp, fc, m, 0.9));
+    }
+    if let Some((gp, gc)) = l.glow {
+        c = add(c, point(p, n, v, gp, gc, m, 0.5));
+    }
+    c
+}
+
 fn point(p: V3, n: V3, v: V3, lp: V3, lc: V3, m: &Mat, k: f32) -> V3 {
     let ld = sub(lp, p);
     let d2 = dot(ld, ld);
@@ -385,9 +450,9 @@ fn point(p: V3, n: V3, v: V3, lp: V3, lc: V3, m: &Mat, k: f32) -> V3 {
     let ndl = dot(n, l).max(0.0);
     let att = 1.0 / (1.0 + d2 * k);
     let mut c = mul(had(m.alb, lc), ndl * att);
-    if m.spec > 0.0 && ndl > 0.0 {
+    if m.spec > 0.12 && ndl > 0.0 {
         let hv = norm(add(l, v));
-        let s = dot(n, hv).max(0.0).powf(m.shin) * m.spec * att;
+        let s = spow(dot(n, hv).max(0.0), m.shin) * m.spec * att;
         let sc = if m.metal { had(lc, add(mul(m.alb, 1.4), [0.08; 3])) } else { lc };
         c = add(c, mul(sc, s));
     }
@@ -397,7 +462,7 @@ fn point(p: V3, n: V3, v: V3, lp: V3, lc: V3, m: &Mat, k: f32) -> V3 {
 fn shade(l: &Lights, p: V3, n: V3, m: &Mat) -> V3 {
     let v = norm(mul(p, -1.0));
     let mut c = mul(had(l.amb, m.alb), 0.6 + 0.4 * n[1].max(0.0));
-    c = add(c, point(p, n, v, l.lantern.0, l.lantern.1, m, 0.045));
+    c = add(c, point(p, n, v, l.lantern.0, l.lantern.1, m, 0.14));
     if let Some((fp, fc)) = l.flash {
         c = add(c, point(p, n, v, fp, fc, m, 0.9));
     }
@@ -406,9 +471,9 @@ fn shade(l: &Lights, p: V3, n: V3, m: &Mat) -> V3 {
     }
     let r = dot(n, l.rim_d).max(0.0);
     c = add(c, mul(had(m.alb, l.rim_c), r));
-    if m.spec > 0.0 {
+    if m.spec > 0.12 {
         let hv = norm(add(l.rim_d, v));
-        c = add(c, mul(l.rim_c, dot(n, hv).max(0.0).powf(m.shin) * m.spec * 0.6));
+        c = add(c, mul(l.rim_c, spow(dot(n, hv).max(0.0), m.shin) * m.spec * 0.6));
     }
     add(c, m.emit)
 }
@@ -581,9 +646,9 @@ fn stroke(buf: &mut [f32], w: i32, h: i32, a: (f32, f32), b: (f32, f32), wd: f32
 /// Pickaxe head metal by tier: iron, copper, steel, silver, gold.
 fn head_metal(tier: u32) -> V3 {
     match tier {
-        0 | 1 => [0.30, 0.30, 0.32],
+        0 | 1 => [0.45, 0.45, 0.47],
         2 => [0.80, 0.42, 0.26],
-        3 => [0.52, 0.54, 0.58],
+        3 => [0.62, 0.64, 0.68],
         4 => [0.85, 0.87, 0.92],
         _ => [0.95, 0.72, 0.30],
     }
@@ -594,13 +659,19 @@ fn target(b: &Base, m: f32) -> V3 {
     let x = b.shape.gx(m);
     let y = b.shape.vy(x);
     let (hh, _) = height(&b.shape, x, y);
-    [x, y, Z0 - hh - 0.05]
+    face3(x, y, hh + 0.05)
+}
+
+/// The 3D point of the relief at face coords (x, y), raised `hh`.
+fn face3(x: f32, y: f32, hh: f32) -> V3 {
+    let z = Z0 - hh;
+    [x * z / Z0, y * z / Z0, z]
 }
 
 /// Swing angle (radians up from the strike) `since` ticks after a blow,
 /// with the fraction of a tick `sub` for the ghosts.
 fn swing_angle(since: Option<f32>, hit: Option<Hit>, t: f32) -> f32 {
-    let raised = 1.05 + 0.03 * (t * 0.25).sin();
+    let raised = RAISED + 0.03 * (t * 0.25).sin();
     let Some(s) = since else { return raised };
     let imp = IMPACT_TICK as f32;
     if s < imp {
@@ -618,24 +689,54 @@ fn swing_angle(since: Option<f32>, hit: Option<Hit>, t: f32) -> f32 {
 }
 
 /// The pickaxe at swing angle `ang`, struck at `tgt`, drawn into `tg`.
-fn draw_pick(tg: &mut Tgt, l: &Lights, tgt: V3, ang: f32, tier: u32, alpha: f32) {
-    let s = [tgt[0] * 0.25 + 3.4, -6.4, 5.2];
-    let d0 = sub(tgt, s);
-    let axis = norm(cross(d0, [0.0, 0.0, -1.0]));
-    // Raising turns the head up and towards the camera.
-    let test = rot(d0, axis, 0.5);
-    let sign = if test[2] < d0[2] { 1.0 } else { -1.0 };
-    let ang = ang * sign;
-    let u0 = norm(d0);
-    let mv0 = norm(cross(axis, u0));
-    let mv = if dot(mv0, [0.0, 0.0, 1.0]) * sign < 0.0 { mv0 } else { mul(mv0, -1.0) };
-    let mv = if mv[2] < 0.0 { mul(mv, -1.0) } else { mv };
-    let spike = 0.95;
-    let c = sub(tgt, mul(mv, spike));
+/// The pickaxe's frame for a strike at `tgt`: shoulder pivot, swing
+/// axis and raise sign, head centre, handle, motion and side directions.
+struct PickFrame {
+    s: V3,
+    /// Raise: axis and full angle from the strike to the raised pose.
+    axis: V3,
+    full: f32,
+    c: V3,
+    u: V3,
+    mv: V3,
+    side: V3,
+}
+
+/// `swing_angle` of the fully raised pickaxe.
+const RAISED: f32 = 1.05;
+
+fn pick_frame(tgt: V3) -> PickFrame {
+    let s = [tgt[0] * 0.3 + 1.9, -5.6, 4.2];
+    let d0 = norm(sub(tgt, s));
+    // The head moves into the rock across the handle, away from camera.
+    let side0 = norm(cross(d0, [0.0, 1.0, 0.0]));
+    let mut mv = norm(cross(side0, d0));
+    if mv[2] < 0.0 {
+        mv = mul(mv, -1.0);
+    }
+    let c = sub(tgt, mul(mv, SPIKE));
     let u = norm(sub(c, s));
     let mv = norm(sub(mv, mul(u, dot(mv, u))));
     let side = norm(cross(u, mv));
-    let tf = |p: V3| add(s, rot(sub(p, s), axis, ang));
+    // Raised: the head up near the top of the frame, over the shoulder.
+    let r = [0.9 + 0.3 * tgt[0], 2.6, 6.2];
+    let (di, dr) = (norm(sub(c, s)), norm(sub(r, s)));
+    let axis = norm(cross(di, dr));
+    let full = dot(di, dr).clamp(-1.0, 1.0).acos();
+    PickFrame { s, axis, full, c, u, mv, side }
+}
+
+impl PickFrame {
+    fn at(&self, p: V3, ang: f32) -> V3 {
+        add(self.s, rot(sub(p, self.s), self.axis, ang / RAISED * self.full))
+    }
+}
+
+fn draw_pick(tg: &mut Tgt, l: &Lights, tgt: V3, ang: f32, tier: u32, alpha: f32) {
+    let pf = pick_frame(tgt);
+    let PickFrame { s, c, u, mv, side, .. } = pf;
+    let tf = |p: V3| pf.at(p, ang);
+    let spike = SPIKE;
 
     // Handle: ash with a leather grip.
     let wood = Mat { alb: [0.42, 0.25, 0.12], spec: 0.15, shin: 12.0, metal: false, emit: [0.0; 3] };
@@ -667,7 +768,7 @@ fn draw_pick(tg: &mut Tgt, l: &Lights, tgt: V3, ang: f32, tier: u32, alpha: f32)
         let curve = 0.22 * (k / spike).powi(2);
         let cen = add(add(c, mul(mv, k)), mul(u, -curve));
         let taper = if k > 0.0 { (1.0 - k / spike).max(0.0).powf(0.8) } else { 0.75 + 0.25 * (1.0 + k / 0.62) };
-        let (tw, th) = (0.13 * taper + 0.008, 0.11 * taper + 0.008);
+        let (tw, th) = (0.17 * taper + 0.01, 0.15 * taper + 0.01);
         let tw = if k < -0.5 { tw * 1.4 } else { tw };
         let r = vec![
             tf(add(cen, mul(side, tw))),
@@ -807,12 +908,23 @@ fn cracks(b: &Base, bl: &Blow, idx: usize, grow: f32, deep: f32) -> Vec<((f32, f
     out
 }
 
+/// Phase times of the last `draw`, ms (stills print them).
+pub static PROF: Mutex<Vec<(&'static str, f32)>> = Mutex::new(Vec::new());
+
+fn lap(t0: &mut std::time::Instant, name: &'static str, v: &mut Vec<(&'static str, f32)>) {
+    v.push((name, t0.elapsed().as_secs_f32() * 1000.0));
+    *t0 = std::time::Instant::now();
+}
+
 /// Paint the scene into `out` (RGBA, `w` x `h`).
 pub fn draw(sc: &Scene, w: i32, h: i32, out: &mut [u8]) {
     if w < 8 || h < 8 {
         return;
     }
+    let mut t0 = std::time::Instant::now();
+    let mut prof = Vec::new();
     let b = base(w, h, sc.seed, sc.gem);
+    lap(&mut t0, "base", &mut prof);
     let n = (w * h) as usize;
     let t = sc.t as f32;
     let ore = srgb(sc.ore);
@@ -864,14 +976,7 @@ pub fn draw(sc: &Scene, w: i32, h: i32, out: &mut [u8]) {
         let bob = 0.06 * (t * 0.3).sin() * k;
         add(lerp(from, hover, k), [0.0, arc + bob, 0.0])
     });
-    let lights = Lights {
-        lantern: ([-4.2, -2.4, 3.2], mul([1.0, 0.66, 0.36], 9.0 * flick)),
-        flash,
-        glow: nug_at.map(|p| (p, mul(add(ore, [0.2; 3]), 2.5))),
-        rim_d: norm([0.75, 0.45, 0.6]),
-        rim_c: [0.08, 0.13, 0.22],
-        amb: [0.035, 0.04, 0.055],
-    };
+    let lights = Lights { flash, glow: nug_at.map(|p| (p, mul(add(ore, [0.2; 3]), 2.5))), ..lights_at(flick) };
 
     // Damage: broken chunks and crack strokes.
     let br = broken(&b, &sc.blows);
@@ -904,6 +1009,7 @@ pub fn draw(sc: &Scene, w: i32, h: i32, out: &mut [u8]) {
     let gem = sc.gem;
     let done_flash = td.map_or(0.0, |d| (1.0 - d / 14.0).max(0.0));
 
+    lap(&mut t0, "cracks", &mut prof);
     // Pass 1: the damaged relief and per-pixel material.
     let mut hf_ = vec![0.0f32; n];
     let mut ore_k = vec![0.0f32; n];
@@ -927,10 +1033,10 @@ pub fn draw(sc: &Scene, w: i32, h: i32, out: &mut [u8]) {
                         hh -= 0.55 * wall;
                         wv += 0.9 * wall;
                     }
-                    let thr = wv * (0.55 + 0.6 * p.nug);
-                    let k = smooth(thr + 0.12, thr - 0.12, p.dv);
+                    let thr = wv * (0.25 + 0.9 * p.nug);
+                    let k = smooth(thr + 0.1, thr - 0.1, p.dv) * smooth(0.0, 0.15, p.nug);
                     if k > 0.0 {
-                        let bump = if gem { 0.32 * p.nug.powf(0.7) } else { 0.16 * (p.nug * (2.0 - p.nug)).sqrt() };
+                        let bump = if gem { 0.3 * p.nug } else { 0.09 * (p.nug * (2.0 - p.nug)).sqrt() };
                         hh += k * bump;
                     }
                     ok[px] = k;
@@ -941,6 +1047,7 @@ pub fn draw(sc: &Scene, w: i32, h: i32, out: &mut [u8]) {
             }
         });
 
+    lap(&mut t0, "pass1", &mut prof);
     // Pass 2: normals off the relief, lit.
     let mut col = vec![[0.0f32; 3]; n];
     let mut zb = vec![f32::MAX; n];
@@ -960,6 +1067,28 @@ pub fn draw(sc: &Scene, w: i32, h: i32, out: &mut [u8]) {
                 let hd = hf_[(py + 1).min(h as usize - 1) * w as usize + px];
                 let x = (px as f32 + 0.5 - cx) * du;
                 let y = -(py as f32 + 0.5 - cy) * du;
+                let crk = ck[j];
+                let g = p.mat == 2 && gone[p.cell as usize] > 0;
+                let dw = ((x - weak.0).powi(2) + (y - weak.1).powi(2) * 2.2) / 0.16;
+                let calm = p.mat != 2
+                    || (p.cov >= 1.0 && !g && crk == 0.0 && p.dv > 1.9 * wm && (dw >= 9.0 || sc.done_at.is_some()));
+                if calm {
+                    let mut c = mul(b.lit[i], flick);
+                    if lights.flash.is_some() || lights.glow.is_some() {
+                        let (z, nn, m) = if p.mat == 2 {
+                            let gx = (hr - hl) / (2.0 * du);
+                            let gy = -(hd - hu) / (2.0 * du);
+                            (Z0 - hf_[j], norm([-gx, -gy, -1.0]), Mat { alb: p.alb, spec: 0.08, shin: 14.0, metal: false, emit: [0.0; 3] })
+                        } else {
+                            (p.z, [0.0, 0.7, -0.7], Mat { alb: p.alb, spec: 0.0, shin: 8.0, metal: false, emit: [0.0; 3] })
+                        };
+                        let k = if p.mat == 2 { 1.0 } else { fog(z) };
+                        c = add(c, mul(extra(&lights, [x * z / Z0, y * z / Z0, z], nn, &m), k));
+                    }
+                    crow[px] = c;
+                    zrow[px] = if p.mat == 2 { Z0 - hf_[j] } else { p.z };
+                    continue;
+                }
                 let (c, z) = match p.mat {
                     2 => {
                         let hh = hf_[j];
@@ -969,8 +1098,6 @@ pub fn draw(sc: &Scene, w: i32, h: i32, out: &mut [u8]) {
                         let gy = -(hd - hu) / (2.0 * du);
                         let nn = norm([-gx, -gy, -1.0]);
                         let k = ore_k[j];
-                        let crk = ck[j];
-                        let g = gone[p.cell as usize] > 0;
                         let mut alb = p.alb;
                         if g {
                             // Fresh break: paler, warmer stone.
@@ -981,7 +1108,7 @@ pub fn draw(sc: &Scene, w: i32, h: i32, out: &mut [u8]) {
                         alb = lerp(alb, add([0.30, 0.29, 0.27], mul(ore, 0.15)), mx * 0.7);
                         let mut m = Mat { alb, spec: 0.08 + 0.25 * mx, shin: 14.0, metal: false, emit: [0.0; 3] };
                         if k > 0.0 {
-                            let oc = mul(ore, 0.75 + 0.5 * p.nv);
+                            let oc = mul(ore, 0.5 + 0.35 * p.nv);
                             m.alb = lerp(m.alb, oc, k);
                             m.spec = lerp([m.spec, 0.0, 0.0], [if gem { 1.6 } else { 1.3 }, 0.0, 0.0], k)[0];
                             m.shin = if gem { 70.0 } else { 30.0 };
@@ -990,7 +1117,6 @@ pub fn draw(sc: &Scene, w: i32, h: i32, out: &mut [u8]) {
                             m.emit = mul(ore, k * (glow + 0.8 * done_flash));
                         }
                         // The weak point glows along its fissure.
-                        let dw = ((x - weak.0).powi(2) + (y - weak.1).powi(2) * 2.2) / 0.16;
                         if dw < 9.0 && sc.done_at.is_none() {
                             let e = (-dw).exp() * pulse * (0.35 + 0.65 * k.max(mx));
                             m.emit = add(m.emit, mul(add(mul(ore, 1.2), [0.35, 0.22, 0.08]), e));
@@ -1006,26 +1132,27 @@ pub fn draw(sc: &Scene, w: i32, h: i32, out: &mut [u8]) {
                         let ao = if g && gone[p.cell2 as usize] == 0 { ao * (0.5 + 0.5 * smooth(0.0, 0.2, p.edge)) } else { ao };
                         c = mul(c, ao);
                         if p.cov < 1.0 {
-                            let wall = bg(&lights, x, y, p, &b);
+                            let wall = bg(&lights, x, y, p);
                             c = lerp(wall, c, p.cov);
                         }
                         (c, if p.cov > 0.5 { z } else { p.z })
                     }
-                    _ => (bg(&lights, x, y, p, &b), p.z),
+                    _ => (bg(&lights, x, y, p), p.z),
                 };
                 crow[px] = c;
                 zrow[px] = z;
             }
         });
 
+    lap(&mut t0, "pass2", &mut prof);
     let mut tg = Tgt { w, h, col: &mut col, z: &mut zb, cx, cy, f };
 
     // Rubble: chunks breaking away, then lying on the floor.
-    let rock = Mat { alb: [0.2, 0.17, 0.15], spec: 0.1, shin: 10.0, metal: false, emit: [0.0; 3] };
+    let rock = Mat { alb: [0.12, 0.105, 0.095], spec: 0.2, shin: 10.0, metal: false, emit: [0.0; 3] };
     for (i, c) in br.iter().enumerate() {
         let s = (sc.t.saturating_sub(c.3 + IMPACT_TICK)) as f32 / 20.0;
         let (hh, _) = height(&b.shape, c.1, c.2);
-        let p0 = [c.1, c.2, Z0 - hh];
+        let p0 = face3(c.1, c.2, hh);
         let v = [(hf(i as i32, 1, sc.seed) - 0.5) * 2.0, 1.2, -1.8 - hf(i as i32, 2, sc.seed)];
         let rest_t = 0.9;
         let tt = s.min(rest_t);
@@ -1036,7 +1163,7 @@ pub fn draw(sc: &Scene, w: i32, h: i32, out: &mut [u8]) {
         }
         let spin = (norm([hf(i as i32, 4, sc.seed), 1.0, 0.3]), tt * 6.0 + i as f32);
         let m = Mat { alb: had(rock.alb, [1.0 + 0.2 * hf(i as i32, 6, sc.seed); 3]), ..rock };
-        draw_lump(&mut tg, &lights, p, 0.32, spin, sc.seed ^ i as u32, &m);
+        draw_lump(&mut tg, &lights, p, 0.24, spin, sc.seed ^ i as u32, &m);
         // A sliver of ore in the broken piece.
         draw_lump(&mut tg, &lights, add(p, [0.12, 0.12, -0.2]), 0.1, spin, sc.seed ^ 77 ^ i as u32, &Mat { alb: ore, spec: 1.0, shin: 30.0, metal: !gem, emit: mul(ore, 0.05) });
     }
@@ -1063,10 +1190,11 @@ pub fn draw(sc: &Scene, w: i32, h: i32, out: &mut [u8]) {
             }
             let ax = norm([r(4) - 0.5, r(5) - 0.5, 0.5]);
             let m = if r(6) > 0.7 { Mat { alb: ore, spec: 1.0, shin: 30.0, metal: !gem, emit: [0.0; 3] } } else { rock };
-            draw_lump(&mut tg, &lights, p, 0.05 + 0.07 * r(7), (ax, tt * 14.0), sc.seed ^ c as u32, &m);
+            draw_lump(&mut tg, &lights, p, 0.03 + 0.05 * r(7), (ax, tt * 14.0), sc.seed ^ c as u32, &m);
         }
     }
 
+    lap(&mut t0, "rubble", &mut prof);
     // The pickaxe: tracks the marker while raised, falls with ghosts.
     if sc.done_at.is_none_or(|d| sc.t < d + 8) {
         let (aim, hit) = match (last, since) {
@@ -1078,8 +1206,8 @@ pub fn draw(sc: &Scene, w: i32, h: i32, out: &mut [u8]) {
         let ang = swing_angle(sw, hit, t);
         if let Some(s) = sw {
             if s <= IMPACT_TICK as f32 {
-                for g in 1..=3 {
-                    let a0 = swing_angle(Some(s - g as f32 * 0.33), hit, t);
+                for g in 1..=2 {
+                    let a0 = swing_angle(Some(s - g as f32 * 0.4), hit, t);
                     draw_pick(&mut tg, &lights, tp, a0, sc.pick_tier, 0.22);
                 }
             }
@@ -1087,6 +1215,7 @@ pub fn draw(sc: &Scene, w: i32, h: i32, out: &mut [u8]) {
         draw_pick(&mut tg, &lights, tp, ang, sc.pick_tier, 1.0);
     }
 
+    lap(&mut t0, "pick", &mut prof);
     // The freed nugget, with any bonus ore or gem.
     if let (Some(p), Some(d)) = (nug_at, td) {
         let spin = t * 0.22;
@@ -1123,6 +1252,7 @@ pub fn draw(sc: &Scene, w: i32, h: i32, out: &mut [u8]) {
         }
     }
 
+    lap(&mut t0, "nugget", &mut prof);
     // Sparks and dust from recent blows.
     for (bi, bl) in sc.blows.iter().enumerate() {
         let s = sc.t as f32 - bl.tick as f32 - IMPACT_TICK as f32;
@@ -1165,33 +1295,37 @@ pub fn draw(sc: &Scene, w: i32, h: i32, out: &mut [u8]) {
         }
     }
 
-    // The lantern's own glow at the corner.
-    tg.glow(w as f32 * 0.02, h as f32 * 1.02, h as f32 * 0.25, mul([0.9, 0.55, 0.25], 0.18 * flick));
+    lap(&mut t0, "sparks", &mut prof);
 
     // Strike gauge across the bottom, lined up with the face.
     if sc.done_at.is_none() {
         gauge(&mut tg, sc, &b, ore, pulse);
     }
 
+    lap(&mut t0, "gauge", &mut prof);
     // Vignette and tonemap.
     let lut = tone_lut();
     out.par_chunks_mut(w as usize * 4).enumerate().for_each(|(py, row)| {
         let vy = (py as f32 / h as f32 - 0.5) * 2.0;
         for px in 0..w as usize {
             let vx = (px as f32 / w as f32 - 0.5) * 2.0;
-            let vg = (1.0 - 0.32 * (vx * vx * 0.7 + vy * vy)).max(0.0);
+            let vg = (1.0 - 0.45 * (vx * vx * 0.6 + vy * vy)).max(0.0);
             let c = col[py * w as usize + px];
             for k in 0..3 {
-                let v = (c[k] * vg * 2.2).clamp(0.0, 15.99);
+                let v = (c[k] * vg * 1.8).clamp(0.0, 15.99);
                 row[px * 4 + k] = lut[(v * 256.0) as usize];
             }
             row[px * 4 + 3] = 255;
         }
     });
+    lap(&mut t0, "tone", &mut prof);
+    if let Ok(mut g) = PROF.lock() {
+        *g = prof;
+    }
 }
 
 /// Back wall or floor, lit.
-fn bg(l: &Lights, x: f32, y: f32, p: &Px, _b: &Base) -> V3 {
+fn bg(l: &Lights, x: f32, y: f32, p: &Px) -> V3 {
     let z = p.z;
     let pp = [x * z / Z0, y * z / Z0, z];
     let n = if p.mat == 1 { norm([0.0, 1.0, -0.15 - p.h]) } else { norm([(p.h - 0.6) * 0.5, 0.15, -1.0]) };
@@ -1202,7 +1336,12 @@ fn bg(l: &Lights, x: f32, y: f32, p: &Px, _b: &Base) -> V3 {
         let k = smooth(1.2, 0.0, (z - Z0).abs()) * smooth(3.0, 0.5, x.abs() * z / Z0 / 1.5);
         c = mul(c, 1.0 - 0.6 * k);
     }
-    c
+    mul(c, fog(z))
+}
+
+/// Darkness swallowing the far cave.
+fn fog(z: f32) -> f32 {
+    (-(z - 7.0).max(0.0) * 0.2).exp()
 }
 
 fn gauge(tg: &mut Tgt, sc: &Scene, b: &Base, ore: V3, pulse: f32) {
@@ -1295,6 +1434,22 @@ mod tests {
         let lit = px.chunks(4).filter(|p| p[0] as u32 + p[1] as u32 + p[2] as u32 > 120).count();
         assert!(lit > 200, "{lit}");
         assert!(px.chunks(4).all(|p| p[3] == 255));
+    }
+
+    #[test]
+    fn mine_art_pick_head_is_on_screen() {
+        let (w, h) = (750.0f32, 672.0f32);
+        let b = build_base(750, 672, 7, false);
+        for m in [0.0, 0.5, 1.0] {
+            let tgt = target(&b, m);
+            let pf = pick_frame(tgt);
+            for ang in [0.0, 0.6, 1.05] {
+                let p = pf.at(pf.c, ang);
+                let (x, y) = (w * 0.5 + b.f * p[0] / p[2], h * 0.47 - b.f * p[1] / p[2]);
+                println!("m {m} ang {ang}: head {p:?} -> ({x:.0}, {y:.0})");
+                assert!(p[2] > 0.5 && (0.0..w).contains(&x) && (0.0..h).contains(&y), "m {m} ang {ang}: {p:?} ({x}, {y})");
+            }
+        }
     }
 
     #[test]
