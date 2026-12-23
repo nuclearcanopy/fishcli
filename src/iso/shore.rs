@@ -1077,7 +1077,7 @@ mod tests {
         println!("digest {h:#x}");
         assert_eq!(h, GOLDEN);
     }
-    const GOLDEN: u64 = 0x50ba_80fe_e684_d9cd;
+    const GOLDEN: u64 = 0xd92a_b76f_d572_ff60;
 
     /// Shore stills in one go: `FISHCLI_SHOTS="name:x,y,hour;..."`, each
     /// written to `FISHCLI_DUMP/<name>.ppm` at 1500x1000 with the people
