@@ -711,6 +711,9 @@ pub struct World {
     /// What the player took from each crop store, `(town, minute,
     /// units)`, for how full the renderer draws it.
     pub farm_taken: std::sync::Arc<Vec<((i32, i32), u64, u32)>>,
+    /// The faceless wandering the Mines, as the app last stepped them,
+    /// for the renderer (`iso/mine_life.rs`).
+    pub faceless: std::sync::Arc<Vec<(i32, i32)>>,
     /// Zero on the live world. On a `snapshot`, the cache generation it
     /// was taken at: once the live world moves on, this copy's view of
     /// chopped trees and chests may be stale, and it stops reading and
@@ -920,6 +923,7 @@ impl World {
             camp: Default::default(),
             farm_clock: 0.0,
             farm_taken: Default::default(),
+            faceless: Default::default(),
             frozen: 0,
         }
     }
@@ -941,6 +945,7 @@ impl World {
             camp: self.camp.clone(),
             farm_clock: self.farm_clock,
             farm_taken: self.farm_taken.clone(),
+            faceless: self.faceless.clone(),
             frozen: GET_GEN.load(std::sync::atomic::Ordering::Relaxed) & 0xFF_FFFF,
         }
     }

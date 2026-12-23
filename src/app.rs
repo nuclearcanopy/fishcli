@@ -6877,7 +6877,19 @@ impl App {
         None
     }
 
+    /// Hand the faceless to the renderer.
+    fn publish_faceless(&mut self) {
+        if self.world.faceless.as_slice() != self.faceless.as_slice() {
+            self.world.faceless = std::sync::Arc::new(self.faceless.clone());
+        }
+    }
+
     fn tick_faceless(&mut self) {
+        self.step_faceless();
+        self.publish_faceless();
+    }
+
+    fn step_faceless(&mut self) {
         if self.world.dim != crate::world::Dimension::Mines {
             self.faceless.clear();
             return;
@@ -6926,6 +6938,7 @@ impl App {
         let Some(idx) = idx else { return false };
         // Remove this faceless on encounter · they only appear once each.
         self.faceless.swap_remove(idx);
+        self.publish_faceless();
         let roll = crate::fish::next_rand_f32(&mut self.rng_state);
         if roll < 0.25 {
             // Blessing: +25% mining xp for 60 seconds. The friendly one
