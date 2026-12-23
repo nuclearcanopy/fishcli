@@ -19,7 +19,7 @@
 //! Below: the exit cell is a timbered ladderway going up into a shaft of
 //! daylight.
 
-use super::super::{jit, Light, Mesh, Site, V3, TAU};
+use super::super::{jit, Mesh, Site, V3, TAU};
 
 const TIMBER: [f32; 3] = [0.40, 0.28, 0.17];
 const IRON: [f32; 3] = [0.30, 0.29, 0.30];
@@ -476,6 +476,6 @@ where
             self.glow(gl, mx, y, mz, 0.02, day, a);
         }
         // The light the day throws into the cave round the foot.
-        t.light(Light::window(self.v(bx, 1.4, bz), [0.75, 0.72, 0.62], 3.0, (0.0, 0.0)));
+        self.emit(t, bx, 1.4, bz, [0.75, 0.72, 0.62], 3.0, 0.0);
     }
 }

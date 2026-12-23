@@ -314,7 +314,7 @@ fn on_rock(t: &Target, cam: &Cam, p: V3, tol: f32) -> Option<(f32, f32, f32)> {
 // ---- the pass ---------------------------------------------------------
 
 /// Draw the life of the mines into the finished props.
-pub(super) fn draw(env: &Env, t: &mut Target) {
+pub(super) fn draw(env: &Env, t: &mut Target, out: &mut super::mine_light::LightSet) {
     #[cfg(test)]
     if OFF.with(std::cell::Cell::get) {
         return;
@@ -326,7 +326,7 @@ pub(super) fn draw(env: &Env, t: &mut Target) {
     GLOW_HITS.with(|h| h.set(0));
     SITES.with(|c| {
         let s = c.borrow();
-        let p = Pass { env, ph: env.phase as f32, tops: RefCell::new(HashMap::new()), feet: RefCell::new(HashMap::new()) };
+        let p = Pass { env, ph: env.phase as f32, tops: RefCell::new(HashMap::new()), feet: RefCell::new(HashMap::new()), glows: RefCell::new(Vec::new()) };
         p.glow_worms(t, &s);
         p.fungi(t, &s);
         p.trickles(t, &s);
@@ -338,6 +338,7 @@ pub(super) fn draw(env: &Env, t: &mut Target) {
         p.grit(t);
         p.faceless(t);
         p.air(t);
+        p.lights(out);
     });
     #[cfg(test)]
     PASS_US.with(|c| c.set(t0.elapsed().as_secs_f64() * 1e6));
@@ -349,7 +350,15 @@ struct Pass<'a> {
     /// Face heights read off the frame, see `top`.
     tops: RefCell<HashMap<(i32, i32, bool), f32>>,
     feet: RefCell<HashMap<(i32, i32, bool), f32>>,
+    /// Glows that want a light of their own: position, colour, reach,
+    /// and a weight (eyes outrank worms).
+    glows: RefCell<Vec<(V3, [f32; 3], f32, f32)>>,
 }
+
+/// The most lights life adds to the frame. `Relight` and the murk keep
+/// the nearest `mine_light::CAP` of all lights, torches included, so life
+/// is kept to a handful near the eye.
+const LIGHTS: usize = 10;
 
 /// A face's height when the frame cannot say: a man's and a half.
 const WALL_H: f32 = 1.55;
@@ -368,6 +377,19 @@ impl Pass<'_> {
             Face::E => (x0 + 1.0 + out, z0 + u),
         };
         V3::new(fx, self.foot(w) + y, fz)
+    }
+
+    /// Hand the strongest nearby glows to the frame's lights, so the murk
+    /// keeps them (it fades drawn pixels, not lights) and they cast.
+    fn lights(&self, out: &mut super::mine_light::LightSet) {
+        let mut g = self.glows.borrow_mut();
+        let eye = self.env.eye;
+        let score = |p: &V3, w: f32| ((p.x - eye.0).powi(2) + (p.z - eye.1).powi(2)).sqrt() - 4.0 * w;
+        g.retain(|(p, ..)| ((p.x - eye.0).powi(2) + (p.z - eye.1).powi(2)) < 7.0 * 7.0);
+        g.sort_by(|a, b| score(&a.0, a.3).total_cmp(&score(&b.0, b.3)));
+        for &(p, rgb, r, _) in g.iter().take(LIGHTS) {
+            out.push(p, rgb, r, 0.0);
+        }
     }
 
     /// Whether a tile can show on screen at all, by its middle at the
@@ -439,6 +461,7 @@ impl Pass<'_> {
                 continue;
             }
             let n = (3.0 + 9.0 * damp) as u32;
+            let mut lit_face = damp < 0.5;
             for k in 0..n {
                 let hk = |q: u32| Self::hq(w, 0x6100 + k * 7 + q);
                 let u = 0.06 + 0.88 * hk(0);
@@ -453,6 +476,11 @@ impl Pass<'_> {
                 let c = if hk(4) < 0.8 { [0.30, 0.85, 0.95] } else { [0.55, 1.0, 0.75] };
                 let a = beat * (0.55 + 0.45 * damp);
                 add(t, sx.round() as i32, sy.round() as i32, d, c, a);
+                if !lit_face {
+                    lit_face = true;
+                    let p = self.on_face(w, 0.5, y, 0.15);
+                    self.glows.borrow_mut().push((p, [0.10, 0.34, 0.40], 1.3, 0.0));
+                }
                 if hk(5) < 0.35 {
                     bloom(t, sx, sy, d, 2.2, c, 0.22 * a);
                 }
@@ -500,6 +528,8 @@ impl Pass<'_> {
                 add(t, ix, iy1, d - 0.07, glowcol, 0.9 * pulse);
                 bloom(t, tx, ty, d - 0.07, 3.0, glowcol, 0.16 * pulse);
             }
+            let g = (self.env.ground)(bx, bz);
+            self.glows.borrow_mut().push((V3::new(bx, g + 0.15, bz), glowcol.map(|c| c * 0.30), 1.0, 0.3));
             // Spores: motes lifting off the caps and drifting on the air.
             for k in 0..5u32 {
                 let per = 90.0 + 60.0 * hq(50 + k);
@@ -904,6 +934,9 @@ impl Pass<'_> {
                 }
             }
             bloom(t, (ix + 2) as f32, (iy0 + 3) as f32, d - 0.16, 4.0, eye, 0.12 * b);
+            // A light at the eyes: the murk keeps lights where it fades
+            // pixels, so they still show at the edge of the lamp.
+            self.glows.borrow_mut().push((V3::new(cx, g + 1.0, cz + 0.12), [0.22 * b, 0.40 * b, 0.55 * b], 0.9, 2.0));
             // A cold pool on the floor round the feet.
             haze(t, bx, by, d - 0.05, 6.0, 2.0, [0.10, 0.14, 0.20], 0.30);
         }

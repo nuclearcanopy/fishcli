@@ -29,6 +29,7 @@ mod keys;
 #[cfg(test)]
 mod menus_test;
 pub(crate) mod popup;
+pub(crate) mod preview;
 pub use indoors::{Frame as IndoorFrame, Press as IndoorPress};
 mod testlist;
 // test-jump hook: checklist jumps and debug commands.
@@ -39,6 +40,7 @@ pub(crate) use indoors::sacred_folk;
 mod trinkets;
 mod wayfarers;
 mod farms;
+mod ice;
 
 /// A headline event surfaced at the top of the viewport. Each kind picks
 /// its own border colour and prefix; the body is a plain string the
@@ -279,8 +281,9 @@ pub enum Scene {
     Quests {
         cursor: usize,
     },
+    /// The 3D relief map (`iso::relief`).
     Map {
-        offset: (i32, i32),
+        cam: crate::iso::relief::MapCam,
     },
     /// Hidden developer console. Only reachable via a SHA-512 gated command.
     /// Cursor selects an editable field or action; h/l adjust by step,
@@ -905,6 +908,7 @@ impl App {
         let mut app = Self::fresh();
         if let Some(data) = save::load_from_disk() {
             app.apply_save(&data);
+            app.world.season = crate::gametime::season(app.total_play_secs());
             // If a dim's generator changed since the save was written
             // (e.g. labyrinth refactor moved walls around), the player's
             // saved coords might now be a wall. Sweep them onto the
@@ -1349,6 +1353,7 @@ impl App {
                 )
             })
             .collect();
+        self.show_veins();
         self.player.rods = if data.rods.max_owned == 0 {
             crate::rod::OwnedRods {
                 max_owned: 1,
@@ -2359,6 +2364,26 @@ impl App {
         }
     }
 
+    /// Publish the season (what freezes) and, if the ice under the player
+    /// has thawed, put them ashore.
+    fn tick_ice(&mut self) {
+        let season = crate::gametime::season(self.total_play_secs());
+        if self.world.season == season {
+            return;
+        }
+        self.world.season = season;
+        let (px, py) = (self.player.x, self.player.y);
+        if !self.player.on_boat
+            && !self.jump.noclip // test-jump hook: `noclip`
+            && self.world.get(px, py) == Tile::Water
+            && !self.world.ice_at(px, py)
+        {
+            self.cancel_walk();
+            self.snap_player_to_walkable();
+            self.narrator.say("The ice gives way with the thaw. You scramble ashore, soaked.");
+        }
+    }
+
     /// If the player's current world cell isn't walkable (e.g. they
     /// portalled into a labyrinth dim where their saved coords now
     /// happen to be wall), sweep outward in expanding rings until a
@@ -2366,7 +2391,7 @@ impl App {
     /// radius 80 · past that the dim is broken anyway.
     fn snap_player_to_walkable(&mut self) {
         let (px, py) = (self.player.x, self.player.y);
-        if self.world.get(px, py).walkable() {
+        if self.world.get(px, py).walkable() || self.world.ice_at(px, py) {
             return;
         }
         for r in 1..80i32 {
@@ -2378,7 +2403,7 @@ impl App {
                     }
                     let nx = px + dx;
                     let ny = py + dy;
-                    if self.world.get(nx, ny).walkable() {
+                    if self.world.get(nx, ny).walkable() || self.world.ice_at(nx, ny) {
                         self.player.x = nx;
                         self.player.y = ny;
                         return;
@@ -2532,6 +2557,9 @@ impl App {
                         .max(1);
                 let (fx, fy) = self.player.facing;
                 let mut bd = 1;
+                // Ice fishing: the line goes down a hole at your feet.
+                let (hx, hy) = (self.player.x + fx, self.player.y + fy);
+                let max_d = if self.world.ice_at(hx, hy) { 1 } else { max_d };
                 for d in 1..=max_d {
                     let bx = self.player.x + fx * d;
                     let by = self.player.y + fy * d;
@@ -2732,6 +2760,7 @@ impl App {
             crate::roads::warm(self.player.x, self.player.y, self.world.seed);
         }
         self.anim_tick = self.anim_tick.wrapping_add(1);
+        self.tick_ice();
         if self.player.valu != self.last_seen_valu {
             self.valu_flash_gain = self.player.valu > self.last_seen_valu;
             self.last_seen_valu = self.player.valu;
@@ -3366,6 +3395,31 @@ impl App {
     }
 
     /// Tiles the isometric renderer should outline this frame.
+    /// What the render thread needs to draw the relief map, while the map
+    /// is up and its popup was laid out.
+    pub fn relief_req(&self) -> Option<crate::iso::relief::Req> {
+        let Scene::Map { cam } = &self.scene else {
+            return None;
+        };
+        let r = map_rect()?;
+        let (ox, oy, _, _) = crate::kitty::world_rect();
+        let (cw, ch) = crate::kitty::cell_px();
+        let seen = self.seen_cells.get(&self.world.dim).cloned().unwrap_or_default();
+        let dim = self.world.dim as u64;
+        // `discoveries::pack`: 5 bits of dimension, 29 signed bits per axis.
+        let unpack = |v: u64| ((v << 35) as i64 >> 35) as i32;
+        let finds = self.finds.spent.iter().filter(|&&k| k >> 58 == dim).map(|&k| (unpack(k >> 29), unpack(k))).collect();
+        Some(crate::iso::relief::Req {
+            cam: *cam,
+            rect: ((r.x as i32 - ox as i32) * cw, (r.y as i32 - oy as i32) * ch, r.width as i32 * cw, r.height as i32 * ch),
+            seen_key: crate::iso::relief::seen_key(&seen),
+            seen: std::sync::Arc::new(seen),
+            player: (self.player.x, self.player.y),
+            camp: self.world.camp.at,
+            finds: std::sync::Arc::new(finds),
+        })
+    }
+
     pub fn marks(&self) -> crate::iso::Marks {
         // Indoors the view stays zoomed in on the house under a menu or
         // a conversation too.
@@ -3814,7 +3868,7 @@ impl App {
     /// Whether the player can stand on a tile, for route planning.
     fn can_walk(&self, x: i32, y: i32) -> bool {
         let t = self.world.get_cached(x, y);
-        (self.jump.noclip || t.walkable() || (self.player.on_boat && is_boatable(t))) // test-jump hook: `noclip`
+        (self.jump.noclip || t.walkable() || (self.player.on_boat && is_boatable(t)) || self.world.ice_at(x, y)) // test-jump hook: `noclip`
             && !self.faceless.iter().any(|&(fx, fy)| fx == x && fy == y)
             && npc::npc_at_dim(x, y, self.world.dim, self.world.seed).is_none()
             && !self.camp_blocks(x, y)
@@ -4145,14 +4199,30 @@ impl App {
                 KeyCode::Char('l') | KeyCode::Right => self.adjust_setting(1),
                 _ => {}
             },
-            Scene::Map { offset } => match code {
-                KeyCode::Esc | KeyCode::Char('q') => self.scene = Scene::Overworld,
-                KeyCode::Left | KeyCode::Char('h') => offset.0 -= 1,
-                KeyCode::Right | KeyCode::Char('l') => offset.0 += 1,
-                KeyCode::Up | KeyCode::Char('k') => offset.1 -= 1,
-                KeyCode::Down | KeyCode::Char('j') => offset.1 += 1,
-                _ => {}
-            },
+            Scene::Map { cam } => {
+                use std::f32::consts::FRAC_PI_8;
+                match code {
+                    KeyCode::Esc | KeyCode::Char('q') => self.scene = Scene::Overworld,
+                    KeyCode::Left | KeyCode::Char('h') => cam.pan(-1.0, 0.0),
+                    KeyCode::Right | KeyCode::Char('l') => cam.pan(1.0, 0.0),
+                    KeyCode::Up | KeyCode::Char('k') => cam.pan(0.0, 1.0),
+                    KeyCode::Down | KeyCode::Char('j') => cam.pan(0.0, -1.0),
+                    KeyCode::Char('+') | KeyCode::Char('=') => cam.zoom_by(1),
+                    KeyCode::Char('-') | KeyCode::Char('_') => cam.zoom_by(-1),
+                    KeyCode::Char('[') | KeyCode::Char('<') => cam.rotate(-FRAC_PI_8),
+                    KeyCode::Char(']') | KeyCode::Char('>') => cam.rotate(FRAC_PI_8),
+                    KeyCode::Char('t') | KeyCode::PageUp => cam.tilt(0.1),
+                    KeyCode::Char('g') | KeyCode::PageDown => cam.tilt(-0.1),
+                    KeyCode::Char('c') | KeyCode::Char('0') => {
+                        *cam = crate::iso::relief::MapCam { yaw: cam.yaw, pitch: cam.pitch, zoom: cam.zoom, ..crate::iso::relief::MapCam::at((self.player.x, self.player.y)) }
+                    }
+                    _ => {}
+                }
+                let b = self.seen_cells.get(&self.world.dim).and_then(crate::iso::relief::seen_bounds);
+                if let (Scene::Map { cam }, Some(b)) = (&mut self.scene, b) {
+                    cam.clamp_to(b);
+                }
+            }
             Scene::Quests { cursor } => {
                 let active = active_quest_ids(&self.quest_done);
                 match code {
@@ -4922,7 +4992,13 @@ impl App {
                     let Scene::Mining(m) = &mut self.scene else {
                         return;
                     };
-                    m.type_char(c)
+                    let before = m.typed.len();
+                    let done = m.type_char(c);
+                    // A good letter is a pick strike: chips fly in the view.
+                    if m.typed.len() > before {
+                        crate::iso::mine_rock::strike(m.dim, m.x, m.y);
+                    }
+                    done
                 };
                 if completed {
                     self.spend_stamina(1.0);
@@ -4934,6 +5010,7 @@ impl App {
                     let key = (m.dim, m.x, m.y);
                     let ore = m.ore;
                     crate::mining::record_mine(&mut self.veins, key);
+                    self.show_veins();
                     let item = crate::item::Item {
                         name: ore.name.to_string(),
                         category: crate::item::Category::Mineral,
@@ -5200,7 +5277,7 @@ impl App {
             }
             "m" | "map" => {
                 self.mark_seen_around_player();
-                self.scene = Scene::Map { offset: (0, 0) };
+                self.scene = Scene::Map { cam: crate::iso::relief::MapCam::at((self.player.x, self.player.y)) };
                 self.mode = Mode::Insert;
             }
             "o" | "options" | "settings" => {
@@ -5323,6 +5400,13 @@ impl App {
 
     /// (ore, raw_count) pairs for every ore the player has at least
     /// `ore.ore_per_ingot` raw chunks of. Used by the smelt UI.
+    /// Hand the vein table to the renderer: worked veins lose their glow.
+    fn show_veins(&self) {
+        crate::iso::mine_rock::set_veins(
+            self.veins.iter().map(|(&(d, x, y), v)| (d, x, y, v.charges_used, v.ready_at_secs)),
+        );
+    }
+
     fn smeltable_ores(&self) -> Vec<(&'static crate::mining::OreDef, u32)> {
         let mut counts: std::collections::BTreeMap<&'static str, u32> = Default::default();
         for it in &self.player.items {
@@ -6004,6 +6088,10 @@ impl App {
         // Inspect-to-board: if the player has a boat and the inspected
         // tile is open water, step in and become the boat. Otherwise just
         // describe what's there · every tile has a describe() entry.
+        if t == Tile::Water && self.world.ice_at(tx, ty) {
+            self.narrator.say(ICE_LINE);
+            return;
+        }
         if is_boatable(t) && self.player.has_boat && !self.player.on_boat {
             self.player.on_boat = true;
             self.player.x = tx;
@@ -6041,10 +6129,13 @@ impl App {
         }
         let t = self.world.get(nx, ny);
         let noclip = self.jump.noclip; // test-jump hook: `noclip`
-        let open = |t: Tile| noclip || t.walkable() || (self.player.on_boat && is_boatable(t));
-        if !open(t) {
+        let open = |t: Tile, x: i32, y: i32| {
+            noclip || t.walkable() || (self.player.on_boat && is_boatable(t)) || (t == Tile::Water && self.world.ice_at(x, y))
+        };
+        if !open(t, nx, ny) {
             return;
         }
+        let ice = t == Tile::Water && self.world.ice_at(nx, ny);
         // No cutting corners on a diagonal: both of the orthogonal tiles
         // the step passes between have to be open too. `path_bfs` already
         // refuses such a step, but a route is planned once and the world
@@ -6052,7 +6143,7 @@ impl App {
         if dx != 0 && dy != 0 {
             let side_x = self.world.get(nx, self.player.y);
             let side_y = self.world.get(self.player.x, ny);
-            if !open(side_x) || !open(side_y) {
+            if !open(side_x, nx, self.player.y) || !open(side_y, self.player.x, ny) {
                 return;
             }
         }
@@ -6066,6 +6157,7 @@ impl App {
         if self.player.on_boat
             && matches!(self.world.dim, crate::world::Dimension::Surface)
             && is_boatable(t)
+            && !ice
             && !matches!(t, Tile::Dock)
         {
             let depth = ocean_depth_at(&self.world, nx, ny);
@@ -6082,8 +6174,11 @@ impl App {
         }
         self.player.x = nx;
         self.player.y = ny;
-        // Stepping onto a non-water tile dismounts the boat.
-        if self.player.on_boat && !is_boatable(t) {
+        // Stepping onto a non-water tile (or ice) dismounts the boat.
+        if self.player.on_boat && ice {
+            self.player.on_boat = false;
+            self.narrator.say("You climb out onto the ice, leaving the boat at its edge.");
+        } else if self.player.on_boat && !is_boatable(t) {
             self.player.on_boat = false;
             self.narrator
                 .say("You step ashore, leaving the boat behind.");
@@ -6625,6 +6720,9 @@ impl App {
                     bait_pool_pull,
                     false,
                 );
+                if self.world.ice_at(nx, ny) {
+                    self.narrator.say("You chip a hole in the ice and drop a line through.");
+                }
                 self.narrator.say("Casting line - aim for the green!");
                 self.stats.casts += 1;
                 self.cast = Some(CastState {
@@ -7630,7 +7728,11 @@ impl App {
         let dim = self.world.dim;
         let tile = self.world.get(nx, ny);
         let biome = self.world.biome(nx, ny);
-        let Some((action, table)) = crate::forage::forage_at(tile, biome, dim) else {
+        let berry = matches!(dim, crate::world::Dimension::Surface)
+            && tile == crate::world::Tile::TreeTrunk
+            && crate::world::berry_bush_at(nx, ny, self.world.seed);
+        let found = if berry { Some(crate::forage::berries(biome)) } else { crate::forage::forage_at(tile, biome, dim) };
+        let Some((action, table)) = found else {
             return false;
         };
         let key = (dim, nx, ny);
@@ -7970,6 +8072,8 @@ impl App {
         };
         // Menus are popups over the live world: draw the world first.
         popup::reset();
+        preview::reset();
+        MAP_RECT.with(|m| m.set(None));
         self.pop.track(&self.scene);
         if self.popup_scene() {
             self.render_world_layer(frame);
@@ -8095,16 +8199,10 @@ impl App {
                 self.daily_completed,
                 self.bounty.as_ref(),
             ),
-            Scene::Map { offset } => {
+            Scene::Map { cam } => {
                 let empty = std::collections::HashSet::new();
                 let set = self.seen_cells.get(&self.world.dim).unwrap_or(&empty);
-                render_map(
-                    frame,
-                    &self.world,
-                    (self.player.x, self.player.y),
-                    *offset,
-                    set,
-                );
+                render_map(frame, &self.world, *cam, set);
             }
             Scene::Debug { cursor } => render_debug_console(
                 frame,
@@ -8575,226 +8673,71 @@ pub fn coarse_cell(x: i32, y: i32) -> (i32, i32) {
     (x.div_euclid(MAP_CELL_W), y.div_euclid(MAP_CELL_H))
 }
 
+thread_local! {
+    /// The map popup's inner cell rect this frame, where the relief goes.
+    static MAP_RECT: std::cell::Cell<Option<Rect>> = const { std::cell::Cell::new(None) };
+}
+
+/// The relief map's cell rect, if the map was drawn last frame.
+pub fn map_rect() -> Option<Rect> {
+    MAP_RECT.with(|m| m.get())
+}
+
+/// The map popup: a kitty surface the render thread fills with the
+/// relief (`iso::relief`), and town names laid over it as text.
 fn render_map(
     frame: &mut Frame,
     world: &World,
-    player: (i32, i32),
-    offset: (i32, i32),
+    cam: crate::iso::relief::MapCam,
     seen: &std::collections::HashSet<(i32, i32)>,
 ) {
-    use ratatui::buffer::Buffer;
-    use ratatui::widgets::Widget;
-    struct MapView<'a> {
-        world: &'a World,
-        player: (i32, i32),
-        offset: (i32, i32),
-        seen: &'a std::collections::HashSet<(i32, i32)>,
-    }
-    impl<'a> Widget for MapView<'a> {
-        fn render(self, area: Rect, buf: &mut Buffer) {
-            let pcx = self.player.0.div_euclid(MAP_CELL_W) + self.offset.0;
-            let pcy = self.player.1.div_euclid(MAP_CELL_H) + self.offset.1;
-            let player_coarse = (
-                self.player.0.div_euclid(MAP_CELL_W),
-                self.player.1.div_euclid(MAP_CELL_H),
-            );
-            let half_w = (area.width as i32) / 2;
-            let half_h = (area.height as i32) / 2;
-            for sy in 0..area.height {
-                for sx in 0..area.width {
-                    let cx = area.x + sx;
-                    let cy = area.y + sy;
-                    let cell = &mut buf[(cx, cy)];
-                    let mcx = pcx - half_w + sx as i32;
-                    let mcy = pcy - half_h + sy as i32;
-                    if (mcx, mcy) == player_coarse {
-                        cell.set_char('@').set_style(
-                            Style::default()
-                                .fg(crate::theme::TEXT)
-                                .add_modifier(Modifier::BOLD)
-                                .bg(crate::theme::BG_SEL),
-                        );
-                        continue;
-                    }
-                    if !self.seen.contains(&(mcx, mcy)) {
-                        cell.set_char(' ')
-                            .set_style(Style::default().bg(Color::Rgb(8, 8, 12)));
-                        continue;
-                    }
-                    let wx = mcx * MAP_CELL_W + MAP_CELL_W / 2;
-                    let wy = mcy * MAP_CELL_H + MAP_CELL_H / 2;
-                    let (g, s) = map_glyph_for(self.world, wx, wy);
-                    cell.set_char(g).set_style(s);
-                }
-            }
-        }
-    }
+    use crate::iso::relief;
     let area = popup::open(frame, u16::MAX, u16::MAX);
     let block = crate::theme::screen(
-        "map",
-        "hjkl pan  ·  q close  ·  @ you  ·  M mine  ·  D door  ·  Δ§Ω†❄☼☄∞ΨΦ◊ portals",
+        format!("map  1:{}", cam.step()),
+        "hjkl pan  ·  +/- zoom  ·  [ ] turn  ·  t/g tilt  ·  c centre  ·  q close",
     );
     let inner = block.inner(area);
     frame.render_widget(block, area);
-    frame.render_widget(
-        MapView {
-            world,
-            player,
-            offset,
-            seen,
-        },
-        inner,
-    );
-
-    // overlay village name labels for any village whose center is in view & seen
-    let pcx = player.0.div_euclid(MAP_CELL_W) + offset.0;
-    let pcy = player.1.div_euclid(MAP_CELL_H) + offset.1;
-    let half_w = (inner.width as i32) / 2;
-    let half_h = (inner.height as i32) / 2;
-    let view_x_lo = (pcx - half_w) * MAP_CELL_W;
-    let view_x_hi = (pcx + half_w) * MAP_CELL_W;
-    let view_y_lo = (pcy - half_h) * MAP_CELL_H;
-    let view_y_hi = (pcy + half_h) * MAP_CELL_H;
-    for v in crate::world::villages_in_rect(view_x_lo, view_y_lo, view_x_hi, view_y_hi, world.seed)
-    {
-        let vcx = v.ax.div_euclid(MAP_CELL_W);
-        let vcy = v.ay.div_euclid(MAP_CELL_H);
-        if !seen.contains(&(vcx, vcy)) {
-            continue;
-        }
-        let sx = vcx - (pcx - half_w);
-        let sy = vcy - (pcy - half_h);
-        if sx < 0 || sy < 0 || sx >= inner.width as i32 || sy >= inner.height as i32 {
-            continue;
-        }
-        let label = crate::world::village_name(v.hash);
-        // place label one row above the dot, centered
-        let lw = label.len() as i32;
-        let lx = (sx - lw / 2).max(0).min(inner.width as i32 - lw);
-        let ly = (sy - 1).max(0);
-        let buf = frame.buffer_mut();
-        for (i, ch) in label.chars().enumerate() {
-            let cx = (inner.x as i32 + lx + i as i32) as u16;
-            let cy = (inner.y as i32 + ly) as u16;
-            buf[(cx, cy)].set_char(ch).set_style(
-                Style::default()
-                    .fg(crate::theme::TEXT)
-                    .add_modifier(Modifier::BOLD),
-            );
+    if inner.width == 0 || inner.height == 0 {
+        return;
+    }
+    MAP_RECT.with(|m| m.set(Some(inner)));
+    let buf = frame.buffer_mut();
+    for y in inner.top()..inner.bottom() {
+        for x in inner.left()..inner.right() {
+            buf[(x, y)].set_char(' ').set_style(Style::default().bg(crate::kitty::SENTINEL));
         }
     }
-}
-
-fn biome_map_bg(b: crate::world::Biome) -> Color {
-    use crate::world::Biome;
-    match b {
-        Biome::Meadow => Color::Rgb(40, 70, 40),
-        Biome::Forest => Color::Rgb(25, 50, 28),
-        Biome::Rocky => Color::Rgb(75, 70, 55),
-        Biome::Scrub => Color::Rgb(85, 78, 55),
-        Biome::Desert => Color::Rgb(115, 90, 55),
-        Biome::Tundra => Color::Rgb(110, 115, 120),
-        Biome::Swamp => Color::Rgb(35, 50, 30),
+    if world.dim != crate::world::Dimension::Surface {
+        return;
     }
-}
-
-fn map_glyph_for(world: &World, x: i32, y: i32) -> (char, Style) {
-    use crate::world::Dimension;
-    let bg = match world.dim {
-        Dimension::Surface => biome_map_bg(world.biome(x, y)),
-        Dimension::Mines => Color::Rgb(28, 18, 14),
-        Dimension::Atlantis => Color::Rgb(10, 28, 60),
-        Dimension::Inferno => Color::Rgb(40, 12, 8),
-        // specialty dims: dark backdrop matching their theme
-        _ => Color::Rgb(20, 20, 30),
-    };
-    let t = world.get(x, y);
-    let (g, fg) = match t {
-        Tile::Water => ('~', Color::Rgb(120, 170, 220)),
-        Tile::Sand => (',', Color::Rgb(220, 200, 145)),
-        Tile::Dock => ('=', Color::Rgb(210, 175, 110)),
-        Tile::BathWater => ('~', Color::Rgb(140, 195, 215)),
-        Tile::Well => ('O', Color::Rgb(200, 200, 215)),
-        Tile::Wall => ('#', Color::Rgb(180, 145, 95)),
-        Tile::Roof => ('#', Color::Rgb(200, 100, 70)),
-        Tile::DoorRod | Tile::DoorSchool => ('D', Color::Rgb(245, 215, 90)),
-        Tile::DoorHouse => ('D', Color::Rgb(180, 150, 110)),
-        Tile::DimPortal => {
-            let dest = crate::world::dim_portal_for(x, y, world.seed)
-                .unwrap_or(crate::world::Dimension::Surface);
-            let glyph = match dest {
-                crate::world::Dimension::Pyramid => 'Δ',
-                crate::world::Dimension::HotSpring => '§',
-                crate::world::Dimension::Iceshelf => '❄',
-                crate::world::Dimension::SwampCave => 'Ω',
-                crate::world::Dimension::BogCathedral => '†',
-                crate::world::Dimension::MirrorLake => '☼',
-                crate::world::Dimension::Crater => '☄',
-                crate::world::Dimension::Colosseum => '∞',
-                crate::world::Dimension::Sewer => 'Ψ',
-                crate::world::Dimension::Wreckage => 'Φ',
-                crate::world::Dimension::AllBlue => '◊',
-                _ => '¤',
-            };
-            (glyph, Color::Rgb(230, 200, 255))
+    // Town names, over each seen town's marker.
+    let (cw, ch) = crate::kitty::cell_px();
+    let (pw, ph) = (inner.width as i32 * cw, inner.height as i32 * ch);
+    let span = relief::GRID * cam.step();
+    let (fx, fy) = (cam.focus.0 as i32, cam.focus.1 as i32);
+    let mut towns: Vec<((i32, i32), String)> =
+        crate::world::villages_in_rect(fx - span / 2, fy - span / 2, fx + span / 2, fy + span / 2, world.seed)
+            .into_iter()
+            .map(|v| ((v.ax, v.ay), crate::world::village_name(v.hash)))
+            .collect();
+    towns.push((relief::home_centre(), "Home".to_string()));
+    let style = Style::default().fg(crate::theme::TEXT).bg(Color::Rgb(14, 16, 22)).add_modifier(Modifier::BOLD);
+    for (at, name) in towns {
+        if !seen.contains(&coarse_cell(at.0, at.1)) {
+            continue;
         }
-        Tile::TreeCanopy | Tile::TreeTrunk => ('T', Color::Rgb(110, 200, 95)),
-        Tile::BigRock | Tile::MediumRock | Tile::Rock => ('#', Color::Rgb(170, 170, 170)),
-        Tile::Path => ('.', Color::Rgb(195, 170, 130)),
-        Tile::Lamppost => ('i', Color::Rgb(240, 215, 130)),
-        Tile::RoadFence => ('=', Color::Rgb(150, 110, 70)),
-        Tile::Signpost => ('T', Color::Rgb(200, 160, 100)),
-        Tile::Field => ('"', Color::Rgb(170, 150, 80)),
-        Tile::FarmProp => ('&', Color::Rgb(200, 170, 110)),
-        Tile::CropBin => ('B', Color::Rgb(220, 180, 90)),
-        Tile::Bench => ('=', Color::Rgb(170, 115, 70)),
-        Tile::Stall => ('n', Color::Rgb(205, 110, 80)),
-        Tile::Cactus => ('Y', Color::Rgb(130, 180, 100)),
-        Tile::Pebble => ('.', Color::Rgb(170, 160, 130)),
-        Tile::Flower => ('*', Color::Rgb(210, 190, 180)),
-        Tile::Grass => ('.', Color::Rgb(130, 175, 130)),
-        Tile::MineEntrance => ('M', Color::Rgb(255, 180, 80)),
-        Tile::MineFrame => ('#', Color::Rgb(120, 80, 45)),
-        Tile::CaveFloor | Tile::CaveWall | Tile::Stalactite | Tile::Stalagmite => {
-            ('#', Color::Rgb(90, 65, 45))
+        let Some((sx, sy)) = relief::label_px(&cam, pw, ph, world, seen, at, relief::TOWN_LIFT) else {
+            continue;
+        };
+        let lw = name.chars().count() as i32;
+        let (cx, cy) = ((sx / cw as f32) as i32 - lw / 2, (sy / ch as f32) as i32 - 1);
+        if cy < 0 || cy >= inner.height as i32 || cx < 0 || cx + lw > inner.width as i32 {
+            continue;
         }
-        Tile::OreRock => ('*', Color::Rgb(220, 200, 90)),
-        Tile::MineralWater => ('~', Color::Rgb(120, 200, 240)),
-        Tile::MineExit => ('<', Color::LightYellow),
-        Tile::Seabed => (',', Color::Rgb(170, 190, 200)),
-        Tile::CoralTrunk | Tile::CoralCanopy => ('*', Color::Rgb(240, 130, 150)),
-        Tile::Kelp => ('i', Color::Rgb(80, 200, 130)),
-        Tile::DeepWater => ('~', Color::Rgb(80, 130, 200)),
-        Tile::Anemone => ('o', Color::Rgb(255, 150, 90)),
-        Tile::InfernoWall | Tile::InfernoFloor => ('#', Color::Rgb(180, 70, 30)),
-        Tile::Lava => ('~', Color::Rgb(255, 110, 30)),
-        Tile::LandmarkWall => ('H', Color::Rgb(220, 220, 220)),
-        Tile::LandmarkDoor => ('D', Color::LightYellow),
-        Tile::Tombstone => ('T', Color::Rgb(180, 180, 190)),
-        Tile::Smelter => ('S', Color::Rgb(255, 140, 60)),
-        Tile::Forge => ('F', Color::Rgb(255, 90, 60)),
-        Tile::CookingPot => ('O', Color::Rgb(255, 200, 120)),
-        Tile::BaitBench => ('=', Color::Rgb(180, 130, 80)),
-        Tile::Curio => ('*', Color::Rgb(220, 200, 160)),
-        Tile::Chest => ('$', Color::Rgb(255, 215, 90)),
-        Tile::PortalFrame => ('#', Color::Rgb(190, 175, 200)),
-        Tile::Mountain => ('^', Color::Rgb(140, 140, 145)),
-        Tile::MountainSnow => ('^', Color::Rgb(245, 245, 250)),
-        Tile::MountainEntrance => ('M', Color::Rgb(220, 220, 230)),
-    };
-    // water cells override the biome bg with deep blue
-    let final_bg = if matches!(t, Tile::Water) {
-        Color::Rgb(10, 25, 65)
-    } else {
-        bg
-    };
-    (
-        g,
-        Style::default()
-            .fg(fg)
-            .bg(final_bg)
-            .add_modifier(Modifier::BOLD),
-    )
+        buf.set_string(inner.x + cx as u16, inner.y + cy as u16, name, style);
+    }
 }
 
 /// Small chip pinned to the top-right of the viewport showing the current
@@ -9109,74 +9052,77 @@ fn render_quests(
 
 fn render_rod_shop(frame: &mut Frame, cursor: u32, owned: u32, equipped: u32, valu: u64) {
     use crate::rod::rods;
-    let area = popup::open(frame, 84, popup::tall(rods().len(), 2));
+    use ratatui::text::{Line, Span};
+    let area = popup::open(frame, 112, popup::tall(rods().len(), 3).min(34));
     let block = crate::theme::screen(
-        format!("rod shop  ·  {owned} owned  ·  #{equipped} equipped"),
+        format!("rod shop  ·  {owned} owned  ·  #{equipped} equipped  ·  {valu}$V"),
         "j/k browse  ·  enter buy  ·  e equip  ·  q close",
     );
     let inner = block.inner(area);
     frame.render_widget(block, area);
+    let (list, card) = preview::split(inner);
 
-    let visible = inner.height as usize;
+    let price_label = |tier: u32, p: u64| match tier {
+        201 => "1M$V + THE FISH".to_string(),
+        202 => "THE PANTHEON".to_string(),
+        _ => format!("{p}$V"),
+    };
+    let status = |tier: u32, price: u64| -> (&'static str, Color) {
+        if tier == equipped {
+            ("EQUIPPED", crate::theme::GREEN)
+        } else if tier <= owned {
+            ("OWNED", Color::Green)
+        } else if tier == owned + 1 && valu >= price {
+            ("BUY", crate::theme::GOLD)
+        } else if tier == owned + 1 {
+            ("SHORT", crate::theme::RED)
+        } else {
+            ("LOCKED", crate::theme::MUTE)
+        }
+    };
+    let name_w = (list.width as usize).saturating_sub(9 + 6 + 16).clamp(8, 30);
+    let mut lines: Vec<Line> = vec![Line::from(Span::styled(
+        format!(" {:<8} {:>4}  {:<name_w$} {:>14} ", "", "tier", "rod", "price"),
+        Style::default().fg(crate::theme::DIM).bg(crate::theme::BG_HEAD).add_modifier(Modifier::BOLD),
+    ))];
+    let visible = (list.height as usize).saturating_sub(1);
     let total = rods().len();
-    // center cursor in view
-    let start = (cursor as usize).saturating_sub(visible / 2);
-    let start = start.min(total.saturating_sub(visible));
-    let mut lines: Vec<ratatui::text::Line> = Vec::with_capacity(visible);
+    let start = popup::scroll_for(cursor as usize, total, visible);
     for i in start..(start + visible).min(total) {
         let rod = &rods()[i];
-        let tier = rod.tier;
-        let is_selected = tier == cursor + 1;
-        let is_owned = tier <= owned;
-        let is_equipped = tier == equipped;
-        let is_next = tier == owned + 1;
-        let prefix = if is_selected { "\u{258c} " } else { "  " };
-        let status = if is_equipped {
-            "[E]"
-        } else if is_owned {
-            "[OWN]"
-        } else if is_next {
-            if valu >= rod.price() {
-                "[BUY]"
-            } else {
-                "[$$$]"
-            }
-        } else {
-            "[LCK]"
-        };
-        let color = if is_equipped {
-            Color::LightGreen
-        } else if is_owned {
-            Color::Green
-        } else if is_next && valu >= rod.price() {
-            Color::LightYellow
-        } else if is_next {
-            Color::Red
-        } else {
-            crate::theme::MUTE
-        };
-        let style = if is_selected {
-            Style::default()
-                .fg(color)
-                .add_modifier(Modifier::BOLD)
-                .bg(crate::theme::BG_SEL)
-        } else {
-            Style::default().fg(color)
-        };
-        let price_label = if tier == 201 {
-            "1000000$V + THE FISH".to_string()
-        } else if tier == 202 {
-            "THE PANTHEON (Ish + Fsh + Fih + Fis)".to_string()
-        } else {
-            format!("{}$V", rod.price())
-        };
-        lines.push(ratatui::text::Line::from(vec![
-            ratatui::text::Span::styled(format!("{prefix}{status} "), style),
-            ratatui::text::Span::styled(format!("#{tier:>3} {:<28}", rod.name), style),
-            ratatui::text::Span::styled(price_label, Style::default().fg(Color::Yellow)),
+        let sel = rod.tier == cursor + 1;
+        let (tag, fg) = status(rod.tier, rod.price());
+        let row = crate::theme::row_style(i, sel);
+        let name: String = rod.name.chars().take(name_w).collect();
+        lines.push(Line::from(vec![
+            Span::styled(if sel { "\u{258c}" } else { " " }, row.fg(crate::theme::ACCENT)),
+            Span::styled(format!("{tag:<8} "), row.fg(fg).add_modifier(Modifier::BOLD)),
+            Span::styled(format!("#{:>3}  {name:<name_w$} ", rod.tier), if sel { row.add_modifier(Modifier::BOLD) } else { row }),
+            Span::styled(format!("{:>14} ", price_label(rod.tier, rod.price())), row.fg(crate::theme::GOLD)),
         ]));
     }
-    frame.render_widget(Paragraph::new(lines), inner);
+    frame.render_widget(Paragraph::new(lines), list);
+
+    if let (Some(c), Some(rod)) = (card, rods().get(cursor as usize)) {
+        let speed = |t: u32| 0.99f64.powi(t as i32) * 100.0;
+        let (tag, fg) = status(rod.tier, rod.price());
+        let mut body = vec![
+            preview::stat("status", tag, fg),
+            preview::stat("tier", format!("#{} of {}", rod.tier, total), crate::theme::TEXT),
+            preview::versus("fish pace", (speed(rod.tier) * 10.0).round() / 10.0, (speed(equipped) * 10.0).round() / 10.0, "%", false),
+            preview::versus("tier gap", rod.tier as f64, equipped as f64, "", true),
+            preview::stat("price", price_label(rod.tier, rod.price()), crate::theme::GOLD),
+        ];
+        if rod.tier == owned + 1 && rod.tier <= 200 {
+            let left = valu as i64 - rod.price() as i64;
+            body.push(preview::stat(
+                "after",
+                if left >= 0 { format!("{left}$V left") } else { format!("{}$V short", -left) },
+                if left >= 0 { crate::theme::TEXT } else { crate::theme::RED },
+            ));
+        }
+        preview::card(frame, c, &rod.name, Some(preview::rod(rod.tier)), body);
+    }
 }
 
 /// Render every active banner top-down, centered horizontally. Each
@@ -9768,13 +9714,30 @@ fn render_fishmonger(
         FishmongerStep::PickFish => listing.len().max(1) + 2,
         _ => 8,
     };
-    let area = popup::open(frame, 76, popup::tall(rows, 3));
+    let area = popup::open(frame, 108, popup::tall(rows, 3).max(22));
     let block = crate::theme::screen(
         format!("fishmonger  ·  {} types in the basket  ·  {}$V", listing.len(), valu),
         "q/esc back",
     );
     let inner = block.inner(area);
     frame.render_widget(block, area);
+    let (inner, card) = preview::split(inner);
+    let focus = match step {
+        FishmongerStep::PickFish => listing.get(cursor),
+        FishmongerStep::PickQuantity { picked, .. }
+        | FishmongerStep::EnterQuantity { picked, .. }
+        | FishmongerStep::Confirm { picked, .. } => listing.iter().find(|(n, _, _)| n == picked),
+    };
+    if let (Some(c), Some((name, price, count))) = (card, focus) {
+        let total: u64 = listing.iter().map(|(_, p, n)| p * n).sum();
+        let body = vec![
+            preview::stat("each", format!("{price}$V"), crate::theme::GOLD),
+            preview::stat("in basket", format!("x{count}"), crate::theme::TEXT),
+            preview::stat("lot", format!("{}$V", price * count), crate::theme::GOLD),
+            preview::stat("share", format!("{:.0}% of basket", (price * count) as f64 * 100.0 / total.max(1) as f64), crate::theme::DIM),
+        ];
+        preview::card(frame, c, name, Some(preview::fish(name, *price >= 500)), body);
+    }
     match step {
         FishmongerStep::PickFish => {
             let mut lines: Vec<ratatui::text::Line> = Vec::new();
@@ -9794,15 +9757,13 @@ fn render_fishmonger(
                     } else {
                         Style::default().fg(crate::theme::TEXT)
                     };
+                    let row = crate::theme::row_style(i, i == cursor);
+                    let name_w = (inner.width as usize).saturating_sub(2 + 7 + 12).clamp(8, 32);
+                    let name: String = name.chars().take(name_w).collect();
                     lines.push(ratatui::text::Line::from(vec![
-                        ratatui::text::Span::styled(
-                            format!("{prefix}{name:<32} x{count:<5}"),
-                            style,
-                        ),
-                        ratatui::text::Span::styled(
-                            format!("{}$V each", price),
-                            Style::default().fg(Color::Yellow),
-                        ),
+                        ratatui::text::Span::styled(prefix, row.fg(crate::theme::ACCENT)),
+                        ratatui::text::Span::styled(format!("{name:<name_w$} x{count:<5}"), if i == cursor { style } else { row }),
+                        ratatui::text::Span::styled(format!("{:>11} ", format!("{price}$V")), row.fg(crate::theme::GOLD)),
                     ]));
                 }
                 lines.push(ratatui::text::Line::from(""));
@@ -10543,6 +10504,9 @@ fn canonical_ore_name(s: &str) -> &'static str {
     }
     ""
 }
+
+/// Said when a boat is pushed at frozen water.
+const ICE_LINE: &str = "The water is frozen solid here. No boat goes in, but you can walk out on the ice.";
 
 fn is_boatable(t: Tile) -> bool {
     matches!(
@@ -11570,64 +11534,73 @@ fn render_bait_shop(
     stock: &crate::bait::BaitStock,
     valu: u64,
 ) {
-    use ratatui::widgets::Paragraph;
-    let area = popup::open(frame, 100, popup::tall(rows.len() + 3, 2));
-    let title = format!(
-        " {}  j/k pick  enter buy  e equip  u unequip  q close  |  {} valu ",
-        who.unwrap_or("bait"),
-        valu
+    use crate::theme;
+    use ratatui::text::{Line, Span};
+    let area = popup::open(frame, 112, popup::tall(rows.len() + 1, 3).max(24));
+    let active = stock.active.as_deref().and_then(crate::bait::def_by_id);
+    let block = theme::screen(
+        format!(
+            "{}  ·  active: {}  ·  {valu}$V",
+            who.unwrap_or("bait shop"),
+            active.map(|d| d.name.as_str()).unwrap_or("none")
+        ),
+        "j/k pick  ·  enter buy  ·  e equip  ·  u unequip  ·  q close",
     );
-    let block = crate::theme::panel(title);
     let inner = block.inner(area);
     frame.render_widget(block, area);
-    let mut lines: Vec<ratatui::text::Line> = Vec::new();
-    let active_label = stock
-        .active
-        .as_deref()
-        .and_then(crate::bait::def_by_id)
-        .map(|d| d.name.as_str())
-        .unwrap_or("(none)");
-    lines.push(ratatui::text::Line::from(ratatui::text::Span::styled(
-        format!("  Active: {}", active_label),
-        Style::default().fg(Color::LightGreen),
-    )));
-    lines.push(ratatui::text::Line::from(""));
-    for (i, &(d, price)) in rows.iter().enumerate() {
+    let (list, card) = preview::split(inner);
+    let name_w = (list.width as usize).saturating_sub(2 + 7 + 6 + 10 + 2).clamp(8, 24);
+    let eff_w = (list.width as usize).saturating_sub(2 + 7 + name_w + 6 + 10 + 1);
+    let mut lines: Vec<Line> = vec![Line::from(Span::styled(
+        format!("  {:<7}{:<name_w$} {:>5} {:>9} {:<eff_w$}", "", "bait", "own", "price", " effect"),
+        Style::default().fg(theme::DIM).bg(theme::BG_HEAD).add_modifier(Modifier::BOLD),
+    ))];
+    let visible = (list.height as usize).saturating_sub(1);
+    let start = popup::scroll_for(cursor, rows.len(), visible);
+    for (i, &(d, price)) in rows.iter().enumerate().skip(start).take(visible) {
+        let sel = i == cursor;
+        let row = theme::row_style(i, sel);
         let owned = stock.count(&d.id);
-        let selected = i == cursor;
-        let prefix = if selected { "\u{258c} " } else { "  " };
-        let style = if selected {
-            crate::theme::sel_row()
+        let is_active = stock.active.as_deref() == Some(d.id.as_str());
+        let (tag, fg) = if is_active {
+            ("ACTIVE", theme::GREEN)
+        } else if price.is_some_and(|p| p > valu) {
+            ("SHORT", theme::RED)
+        } else if price.is_none() {
+            ("WILD", theme::MAGENTA)
         } else {
-            Style::default().fg(crate::theme::TEXT)
+            ("", theme::TEXT)
         };
-        let cost_label = match price {
-            None => "wild".to_string(),
-            Some(c) => format!("{c}$V"),
-        };
-        let line = format!(
-            "{prefix}{} - {}  (own {}) +{:.0}% {}",
-            d.name,
-            cost_label,
-            owned,
-            d.magnitude * 100.0,
-            d.effect
-        );
-        lines.push(ratatui::text::Line::from(ratatui::text::Span::styled(
-            line, style,
-        )));
-        if selected {
-            lines.push(ratatui::text::Line::from(ratatui::text::Span::styled(
-                format!("    {}", d.description),
-                Style::default().fg(crate::theme::MUTE),
-            )));
-        }
+        let name: String = d.name.chars().take(name_w).collect();
+        let eff: String = format!(" +{:.0}% {}", d.magnitude * 100.0, d.effect.replace('_', " ")).chars().take(eff_w).collect();
+        lines.push(Line::from(vec![
+            Span::styled(if sel { "\u{258c} " } else { "  " }, row.fg(theme::ACCENT)),
+            Span::styled(format!("{tag:<7}"), row.fg(fg).add_modifier(Modifier::BOLD)),
+            Span::styled(format!("{name:<name_w$} {owned:>5} "), if sel { row.add_modifier(Modifier::BOLD) } else { row }),
+            Span::styled(format!("{:>9}", price.map(|c| format!("{c}$V")).unwrap_or_else(|| "-".into())), row.fg(theme::GOLD)),
+            Span::styled(format!("{eff:<eff_w$}"), row.fg(theme::DIM)),
+        ]));
     }
-    let top = popup::scroll_for(cursor + 2, lines.len(), inner.height as usize) as u16;
-    frame.render_widget(
-        Paragraph::new(lines).wrap(ratatui::widgets::Wrap { trim: false }).scroll((top, 0)),
-        inner,
-    );
+    if rows.is_empty() {
+        lines.push(Line::from(Span::styled("  Nothing for sale.", Style::default().fg(theme::MUTE))));
+    }
+    frame.render_widget(Paragraph::new(lines), list);
+
+    if let (Some(c), Some(&(d, price))) = (card, rows.get(cursor)) {
+        let pct = |m: f32| (m as f64 * 100.0).round();
+        let was = active.filter(|a| a.effect == d.effect).map(|a| pct(a.magnitude)).unwrap_or(0.0);
+        let mut body = vec![
+            preview::versus(&d.effect.replace('_', " "), pct(d.magnitude), was, "%", true),
+            preview::stat("owned", format!("{}", stock.count(&d.id)), theme::TEXT),
+            preview::stat("price", price.map(|p| format!("{p}$V each")).unwrap_or_else(|| "not sold".into()), theme::GOLD),
+        ];
+        if d.bite_speed > 0.0 {
+            body.push(preview::stat("bite", format!("-{:.0}% wait", d.bite_speed * 100.0), theme::GREEN));
+        }
+        body.push(Line::from(""));
+        body.extend(preview::blurb(&d.description, c.width.saturating_sub(2), 3));
+        preview::card(frame, c, &d.name, Some(preview::bait(&d.id)), body);
+    }
 }
 
 fn render_tackle_shop(
@@ -11638,89 +11611,77 @@ fn render_tackle_shop(
     valu: u64,
 ) {
     use crate::tackle::Slot;
-    use ratatui::widgets::Paragraph;
+    use crate::theme;
+    use ratatui::text::{Line, Span};
     let slot = Slot::ALL[slot_idx % Slot::ALL.len()];
-    let area = popup::open(frame, 100, popup::tall(crate::tackle::defs_for_slot(slot).len() + 3, 2));
+    let defs = crate::tackle::defs_for_slot(slot);
+    let area = popup::open(frame, 112, popup::tall(defs.len() + 3, 3).max(24));
     let owned = equipped.tier(slot);
-    let title = format!(
-        " tackle  ({})  h/l slot  j/k pick  enter buy  q close  |  {} valu ",
-        slot.label(),
-        valu
+    let block = theme::screen(
+        format!("tackle  ·  {}  ·  T{owned} worn  ·  {valu}$V", slot.label()),
+        "h/l slot  ·  j/k pick  ·  enter buy  ·  q close",
     );
-    let block = crate::theme::panel(title);
     let inner = block.inner(area);
     frame.render_widget(block, area);
-    let mut lines: Vec<ratatui::text::Line> = Vec::new();
-    // Tab bar
-    let mut tab_spans: Vec<ratatui::text::Span> = Vec::new();
+    let (list, card) = preview::split(inner);
+    let mut tabs: Vec<Span> = vec![Span::raw(" ")];
     for (i, s) in Slot::ALL.iter().enumerate() {
-        let active = i == slot_idx;
-        let style = if active {
-            Style::default()
-                .fg(Color::Yellow)
-                .add_modifier(Modifier::BOLD | Modifier::REVERSED)
-        } else {
-            Style::default().fg(crate::theme::MUTE)
-        };
-        tab_spans.push(ratatui::text::Span::styled(
-            format!(" {} ", s.label()),
-            style,
-        ));
-        tab_spans.push(ratatui::text::Span::raw(" "));
+        let st = if i == slot_idx { theme::tab_active() } else { Style::default().fg(theme::MUTE) };
+        tabs.push(Span::styled(format!(" {} ", s.label()), st));
+        tabs.push(Span::raw(" "));
     }
-    lines.push(ratatui::text::Line::from(tab_spans));
-    lines.push(ratatui::text::Line::from(""));
+    let name_w = (list.width as usize).saturating_sub(2 + 8 + 4 + 11 + 2).clamp(8, 26);
+    let eff_w = (list.width as usize).saturating_sub(2 + 8 + 4 + name_w + 11 + 1);
+    let mut lines: Vec<Line> = vec![
+        Line::from(tabs),
+        Line::from(""),
+        Line::from(Span::styled(
+            format!("  {:<8}{:<4}{:<name_w$} {:>10} {:<eff_w$}", "", "tier", "piece", "price", " effect"),
+            Style::default().fg(theme::DIM).bg(theme::BG_HEAD).add_modifier(Modifier::BOLD),
+        )),
+    ];
+    let visible = (list.height as usize).saturating_sub(3);
+    let start = popup::scroll_for(cursor, defs.len(), visible);
+    for (i, d) in defs.iter().enumerate().skip(start).take(visible) {
+        let sel = i == cursor;
+        let row = theme::row_style(i, sel);
+        let (tag, fg) = if d.tier <= owned {
+            ("OWNED", theme::GREEN)
+        } else if d.tier == owned + 1 && d.cost <= valu {
+            ("BUY", theme::GOLD)
+        } else if d.tier == owned + 1 {
+            ("SHORT", theme::RED)
+        } else {
+            ("LOCKED", theme::MUTE)
+        };
+        let name: String = d.name.chars().take(name_w).collect();
+        let eff: String = format!(" +{:.0}% {}", d.magnitude * 100.0, d.effect.replace('_', " ")).chars().take(eff_w).collect();
+        lines.push(Line::from(vec![
+            Span::styled(if sel { "\u{258c} " } else { "  " }, row.fg(theme::ACCENT)),
+            Span::styled(format!("{tag:<8}"), row.fg(fg).add_modifier(Modifier::BOLD)),
+            Span::styled(format!("T{:<3}{name:<name_w$} ", d.tier), if sel { row.add_modifier(Modifier::BOLD) } else { row }),
+            Span::styled(format!("{:>10}", format!("{}$V", d.cost)), row.fg(theme::GOLD)),
+            Span::styled(format!("{eff:<eff_w$}"), row.fg(theme::DIM)),
+        ]));
+    }
+    frame.render_widget(Paragraph::new(lines), list);
 
-    let defs = crate::tackle::defs_for_slot(slot);
-    for (i, d) in defs.iter().enumerate() {
-        let selected = i == cursor;
-        let prefix = if selected { "\u{258c} " } else { "  " };
-        let status = if d.tier <= owned {
-            "[OWNED]"
-        } else if d.tier == owned + 1 {
-            "[next]"
-        } else {
-            "[locked]"
-        };
-        let color = if d.tier <= owned {
-            Color::Green
-        } else if d.tier == owned + 1 {
-            Color::White
-        } else {
-            crate::theme::MUTE
-        };
-        let style = if selected {
-            Style::default()
-                .fg(color)
-                .bg(crate::theme::BG_SEL)
-                .add_modifier(Modifier::BOLD)
-        } else {
-            Style::default().fg(color)
-        };
-        let line = format!(
-            "{prefix}T{} {} {} - {}$V  (+{:.0}% {})",
-            d.tier,
-            d.name,
-            status,
-            d.cost,
-            d.magnitude * 100.0,
-            d.effect
-        );
-        lines.push(ratatui::text::Line::from(ratatui::text::Span::styled(
-            line, style,
-        )));
-        if selected {
-            lines.push(ratatui::text::Line::from(ratatui::text::Span::styled(
-                format!("    {}", d.description),
-                Style::default().fg(crate::theme::MUTE),
-            )));
+    if let (Some(c), Some(d)) = (card, defs.get(cursor)) {
+        let pct = |m: f32| (m as f64 * 100.0).round();
+        let worn = defs.iter().find(|w| w.tier == owned);
+        let was = worn.filter(|w| w.effect == d.effect).map(|w| pct(w.magnitude)).unwrap_or(0.0);
+        let mut body = vec![
+            preview::versus(&d.effect.replace('_', " "), pct(d.magnitude), was, "%", true),
+            preview::versus("tier", d.tier as f64, owned as f64, "", true),
+            preview::stat("price", format!("{}$V", d.cost), theme::GOLD),
+        ];
+        if !d.set.is_empty() {
+            body.push(preview::stat("set", d.set.clone(), theme::MAGENTA));
         }
+        body.push(Line::from(""));
+        body.extend(preview::blurb(&d.description, c.width.saturating_sub(2), 3));
+        preview::card(frame, c, &d.name, Some(preview::tackle(slot, d.tier)), body);
     }
-    let top = popup::scroll_for(cursor + 2, lines.len(), inner.height as usize) as u16;
-    frame.render_widget(
-        Paragraph::new(lines).wrap(ratatui::widgets::Wrap { trim: false }).scroll((top, 0)),
-        inner,
-    );
 }
 
 fn render_mining(frame: &mut Frame, m: &crate::mining::Mining) {

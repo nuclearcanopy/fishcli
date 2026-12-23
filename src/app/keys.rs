@@ -110,7 +110,7 @@ impl App {
             }
             Menu::Map => {
                 self.mark_seen_around_player();
-                self.scene = Scene::Map { offset: (0, 0) };
+                self.scene = Scene::Map { cam: crate::iso::relief::MapCam::at((self.player.x, self.player.y)) };
             }
             Menu::Notes => {
                 self.narrator.say("You open your notebook.");
