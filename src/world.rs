@@ -9217,3 +9217,74 @@ mod lake_village_causeways {
     }
 
 }
+
+#[cfg(test)]
+mod settlement_spacing {
+    use super::*;
+
+    /// Rank for the survey: hamlet 0, village 1 (small palisade town or
+    /// lake village), town 2 (stone), city 3 (castle).
+    fn tier(v: &PVillage) -> usize {
+        match v.kind {
+            VillageKind::Hamlet => 0,
+            VillageKind::Floating => 1,
+            VillageKind::Town => match town_wall_tier(v.hash) {
+                WallTier::Palisade => 1,
+                WallTier::Stone => 2,
+                WallTier::Castle => 3,
+            },
+        }
+    }
+
+    /// Nearest-neighbour survey. Method: every settlement anchored in
+    /// x -3000..3000, y -3000..-60 (`villages_in_rect`, resolved); for each,
+    /// the Euclidean anchor distance to its nearest other settlement and
+    /// the wall-to-wall gap (Chebyshev, extents subtracted).
+    /// `cargo test --release spacing_survey -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn spacing_survey() {
+        for seed in [0xDEAD_BEEFu32, 7, 42] {
+            let vs: Vec<PVillage> = villages_in_rect(-3000, -3000, 3000, -60, seed)
+                .into_iter()
+                .filter(|v| (-3000..=3000).contains(&v.ax) && (-3000..=-60).contains(&v.ay))
+                .collect();
+            let mut nn: Vec<(f32, i32, usize, usize)> = Vec::new();
+            let mut tiers = [0usize; 4];
+            for (i, a) in vs.iter().enumerate() {
+                tiers[tier(a)] += 1;
+                let (ax, ay) = village_extent(a.kind, a.hash);
+                let mut best = (f32::MAX, i32::MAX, 0);
+                for (j, b) in vs.iter().enumerate() {
+                    if i == j {
+                        continue;
+                    }
+                    let (dx, dy) = ((a.ax - b.ax) as f32, (a.ay - b.ay) as f32);
+                    let d = (dx * dx + dy * dy).sqrt();
+                    let (bx, by) = village_extent(b.kind, b.hash);
+                    let gap = ((a.ax - b.ax).abs() - ax - bx).max((a.ay - b.ay).abs() - ay - by);
+                    if d < best.0 {
+                        best = (d, gap, tier(b));
+                    }
+                }
+                nn.push((best.0, best.1, tier(a), best.2));
+            }
+            let mut d: Vec<f32> = nn.iter().map(|n| n.0).collect();
+            d.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            let mut g: Vec<i32> = nn.iter().map(|n| n.1).collect();
+            g.sort();
+            let q = |p: usize| d[(d.len() - 1) * p / 100];
+            println!(
+                "seed {seed:#x}: n={} tiers(h/v/t/c)={tiers:?} nn dist min={:.0} p10={:.0} median={:.0}; wall gap min={} p10={} median={}",
+                d.len(), d[0], q(10), q(50), g[0], g[(g.len() - 1) / 10], g[(g.len() - 1) / 2]
+            );
+            for t in 0..4 {
+                let mut dt: Vec<f32> = nn.iter().filter(|n| n.2.max(n.3) == t).map(|n| n.0).collect();
+                dt.sort_by(|a, b| a.partial_cmp(b).unwrap());
+                if !dt.is_empty() {
+                    println!("  pairs led by tier {t}: n={} min={:.0} median={:.0}", dt.len(), dt[0], dt[dt.len() / 2]);
+                }
+            }
+        }
+    }
+}
