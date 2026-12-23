@@ -17,7 +17,7 @@ guarded by `mines = world.dim == Dimension::Mines`).
 ## Lights
 - Point lights are the existing `Relight` (depth-buffer relight, tile
   occlusion march, flicker by world phase). Mines pass `CAP` (nearest
-  40 to the eye) and `STEPS` (14 brightness steps, the surface uses 6).
+  40 to the eye) and `STEPS` (32 brightness steps, the surface uses 6).
 - Reach is capped at `LIGHT_REACH` (4.5 tiles) for everything.
 - `Murk` also draws an additive halo on each flame and dust motes that
   rise through torch and lantern light (lights with flicker >= 0.03).
@@ -39,7 +39,9 @@ guarded by `mines = world.dim == Dimension::Mines`).
   cell with a wall to the north or west (the faces the camera sees),
   lowest hash wins; a lantern post in 55% of 12x12 cells, on a floor cell
   with no wall within 1 and 21+ open cells within 2.
-- Cached per thread until the tile window is rebuilt (`planned`).
+- Winners closer than 4 (torches) or 8 (lanterns) tiles are thinned,
+  lowest hash first. Cached per thread until the tile window is rebuilt
+  (`planned`).
 - TODO: switch placement to `mines::feature_at` (layout facet) when it
   lands; `plan` is the only place to change.
 - The player carries a lantern at the hip (`Site::carried`), warm white,
