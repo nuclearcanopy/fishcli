@@ -1304,6 +1304,10 @@ impl App {
         self.wf_dealt = data.wayfarers_dealt.iter().copied().collect();
         self.camp = data.camp.clone();
         self.farm_ledger = data.farms.clone();
+        let seed = self.world.seed;
+        for name in self.farm_ledger.drop_missing(|t| crate::farms::farm_of_town(t, seed).is_some()) {
+            self.narrator.say(format!("{name} is gone from the map; its crop store membership was dropped."));
+        }
         for &(dim, x, y) in &data.curios_searched {
             self.finds.spent.insert(crate::discoveries::pack(dim, x, y));
         }

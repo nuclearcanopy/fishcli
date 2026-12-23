@@ -855,6 +855,13 @@ pub fn farm_of(v: &PVillage, seed: u32) -> Option<Arc<Farm>> {
     f
 }
 
+/// The farm of the settlement anchored at `town`, if it still stands.
+pub fn farm_of_town(town: (i32, i32), seed: u32) -> Option<Arc<Farm>> {
+    let (cx, cy) = (town.0.div_euclid(world::PV_CELL), town.1.div_euclid(world::PV_CELL));
+    let v = world::village_in_cell(cx, cy, seed).filter(|v| (v.ax, v.ay) == town)?;
+    farm_of(&v, seed)
+}
+
 /// Farms whose ground might reach `(x, y)`.
 pub fn farms_near(x: i32, y: i32, seed: u32) -> impl Iterator<Item = Arc<Farm>> {
     let (cx, cy) = (x.div_euclid(world::PV_CELL), y.div_euclid(world::PV_CELL));

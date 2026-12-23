@@ -164,6 +164,15 @@ impl Ledger {
         self.members.len() != n
     }
 
+    /// Drop memberships and takes for towns that no longer have a farm
+    /// (a world update moved or removed them), returning their names.
+    pub fn drop_missing(&mut self, has_farm: impl Fn((i32, i32)) -> bool) -> Vec<String> {
+        let (keep, gone): (Vec<_>, Vec<_>) = std::mem::take(&mut self.members).into_iter().partition(|m| has_farm(m.town));
+        self.members = keep;
+        self.takes.retain(|t| has_farm(t.town));
+        gone.into_iter().map(|m| m.name).collect()
+    }
+
     /// Drop every membership whose fee for a week now past was never
     /// paid, returning their names.
     pub fn lapse(&mut self, week: i64) -> Vec<String> {
@@ -251,6 +260,22 @@ mod tests {
         let f = farms_in(-900, -1100, 900, -60, SEED);
         assert!(f.len() >= 6, "{} farms", f.len());
         f
+    }
+
+    /// A membership of a town the world no longer has is dropped on
+    /// load; live ones stay.
+    #[test]
+    fn prune_drops_vanished_towns() {
+        let fs = farms();
+        let mut l = Ledger::default();
+        let mut valu = 1_000_000u64;
+        l.join(&fs[0], 10, &mut valu).unwrap();
+        l.members.push(Membership { town: (7, -7), name: "Gone".into(), ..Default::default() });
+        l.takes.push(Take { town: (7, -7), at: 0, item: "x".into(), qty: 1 });
+        let gone = l.drop_missing(|t| crate::farms::farm_of_town(t, SEED).is_some());
+        assert_eq!(gone, vec!["Gone".to_string()]);
+        assert_eq!(l.members.len(), 1);
+        assert!(l.takes.is_empty());
     }
 
     #[test]
