@@ -11858,10 +11858,10 @@ pub fn render_into(
         // and the lowest of them hold water. Visual only; the tiles
         // stay walkable grass (docs/context/vegetation.md).
         if fen > 0.01 {
-            let mud = smoothab(0.56, 0.40, n1) * fen * dry;
-            let muck = [0.17, 0.14, 0.10];
+            let mud = smoothab(0.60, 0.42, n1) * fen * dry;
+            let muck = [0.15, 0.12, 0.09];
             for k in 0..3 {
-                cc[k] += (muck[k] - cc[k]) * mud * 0.85;
+                cc[k] += (muck[k] - cc[k]) * mud * 0.90;
             }
             soak = soak.max(mud * 0.75);
         }
@@ -11871,13 +11871,21 @@ pub fn render_into(
             // this got wrong.
             // Pools, not sheets: only the lowest of the bare patches
             // hold water, and the ground shows through it.
-            let edge = 0.40 + 0.06 * fen;
-            pud = smoothab(edge, edge - 0.13, n1) * smoothab(0.86, 0.98, nrm.y);
+            let edge = 0.40 + 0.04 * fen;
+            pud = smoothab(edge, edge - 0.10, n1) * smoothab(0.80, 0.97, nrm.y);
             let l = luma(cc);
             for k in 0..3 {
                 let wet_c = (cc[k] + (cc[k] - l) * 0.55) * 0.62;
                 cc[k] += (wet_c - cc[k]) * soak;
                 cc[k] += (SKY_RIM[k] * 0.30 - cc[k]) * pud * soak * 0.45;
+            }
+            // Swamp pools are open water: peaty brown-green with the sky
+            // in them, not damp earth.
+            if fen > 0.01 {
+                let pool = [0.17 + SKY_RIM[0] * 0.18, 0.22 + SKY_RIM[1] * 0.18, 0.20 + SKY_RIM[2] * 0.22];
+                for k in 0..3 {
+                    cc[k] += (pool[k] - cc[k]) * pud * fen * 0.85;
+                }
             }
         }
         let cc = jit(cc, player.0 * SUB + i, player.1 * SUB + j, 0x4411, 0.05);
@@ -18877,7 +18885,7 @@ pub fn render_into(
             // next to the ordinary one, and the odd tree already
             // turning. Conifers get the cool half only, because a fir in
             // autumn colours reads as a bug rather than as a season.
-            let cast = if matches!(kind, Tree::Conifer | Tree::Pine) {
+            let cast = if matches!(kind, Tree::Conifer | Tree::Pine | Tree::Mangrove | Tree::Cypress) {
                 match h2(wx, wy, 0x6105) % 4 {
                     0 => [0.84, 0.96, 1.12],
                     1 => [1.10, 1.02, 0.86],
@@ -19414,8 +19422,8 @@ pub fn render_into(
                             &mut t,
                             &cam,
                             c0,
-                            (0.36 + 0.07 * k as f32) * rs,
-                            0.12 * rs,
+                            (0.44 + 0.08 * k as f32) * rs,
+                            0.16 * rs,
                             6,
                             h2(wx, wy, 0x6196 + k as u32),
                             tint(k, green),
