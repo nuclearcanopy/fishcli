@@ -7,6 +7,7 @@ One line per topic file. Read this, then only the file that matches the task.
 - [cooking.md](cooking.md): camp cooking: ingredient table, recipe tiers, the hands-on step kit, stirring input, grades.
 - [interiors-sacred.md](interiors-sacred.md): church and shrine interiors, their plans off the exterior's masses, organ threshold, the priest and congregation.
 - [camp-zoom.md](camp-zoom.md): the camera lens over building and cooking at camp, its hooks, why pick and screen_at stay exact.
+- [indoor-highlight.md](indoor-highlight.md): hover, walk-target and faced-piece highlight indoors, as kitty sprites; its cost and stills.
 - [civic-interiors.md](civic-interiors.md): Roman, warehouse, boathouse, prison, watchtower and lighthouse interiors, staff, house layout variants and wealth.
 - [trade-interiors.md](trade-interiors.md): smithy, tavern and mill interiors, people at work in them, the round mill wall, which tavern doors open.
 - [test-jumps.md](test-jumps.md): checklist rail jumps (F11), the setup kit and finders, debug commands (tp, time, weather, give, camp, cook, speed, noclip, back).
