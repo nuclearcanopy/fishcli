@@ -38,6 +38,7 @@ mod crops;
 mod fauna;
 mod furnish;
 mod inside;
+mod mine_light;
 mod pick;
 mod shell;
 mod shore;
@@ -1545,7 +1546,7 @@ struct Mesh {
     /// Band order for one pass, once built: see `Target::bin`.
     sealed: Option<Sealed>,
     /// Light sources the builder met, for `relight`.
-    lights: Vec<Light>,
+    lights: mine_light::LightSet,
 }
 
 /// A source of light after dark: a lantern, a torch, a fire, a lit
@@ -1591,7 +1592,7 @@ impl Mesh {
     }
 
     fn light(&mut self, l: Light) {
-        self.lights.push(l);
+        self.lights.add(l);
     }
 
     fn tri(&mut self, a: (f32, f32, f32), b: (f32, f32, f32), c: (f32, f32, f32), rgb: [f32; 3]) {
@@ -9928,6 +9929,8 @@ struct Relight {
     sun_dir: V3,
     lw: usize,
     lh: usize,
+    /// Brightness steps a pool is cut into.
+    steps: f32,
 }
 
 impl Relight {
@@ -9942,6 +9945,7 @@ impl Relight {
         player: (i32, i32),
         (hgt, occh, at): (&[f32], &[f32], &F),
         (amb, amb_dn, sun_col, sun_dir): ([f32; 3], [f32; 3], [f32; 3], V3),
+        (cap, steps): (usize, f32),
     ) -> Option<Self> {
         if dark <= 0.0 {
             return None;
@@ -9960,14 +9964,7 @@ impl Relight {
                 if x1 < 0 || y1 < 0 || x0 >= lw || y0 >= lh {
                     return None;
                 }
-                // Phase keyed on the world, so it holds as the view walks.
-                let ph = r01(
-                    ((l.p.x + player.0 as f32) * 8.0) as i32,
-                    ((l.p.z + player.1 as f32) * 8.0) as i32,
-                    0x11C7,
-                ) * TAU;
-                let fl = 1.0 + l.flick * (0.6 * (wave * 1.3 + ph).sin() + 0.4 * (wave * 3.1 + ph * 2.0).sin());
-                let k = dark * fl;
+                let k = dark * mine_light::flicker(l, player, wave);
                 let o = V3::new(l.out.0, 0.0, l.out.1);
                 Some(Lit {
                     p: l.p,
@@ -9992,6 +9989,13 @@ impl Relight {
             .collect();
         if lights.is_empty() {
             return None;
+        }
+        // The nearest `cap` to the eye's ground point.
+        if lights.len() > cap {
+            let o = cam.origin;
+            let d2 = |l: &Lit| (l.p.x - o.x).powi(2) + (l.p.z - o.z).powi(2);
+            lights.sort_by(|a, b| d2(a).total_cmp(&d2(b)));
+            lights.truncate(cap);
         }
         // Occlusion: march from each tile centre to the light over the
         // same tile-resolution solid heights the sun's march reads.
@@ -10027,7 +10031,7 @@ impl Relight {
                 b.push(k as u32);
             }
         }
-        Some(Self { lights, bins, cam: *cam, is, rxh, ryh, amb, amb_dn, sun_col, sun_dir, lw: lw as usize, lh: lh as usize })
+        Some(Self { lights, bins, cam: *cam, is, rxh, ryh, amb, amb_dn, sun_col, sun_dir, lw: lw as usize, lh: lh as usize, steps })
     }
 
     /// Row `y` relit: the first column any light reaches and the new
@@ -10145,7 +10149,7 @@ impl Relight {
                 let m = a[0].max(a[1]).max(a[2]);
                 if m > 1e-4 {
                     let b = bay[(x + dx0) & 3] * (1.0 / 16.0) - 0.5;
-                    let q = ((m * LIGHT_STEPS + 0.5 + b * 0.5).floor() / LIGHT_STEPS).max(0.0);
+                    let q = ((m * self.steps + 0.5 + b * 0.5).floor() / self.steps).max(0.0);
                     let k = q / m;
                     // The light this pixel was shaded with, from its
                     // normal, so its albedo can be read back out.
@@ -10202,6 +10206,9 @@ pub fn render_into(
 ) {
     assert_eq!(out.len(), (w.max(0) * h.max(0) * 4) as usize);
     let wind = air.wind;
+    // Mines: no sky light at all; fire does the lighting (`mine_light`).
+    let mines = world.dim == Dimension::Mines;
+    let sun = if mines { (0.0, 0.0, 0.0) } else { sun };
     let prof = std::env::var_os("FISHCLI_ISO_PROF").is_some();
     let mut t0 = std::time::Instant::now();
     let spiking = crate::spike::on();
@@ -10226,7 +10233,7 @@ pub fn render_into(
     let view = View::zoomed(world, player, w, h, marks.slide, zoom);
     let (lw, lh) = (view.lw, view.lh);
 
-    let sky = [0.035, 0.042, 0.068];
+    let sky = if mines { mine_light::VOID } else { [0.035, 0.042, 0.068] };
     let mut t = Target::new(lw, lh, sky);
     // The builders seal their meshes for these, so binning is free.
     let (fill_bands, shadow_bands) = (t.bands(FILL_PW), t.bands(SHADOW_PW));
@@ -10721,6 +10728,7 @@ pub fn render_into(
     // Sun. Low in the sky, which is what makes the relief read, and in a
     // different place every hour: see `sun_arc`.
     let (sun_dir, sun_up) = sun_arc(hour);
+    let sun_up = if mines { 0.0 } else { sun_up };
     let throw = Throw::at(sun_dir, hour);
     let sun_col = [sun.0 * 1.70, sun.1 * 1.42, sun.2 * 1.00];
     let amb = [
@@ -10746,6 +10754,7 @@ pub fn render_into(
         let m = (amb[0] + amb[1] + amb[2]) * (1.0 / 3.0);
         [m * 1.20, m * 1.00, m * 0.76]
     };
+    let (amb, amb_dn) = if mines { (mine_light::AMB, mine_light::AMB_DN) } else { (amb, amb_dn) };
     // How hard a shadow bites. Shadows belong to the sun, so they go
     // when it does: after dark the light is a dim blue wash off the
     // whole sky and nothing in it can cast. A small floor is kept
@@ -12353,6 +12362,20 @@ pub fn render_into(
     // would paint over the glow.
     // FARM HOOK: the farms in the window and their clock (`crops`).
     let yard = crops::Yard::new(world, player, radius + 2, wind);
+    // Mines: torches and lanterns in the window (`mine_light`).
+    let fixtures = mines.then(|| {
+        let (x0, y0) = (player.0 - radius + 1, player.1 - radius + 1);
+        let (x1, y1) = (player.0 + radius - 1, player.1 + radius - 1);
+        let tile = |x: i32, y: i32| {
+            let (dx, dy) = (x - player.0, y - player.1);
+            if dx.abs() <= radius && dy.abs() <= radius {
+                tiles[at(dx, dy)]
+            } else {
+                world.get_cached(x, y)
+            }
+        };
+        mine_light::planned(fresh, &tile, (x0, y0, x1, y1))
+    });
     let object = |mut t: &mut Mesh, sh: &mut Mesh, gl: &mut Mesh, dx: i32, dy: i32| {
         let i = at(dx, dy);
         let wx = player.0 + dx;
@@ -12422,7 +12445,10 @@ pub fn render_into(
         let camp_here = world.camp.piece_at(wx, wy);
         // FARM HOOK: crops, props and beasts stand on open ground too.
         let farm = if matches!(tl, Tile::Field | Tile::FarmProp) { yard.at(wx, wy) } else { None };
+        // Mines: a torch or lantern on this floor cell (`mine_light`).
+        let fixture = fixtures.as_ref().and_then(|f| f.get(&(wx, wy)).copied());
         if !is_struct
+            && fixture.is_none()
             && !is_rock
             && !is_deck
             && !is_span
@@ -12829,6 +12855,30 @@ pub fn render_into(
                 turn: SOUTH,
             };
             crops::cell(&site, &mut *t, sh, gl, &yard, f);
+        }
+
+        // Mines: a torch or a lantern, see `mine_light`.
+        if let Some(f) = fixture {
+            let site = Site {
+                cam: &cam,
+                shade: &shade,
+                ground: &floor_at,
+                cx: x0 + 0.5,
+                cz: z0 + 0.5,
+                gy,
+                wx,
+                wy,
+                occ: 0.0,
+                wave,
+                detail: true,
+                throw,
+                shadow,
+                turn: SOUTH,
+            };
+            site.fixture(&mut *t, gl, f);
+            if (dx, dy) != (0, 0) {
+                return;
+            }
         }
 
         // ---- a village fitting --------------------------------------
@@ -19295,6 +19345,9 @@ pub fn render_into(
             };
             // camp hook: a work pose while building or cooking at camp.
             let (kit, work, face) = camp::player_pose(world, (wx, wy)).unwrap_or((Kit::None, 0.0, face));
+            if mines {
+                site.carried(&mut *t, gl, (psx, psz), face);
+            }
             site.person(
                 &mut *t,
                 &mut Mesh::default(),
@@ -20470,7 +20523,21 @@ pub fn render_into(
         player,
         (hgt, occ_in.as_deref().unwrap_or(occh), &at),
         (amb, amb_dn, sun_col, sun_dir),
+        if mines { (mine_light::CAP, mine_light::STEPS) } else { (usize::MAX, LIGHT_STEPS) },
     );
+    let murk = mines.then(|| {
+        mine_light::Murk::new(
+            &cam,
+            lh,
+            omeshes.iter().chain(glmeshes.iter()).flat_map(|m| m.lights.iter()),
+            {
+                let (x, z) = (0.5 + psx, 0.5 + psz);
+                V3::new(x, stand(x, z, x.floor() as i32, z.floor() as i32), z)
+            },
+            player,
+            wave,
+        )
+    });
     // Indoors or on the way in or out: everything that is not the
     // building goes out of focus.
     let defocus = inside_v.filter(|iv| iv.focus > 0.01).map(|iv| {
@@ -20541,6 +20608,8 @@ pub fn render_into(
         }
     }
     let dx0 = snap_x.rem_euclid(4) as usize;
+    // Dither depth; the gamma curve blows it up in the mines' blacks.
+    let dith = if mines { 0.007 } else { 0.022 };
     runs.into_par_iter().for_each(|(y, dst)| {
         let ddy2 = (y as f32 - lcy).powi(2);
         // Dither keyed on the world pixel, not the screen one: a
@@ -20549,6 +20618,7 @@ pub fn render_into(
         let crow = &t.col[y * lw as usize..][..lw as usize];
         let drow = &t.depth[y * lw as usize..][..lw as usize];
         let lit = relight.as_ref().and_then(|r| r.row(y, &t.col, &t.depth, bay, dx0));
+        let mrow = murk.as_ref().map(|m| m.row(y));
         let mut row = vec![0u32; lw as usize];
         for x in 0..lw as usize {
             let vig = 1.0 - 0.52 * ((vigx[x] + ddy2) * inv_r2);
@@ -20556,6 +20626,9 @@ pub fn render_into(
             let mut c = crow[x];
             if let Some(v) = lit.as_ref().and_then(|(xa, lc)| lc.get(x.wrapping_sub(*xa))) {
                 c = *v;
+            }
+            if let (Some(m), Some(r)) = (&murk, &mrow) {
+                c = m.px(r, x, crow[x], c, drow[x]);
             }
             // Murk, folded in here because this is the one pass that has
             // both the finished colour and the depth it was written at.
@@ -20579,7 +20652,7 @@ pub fn render_into(
                     }
                 }
             }
-            let ch = |k: usize| gamma[(((c[k] * vig + b * 0.022).clamp(0.0, 1.0)) * 1023.0) as usize] as u32;
+            let ch = |k: usize| gamma[(((c[k] * vig + b * dith).clamp(0.0, 1.0)) * 1023.0) as usize] as u32;
             row[x] = ch(0) | ch(1) << 8 | ch(2) << 16 | 0xFF00_0000;
         }
         let wide: Vec<u32> = cols.iter().map(|&sc| row[sc as usize]).collect();
