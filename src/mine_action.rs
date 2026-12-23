@@ -33,12 +33,12 @@ pub struct Blow {
     pub tick: u32,
     /// Face chunks broken loose by the time this blow landed.
     pub chunks: u32,
+    /// Crack depth fraction once this blow landed.
+    pub frac: f32,
 }
 
 pub struct Strike {
     pub seed: u32,
-    /// Ore tier, 1..5.
-    pub hardness: u32,
     pub pick_tier: u32,
     pub level: u32,
     /// Depth the face must be cracked to free the ore, and how far it is.
@@ -105,7 +105,6 @@ impl Strike {
         let speed = (0.55 + 0.11 * hardness as f32 - 0.05 * edge - 0.004 * lvl).clamp(0.38, 1.3);
         let mut s = Self {
             seed,
-            hardness,
             pick_tier,
             level,
             need: 3.0 + 0.8 * hardness as f32,
@@ -210,7 +209,8 @@ impl Strike {
             }
         }
         let chunks = self.chunks();
-        self.blows.push(Blow { hit, at: self.marker, tick: self.t, chunks });
+        let frac = self.frac();
+        self.blows.push(Blow { hit, at: self.marker, tick: self.t, chunks, frac });
         if self.depth >= self.need {
             self.done_at = Some(self.t);
             self.bonus = u32::from(self.perfects >= BONUS_PERFECTS);
