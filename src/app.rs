@@ -436,9 +436,11 @@ impl NotesBuf {
     }
 }
 
+/// Input state. There are no play/normal modes any more: `Insert` is
+/// the game (the name is kept so callers need not change) and `Command`
+/// is the command palette popup, open while it holds the typed line.
 pub enum Mode {
     Insert,
-    Normal,
     Command(String),
 }
 
@@ -911,7 +913,7 @@ impl App {
             app.scene = Scene::NamePrompt(String::new());
             app.narrator.say("No save found - pick a name to begin.");
             app.narrator
-                .say("Esc -> Normal mode. : for commands (:w :wq :q :q! :s :m :e :h).");
+                .say("Click to walk. i pack, q quests, m map, ? every key, : a command.");
         }
         app
     }
@@ -920,12 +922,13 @@ impl App {
         let mut narrator = Narrator::new();
         narrator.say("You arrive at the village.");
         narrator.say("Yellow D west = rod shop. Pink D east = fishing school. Dock is south.");
-        narrator.say("click the ground: walk    f: interact    g: pick up    x: inspect    e: fishdex    esc: normal");
+        narrator.say("click the ground: walk    f: interact    x: inspect    e: fishdex    ?: keys");
         Self {
             world: World::new(0xDEAD_BEEF),
             player: Player::spawn(),
             scene: Scene::Overworld,
             mode: Mode::Insert,
+            pop: popup::PopState::default(),
             running: true,
             anim_tick: 0,
             valu_flash: crate::theme::Flash::default(),
@@ -2223,16 +2226,16 @@ impl App {
         }
         self.tutorial_step = target_step + 1;
         let hint = match target_step {
-            0 => "Tutorial: right click a tile to walk there (left click cancels). Try the pier, south.",
+            0 => "Tutorial: click a tile to walk there. Try the pier, south.",
             1 => "Tutorial: face water and press f to cast. Yank when the line tugs.",
             2 => "Tutorial: keep the fish inside the rectangle. j/k, w/s, or arrows move you.",
             3 => "Tutorial: press i to view your basket. Find a fishmonger to sell.",
-            4 => "Tutorial: try :e for the fishdex, :s for stats, :m for the map.",
-            5 => "Tutorial: face a tree and type :chop. The Lumberjack (west of the well) explains.",
-            6 => "Tutorial: try :cook or :cookbook. Recipes unlock as you catch their ingredients.",
+            4 => "Tutorial: try e for the fishdex, p for stats, m for the map. ? lists every key.",
+            5 => "Tutorial: face a tree and run :chop (: opens the palette). The Lumberjack (west of the well) explains.",
+            6 => "Tutorial: b opens the cookbook. Recipes unlock as you catch their ingredients.",
             7 => "Tutorial: when you have a boat, talk to the Shipwright (south pier) to upgrade hulls.",
             8 => "Tutorial: aboard the boat, :feed and :burn convert fish to crew/fuel.",
-            9 => "Tutorial complete. Press :help for the full command list.",
+            9 => "Tutorial complete. Press ? for every key, : for a command.",
             _ => "",
         };
         if !hint.is_empty() {
@@ -2884,6 +2887,16 @@ impl App {
         if key.kind == KeyEventKind::Press && matches!(self.scene, Scene::Overworld) && self.testlist.key(key.code) {
             return;
         }
+        self.pop.track(&self.scene);
+        // A menu's own key closes it again (keys.rs).
+        if key.kind == KeyEventKind::Press
+            && self.camp_rt.run.is_none()
+            && self.camp_rt.job.is_none()
+            && self.menu.is_none()
+            && self.menu_bind_key(key.code)
+        {
+            return;
+        }
         // camp hook: the camp menu and its minigames take the keys.
         if self.camp_key(key) {
             return;
@@ -2988,7 +3001,6 @@ impl App {
 
         match &mut self.mode {
             Mode::Insert => self.insert_key(key),
-            Mode::Normal => self.normal_key(key.code),
             Mode::Command(_) => self.command_key(key.code),
         }
     }
@@ -3715,9 +3727,16 @@ impl App {
         let code = key.code;
         if code == KeyCode::Esc {
             match self.scene {
+                // Esc in the world backs out of whatever is going on,
+                // and with nothing going on brings up the settings.
                 Scene::Overworld => {
-                    self.mode = Mode::Normal;
-                    self.narrator.say("-- NORMAL -- (i to play, : for command)");
+                    if self.cast.is_some() {
+                        self.cancel_cast();
+                    } else if !self.walk_path.is_empty() {
+                        self.cancel_walk();
+                    } else {
+                        self.open_menu(keys::Menu::Settings);
+                    }
                 }
                 _ => self.exit_subscene(),
             }
@@ -4824,30 +4843,19 @@ impl App {
         }
     }
 
-    fn normal_key(&mut self, code: KeyCode) {
-        match code {
-            KeyCode::Char('i') | KeyCode::Char('a') => {
-                self.mode = Mode::Insert;
-            }
-            KeyCode::Char(':') => {
-                self.mode = Mode::Command(String::new());
-            }
-            _ => {}
-        }
-    }
-
     fn command_key(&mut self, code: KeyCode) {
         let Mode::Command(buf) = &mut self.mode else {
             return;
         };
         match code {
             KeyCode::Esc => {
-                self.mode = Mode::Normal;
+                self.mode = Mode::Insert;
             }
             KeyCode::Enter => {
                 let cmd = std::mem::take(buf);
-                self.mode = Mode::Normal;
-                self.execute_command(&cmd);
+                self.mode = Mode::Insert;
+                // Typed with or without the leading colon.
+                self.execute_command(cmd.strip_prefix(':').unwrap_or(&cmd));
             }
             KeyCode::Backspace => {
                 buf.pop();
@@ -5071,7 +5079,7 @@ impl App {
             }
             "h" => self
                 .narrator
-                .say("Try :help for commands, :c for controls."),
+                .say("Press ? for every key; :help lists the commands."),
             "inspect" | "look" => self.inspect_surroundings(),
             "g" | "pickup" => self.pickup_here(),
             "tackle" | "tk" => {
@@ -5792,10 +5800,13 @@ impl App {
     }
 
     fn handle_overworld(&mut self, code: KeyCode) {
-        // Bare overworld keys are deliberately minimal: `f` to interact,
-        // space to cast, and Esc to bail out of a cast. Walking is not
-        // here at all · the overworld moves on mouse clicks.
-        // EVERYTHING else uses :commands.
+        // Bare overworld keys: `f` to interact, `x` to inspect, space to
+        // cast, and a key per menu (`keys::BINDS`). Walking is not here
+        // at all · the overworld moves on mouse clicks.
+        if let Some(m) = keys::world_bind(code) {
+            self.open_menu(m);
+            return;
+        }
         if self.indoors.is_some() {
             match code {
                 KeyCode::Char('f') => self.indoor_use(),
@@ -8181,6 +8192,9 @@ impl App {
         );
         if in_modal {
             render_cmdline(frame, status_area(frame), &self.mode, None);
+            if let Mode::Command(buf) = &self.mode {
+                render_palette(frame, buf);
+            }
             return;
         }
 
@@ -8323,6 +8337,9 @@ impl App {
         // so the numbers reflect real ongoing render cost.
         if matches!(self.scene, Scene::Perf) {
             render_perf_overlay(frame);
+        }
+        if let Mode::Command(buf) = &self.mode {
+            render_palette(frame, buf);
         }
     }
 }
@@ -10273,10 +10290,10 @@ fn fishing_context(world: &World, x: i32, y: i32) -> (&'static str, String) {
 
 fn direction_for(code: KeyCode) -> Option<(i32, i32)> {
     match code {
-        KeyCode::Char('h') | KeyCode::Char('a') | KeyCode::Left => Some((-1, 0)),
-        KeyCode::Char('j') | KeyCode::Char('s') | KeyCode::Down => Some((0, 1)),
-        KeyCode::Char('k') | KeyCode::Char('w') | KeyCode::Up => Some((0, -1)),
-        KeyCode::Char('l') | KeyCode::Char('d') | KeyCode::Right => Some((1, 0)),
+        KeyCode::Char('a') | KeyCode::Left => Some((-1, 0)),
+        KeyCode::Char('s') | KeyCode::Down => Some((0, 1)),
+        KeyCode::Char('w') | KeyCode::Up => Some((0, -1)),
+        KeyCode::Char('d') | KeyCode::Right => Some((1, 0)),
         _ => None,
     }
 }
@@ -10523,7 +10540,7 @@ fn render_stats(
     lines.push(row(
         "Skill points",
         format!(
-            "{skill_points_available} available / {skill_points_earned} earned (visit the school)"
+            "{skill_points_available} available / {skill_points_earned} earned (u: skill tree)"
         ),
     ));
 
@@ -10797,99 +10814,74 @@ fn render_settings(frame: &mut Frame, cursor: usize, s: &Settings) {
     );
 }
 
-fn render_help(frame: &mut Frame, topic: HelpTopic) {
-    let area = viewport(frame);
-    let (title, lines): (&str, Vec<(&str, &str)>) = match topic {
-        HelpTopic::Controls => (
-            " controls (q/esc to close) ",
-            vec![
-                ("right click ground", "walk there (diagonals included)"),
-                ("left click", "cancel the walk you're on"),
-                ("hjkl / wasd / arrows", "move around a house interior"),
-                (":camp", "camp menu: pitch in the wild, build, pack, upgrade, P.D.S., sleep"),
-                ("village cooking pot", "the cook: craft a camp set, buy pantry staples, sell dishes"),
-                ("A / S / D", "building camp: tap the key shown, in a steady rhythm; Esc pauses"),
-                ("space / click", "cooking: turn, fan, cut, flip, shake, pour (hold), pull out"),
-                ("circle the mouse", "cooking: stir round the pot; A or A D in rhythm mashes and kneads"),
-                ("esc while cooking", "plate the dish as it is (the steps left score nothing)"),
-                ("f", "interact with what you're facing (door, npc, water)"),
-                ("g", "pick up nearby flower / pebble"),
-                ("x", "inspect the tile you're facing"),
-                ("e", "open fishdex (catch list, /-filter)"),
-                (
-                    "space",
-                    "cast / set strength / hook on ! / cancel while waiting",
-                ),
-                (
-                    "Esc",
-                    "switch from Insert -> Normal mode (also cancels a cast)",
-                ),
-                ("i / a", "switch from Normal -> Insert mode"),
-                (":", "in Normal mode, open command line"),
-                (
-                    "discovery banner",
-                    "fish/recipe first-catches show top of screen (yellow / magenta)",
-                ),
-                (
-                    "lakebed entrance",
-                    "blue 'V' A-frame on a lake island. dry mineshafts are brown '#'",
-                ),
-            ],
-        ),
-        HelpTopic::Commands => (
-            " :commands (q/esc to close) ",
-            vec![
+fn render_help(frame: &mut Frame, topic: HelpTopic, scroll: usize) {
+    // The keys come from the bind table, so help cannot drift from them.
+    let mut lines: Vec<(String, String)> = Vec::new();
+    let mut put = |k: &str, v: &str| lines.push((k.to_string(), v.to_string()));
+    let title = match topic {
+        HelpTopic::Controls => {
+            put("left click", "walk there, or up to a thing and use it");
+            put("right click", "a thing's menu (talk, use, inspect); on bare ground, stop");
+            for (_, cap, what) in keys::WORLD {
+                put(cap, what);
+            }
+            put("", "");
+            for b in keys::BINDS {
+                put(b.cap, b.what);
+            }
+            put("", "");
+            put("in a menu", "j/k or arrows move, enter picks, its own key or esc closes");
+            put("click outside", "closes the menu; the wheel scrolls it");
+            put("talking", "1-9 or j/k and enter pick a reply; enter also finishes the line");
+            put("A / S / D", "building camp: tap the key shown, in a steady rhythm; esc pauses");
+            put("space / click", "cooking: turn, fan, cut, flip, shake, pour (hold), pull out");
+            put("circle the mouse", "cooking: stir round the pot; A or A D in rhythm mashes and kneads");
+            put("esc while cooking", "plate the dish as it is (the steps left score nothing)");
+            put("village cooking pot", "the cook: craft a camp set, buy pantry staples, sell dishes");
+            put("lakebed entrance", "blue 'V' A-frame on a lake island. dry mineshafts are brown '#'");
+            " keys  ·  h/l commands  ·  j/k scroll  ·  q close "
+        }
+        HelpTopic::Commands => {
+            for (k, v) in [
                 (":w", "save"),
-                (":camp", "open the camp menu"),
-                (":cook / :cookbook", "the cookbook (cook at your camp's kitchen)"),
-                (":wq / :x", "save and quit"),
-                (":q", "save and quit"),
+                (":wq / :x / :q", "save and quit"),
                 (":q!", "quit without saving"),
-                (":e", "open fishdex"),
-                (":n  / :notes", "open notebook editor"),
-                (":i  / :inv", "open inventory"),
-                (":t  / :tasks", "open tasks menu"),
-                (":c  / :controls", "show in-game controls"),
-                (":help", "show this list"),
-                (":s  / :stats", "stats screen"),
-                (":m  / :map", "open the explored world map"),
-                (":o  / :options", "settings"),
-                (":gear / :eq", "manage equipped feet/neck/ring/pickaxe gear"),
-                (
-                    ":smelt",
-                    "blacksmith: smelt ore → ingots (must be near a smith)",
-                ),
-                (
-                    ":forge",
-                    "blacksmith: forge equipment (must be near a smith)",
-                ),
-                (
-                    ":sellore / :sell-ore",
-                    "dump ore + ingots to the smith (capped per day)",
-                ),
+                (":camp / :cookbook", "the camp menu, the cookbook (c, b)"),
+                (":cook <fish>", "quick: cook one fish for stamina (at a cooking pot)"),
+                (":i :gear :acc :journal", "the pack, at a page (i, g, t, r)"),
+                (":craft", "the pack's workbench"),
+                (":t / :tasks", "quests (q)"),
+                (":s / :stats", "stats (p)"),
+                (":a / :achievements", "achievements (v)"),
+                (":e", "fishdex (e)"),
+                (":m / :map", "the explored world map (m)"),
+                (":n / :notes", "notebook (n)"),
+                (":o / :options", "settings (o)"),
+                (":help / :c", "this help (?)"),
+                (":scales", "spend scales"),
+                (":bait / :tackle", "the bait and tackle counters"),
+                (":smelt / :forge", "blacksmith: smelt ore, forge gear (near a smith)"),
+                (":sellore", "dump ore + ingots to the smith (capped per day)"),
                 (":chop", "chop the tree you're facing (woodcutting)"),
                 (":feed [n]", "feed n fish to the crew (-3 hunger each)"),
-                (
-                    ":burn [n]",
-                    "burn n fish for biofuel (+5 × difficulty each)",
-                ),
-                (":shipwright", "open the hull-upgrade menu"),
-                (
-                    ":cook / :cookbook",
-                    "open the recipe encyclopedia (must be at a cooking pot)",
-                ),
-                (
-                    ":cook <fish>",
-                    "quick: cook one fish for stamina (must be at a cooking pot)",
-                ),
-            ],
-        ),
+                (":burn [n]", "burn n fish for biofuel (+5 x difficulty each)"),
+                (":shipwright", "the hull-upgrade menu"),
+                (":bounty / :abandon", "roll or drop a bounty"),
+                (":travel <place> / :l", "go to a place your rod reaches / back to the surface"),
+                (":k / :pool", "The Rod's loot pool (tier 202)"),
+                (":perf", "the frame timing overlay"),
+            ] {
+                put(k, v);
+            }
+            " commands: : or / opens the palette  ·  h/l keys  ·  q close "
+        }
     };
+    let area = popup::open(frame, 104, popup::tall(lines.len(), 2));
     let block = crate::theme::panel(title);
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
-    let key_w: u16 = 20;
+    let key_w: u16 = 24;
     let body: Vec<ratatui::text::Line> = lines
         .into_iter()
         .map(|(k, v)| {
@@ -10904,12 +10896,13 @@ fn render_help(frame: &mut Frame, topic: HelpTopic) {
             ])
         })
         .collect();
-    let p = Paragraph::new(body).wrap(ratatui::widgets::Wrap { trim: false });
+    let top = scroll.min(body.len().saturating_sub(inner.height as usize)) as u16;
+    let p = Paragraph::new(body).wrap(ratatui::widgets::Wrap { trim: false }).scroll((top, 0));
     frame.render_widget(p, inner);
 }
 
 fn render_notes(frame: &mut Frame, buf: &NotesBuf) {
-    let area = viewport(frame);
+    let area = popup::open(frame, 96, 32);
     let block = crate::theme::screen("notebook", "esc to save & leave");
     let inner = block.inner(area);
     frame.render_widget(block, area);
@@ -11951,31 +11944,16 @@ fn random_friendly_name(rng: &mut u32) -> String {
 fn render_cmdline(frame: &mut Frame, area: Rect, mode: &Mode, right: Option<String>) {
     use crate::theme;
     frame.render_widget(Clear, area);
-    let (chip, chip_fg, chip_bg, rest, rest_style) = match mode {
-        Mode::Insert => (
-            " PLAY ",
-            theme::BG,
-            theme::GREEN,
-            "  esc for command mode".to_string(),
-            Style::default().fg(theme::MUTE),
-        ),
-        Mode::Normal => (
-            " NORMAL ",
-            theme::BG,
-            theme::ACCENT,
-            "  i to play  ·  : for a command".to_string(),
-            Style::default().fg(theme::MUTE),
-        ),
-        Mode::Command(buf) => (
-            " COMMAND ",
-            theme::BG,
-            theme::GOLD,
-            format!("  :{buf}\u{2588}"),
-            Style::default()
-                .fg(theme::TEXT)
-                .add_modifier(Modifier::BOLD),
-        ),
-    };
+    // No modes: a key legend where the mode chip was. The palette is a
+    // popup of its own (`render_palette`).
+    let _ = mode;
+    let (chip, chip_fg, chip_bg, rest, rest_style) = (
+        " fishcli ",
+        theme::BG,
+        theme::ACCENT,
+        format!("  {}", keys::legend()),
+        Style::default().fg(theme::MUTE),
+    );
     let right = right.unwrap_or_default();
     let used = chip.chars().count() + rest.chars().count() + right.chars().count();
     let pad = (area.width as usize).saturating_sub(used);
@@ -11995,6 +11973,19 @@ fn render_cmdline(frame: &mut Frame, area: Rect, mode: &Mode, right: Option<Stri
         Paragraph::new(line).style(Style::default().bg(theme::BG_HEAD)),
         area,
     );
+}
+
+/// The command palette: a one-line popup prompt, centred over the world.
+fn render_palette(frame: &mut Frame, buf: &str) {
+    let area = popup::open(frame, 64, 3);
+    let block = crate::theme::popup("command").title_bottom(crate::theme::hint("enter run  ·  esc close").alignment(Alignment::Right));
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    let line = ratatui::text::Line::from(vec![
+        ratatui::text::Span::styled(" :", Style::default().fg(crate::theme::GOLD).add_modifier(Modifier::BOLD)),
+        ratatui::text::Span::styled(format!("{buf}\u{2588}"), Style::default().fg(crate::theme::TEXT).add_modifier(Modifier::BOLD)),
+    ]);
+    frame.render_widget(Paragraph::new(line), inner);
 }
 
 /// Purse chip. Gold on a dark slab so it reads as a coin counter rather

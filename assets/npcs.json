@@ -406,8 +406,8 @@
     "color": "lightgreen",
     "dialogue": [
       "Vim grins.",
-      "\":c for controls. :help for commands. :n for notes. :o for options. :l to leave a non-surface dim.\"",
-      "\"Esc returns to Normal mode; type : to start a command. The whole game's a vim window if you squint.\""
+      "\"? shows every key. n for notes, o for options, and : or / opens the palette: :l leaves a non-surface dim.\"",
+      "\"No modes any more, more's the pity. Click to walk, a key per menu, esc backs out.\""
     ]
   },
 
