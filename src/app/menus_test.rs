@@ -60,6 +60,12 @@ pub(crate) fn menus() -> Vec<(&'static str, fn(&mut App))> {
             a.begin_talk(dialogue::Who::Roster);
             a.pop.talk.as_mut().unwrap().full = true;
         }),
+        ("crop store", |a| {
+            a.saved_play_secs = 60 * 1440 * 6 + 9 * 3600;
+            let f = crate::farms::farms_in(-600, -300, -400, -150, a.world.seed).into_iter().next().expect("a farm");
+            (a.player.x, a.player.y) = f.store_step;
+            a.use_adjacent(f.store.door);
+        }),
     ]
 }
 

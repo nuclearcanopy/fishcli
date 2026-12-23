@@ -269,7 +269,6 @@ pub(crate) fn farmer_line(f: &Farm, k: u8, t: f64, seed: u32) -> String {
 pub(crate) fn render_crop_store(frame: &mut Frame, app: &App, town: (i32, i32), cursor: usize) {
     use ratatui::text::{Line, Span};
     use ratatui::widgets::Paragraph;
-    let area = viewport(frame);
     let Some(f) = app.farm_by_town(town) else { return };
     let now = app.farm_clock();
     let week = ledger::week_of(now);
@@ -279,9 +278,6 @@ pub(crate) fn render_crop_store(frame: &mut Frame, app: &App, town: (i32, i32), 
         f.name(),
         app.player.valu
     );
-    let block = crate::theme::panel(title);
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
     let mut lines: Vec<Line> = Vec::new();
     let mute = Style::default().fg(crate::theme::MUTE);
     let terms = ledger::terms(&f);
@@ -339,7 +335,12 @@ pub(crate) fn render_crop_store(frame: &mut Frame, app: &App, town: (i32, i32), 
             }
         }
     }
-    frame.render_widget(Paragraph::new(lines).wrap(ratatui::widgets::Wrap { trim: false }), inner);
+    let area = super::popup::open(frame, 100, super::popup::tall(lines.len(), 2));
+    let block = crate::theme::panel(title);
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    let top = super::popup::scroll_for(cursor + led.members.len() + 3, lines.len(), inner.height as usize) as u16;
+    frame.render_widget(Paragraph::new(lines).wrap(ratatui::widgets::Wrap { trim: false }).scroll((top, 0)), inner);
 }
 
 #[cfg(test)]
