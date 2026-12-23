@@ -409,7 +409,8 @@ where
     /// mantel shelf with crocks.
     fn fur_hearth(&self, t: &mut Mesh, hx: f32, hz: f32, lk: &Look, var: u32) {
         let brick = lk.brick;
-        let top = lk.head;
+        // A hair under the wall head, whose top face it would share.
+        let top = lk.head - 0.004;
         let (ow, oh) = (0.20, 0.44);
         // Jambs and the breast above the opening, laid in courses.
         // Each course a box a touch shallower than the last is deep, so
@@ -420,7 +421,8 @@ where
             for r in 0..n {
                 let ya = y0 + (y1 - y0) * r as f32 / n as f32;
                 let yb = y0 + (y1 - y0) * (r + 1) as f32 / n as f32;
-                me.bx(t, [x0 + 0.006, ya, -hz + 0.006], [x1 - 0.006, yb, hz - 0.006], k(brick, 0.62));
+                // Mortar top under the brick tops: coplanar, they z-fight.
+                me.bx(t, [x0 + 0.006, ya, -hz + 0.006], [x1 - 0.006, yb - 0.006, hz - 0.006], k(brick, 0.62));
                 let bw = 0.11;
                 let mut x = x0 - if r % 2 == 0 { 0.0 } else { bw * 0.5 };
                 let mut i = 0;
