@@ -12760,7 +12760,7 @@ pub fn render_into(
                 world.get_cached(x, y)
             }
         };
-        mine_light::planned(fresh, &tile, (x0, y0, x1, y1))
+        mine_light::planned(fresh, &tile, world.seed, (x0, y0, x1, y1))
     });
     let object = |mut t: &mut Mesh, sh: &mut Mesh, gl: &mut Mesh, dx: i32, dy: i32| {
         let i = at(dx, dy);

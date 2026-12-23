@@ -2,6 +2,7 @@
 //! and the frame's emissive lights. See docs/context/mine-lighting.md.
 
 use super::{r01, h2, smoothab, Cam, Light, Mesh, Site, PX, V3, WRIGHT};
+use crate::mines::{self, Feature};
 use crate::world::Tile;
 use std::collections::HashMap;
 use std::f32::consts::TAU;
@@ -137,36 +138,109 @@ fn winners<F: Fn(i32, i32) -> Tile, C: Fn(&F, i32, i32) -> bool>(
     }
 }
 
-/// Every fixture in a window, keyed on world cell. Pure in the tiles:
-/// one torch per `TORCH_CELL` square that has a wall face to mount on,
-/// a lantern in some `LANTERN_CELL` squares that open out.
-// TODO(mines layout): take these from `mines::feature_at` once it lands.
-pub(super) fn plan<F: Fn(i32, i32) -> Tile>(tile: &F, win: (i32, i32, i32, i32)) -> HashMap<(i32, i32), Fixture> {
-    // Cell winners next to each other across a cell edge are thinned,
-    // lowest hash first, so the spacing holds both ways.
-    let thin = |mut v: Vec<(i32, i32)>, salt: u32, gap: i32| {
-        v.sort_by_key(|&(x, y)| h2(x, y, salt));
-        let mut kept: Vec<(i32, i32)> = Vec::new();
-        for p in v {
-            if kept.iter().all(|k| (k.0 - p.0).abs().max((k.1 - p.1).abs()) >= gap) {
-                kept.push(p);
+/// Is this feature a hub (a room galleries open into)?
+fn hub_feat(f: Feature) -> bool {
+    matches!(f, Feature::Cavern | Feature::Junction | Feature::Grotto | Feature::Camp | Feature::Pool | Feature::Crypt)
+}
+
+/// Every fixture in a window, keyed on world cell, from the mine's layout
+/// (`crate::mines`): a lantern at each hub (two in a big one), off the
+/// track and the lanes; torches at gallery mouths and on every other
+/// timber set; then wall torches on a `TORCH_CELL` lattice for what is
+/// left (crawls, cavern walls). Torches keep 4 apart, lanterns 8.
+pub(super) fn plan<F: Fn(i32, i32) -> Tile>(tile: &F, seed: u32, win: (i32, i32, i32, i32)) -> HashMap<(i32, i32), Fixture> {
+    // Margin so spacing near the window edge sees its neighbours.
+    let (x0, y0, x1, y1) = (win.0 - LANTERN_CELL, win.1 - LANTERN_CELL, win.2 + LANTERN_CELL, win.3 + LANTERN_CELL);
+    let rail = |x: i32, y: i32| mines::rail_at(x, y, seed).is_some();
+    let lane = |x: i32, y: i32| mines::lane_at(x, y, seed);
+    let mut m = HashMap::new();
+    // Lanterns.
+    let (cx, cy) = ((x0 + x1) / 2, (y0 + y1) / 2);
+    let mut lanterns: Vec<(i32, i32)> = Vec::new();
+    let mut hubs = mines::hubs_near(cx, cy, (x1 - x0).max(y1 - y0) / 2, seed);
+    hubs.sort_by_key(|h| (h.x, h.y));
+    for hb in hubs {
+        let mut c: Vec<(u32, i32, i32)> = Vec::new();
+        let reach = (hb.r - 1).max(2);
+        for y in hb.y - reach..=hb.y + reach {
+            for x in hb.x - reach..=hb.x + reach {
+                if x < x0 || y < y0 || x > x1 || y > y1 || rail(x, y) || lane(x, y) || !open_hub(tile, x, y) {
+                    continue;
+                }
+                // Near the middle, a step off it, so the light falls on the
+                // meeting of the ways.
+                let d = (x - hb.x).abs() + (y - hb.y).abs();
+                let by_track = [(0, -1), (1, 0), (0, 1), (-1, 0)].iter().any(|&(i, j)| rail(x + i, y + j));
+                c.push(((d - 2).unsigned_abs() * 64 + by_track as u32 * 256 + h2(x, y, 0x1A48) % 64, x, y));
             }
         }
-        kept
-    };
-    // Margin so thinning near the window edge sees its neighbours.
-    let win = (win.0 - LANTERN_CELL, win.1 - LANTERN_CELL, win.2 + LANTERN_CELL, win.3 + LANTERN_CELL);
-    let mut m = HashMap::new();
-    let mut v = Vec::new();
-    winners(tile, win, LANTERN_CELL, 0x1A48, |cx, cy| r01(cx, cy, 0x1A47) < 0.55, |t, x, y| open_hub(t, x, y), |x, y| v.push((x, y)));
-    for p in thin(v, 0x1A48, 8) {
+        c.sort();
+        let n = if hb.r >= 6 { 2 } else { 1 };
+        let mut put = 0;
+        for &(_, x, y) in &c {
+            if put < n && lanterns.iter().all(|k| (k.0 - x).abs().max((k.1 - y).abs()) >= 8) {
+                lanterns.push((x, y));
+                put += 1;
+            }
+        }
+    }
+    for &p in &lanterns {
         m.insert(p, Fixture::Lantern);
     }
+    // Torches: mouths first, then timber sets in order along the way.
+    let mut mouths = Vec::new();
+    let mut sets = Vec::new();
+    for y in y0..=y1 {
+        for x in x0..=x1 {
+            let f = mines::feature_at(x, y, seed);
+            if !matches!(f, Feature::Gallery | Feature::Drift | Feature::Crawl) {
+                continue;
+            }
+            if lane(x, y) && [(0, -1), (1, 0), (0, 1), (-1, 0)].iter().any(|&(dx, dy)| lane(x + dx, y + dy) && hub_feat(mines::feature_at(x + dx, y + dy, seed))) {
+                let best = (-1..=1)
+                    .flat_map(|j| (-1..=1).map(move |i| (x + i, y + j)))
+                    .filter(|&(a, b)| !rail(a, b) && mount(tile, a, b).is_some())
+                    .min_by_key(|&(a, b)| h2(a, b, 0x70C5));
+                mouths.extend(best);
+            }
+            if f != Feature::Crawl {
+                if let Some(along_x) = mines::timber_at(x, y, seed) {
+                    // The wall the set's post stands against: north or west.
+                    let (sx, sy) = if along_x { (0, -1) } else { (-1, 0) };
+                    let (mut a, mut b) = (x, y);
+                    for _ in 0..2 {
+                        if floor(tile(a + sx, b + sy)) {
+                            (a, b) = (a + sx, b + sy);
+                        }
+                    }
+                    if mount(tile, a, b) == Some(!along_x) && !rail(a, b) {
+                        sets.push((a, b));
+                    }
+                }
+            }
+        }
+    }
+    mouths.sort_by_key(|&(x, y)| h2(x, y, 0x70C4));
+    sets.sort_by_key(|&(x, y)| (x + y, x));
+    let mut torches: Vec<(i32, i32)> = Vec::new();
+    let keep = |p: (i32, i32), gap: i32, torches: &mut Vec<(i32, i32)>| {
+        if !m.contains_key(&p) && torches.iter().all(|k| (k.0 - p.0).abs().max((k.1 - p.1).abs()) >= gap) {
+            torches.push(p);
+        }
+    };
+    for p in mouths.into_iter().chain(sets) {
+        keep(p, 4, &mut torches);
+    }
+    // The rest of the mine: one wall torch per lattice cell, lowest hash.
     let mut v = Vec::new();
-    winners(tile, win, TORCH_CELL, 0x70C4, |_, _| true, |t, x, y| mount(t, x, y).is_some(), |x, y| v.push((x, y)));
-    for p in thin(v, 0x70C4, 4) {
+    winners(tile, (x0, y0, x1, y1), TORCH_CELL, 0x70C4, |_, _| true, |t, x, y| mount(t, x, y).is_some() && !rail(x, y), |x, y| v.push((x, y)));
+    v.sort_by_key(|&(x, y)| h2(x, y, 0x70C4));
+    for p in v {
+        keep(p, 5, &mut torches);
+    }
+    for p in torches {
         if let Some(west) = mount(tile, p.0, p.1) {
-            m.entry(p).or_insert(Fixture::Torch { west });
+            m.insert(p, Fixture::Torch { west });
         }
     }
     m
@@ -179,13 +253,13 @@ thread_local! {
 }
 
 /// `plan`, kept per thread until the tile window is rebuilt (`fresh`).
-pub(super) fn planned<F: Fn(i32, i32) -> Tile>(fresh: bool, tile: &F, win: (i32, i32, i32, i32)) -> Arc<HashMap<(i32, i32), Fixture>> {
+pub(super) fn planned<F: Fn(i32, i32) -> Tile>(fresh: bool, tile: &F, seed: u32, win: (i32, i32, i32, i32)) -> Arc<HashMap<(i32, i32), Fixture>> {
     PLAN.with(|c| {
         let mut c = c.borrow_mut();
         match c.as_ref() {
             Some(p) if !fresh => p.clone(),
             _ => {
-                let p = Arc::new(plan(tile, win));
+                let p = Arc::new(plan(tile, seed, win));
                 *c = Some(p.clone());
                 p
             }
@@ -473,7 +547,7 @@ pub(super) struct MurkRow {
 #[cfg(test)]
 mod tests {
     use super::super::*;
-    use super::plan;
+    use super::{plan, Fixture};
     use crate::world::{Dimension, Tile, World};
 
     fn mines() -> World {
@@ -521,6 +595,35 @@ mod tests {
         }
     }
 
+    /// ASCII plan of the fixtures round `FISHCLI_AT=x,y`: `T` torch, `L`
+    /// lantern, `=` rail, `+` timber set, `#` wall, `~` water.
+    #[test]
+    #[ignore]
+    fn dump_fixtures() {
+        let w = mines();
+        let at: Vec<i32> = std::env::var("FISHCLI_AT").unwrap_or_else(|_| "0,0".into()).split(',').map(|t| t.trim().parse().unwrap()).collect();
+        let tile = |x, y| w.get_cached(x, y);
+        let p = plan(&tile, w.seed, (at[0] - 30, at[1] - 20, at[0] + 30, at[1] + 20));
+        for y in at[1] - 20..=at[1] + 20 {
+            let row: String = (at[0] - 30..=at[0] + 30)
+                .map(|x| match p.get(&(x, y)) {
+                    Some(Fixture::Lantern) => 'L',
+                    Some(Fixture::Torch { .. }) => 'T',
+                    None if (x, y) == (at[0], at[1]) => '@',
+                    None if crate::mines::rail_at(x, y, w.seed).is_some() => '=',
+                    None if crate::mines::timber_at(x, y, w.seed).is_some() => '+',
+                    None => match w.get(x, y) {
+                        Tile::CaveWall | Tile::OreRock | Tile::Stalactite => '#',
+                        Tile::MineralWater => '~',
+                        Tile::Rock | Tile::Stalagmite => 'o',
+                        _ => '.',
+                    },
+                })
+                .collect();
+            println!("{row}");
+        }
+    }
+
     /// Mean frame time in the Mines, after warm-up. Run in release with
     /// `--ignored --nocapture bench_mine_light`.
     #[test]
@@ -553,7 +656,7 @@ mod tests {
         println!("mines {sw}x{sh} walking: {:.2} ms/frame over {n}", total / n as f64);
         let t0 = std::time::Instant::now();
         let tile = |x, y| w.get_cached(x, y);
-        let p = plan(&tile, (me.0 - 60, me.1 - 60, me.0 + 60, me.1 + 60));
+        let p = plan(&tile, w.seed, (me.0 - 60, me.1 - 60, me.0 + 60, me.1 + 60));
         println!("plan 121x121: {:.2} ms, {} fixtures", t0.elapsed().as_secs_f64() * 1000.0, p.len());
     }
 }
