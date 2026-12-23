@@ -72,12 +72,18 @@ impl App {
         self.villagers.step(&self.world, me, now, &hour_at, |w| Some(w) == held, |x, y| (x, y) == me);
         // Farmers are a function of the farm clock (`farmers`).
         self.world.farm_clock = self.farm_clock();
-        self.tick_farm_ledger();
-        let (seen, takes) = (&self.world.farm_taken, &self.farm_ledger.takes);
-        if seen.len() != takes.len() || seen.last().map(|e| (e.1, e.2)) != takes.last().map(|t| (t.at, t.qty)) {
-            self.world.farm_taken = std::sync::Arc::new(self.farm_ledger.takes.iter().map(|t| (t.town, t.at, t.qty)).collect());
+        {
+            let _sp = crate::spike::scope("tick: farm_ledger", 4.0);
+            self.tick_farm_ledger();
+            let (seen, takes) = (&self.world.farm_taken, &self.farm_ledger.takes);
+            if seen.len() != takes.len() || seen.last().map(|e| (e.1, e.2)) != takes.last().map(|t| (t.at, t.qty)) {
+                self.world.farm_taken = std::sync::Arc::new(self.farm_ledger.takes.iter().map(|t| (t.town, t.at, t.qty)).collect());
+            }
         }
-        let farmers = crate::farmers::around(&self.world, me);
+        let farmers = {
+            let _sp = crate::spike::scope("tick: farmers", 4.0);
+            crate::farmers::around(&self.world, me)
+        };
         if !self.wayfarers.now.is_empty() || !self.villagers.now.is_empty() || !farmers.is_empty() || !self.world.people.is_empty() {
             let mut all = self.wayfarers.now.clone();
             all.extend_from_slice(&self.villagers.now);
