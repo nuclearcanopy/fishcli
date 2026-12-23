@@ -283,6 +283,8 @@ struct SBase {
     wet: f32,
     sd: f32,
     arid: f32,
+    /// Wildflower odds here, 0 to 1.
+    bloom: f32,
     land: f32,
     col: [f32; 3],
 }
@@ -2152,6 +2154,92 @@ fn tundra_scrap<S: Sink>(
             }
         }
         _ => dead_bush(t, cam, foot, 0.16 + 0.10 * h(0), seed, occ, shade),
+    }
+}
+
+/// Ground detail by `kind`: 6 fern, 7 mushrooms, 8 fallen log, 9 stump,
+/// 10 savanna tall grass.
+#[allow(clippy::too_many_arguments)]
+fn floor_bits<S: Sink>(
+    t: &mut S,
+    cam: &Cam,
+    foot: V3,
+    kind: u8,
+    seed: u32,
+    side: V3,
+    occ: f32,
+    shade: &impl Fn(V3, [f32; 3], f32) -> [f32; 3],
+) {
+    let up = V3::new(0.0, 1.0, 0.0);
+    let h = |k: i32| hf(k, 17, seed);
+    let p = |x: f32, y: f32, z: f32| cam.project(V3::new(x, y, z));
+    match kind {
+        6 => {
+            // Fronds arching out from a crown.
+            let green = jit([0.20, 0.40, 0.16], 1, 2, seed, 0.12);
+            let n = 5;
+            for k in 0..n {
+                let a = (k as f32 / n as f32 + h(0)) * TAU;
+                let (ca, sa) = (a.cos(), a.sin());
+                let l = 0.18 + 0.10 * h(k + 1);
+                let mid = V3::new(foot.x + ca * l * 0.5, foot.y + 0.10, foot.z + sa * l * 0.5);
+                let tip = V3::new(foot.x + ca * l, foot.y + 0.03, foot.z + sa * l);
+                let w = 0.035;
+                let c = jit(green, k, 0, seed ^ 0x71, 0.12);
+                sheet(t, cam, &[foot, V3::new(mid.x - sa * w, mid.y, mid.z + ca * w), tip, V3::new(mid.x + sa * w, mid.y, mid.z - ca * w)], c, occ, shade);
+            }
+        }
+        7 => {
+            // A little cluster of caps: fly agaric red or plain brown.
+            let red = seed % 3 == 0;
+            for k in 0..3 {
+                let (ox, oz) = ((h(k) - 0.5) * 0.14, (h(k + 4) - 0.5) * 0.14);
+                let ht = 0.04 + 0.04 * h(k + 8);
+                let b = V3::new(foot.x + ox, foot.y, foot.z + oz);
+                limb(t, cam, b, V3::new(b.x, b.y + ht, b.z), 0.012, 0.010, 3, [0.80, 0.76, 0.66], occ, shade);
+                let cap = if red { [0.78, 0.14, 0.10] } else { jit([0.52, 0.36, 0.22], k, 1, seed, 0.12) };
+                blob(t, cam, V3::new(b.x, b.y + ht, b.z), 0.035 + 0.02 * h(k + 12), 0.025, 5, seed ^ k as u32, cap, occ, shade);
+            }
+        }
+        8 => {
+            // A fallen trunk with moss along its top.
+            let a = h(0) * TAU;
+            let l = 0.45 + 0.35 * h(1);
+            let (dx, dz) = (a.cos() * l * 0.5, a.sin() * l * 0.5);
+            let r = 0.06 + 0.04 * h(2);
+            let y = foot.y + r * 0.8;
+            let bark = jit([0.34, 0.26, 0.18], 1, 3, seed, 0.12);
+            let (a0, a1) = (V3::new(foot.x - dx, y, foot.z - dz), V3::new(foot.x + dx, y, foot.z + dz));
+            limb(t, cam, a0, a1, r, r * 0.85, 5, bark, occ, shade);
+            let moss = jit([0.26, 0.38, 0.16], 2, 3, seed, 0.10);
+            limb(t, cam, V3::new(a0.x, y + r * 0.6, a0.z), V3::new(a1.x * 0.7 + a0.x * 0.3, y + r * 0.55, a1.z * 0.7 + a0.z * 0.3), r * 0.5, r * 0.4, 3, moss, occ, shade);
+        }
+        9 => {
+            let r = 0.09 + 0.05 * h(0);
+            let ht = 0.08 + 0.08 * h(1);
+            let bark = jit([0.34, 0.26, 0.18], 1, 4, seed, 0.12);
+            limb(t, cam, V3::new(foot.x, foot.y - 0.01, foot.z), V3::new(foot.x, foot.y + ht, foot.z), r * 1.25, r, 5, bark, occ, shade);
+            blob(t, cam, V3::new(foot.x, foot.y + ht, foot.z), r * 0.95, 0.008, 5, seed, [0.66, 0.54, 0.36], occ, shade);
+        }
+        _ => {
+            // Savanna grass: tall, straw-gold, leaning with the wind.
+            let straw = jit([0.62, 0.54, 0.30], 1, 2, seed, 0.12);
+            let n = 4 + (seed % 3) as i32;
+            for k in 0..n {
+                let a = h(k) * TAU;
+                let r = 0.07 * h(k + 10);
+                let (bx, bz) = (foot.x + a.cos() * r, foot.z + a.sin() * r);
+                let tall = 0.22 + 0.22 * h(k + 20);
+                let lean = 0.04 + (h(k + 30) - 0.5) * 0.08;
+                let c = jit(straw, k, 0, seed ^ 0x72, 0.14);
+                t.tri(
+                    p(bx - side.x * PX, foot.y, bz - side.z * PX),
+                    p(bx + side.x * PX, foot.y, bz + side.z * PX),
+                    p(bx + lean, foot.y + tall, bz + lean * 0.5),
+                    shade(up, c, occ),
+                );
+            }
+        }
     }
 }
 
@@ -7809,6 +7897,12 @@ struct BiomeFx {
     cold: f32,
     /// How much of the swamp's mud and standing water it takes.
     fen: f32,
+    /// Woodland floor: ferns, fungus, deadfall, stumps.
+    wood: f32,
+    /// Savanna tall grass.
+    savanna: f32,
+    /// Wildflower patches.
+    bloom: f32,
 }
 
 fn biome_fx(b: Biome) -> BiomeFx {
@@ -7830,6 +7924,18 @@ fn biome_fx(b: Biome) -> BiomeFx {
         arid,
         cold: if b == Biome::Tundra { 1.0 } else { 0.0 },
         fen: if b == Biome::Swamp { 1.0 } else { 0.0 },
+        wood: match b {
+            Biome::Forest => 1.0,
+            Biome::Swamp => 0.5,
+            Biome::Meadow => 0.25,
+            _ => 0.0,
+        },
+        savanna: if b == Biome::Scrub { 1.0 } else { 0.0 },
+        bloom: match b {
+            Biome::Meadow => 1.0,
+            Biome::Forest | Biome::Rocky => 0.35,
+            _ => 0.0,
+        },
     }
 }
 
@@ -7884,6 +7990,9 @@ impl BiomeFx {
             arid: l(self.arid, o.arid),
             cold: l(self.cold, o.cold),
             fen: l(self.fen, o.fen),
+            wood: l(self.wood, o.wood),
+            savanna: l(self.savanna, o.savanna),
+            bloom: l(self.bloom, o.bloom),
         }
     }
 }
@@ -12173,6 +12282,41 @@ pub fn render_into(
                     sb.tuft = false;
                 }
             }
+            // Woodland floor, savanna grass and flower meadows, each
+            // patchy by its own slow noise (vegetation.md).
+            let (wxf, wzf) = (player.0 as f32 + fx, player.1 as f32 + fz);
+            let wood = bio.wood * gra;
+            if wood > 0.2 && !sb.stone && sb.tk == 0 {
+                let r2 = r01(wxk, wyk, 0x1C1);
+                let deep = 0.4 + 0.6 * vnoise(wxf * 0.09, wzf * 0.09, 0x1C2);
+                let p_fern = wood * deep * 0.050;
+                let p_mush = p_fern + wood * deep * 0.010;
+                let p_log = p_mush + wood * deep * 0.0030;
+                let p_stump = p_log + wood * 0.0025;
+                sb.tk = if r2 < p_fern {
+                    6
+                } else if r2 < p_mush {
+                    7
+                } else if r2 < p_log {
+                    8
+                } else if r2 < p_stump {
+                    9
+                } else {
+                    0
+                };
+                if sb.tk != 0 {
+                    sb.tuft = false;
+                }
+            }
+            let sav = bio.savanna * gra;
+            if sav > 0.3 && sb.tk == 0 && !sb.stone && (sb.tuft || roll < 0.10 * sav) {
+                sb.tk = 10;
+                sb.tuft = false;
+            }
+            sb.bloom = bio.bloom * smoothab(0.50, 0.68, vnoise(wxf * 0.07, wzf * 0.07, 0x1C3));
+            if sb.bloom > 0.2 && !sb.tuft && sb.tk == 0 && !sb.stone && roll < 0.10 * sb.bloom {
+                sb.tuft = true;
+            }
             if sb.stone || sb.bush || sb.tuft || sb.tk != 0 || sb.sd < 5.0 {
                 // Scatter takes the road's wear with it, or the gravel in
                 // a rut comes out the pale colour of the crown and fills
@@ -12319,6 +12463,8 @@ pub fn render_into(
                 occ,
                 &shade,
             );
+        } else if tk >= 6 {
+            floor_bits(t, &cam, V3::new(fx, hh, fz), tk, h2(wxk, wyk, 0x1C4), wr2, occ, &shade);
         } else if tk >= 4 {
             fen_reeds(t, &cam, V3::new(fx, hh, fz), tk == 5, h2(wxk, wyk, 0x7D60), wr2, occ, &shade);
         } else if tk != 0 {
@@ -12359,7 +12505,7 @@ pub fn render_into(
             // Flowers, but not on dry ground: a wildflower head in the
             // middle of a desert is the single loudest wrong pixel the
             // old renderer put on screen.
-            if rh > 0.90 && sb.arid < 0.3 {
+            if rh > 0.90 - 0.45 * sb.bloom && sb.arid < 0.3 {
                 let pal = [
                     [0.90, 0.82, 0.32],
                     [0.82, 0.36, 0.44],
