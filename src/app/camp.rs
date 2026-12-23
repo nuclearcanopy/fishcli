@@ -285,6 +285,9 @@ impl App {
     }
 
     fn recipe_missing(&self, r: &cooking::Recipe) -> Vec<String> {
+        if self.jump.free_cook {
+            return Vec::new();
+        }
         r.ings
             .iter()
             .filter_map(|(id, n)| {
@@ -488,7 +491,7 @@ impl App {
                     let made = self.cooking_mastery.get(i).copied().unwrap_or(0);
                     let stat = crate::effects::Stat::ALL.iter().find(|s| s.key() == r.stat).map(|s| s.label()).unwrap_or(r.stat);
                     let gain = if r.stat == "stamina_max" { format!("+{:.0} {stat}", r.pct) } else { format!("+{:.0}% {stat}", r.pct) };
-                    let note = if c.tier(Part::Kitchen) < r.tier {
+                    let note = if c.tier(Part::Kitchen) < r.tier && !self.jump.free_cook {
                         format!("Locked: needs a {tier_name}. {gain}, {}h.", r.hours)
                     } else if miss.is_empty() {
                         format!("{} | {gain} for {}h, +{:.0} stamina | cooked {made}x", steps.join(" > "), r.hours, r.stamina)
@@ -930,7 +933,7 @@ impl App {
             self.narrator.say("Cook at your camp: the kitchen has to be standing, and you beside it.");
             return;
         }
-        if self.camp.tier(Part::Kitchen) < r.tier {
+        if self.camp.tier(Part::Kitchen) < r.tier && !self.jump.free_cook {
             let need = part_name(Part::Kitchen, r.tier);
             self.narrator.say(format!("{} needs a {need}.", r.name));
             return;
@@ -950,7 +953,8 @@ impl App {
             self.player.x = cx;
             self.player.y = cy;
         }
-        for (id, n) in r.ings {
+        let free = self.jump.free_cook;
+        for (id, n) in r.ings.iter().filter(|_| !free) {
             if let Some(ing) = cooking::ing_by(id) {
                 self.ing_take(ing, *n);
             }
@@ -1516,6 +1520,18 @@ impl App {
         self.camp_rt.pending = None;
     }
 
+    /// Debug console: a fresh kit of `tier` pitched here, playing the
+    /// real build. Any standing camp is dropped first.
+    pub(super) fn camp_debug_build(&mut self, tier: u8) {
+        self.camp_halt();
+        self.camp.owned = true;
+        for p in Part::ALL {
+            self.camp.tiers[p.idx()] = tier.clamp(1, p.max_tier());
+        }
+        self.camp.pitch = None;
+        self.pitch_here();
+    }
+
     /// Whether a camp could be pitched centred here.
     pub(super) fn camp_site_ok(&self, x: i32, y: i32) -> bool {
         crate::camp::check_site(&AppGround(self), x, y).is_ok()
@@ -1587,6 +1603,23 @@ mod tests {
         a.camp.pitch = Some(Pitch { x: 500, y: 500, ..Default::default() });
         a.pitch_here();
         assert_eq!(a.camp.pitch.as_ref().map(|p| (p.x, p.y)), Some((500, 500)));
+    }
+
+    #[test]
+    fn debug_build_starts_the_real_build_and_free_cook_needs_nothing() {
+        let mut a = app();
+        let (x, y) = super::super::testjump::find(&a.world, (a.player.x, a.player.y), super::super::testjump::Thing::CampSite, 0).expect("a camp site").stand;
+        a.player.x = x;
+        a.player.y = y;
+        a.camp_debug_build(2);
+        let p = a.camp.pitch.as_ref().expect("pitched");
+        assert_eq!((p.x, p.y, p.built), (x, y, [0.0; 3]), "pitched bare, not prebuilt");
+        assert!(a.camp_busy(), "the build minigame did not start");
+        assert!(Part::ALL.iter().all(|&q| a.camp.tier(q) == 2.min(q.max_tier())));
+        let top = cooking::RECIPES.iter().max_by_key(|r| r.tier).unwrap();
+        assert!(!a.recipe_missing(top).is_empty());
+        a.jump.free_cook = true;
+        assert!(a.recipe_missing(top).is_empty());
     }
 
     #[test]

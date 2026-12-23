@@ -8074,6 +8074,8 @@ impl App {
                 &self.skills,
                 &self.buffs,
                 (self.player.x, self.player.y),
+                &self.jump,
+                crate::gametime::hour_of_day(self.total_play_secs()),
             ),
             Scene::LootPool { cursor } => {
                 render_loot_pool(frame, *cursor, self.current_pool_override.as_deref())
@@ -9753,6 +9755,13 @@ fn debug_command_matches(input: &str) -> bool {
 /// rendered + the cursor index. Adjust step values are tuned per-row.
 #[derive(Clone, Copy)]
 enum DebugEntry {
+    BuildCamp,
+    CookRecipe,
+    FreeCook,
+    GiveMaterials,
+    Hour,
+    WeatherCycle,
+    Noclip,
     DimCycle,
     PlayerX,
     PlayerY,
@@ -9798,6 +9807,13 @@ enum DebugEntry {
 
 fn debug_entries() -> &'static [DebugEntry] {
     &[
+        DebugEntry::BuildCamp,
+        DebugEntry::CookRecipe,
+        DebugEntry::FreeCook,
+        DebugEntry::GiveMaterials,
+        DebugEntry::Hour,
+        DebugEntry::WeatherCycle,
+        DebugEntry::Noclip,
         DebugEntry::DimCycle,
         DebugEntry::PlayerX,
         DebugEntry::PlayerY,
@@ -9842,6 +9858,9 @@ fn debug_entries() -> &'static [DebugEntry] {
     ]
 }
 
+/// The console's weather cycle; `auto` unpins.
+const DEBUG_WEATHERS: &[&str] = &["auto", "clear", "cloudy", "rain", "snow", "fog", "windy", "thunderstorm"];
+
 fn debug_entries_count() -> usize {
     debug_entries().len()
 }
@@ -9863,6 +9882,26 @@ impl App {
             }
         };
         match entry {
+            BuildCamp => {
+                let max = crate::camp::Part::ALL.iter().map(|p| p.max_tier()).max().unwrap_or(1) as i64;
+                self.jump.camp_tier = (self.jump.camp_tier.max(1) as i64 + step.signum()).clamp(1, max) as u8;
+            }
+            CookRecipe => {
+                let n = crate::cooking::RECIPES.len() as i64;
+                self.jump.recipe = (self.jump.recipe as i64 + step.signum()).rem_euclid(n.max(1)) as usize;
+            }
+            Hour => {
+                let h = crate::gametime::hour_of_day(self.total_play_secs()) as i64;
+                self.set_hour((h + step.signum()).rem_euclid(24) as f32);
+            }
+            WeatherCycle => {
+                let i = DEBUG_WEATHERS
+                    .iter()
+                    .position(|n| crate::weather::pinned() == crate::weather::by_name(n))
+                    .unwrap_or(0) as i64;
+                let next = DEBUG_WEATHERS[(i + step.signum()).rem_euclid(DEBUG_WEATHERS.len() as i64) as usize];
+                crate::weather::pin(crate::weather::by_name(next));
+            }
             DimCycle => {
                 if step != 0 {
                     self.world.dim = cycle_dim(self.world.dim, step);
@@ -9930,6 +9969,30 @@ impl App {
             None => return,
         };
         match entry {
+            BuildCamp => {
+                self.scene = Scene::Overworld;
+                self.camp_debug_build(self.jump.camp_tier.max(1));
+            }
+            CookRecipe => {
+                let Some(r) = crate::cooking::RECIPES.get(self.jump.recipe) else { return };
+                self.scene = Scene::Overworld;
+                self.debug_cmd(&format!("cook {}", r.id));
+            }
+            FreeCook => {
+                self.jump.free_cook = !self.jump.free_cook;
+                self.narrator.say(format!(
+                    "Debug: free cooking {}.",
+                    if self.jump.free_cook { "on, any recipe, no ingredients" } else { "off" }
+                ));
+            }
+            GiveMaterials => {
+                for c in ["give wood 200", "give iron 20", "give copper 20", "give silver 20", "give gold 20", "give bait 50", "give fish 20", "give pebble 20", "give wildflower 20"] {
+                    self.debug_cmd(c);
+                }
+            }
+            Hour => self.set_hour(12.0),
+            WeatherCycle => crate::weather::pin(None),
+            Noclip => self.debug_cmd("noclip"),
             GrantUniqueFish => self.grant_unique("Fish", "Debug console"),
             GrantUniqueIsh => self.grant_unique("Ish", "Debug console"),
             GrantUniqueFsh => self.grant_unique("Fsh", "Debug console"),
@@ -10082,6 +10145,8 @@ fn render_debug_console(
     skills: &Skills,
     _buffs: &crate::buffs::Buffs,
     player_xy: (i32, i32),
+    dbg: &testjump::State,
+    hour: u32,
 ) {
     use ratatui::widgets::Paragraph;
     let area = popup::open(frame, 110, u16::MAX);
@@ -10096,6 +10161,31 @@ fn render_debug_console(
     let rows: Vec<(String, String)> = debug_entries()
         .iter()
         .map(|e| match e {
+            DebugEntry::BuildCamp => (
+                "[enter] Build camp here (h/l tier)".to_string(),
+                format!("kit tier {}", dbg.camp_tier.max(1)),
+            ),
+            DebugEntry::CookRecipe => (
+                "[enter] Cook at camp (h/l pick)".to_string(),
+                crate::cooking::RECIPES.get(dbg.recipe).map(|r| format!("T{} {}", r.tier, r.name)).unwrap_or_default(),
+            ),
+            DebugEntry::FreeCook => (
+                "[enter] Free cooking (no ingredients)".to_string(),
+                if dbg.free_cook { "on" } else { "off" }.to_string(),
+            ),
+            DebugEntry::GiveMaterials => (
+                "[enter] Grant materials bundle".to_string(),
+                "wood, ingots, bait, fish".to_string(),
+            ),
+            DebugEntry::Hour => ("Hour (h/l, enter noon)".to_string(), format!("{hour:02}:00")),
+            DebugEntry::WeatherCycle => (
+                "Weather (h/l, enter auto)".to_string(),
+                crate::weather::pinned().map(|w| w.value().to_lowercase()).unwrap_or_else(|| "auto".into()),
+            ),
+            DebugEntry::Noclip => (
+                "[enter] Noclip".to_string(),
+                if dbg.noclip { "on" } else { "off" }.to_string(),
+            ),
             DebugEntry::DimCycle => (
                 "Dimension (h/l/enter cycles)".to_string(),
                 dim_label.to_string(),

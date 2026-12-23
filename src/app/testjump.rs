@@ -606,6 +606,11 @@ pub(crate) struct State {
     /// Walking speed multiplier, 1 when unset.
     speed: Option<f32>,
     pub noclip: bool,
+    /// Console: cook without ingredients or kitchen tier.
+    pub free_cook: bool,
+    /// Console: kit tier for "build a camp here", and the picked recipe.
+    pub camp_tier: u8,
+    pub recipe: usize,
     /// Where the last jump started: `back` returns here.
     back: Option<(Dimension, i32, i32)>,
     pending: Option<Pending>,
