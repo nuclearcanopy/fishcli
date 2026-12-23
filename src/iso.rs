@@ -12591,7 +12591,11 @@ pub fn render_into(
                 turn: SOUTH,
             };
             site.build(&mut *t, sh, gl, g);
-            return;
+            // Standing on the anchor, which is where a gate drops you,
+            // the player still has to be drawn: on down to the figure.
+            if !(dx == 0 && dy == 0) {
+                return;
+            }
         }
 
         // ---- the kerb -----------------------------------------------

@@ -103,10 +103,6 @@ impl Env<'_> {
         (dx.abs() <= self.radius && dy.abs() <= self.radius).then(|| self.tiles[(self.at)(dx, dy)])
     }
 
-    fn proj(&self, x: f32, y: f32, z: f32) -> (f32, f32, f32) {
-        self.cam.project(V3::new(x, y, z))
-    }
-
     /// Distance in tiles from the player's eye to a local point.
     fn from_eye(&self, x: f32, z: f32) -> f32 {
         ((x - self.eye.0).powi(2) + (z - self.eye.1).powi(2)).sqrt()
@@ -324,9 +320,11 @@ pub(super) fn draw(env: &Env, t: &mut Target) {
         return;
     }
     env.plan();
+    #[cfg(test)]
+    GLOW_HITS.with(|h| h.set(0));
     SITES.with(|c| {
         let s = c.borrow();
-        let p = Pass { env, ph: env.phase as f32 };
+        let p = Pass { env, ph: env.phase as f32, tops: RefCell::new(HashMap::new()) };
         p.glow_worms(t, &s);
         p.fungi(t, &s);
         p.trickles(t, &s);
@@ -344,10 +342,11 @@ pub(super) fn draw(env: &Env, t: &mut Target) {
 struct Pass<'a> {
     env: &'a Env<'a>,
     ph: f32,
+    /// Face heights read off the frame, see `top`.
+    tops: RefCell<HashMap<(i32, i32, bool), f32>>,
 }
 
-/// Wall cell's floor and top, local, as the rock is drawn: the floor
-/// from the open side, the top a man's height and a half above it.
+/// A face's height when the frame cannot say: a man's and a half.
 const WALL_H: f32 = 1.55;
 
 impl Pass<'_> {
@@ -368,6 +367,29 @@ impl Pass<'_> {
             Face::E => (x0 + 1.4, fz),
         };
         V3::new(fx, (self.env.ground)(gx, gz) + y, fz)
+    }
+
+    /// How high a face stands above the floor in front of it, read off
+    /// the depth buffer up its middle: the rock pass decides, not us.
+    fn top(&self, t: &Target, w: OnWall) -> f32 {
+        let key = (w.wx, w.wy, w.face == Face::E);
+        if let Some(&h) = self.tops.borrow().get(&key) {
+            return h;
+        }
+        let mut h = None;
+        let mut y = 0.25;
+        while y < 4.5 {
+            let hit = [0.3, 0.5, 0.7].iter().any(|&u| on_rock(t, self.env.cam, self.on_face(w, u, y, 0.0), 0.45).is_some());
+            if hit {
+                h = Some(y);
+            } else if h.is_some() {
+                break;
+            }
+            y += 0.15;
+        }
+        let h = h.unwrap_or(WALL_H);
+        self.tops.borrow_mut().insert(key, h);
+        h
     }
 
     fn hq(w: OnWall, s: u32) -> f32 {
@@ -392,10 +414,12 @@ impl Pass<'_> {
                 let hk = |q: u32| Self::hq(w, 0x6100 + k * 7 + q);
                 let u = 0.06 + 0.88 * hk(0);
                 // High on the face, under the lip, where the roof would be.
-                let y = WALL_H * (0.55 + 0.42 * hk(1).sqrt());
+                let y = self.top(t, w) * (0.55 + 0.42 * hk(1).sqrt());
                 let Some((sx, sy, d)) = on_rock(t, cam, self.on_face(w, u, y, 0.0), 0.5) else {
                     continue;
                 };
+                #[cfg(test)]
+                GLOW_HITS.with(|h| h.set(h.get() + 1));
                 let beat = 0.55 + 0.45 * (self.ph * (0.02 + 0.03 * hk(2)) + hk(3) * TAU).sin();
                 let c = if hk(4) < 0.8 { [0.30, 0.85, 0.95] } else { [0.55, 1.0, 0.75] };
                 let a = beat * (0.55 + 0.45 * damp);
@@ -472,7 +496,7 @@ impl Pass<'_> {
             for k in 0..steps {
                 let f = k as f32 / steps as f32;
                 let wob = 0.03 * (f * 9.0 + Self::hq(w, 0x6301) * 6.0).sin();
-                let Some((sx, sy, d)) = on_rock(t, cam, self.on_face(w, u + wob, WALL_H * (1.0 - f), 0.0), 0.5) else {
+                let Some((sx, sy, d)) = on_rock(t, cam, self.on_face(w, u + wob, self.top(t, w) * (1.0 - f), 0.0), 0.5) else {
                     continue;
                 };
                 let (ix, iy) = (sx.round() as i32, sy.round() as i32);
@@ -544,7 +568,7 @@ impl Pass<'_> {
             let per = 50.0 + 110.0 * Self::hq(w, 0x6500);
             let f = (self.ph / per + Self::hq(w, 0x6501)).fract() * per;
             let u = 0.15 + 0.7 * Self::hq(w, 0x6502);
-            let top = WALL_H * 0.95;
+            let top = self.top(t, w) * 0.95;
             let fall = 9.0;
             let base = self.on_face(w, u, 0.0, 0.12);
             let gy = (self.env.ground)(base.x, base.z);
@@ -649,7 +673,8 @@ impl Pass<'_> {
         FLUSH.with(|fl| {
             let mut fl = fl.borrow_mut();
             for &w in &s.roosts {
-                let home = self.on_face(w, 0.5, WALL_H * 0.9, 0.04);
+                let wall = self.top(t, w);
+                let home = self.on_face(w, 0.5, wall * 0.9, 0.04);
                 let near = self.env.from_eye(home.x, home.z) < NEAR;
                 let key = (w.wx * 2 + (w.face == Face::E) as i32, w.wy);
                 if near {
@@ -668,7 +693,7 @@ impl Pass<'_> {
                 let n = 3 + (Self::hq(w, 0x6700) * 5.0) as u32;
                 for k in 0..n {
                     let hk = |q: u32| Self::hq(w, 0x6710 + k * 5 + q);
-                    let hang = self.on_face(w, 0.12 + 0.76 * hk(0), WALL_H * (0.86 + 0.08 * hk(1)), 0.04);
+                    let hang = self.on_face(w, 0.12 + 0.76 * hk(0), wall * (0.86 + 0.08 * hk(1)), 0.04);
                     if aloft <= 0.0 {
                         // Folded, upside down: two dark pixels and a
                         // twitch now and then.
@@ -721,6 +746,7 @@ impl Pass<'_> {
         }
         let u = 0.2 + 0.6 * r01(ep, 3, self.env.seed);
         let base = self.on_face(w, u, 0.0, 0.1);
+        let wall = self.top(t, w);
         for k in 0..4 {
             let t0 = k as f32 * 4.0;
             let q = (f - t0) / 14.0;
@@ -728,7 +754,7 @@ impl Pass<'_> {
                 continue;
             }
             let (yy, out) = if q < 1.0 {
-                (WALL_H * (1.0 - q * q), 0.05 * q)
+                (wall * (1.0 - q * q), 0.05 * q)
             } else {
                 // One bounce off the floor.
                 let b = (q - 1.0) / 0.6;
@@ -776,6 +802,23 @@ impl Pass<'_> {
     // points of cold light set in it. Drawn as a figure so they can be
     // seen at all; their behaviour is the app's.
     fn faceless(&self, t: &mut Target) {
+        // Rows top to bottom: hood, the blank face with its two eyes,
+        // then the robe, widening to a ragged hem.
+        const FIG: [&[u8]; 13] = [
+            b".hhh.",
+            b"hhhhh",
+            b"hfffh",
+            b"hefeh",
+            b"hfffh",
+            b".hhh.",
+            b".rrr.",
+            b"rrrrk",
+            b"rrrrk",
+            b"rrrrk",
+            b"rrrrk",
+            b"rrrrk",
+            b"w.r.w",
+        ];
         let e = self.env;
         let cam = e.cam;
         let l = self.light(0.22);
@@ -786,54 +829,36 @@ impl Pass<'_> {
             }
             let (cx, cz) = (x0 + 0.5, z0 + 0.5);
             let g = (e.ground)(cx, cz);
-            let sway = 0.02 * (self.ph * 0.05 + r01(wx, wy, 0x6A00) * TAU).sin();
             let (bx, by, d) = cam.project(V3::new(cx, g, cz));
-            let (hx, hy, _) = cam.project(V3::new(cx + sway, g + 1.15, cz));
-            let h = (by - hy).max(6.0);
-            let (ix, iy0) = (bx.round() as i32, by.round() as i32);
-            let rows = h.round() as i32;
-            let robe = lit([0.08, 0.07, 0.09], l);
-            let edge = lit([0.16, 0.15, 0.18], l);
-            let face = lit([0.78, 0.76, 0.72], [l[0].max(0.5), l[1].max(0.5), l[2].max(0.5)]);
-            for r in 0..rows {
-                let f = r as f32 / rows as f32; // 0 at feet
-                let x = ix + ((hx - bx) * f).round() as i32;
-                let y = iy0 - r;
-                let half = if f > 0.80 {
-                    1
-                } else if f > 0.70 {
-                    2
-                } else {
-                    (2.0 + (0.70 - f) * 2.2).round() as i32
-                };
-                for ox in -half..=half {
-                    let c = if f > 0.80 {
-                        face
-                    } else if ox == half {
-                        edge
-                    } else {
-                        robe
-                    };
-                    put(t, x + ox, y, d - 0.15, c);
-                }
-                // The hood round the blank face.
-                if f > 0.80 {
-                    put(t, x - 2, y, d - 0.15, robe);
-                    put(t, x + 2, y, d - 0.15, robe);
-                }
-            }
-            let top = iy0 - rows;
-            put(t, ix + (hx - bx).round() as i32, top, d - 0.15, robe);
-            // Eyes, faint, breathing.
-            let ex = ix + (hx - bx).round() as i32;
-            let ey = iy0 - (rows as f32 * 0.88).round() as i32;
+            // A slow hover: they do not quite stand on the floor.
+            let bob = (0.8 * (self.ph * 0.05 + r01(wx, wy, 0x6A00) * TAU).sin()).round() as i32;
+            let (ix, iy0) = (bx.round() as i32 - 2, by.round() as i32 - FIG.len() as i32 - 1 + bob);
+            let hood = lit([0.07, 0.06, 0.08], l);
+            let robe = lit([0.10, 0.09, 0.11], l);
+            let edge = lit([0.20, 0.19, 0.23], l);
+            let face = lit([0.80, 0.78, 0.74], [l[0].max(0.5), l[1].max(0.5), l[2].max(0.5)]);
             let b = 0.6 + 0.4 * (self.ph * 0.04 + r01(wx, wy, 0x6A01) * TAU).sin();
             let eye = [0.55, 0.85, 1.0];
-            add(t, ex - 1, ey, d - 0.16, eye, 0.55 * b);
-            add(t, ex + 1, ey, d - 0.16, eye, 0.55 * b);
-            bloom(t, ex as f32, ey as f32, d - 0.16, 3.5, eye, 0.10 * b);
+            for (j, row) in FIG.iter().enumerate() {
+                for (i, &c) in row.iter().enumerate() {
+                    let (x, y) = (ix + i as i32, iy0 + j as i32);
+                    match c {
+                        b'h' => put(t, x, y, d - 0.15, hood),
+                        b'r' => put(t, x, y, d - 0.15, robe),
+                        b'k' => put(t, x, y, d - 0.15, edge),
+                        b'f' => put(t, x, y, d - 0.15, face),
+                        b'e' => {
+                            put(t, x, y, d - 0.15, [0.10, 0.14, 0.18]);
+                            add(t, x, y, d - 0.16, eye, 0.9 * b);
+                        }
+                        b'w' => mix(t, x, y, d - 0.15, robe, 0.5),
+                        _ => {}
+                    }
+                }
+            }
+            bloom(t, (ix + 2) as f32, (iy0 + 3) as f32, d - 0.16, 4.0, eye, 0.12 * b);
             // A cold pool on the floor round the feet.
-            haze(t, bx, by, d - 0.05, h * 0.45, h * 0.15, [0.10, 0.14, 0.20], 0.25);
+            haze(t, bx, by, d - 0.05, 6.0, 2.0, [0.10, 0.14, 0.20], 0.30);
         }
     }
 
@@ -873,6 +898,8 @@ fn air_dir(ph: f32) -> (f32, f32) {
 
 #[cfg(test)]
 thread_local! {
+    /// Glow-worms that found rock to sit on, last frame.
+    pub(super) static GLOW_HITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// Leave the pass out, for before-and-after frames.
     static OFF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
@@ -1033,8 +1060,24 @@ mod tests {
         dump("entrance-dusk", &up, (a.0, a.1 + 2), (0.34, 0.36, 0.52), 20.5, 40.0);
         let mut down = World::new(SEED);
         down.dim = Dimension::Mines;
-        dump("exit", &down, a, (1.0, 1.0, 1.0), 13.0, 40.0);
-        dump("exit-b", &down, a, (1.0, 1.0, 1.0), 13.0, 52.0);
-        dump("origin", &down, (6, 6), (1.0, 1.0, 1.0), 13.0, 40.0);
+        // The tint `App::sync_world_light` gives the Mines.
+        let lamp = (0.64, 0.57, 0.50);
+        dump("exit", &down, a, lamp, 13.0, 40.0);
+        dump("exit-b", &down, a, lamp, 13.0, 52.0);
+        // By the pool south-west of the exit, and in among the faceless.
+        dump("pool", &down, (a.0 - 9, a.1 + 9), lamp, 13.0, 40.0);
+        let wet = (1..200)
+            .flat_map(|r: i32| (-r..=r).flat_map(move |i| [(a.0 + i, a.1 - r), (a.0 + i, a.1 + r), (a.0 - r, a.1 + i), (a.0 + r, a.1 + i)]))
+            .find(|&(x, y)| {
+                down.get(x, y) == crate::world::Tile::MineralWater
+                    && matches!(down.get(x, y - 1), crate::world::Tile::CaveWall | crate::world::Tile::Stalactite | crate::world::Tile::OreRock)
+            })
+            .expect("a pool under a wall");
+        println!("wet wall at {wet:?}");
+        dump("grotto", &down, (wet.0, wet.1 + 3), lamp, 13.0, 40.0);
+        let (sites, hits) = (super::sites_now(), super::GLOW_HITS.with(|h| h.get()));
+        println!("sites {sites:?}, glow-worms on rock {hits}");
+        down.faceless = std::sync::Arc::new(vec![(a.0 + 2, a.1 + 1), (a.0 - 2, a.1 + 3)]);
+        dump("faceless", &down, (a.0, a.1 + 1), lamp, 13.0, 40.0);
     }
 }

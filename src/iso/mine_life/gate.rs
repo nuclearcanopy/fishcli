@@ -58,16 +58,20 @@ where
     /// view down the drift.
     fn hill(&self, t: &mut Mesh, sh: &mut Mesh) {
         let rock = [0.36, 0.33, 0.30];
-        let masses: [(f32, f32, f32, f32); 9] = [
-            (0.0, -1.55, 1.25, 1.75),
-            (-1.15, -1.05, 0.75, 1.35),
-            (1.15, -1.05, 0.75, 1.35),
-            (-2.05, -1.75, 0.95, 1.25),
-            (2.05, -1.75, 0.95, 1.30),
-            (-0.9, -2.65, 1.0, 1.45),
-            (1.0, -2.75, 1.0, 1.40),
-            (-2.85, -2.7, 0.8, 0.95),
-            (2.95, -2.6, 0.8, 0.90),
+        let masses: [(f32, f32, f32, f32); 13] = [
+            (0.0, -1.55, 1.30, 2.30),
+            (-1.15, -1.05, 0.80, 1.70),
+            (1.15, -1.05, 0.80, 1.75),
+            (-2.10, -1.55, 1.00, 1.55),
+            (2.15, -1.60, 1.00, 1.60),
+            (-0.95, -2.55, 1.10, 2.45),
+            (1.05, -2.65, 1.10, 2.25),
+            (0.05, -3.05, 1.10, 2.60),
+            (-2.70, -2.65, 0.95, 1.65),
+            (2.80, -2.55, 0.95, 1.50),
+            (-3.10, -1.15, 0.55, 0.95),
+            (3.15, -1.05, 0.55, 0.85),
+            (-1.85, -3.25, 0.85, 1.90),
         ];
         for (k, &(x, z, r, h)) in masses.iter().enumerate() {
             let k = k as u32;
@@ -77,7 +81,9 @@ where
             // Turf on the crown, and a tuft or two of scrub.
             let gy = self.g(x, z) + hh * 0.92;
             let turf = jit([0.25, 0.36, 0.17], self.wx + k as i32, self.wy, 0xD304, 0.12);
-            self.disc(t, x, gy, z, rr * 0.55, 8, turf, 1.0);
+            if k < 8 {
+                self.disc(t, x, gy, z, rr * 0.38, 8, turf, 1.0);
+            }
             if self.r(0x12 ^ k) < 0.6 {
                 let (bx, bz) = (x + (self.r(0x13 ^ k) - 0.5) * rr * 0.6, z + (self.r(0x14 ^ k) - 0.5) * rr * 0.4);
                 super::super::boulder(
@@ -244,19 +250,22 @@ where
     /// The spoil heap on the east shoulder: grey waste rock in a cone,
     /// coarse at the toe where tipped stones roll furthest.
     fn spoil(&self, t: &mut Mesh, sh: &mut Mesh) {
-        let waste = [0.42, 0.39, 0.36];
+        // Paler and warmer than the hill: broken rock fresh from the
+        // drift, not weathered bank, so the heap reads as made.
+        let waste = [0.52, 0.46, 0.39];
         let (hx, hz) = (2.55, 0.35);
-        self.stone(t, hx, hz - 0.15, 0.95, 0.55, 0.15, jit(waste, self.wx, self.wy, 0xD330, 0.05), 0x5340);
-        for k in 0..14u32 {
+        self.stone(t, hx, hz - 0.15, 0.95, 0.75, 0.10, jit(waste, self.wx, self.wy, 0xD330, 0.05), 0x5340);
+        self.stone(t, hx + 0.1, hz - 0.25, 0.55, 1.05, 0.15, jit(waste, self.wx + 1, self.wy, 0xD330, 0.05), 0x5341);
+        for k in 0..18u32 {
             let a = self.r(0x40 ^ k) * TAU;
-            let rr = 0.45 + 0.65 * self.r(0x41 ^ k);
+            let rr = 0.45 + 0.70 * self.r(0x41 ^ k);
             let (x, z) = (hx + a.cos() * rr, hz + a.sin() * rr * 0.9);
             // Stay out of the lane.
             if x < 1.55 && z > 0.4 {
                 continue;
             }
-            let sz = 0.07 + 0.09 * rr;
-            let c = jit(if k % 4 == 0 { [0.47, 0.38, 0.29] } else { waste }, self.wx + k as i32, self.wy, 0xD331, 0.12);
+            let sz = 0.06 + 0.09 * rr;
+            let c = jit(if k % 3 == 0 { [0.55, 0.41, 0.28] } else { waste }, self.wx + k as i32, self.wy, 0xD331, 0.12);
             self.stone(t, x, z, sz, sz * 0.9, 0.7, c, 0x5350 ^ k);
         }
         self.lozenge(sh, hx, hz, 0.9, 0.6, 0.8, 0.8);
@@ -341,9 +350,9 @@ where
     /// A small headframe over an air shaft on the crown of the hill: two
     /// legs, a back stay, a sheave wheel and a rope down the collar.
     fn headframe(&self, t: &mut Mesh, sh: &mut Mesh) {
-        let (fx, fz) = (1.55, -2.35);
-        let base = self.g(fx, fz) + 1.05;
-        let apex = base + 1.7;
+        let (fx, fz) = (1.75, -2.2);
+        let base = self.g(fx, fz) + 1.55;
+        let apex = base + 2.1;
         // Collar.
         let c = [0.34, 0.24, 0.15];
         for (a, b) in [
@@ -357,12 +366,12 @@ where
         self.disc(t, fx, base + 0.15, fz, 0.2, 8, [0.03, 0.03, 0.03], 1.0);
         // Legs, a cross tie, and the stay back into the hill.
         for sx in [-1.0f32, 1.0] {
-            self.timber(t, [fx + sx * 0.42, base, fz + 0.10], [fx + sx * 0.07, apex, fz], 0.045, TIMBER);
+            self.timber(t, [fx + sx * 0.50, base, fz + 0.12], [fx + sx * 0.08, apex, fz], 0.06, TIMBER);
         }
         self.timber(t, [fx - 0.30, base + 0.55, fz + 0.07], [fx + 0.30, base + 0.55, fz + 0.07], 0.035, TIMBER);
         self.timber(t, [fx, base - 0.1, fz - 0.85], [fx, apex - 0.05, fz], 0.04, TIMBER);
         // Sheave: a ring of short poles round a hub.
-        let (wy, wr) = (apex + 0.05, 0.22);
+        let (wy, wr) = (apex + 0.05, 0.30);
         let n = 10;
         for k in 0..n {
             let (a0, a1) = (TAU * k as f32 / n as f32, TAU * (k + 1) as f32 / n as f32);
@@ -443,18 +452,21 @@ where
         // core, a pool where it lands, and motes turning in it.
         let day = [1.0, 0.96, 0.82];
         let (bx, bz) = (0.10, 0.05);
-        for (w, a) in [(0.42f32, 0.07f32), (0.26, 0.10), (0.12, 0.12)] {
-            let (top_x, top_z) = (bx - 0.6, bz - 0.9);
+        // Widened along the camera's right, so it is a sheet of light
+        // facing the viewer and not a blade seen edge-on.
+        let (rx, rz) = (super::super::WRIGHT.x, super::super::WRIGHT.z);
+        let (top_x, top_z) = (bx - 0.6, bz - 0.9);
+        for (w, a) in [(0.62f32, 0.07f32), (0.40, 0.10), (0.20, 0.14)] {
             let q = [
-                self.p(top_x - w * 0.6, 6.0, top_z),
-                self.p(top_x + w * 0.6, 6.0, top_z),
-                self.p(bx + w, 0.02, bz),
-                self.p(bx - w, 0.02, bz),
+                self.p(top_x - rx * w * 0.7, 6.0, top_z - rz * w * 0.7),
+                self.p(top_x + rx * w * 0.7, 6.0, top_z + rz * w * 0.7),
+                self.p(bx + rx * w, 0.02, bz + rz * w),
+                self.p(bx - rx * w, 0.02, bz - rz * w),
             ];
             gl.quad_blend(q, day, a);
         }
-        self.disc(gl, bx, 0.02, bz, 0.55, 12, day, 0.12);
-        self.disc(gl, bx, 0.025, bz, 0.30, 10, day, 0.14);
+        self.disc(gl, bx, 0.02, bz, 0.60, 12, day, 0.16);
+        self.disc(gl, bx, 0.025, bz, 0.32, 10, day, 0.20);
         for k in 0..9u32 {
             let ph = (self.wave * 0.05 + self.r(0x60 ^ k)).fract();
             let y = 0.2 + 2.6 * (1.0 - ph);
