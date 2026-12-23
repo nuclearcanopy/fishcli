@@ -2356,11 +2356,6 @@ impl App {
         }
     }
 
-    /// If the player's current world cell isn't walkable (e.g. they
-    /// portalled into a labyrinth dim where their saved coords now
-    /// happen to be wall), sweep outward in expanding rings until a
-    /// walkable cell is found and snap them there. Gives up after
-    /// radius 80 · past that the dim is broken anyway.
     /// Publish the season (what freezes) and, if the ice under the player
     /// has thawed, put them ashore.
     fn tick_ice(&mut self) {
@@ -2381,6 +2376,11 @@ impl App {
         }
     }
 
+    /// If the player's current world cell isn't walkable (e.g. they
+    /// portalled into a labyrinth dim where their saved coords now
+    /// happen to be wall), sweep outward in expanding rings until a
+    /// walkable cell is found and snap them there. Gives up after
+    /// radius 80 · past that the dim is broken anyway.
     fn snap_player_to_walkable(&mut self) {
         let (px, py) = (self.player.x, self.player.y);
         if self.world.get(px, py).walkable() || self.world.ice_at(px, py) {
