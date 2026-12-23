@@ -38,6 +38,7 @@ mod crops;
 mod fauna;
 mod furnish;
 mod inside;
+pub(crate) mod mine_rock;
 mod pick;
 mod shell;
 mod shore;
@@ -12381,7 +12382,10 @@ pub fn render_into(
         let camp_here = world.camp.piece_at(wx, wy);
         // FARM HOOK: crops, props and beasts stand on open ground too.
         let farm = if matches!(tl, Tile::Field | Tile::FarmProp) { yard.at(wx, wy) } else { None };
+        // MINE ROCK HOOK: open mine floor carries gravel and puddles.
+        let mine_floor = world.dim == Dimension::Mines && matches!(tl, Tile::CaveFloor | Tile::Pebble);
         if !is_struct
+            && !mine_floor
             && !is_rock
             && !is_deck
             && !is_span
@@ -12567,6 +12571,43 @@ pub fn render_into(
             throw.soft,
         );
         let base = jit(base, wx, wy, 0xA11C, 0.07);
+
+        // MINE ROCK HOOK: cave rock, ore, dripstone and floor dressing
+        // in the Mines are `mine_rock`'s.
+        if world.dim == Dimension::Mines
+            && (mine_floor || tl == Tile::Stalagmite || mine_rock::is_rock(tl))
+        {
+            let env = mine_rock::Env {
+                cam: &cam,
+                shade: &shade,
+                ground: &|x, z| ground(x, z).0,
+                tile: &|x, z| tiles[at(x, z)],
+                org: player,
+                seed: world.seed,
+                dim: world.dim,
+                phase,
+                occ,
+            };
+            if mine_rock::is_rock(tl) {
+                mine_rock::wall(&env, t, gl, dx, dy, tl);
+                return;
+            }
+            if tl == Tile::Stalagmite {
+                mine_rock::stalagmite(&env, t, dx, dy);
+                return;
+            }
+            mine_rock::floor(&env, t, gl, dx, dy, tl);
+            if gate.is_none()
+                && fitting.is_none()
+                && find.is_none()
+                && who.is_none()
+                && here.is_none()
+                && camp_here.is_none()
+                && !(dx == 0 && dy == 0)
+            {
+                return;
+            }
+        }
 
         // Everything here is built at full detail however far away it
         // is. There used to be a distance switch that dropped bough
