@@ -39,6 +39,7 @@ mod fauna;
 mod furnish;
 mod inside;
 mod mine_life;
+mod mine_props;
 mod mine_light;
 pub(crate) mod mine_rock;
 mod pick;
@@ -10617,7 +10618,8 @@ pub fn render_into(
                     hgt[dx] = tile_h(tl, wx, wy);
                     // MINE ROCK HOOK: Mines rock and dripstone are built
                     // on flat floor, not on a terrain mound.
-                    if world.dim == Dimension::Mines && mine_rock::flat_under(tl) {
+                    // Floor rock too: a mine prop may stand in for it.
+                    if world.dim == Dimension::Mines && (mine_rock::flat_under(tl) || tl == Tile::Rock) {
                         hgt[dx] = tile_h(Tile::CaveFloor, wx, wy);
                     }
                     occh[dx] = solid_h(tl, wx, wy);
@@ -12743,6 +12745,8 @@ pub fn render_into(
     // would paint over the glow.
     // FARM HOOK: the farms in the window and their clock (`crops`).
     let yard = crops::Yard::new(world, player, radius + 2, wind);
+    // Mines hook: track, timbering and clutter (`mine_props`).
+    let mine_win = mine_props::Window::new(world, player, radius + 2);
     // Mines: torches and lanterns in the window (`mine_light`).
     let fixtures = mines.then(|| {
         let (x0, y0) = (player.0 - radius + 1, player.1 - radius + 1);
@@ -12842,6 +12846,11 @@ pub fn render_into(
         let camp_here = world.camp.piece_at(wx, wy);
         // FARM HOOK: crops, props and beasts stand on open ground too.
         let farm = if matches!(tl, Tile::Field | Tile::FarmProp) { yard.at(wx, wy) } else { None };
+        // Mines hook: a blocker stands in for the floor rock it sits on.
+        let mine = mine_win.get(wx, wy);
+        if tl == Tile::Rock && mine.is_some_and(|c| c.item.is_some_and(|i| i.blocks())) {
+            is_rock = false;
+        }
         // Mines: a torch or lantern on this floor cell (`mine_light`).
         let fixture = fixtures.as_ref().and_then(|f| f.get(&(wx, wy)).copied());
         // MINE ROCK HOOK: open mine floor carries gravel and puddles.
@@ -12862,6 +12871,7 @@ pub fn render_into(
             && kerb.is_none()
             && camp_here.is_none()
             && farm.is_none()
+            && mine.is_none()
             && !(dx == 0 && dy == 0)
         {
             return;
@@ -13072,6 +13082,7 @@ pub fn render_into(
                 && who.is_none()
                 && here.is_none()
                 && camp_here.is_none()
+                && mine.is_none()
                 && !(dx == 0 && dy == 0)
             {
                 return;
@@ -13258,6 +13269,29 @@ pub fn render_into(
                 turn: SOUTH,
             };
             site.find(&mut *t, sh, prop, spent);
+        }
+
+        // Mines hook: see `mine_props.rs`. Open floor under it, so carry on.
+        if let Some(mc) = mine {
+            let site = Site {
+                cam: &cam,
+                shade: &shade,
+                ground: &floor_at,
+                cx: x0 + 0.5,
+                cz: z0 + 0.5,
+                gy,
+                wx,
+                wy,
+                occ: shadowed(&occh, &at, radius, dx, dy, gy + 0.4, sun_dir, throw.soft),
+                wave,
+                detail: true,
+                throw,
+                shadow,
+                turn: SOUTH,
+            };
+            // Clutter thins out past a jittered reach, so there is no ring.
+            let far = ((dx * dx + dy * dy) as f32).sqrt() > 15.0 + 6.0 * r01(wx, wy, 0x3F1D);
+            mine_props::draw(&site, &mut *t, sh, &mc, far, fixture.is_some());
         }
 
         // camp hook: the player's camp, see `camp.rs`.
