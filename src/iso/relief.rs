@@ -133,10 +133,21 @@ pub struct Sample {
 /// The relief at one tile. Unexplored ground is a flat fog sheet that
 /// says nothing of what lies under it.
 pub fn sample(world: &World, seen: &HashSet<(i32, i32)>, x: i32, y: i32) -> Sample {
-    if !seen.contains(&crate::app::coarse_cell(x, y)) {
-        let v = 0.075 + 0.03 * r01(x.div_euclid(12), y.div_euclid(12), 0xF06);
-        return Sample { h: LAND_H, col: [v, v * 1.06, v * 1.22], seen: false, water: false };
+    if seen.contains(&crate::app::coarse_cell(x, y)) {
+        terrain(world, x, y)
+    } else {
+        fog(x, y)
     }
+}
+
+fn fog(x: i32, y: i32) -> Sample {
+    let v = 0.075 + 0.03 * r01(x.div_euclid(12), y.div_euclid(12), 0xF06);
+    Sample { h: LAND_H, col: [v, v * 1.06, v * 1.22], seen: false, water: false }
+}
+
+/// The ground itself, explored or not. `World::get` dominates the map's
+/// cost, so these are what `Cache` keeps.
+fn terrain(world: &World, x: i32, y: i32) -> Sample {
     let t = world.get(x, y);
     let (mut h, mut col, sf) = tile_look(t);
     if takes_biome(sf) && world.dim == Dimension::Surface {
@@ -214,7 +225,7 @@ pub struct Eye {
 impl Eye {
     pub fn new(cam: &MapCam, w: i32, h: i32) -> Self {
         let span = (GRID * cam.step()) as f32;
-        let dist = span * 0.95;
+        let dist = span * 1.1;
         let t = V3::new(cam.focus.0, LAND_H * cam.exag(), cam.focus.1);
         let (sy, cy) = cam.yaw.sin_cos();
         let (sp, cp) = cam.pitch.sin_cos();
@@ -251,18 +262,17 @@ pub fn label_px(cam: &MapCam, w: i32, h: i32, world: &World, seen: &HashSet<(i32
 /// Tile height of a town marker's roof peak over its ground, in samples.
 pub const TOWN_LIFT: f32 = 3.4;
 
-/// Samples kept per zoom level, and the last window meshed.
+/// Terrain samples kept per zoom level, and the last window meshed.
 #[derive(Default)]
 pub struct Cache {
-    key: Option<(Dimension, u32, u64)>,
+    key: Option<(Dimension, u32)>,
     levels: HashMap<i32, HashMap<(i32, i32), Sample>>,
     mesh: Option<Mesh>,
-    depth: Vec<f32>,
 }
 
 /// A meshed window: (GRID + 1)^2 lit vertices.
 pub struct Mesh {
-    key: ((i32, i32), i32),
+    key: ((i32, i32), i32, u64),
     pos: Vec<V3>,
     col: Vec<[f32; 3]>,
     seen: Vec<bool>,
@@ -278,10 +288,10 @@ impl Mesh {
 }
 
 impl Cache {
-    /// The meshed window for `cam`, sampling only what this zoom level
-    /// has not sampled since the explored set last changed.
+    /// The meshed window for `cam`. Terrain is sampled once per zoom level
+    /// and kept across exploration; only newly explored samples cost.
     pub fn mesh(&mut self, world: &World, seen: &HashSet<(i32, i32)>, key: u64, cam: &MapCam) -> &Mesh {
-        let k = (world.dim, world.seed, key);
+        let k = (world.dim, world.seed);
         if self.key != Some(k) {
             self.key = Some(k);
             self.levels.clear();
@@ -289,26 +299,30 @@ impl Cache {
         }
         let step = cam.step();
         let o = cam.origin();
-        if self.mesh.as_ref().is_some_and(|m| m.key == (o, step)) {
+        if self.mesh.as_ref().is_some_and(|m| m.key == (o, step, key)) {
             return self.mesh.as_ref().unwrap();
         }
         let n = GRID + 1;
         let level = self.levels.entry(step).or_default();
-        if level.len() > 4 * (n * n) as usize {
+        if level.len() > 16 * (n * n) as usize {
             level.clear();
         }
+        let lit = |g: &(i32, i32)| seen.contains(&crate::app::coarse_cell(g.0 * step, g.1 * step));
         let want: Vec<(i32, i32)> = (0..n)
             .flat_map(|j| (0..n).map(move |i| (o.0 + i, o.1 + j)))
-            .filter(|g| !level.contains_key(g))
+            .filter(|g| lit(g) && !level.contains_key(g))
             .collect();
-        let got: Vec<Sample> = want.par_iter().map(|&(gx, gy)| sample(world, seen, gx * step, gy * step)).collect();
+        let got: Vec<Sample> = want.par_iter().map(|&(gx, gy)| terrain(world, gx * step, gy * step)).collect();
         level.extend(want.into_iter().zip(got));
-        let grid: Vec<Sample> = (0..n).flat_map(|j| (0..n).map(move |i| (o.0 + i, o.1 + j))).map(|g| level[&g]).collect();
+        let grid: Vec<Sample> = (0..n)
+            .flat_map(|j| (0..n).map(move |i| (o.0 + i, o.1 + j)))
+            .map(|g| if lit(&g) { level[&g] } else { fog(g.0 * step, g.1 * step) })
+            .collect();
         let ex = cam.exag();
         let sf = step as f32;
         let at = |i: i32, j: i32| grid[(j.clamp(0, n - 1) * n + i.clamp(0, n - 1)) as usize].h * ex;
         let sun = V3::new(-0.45, 0.75, -0.50).norm();
-        let mut m = Mesh { key: (o, step), pos: Vec::with_capacity(grid.len()), col: Vec::with_capacity(grid.len()), seen: Vec::with_capacity(grid.len()) };
+        let mut m = Mesh { key: (o, step, key), pos: Vec::with_capacity(grid.len()), col: Vec::with_capacity(grid.len()), seen: Vec::with_capacity(grid.len()) };
         for j in 0..n {
             for i in 0..n {
                 let s = grid[(j * n + i) as usize];
@@ -341,11 +355,8 @@ pub fn draw(px: &mut [u8], fw: i32, fh: i32, world: &World, req: &Req, cache: &m
     }
     let cam = req.cam;
     let eye = Eye::new(&cam, rw, rh);
-    let mut depth = std::mem::take(&mut cache.depth);
-    depth.clear();
-    depth.resize((rw * rh) as usize, 0.0);
-    let mut ras = Ras { px, fw, rx, ry, rw, rh, depth: &mut depth };
-    ras.sky();
+    // Everything is gathered, then filled in parallel row bands.
+    let mut out: Vec<[Pv; 3]> = Vec::with_capacity((GRID * GRID * 2 + GRID * 8) as usize);
 
     let mesh = cache.mesh(world, &req.seen, req.seen_key, &cam);
     let n = GRID + 1;
@@ -364,8 +375,8 @@ pub fn draw(px: &mut [u8], fw: i32, fh: i32, world: &World, req: &Req, cache: &m
             let k = (j * n + i) as usize;
             let (a, b, c, d) = (pv[k], pv[k + 1], pv[k + n as usize], pv[k + n as usize + 1]);
             if let (Some(a), Some(b), Some(c), Some(d)) = (a, b, c, d) {
-                ras.tri(a, b, d);
-                ras.tri(a, d, c);
+                out.push([a, b, d]);
+                out.push([a, d, c]);
             }
         }
     }
@@ -387,8 +398,8 @@ pub fn draw(px: &mut [u8], fw: i32, fh: i32, world: &World, req: &Req, cache: &m
         let pts = [(mesh.pos[a], wall(a)), (mesh.pos[b], wall(b)), (foot(b), wall(b)), (foot(a), wall(a))];
         let q: Vec<Option<Pv>> = pts.iter().map(|&(p, c)| eye.project(p).map(|(x, y, iz)| Pv { x, y, iz, c })).collect();
         if let (Some(a), Some(b), Some(c), Some(d)) = (q[0], q[1], q[2], q[3]) {
-            ras.tri(a, b, c);
-            ras.tri(a, c, d);
+            out.push([a, b, c]);
+            out.push([a, c, d]);
         }
     }
 
@@ -439,10 +450,21 @@ pub fn draw(px: &mut [u8], fw: i32, fh: i32, world: &World, req: &Req, cache: &m
         let c = t.c.map(|c| c * lit);
         let q: Vec<Option<Pv>> = t.p.iter().map(|&p| eye.project(p).map(|(x, y, iz)| Pv { x, y, iz, c })).collect();
         if let (Some(a), Some(b), Some(c)) = (q[0], q[1], q[2]) {
-            ras.tri(a, b, c);
+            out.push([a, b, c]);
         }
     }
-    cache.depth = depth;
+    const BAND: i32 = 24;
+    let rows = &mut px[(ry * fw * 4) as usize..((ry + rh) * fw * 4) as usize];
+    rows.par_chunks_mut((BAND * fw * 4) as usize).enumerate().for_each(|(k, band)| {
+        let b0 = k as i32 * BAND;
+        let b1 = (b0 + BAND).min(rh);
+        let mut depth = vec![0.0f32; ((b1 - b0) * rw) as usize];
+        let mut ras = Ras { px: band, fw, rx, rw, rh, b0, b1, depth: &mut depth };
+        ras.sky();
+        for t in &out {
+            ras.tri(t[0], t[1], t[2]);
+        }
+    });
 }
 
 /// Middle of the home village, where its label goes.
@@ -498,22 +520,24 @@ fn enc(c: f32) -> u8 {
     lut()[(c.clamp(0.0, 1.0) * 1023.0) as usize]
 }
 
-/// A z-buffered Gouraud triangle filler over a sub-rect of the frame.
+/// A z-buffered Gouraud triangle filler over rect rows `b0..b1`; `px`
+/// starts at the frame row of `b0`.
 struct Ras<'a> {
     px: &'a mut [u8],
     fw: i32,
     rx: i32,
-    ry: i32,
     rw: i32,
     rh: i32,
+    b0: i32,
+    b1: i32,
     depth: &'a mut [f32],
 }
 
 impl Ras<'_> {
     fn sky(&mut self) {
-        for y in 0..self.rh {
+        for y in self.b0..self.b1 {
             let c = super::mix3(SKY_TOP, SKY_LOW, y as f32 / self.rh.max(1) as f32).map(enc);
-            let row = ((self.ry + y) * self.fw + self.rx) as usize * 4;
+            let row = ((y - self.b0) * self.fw + self.rx) as usize * 4;
             for p in self.px[row..row + self.rw as usize * 4].chunks_exact_mut(4) {
                 p.copy_from_slice(&[c[0], c[1], c[2], 255]);
             }
@@ -527,8 +551,8 @@ impl Ras<'_> {
         }
         let x0 = a.x.min(b.x).min(c.x).floor().max(0.0) as i32;
         let x1 = (a.x.max(b.x).max(c.x).ceil() as i32).min(self.rw - 1);
-        let y0 = a.y.min(b.y).min(c.y).floor().max(0.0) as i32;
-        let y1 = (a.y.max(b.y).max(c.y).ceil() as i32).min(self.rh - 1);
+        let y0 = (a.y.min(b.y).min(c.y).floor() as i32).max(self.b0);
+        let y1 = (a.y.max(b.y).max(c.y).ceil() as i32).min(self.b1 - 1);
         if x0 > x1 || y0 > y1 {
             return;
         }
@@ -542,8 +566,8 @@ impl Ras<'_> {
             let py = y as f32 + 0.5;
             let fx = x0 as f32 + 0.5;
             let (mut u, mut v) = (wb(fx, py), wc(fx, py));
-            let drow = (y * self.rw) as usize;
-            let prow = ((self.ry + y) * self.fw + self.rx) as usize;
+            let drow = ((y - self.b0) * self.rw) as usize;
+            let prow = ((y - self.b0) * self.fw + self.rx) as usize;
             for x in x0..=x1 {
                 let w = 1.0 - u - v;
                 if u >= E && v >= E && w >= E {
@@ -614,11 +638,14 @@ mod tests {
         c2.pan(1.0, 0.0);
         cache.mesh(&world, &seen, key, &c2);
         let grown = cache.levels[&cam.step()].len() - sampled;
-        assert!(grown > 0 && grown <= ((GRID + 1) * 8 + 8) as usize, "{grown}");
+        assert!(grown <= ((GRID + 1) * 8 + 8) as usize, "{grown}");
         // Exploring more invalidates.
+        let before = cache.mesh(&world, &seen, key, &c2).seen_count();
+        let kept = cache.levels[&cam.step()].len();
         let more = seen_square(7);
-        cache.mesh(&world, &more, seen_key(&more), &c2);
-        assert_eq!(cache.levels.len(), 1);
+        let after = cache.mesh(&world, &more, seen_key(&more), &c2).seen_count();
+        assert!(after > before, "exploring must rebuild the mesh");
+        assert!(cache.levels[&cam.step()].len() >= kept, "and keep the terrain sampled");
     }
 
     #[test]
@@ -689,8 +716,17 @@ mod tests {
         };
         let mut cache = Cache::default();
         let t = std::time::Instant::now();
+        let _ = sample(&world, &req.seen, 0, 0);
+        let init = t.elapsed();
+        let t = std::time::Instant::now();
         draw(&mut px, w, h, &world, &req, &mut cache);
         let cold = t.elapsed();
+        let t = std::time::Instant::now();
+        req.cam.zoom_by(-1);
+        draw(&mut px, w, h, &world, &req, &mut cache);
+        let zoom = t.elapsed();
+        req.cam.zoom_by(1);
+        println!("relief: world init {init:?}, new zoom level {zoom:?}");
         let mut warm = std::time::Duration::ZERO;
         for k in 0..10 {
             req.cam.rotate(0.1 * k as f32);
@@ -707,3 +743,4 @@ mod tests {
         }
     }
 }
+

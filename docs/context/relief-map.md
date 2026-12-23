@@ -22,10 +22,14 @@ explored world, drawn by `src/iso/relief.rs` on the render thread.
   the focus, snapped to the sample grid. `sample` reads `tile_look`,
   `biome_ground` and `mountain_elev`; unexplored samples are a flat fog
   sheet at land height that leaks nothing.
-- `Cache`: samples per zoom level (lazy, rayon), cleared when the
-  `seen_key` fingerprint, dim or seed changes; the lit mesh is reused
-  until the window origin or zoom moves. Turning and tilting only
-  reproject.
+- `Cache` (render thread, lives all session): terrain samples per zoom
+  level, only at explored points (lazy, rayon), cleared on dim or seed
+  change; the fog mask is applied at mesh time, so exploring only
+  samples new ground. The lit mesh is reused until window origin, zoom
+  or `seen_key` changes; turning and tilting only reproject.
+- `World::get` dominates: about 400 us a tile cold, 60 us warm (release,
+  fresh world), so a new zoom level over wide explored ground costs
+  hundreds of ms once. Do not sample unexplored points.
 - Heights are exaggerated by `1.5 * sqrt(step)`; a fixed NW sun lights
   per-vertex normals; distance haze; skirts make it a diorama block.
 - Markers are flat-lit prisms: towns (house), player (red pin), camp
