@@ -1286,7 +1286,7 @@ fn lit_mesh(cam: &Cam, plan: &Plan, iv: &InsideView, floor: f32, o: (f32, f32), 
             // As `draw` places it.
             let it = plan.items.get(k)?;
             let (cx, cz) = it.centre();
-            let (lift, push) = if it.lift < 0.0 { (sill(plan) + 0.01, 0.10) } else { (it.lift, 0.0) };
+            let (lift, push) = if it.lift < 0.0 { (sill(plan) + 0.01, 0.03) } else { (it.lift, 0.0) };
             let (fx, fz) = it.face.dir();
             let ps = Site {
                 cx: o.0 + cx - fx * push,
