@@ -8570,6 +8570,39 @@ enum Tree {
     Cypress,
     /// Low fruiting shrub; `world::berry_bush_at` decides which.
     Berry,
+    /// Broadleaf in spring pink: cherry and apple blossom.
+    Blossom,
+    /// Savanna bottle tree: fat trunk, stubby crown.
+    Baobab,
+    /// Savanna umbrella thorn: thin forked trunk, flat wide crown.
+    Acacia,
+    /// Desert yucca tree: forked arms ending in spiky tufts.
+    Joshua,
+}
+
+/// Which kind of wood a patch of a biome is, from a slow noise so the
+/// same biome changes as you walk through it.
+#[derive(Clone, Copy, PartialEq, Default, Debug)]
+enum Stand {
+    #[default]
+    Mixed,
+    Oak,
+    Birch,
+    Taiga,
+    /// Old growth: big dark trees, deadfall, fungus.
+    Elder,
+    Maple,
+    Cherry,
+}
+
+fn stand_at(wx: i32, wy: i32, seed: u32, b: Biome) -> Stand {
+    let n = vnoise(wx as f32 * 0.028, wy as f32 * 0.028, seed ^ 0x57A1_D000);
+    let list: &[Stand] = match b {
+        Biome::Forest => &[Stand::Taiga, Stand::Elder, Stand::Oak, Stand::Mixed, Stand::Birch, Stand::Maple, Stand::Cherry],
+        Biome::Meadow => &[Stand::Oak, Stand::Mixed, Stand::Birch, Stand::Maple, Stand::Cherry],
+        _ => &[Stand::Mixed],
+    };
+    list[((n.clamp(0.0, 0.999)) * list.len() as f32) as usize]
 }
 
 /// What surrounds a tree, as `tree_kind` reads it.
@@ -8584,6 +8617,18 @@ struct TreeSite {
     /// Surface biome, `None` in other dimensions.
     biome: Option<Biome>,
     berry: bool,
+    stand: Stand,
+}
+
+impl TreeSite {
+    fn read(wx: i32, wy: i32, seed: u32, b: Biome, trunk: bool) -> TreeSite {
+        TreeSite {
+            biome: Some(b),
+            berry: trunk && crate::world::berry_bush_at(wx, wy, seed),
+            stand: stand_at(wx, wy, seed, b),
+            ..TreeSite::default()
+        }
+    }
 }
 
 fn tree_kind(wx: i32, wy: i32, s: TreeSite) -> Tree {
@@ -8626,40 +8671,84 @@ fn tree_kind(wx: i32, wy: i32, s: TreeSite) -> Tree {
             _ => Tree::Dead,
         };
     }
-    match s.biome {
-        Some(Biome::Desert) => match roll {
-            0..=49 => Tree::Palm,
-            50..=74 => Tree::Dead,
+    match (s.biome, s.stand) {
+        (Some(Biome::Desert), _) => match roll {
+            0..=44 => Tree::Joshua,
+            45..=64 => Tree::Palm,
+            65..=82 => Tree::Dead,
             _ => Tree::Bush,
         },
-        Some(Biome::Scrub) => match roll {
-            0..=24 => Tree::Pine,
-            25..=44 => Tree::Broadleaf,
-            45..=64 => Tree::Dead,
+        // Scrub is the savanna: baobab and umbrella thorn over grass.
+        (Some(Biome::Scrub), _) => match roll {
+            0..=37 => Tree::Acacia,
+            38..=57 => Tree::Baobab,
+            58..=67 => Tree::Pine,
+            68..=79 => Tree::Dead,
             _ => Tree::Bush,
         },
-        Some(Biome::Rocky) => match roll {
+        (Some(Biome::Rocky), _) => match roll {
             0..=34 => Tree::Pine,
-            35..=64 => Tree::Conifer,
-            65..=79 => Tree::Dead,
+            35..=69 => Tree::Conifer,
+            70..=82 => Tree::Dead,
             _ => Tree::Bush,
         },
-        Some(Biome::Meadow) => match roll {
-            0..=41 => Tree::Broadleaf,
-            42..=61 => Tree::Birch,
-            62..=71 => Tree::Conifer,
-            72..=77 => Tree::Pine,
-            78..=81 => Tree::Dead,
-            _ => Tree::Bush,
-        },
-        Some(Biome::Forest) => match roll {
-            0..=29 => Tree::Conifer,
-            30..=59 => Tree::Broadleaf,
-            60..=75 => Tree::Birch,
-            76..=84 => Tree::Pine,
-            85..=90 => Tree::Dead,
-            _ => Tree::Bush,
-        },
+        (Some(Biome::Forest | Biome::Meadow), st) => {
+            let forest = s.biome == Some(Biome::Forest);
+            match st {
+                Stand::Oak => match roll {
+                    0..=71 => Tree::Broadleaf,
+                    72..=81 => Tree::Birch,
+                    82..=86 => Tree::Dead,
+                    _ => Tree::Bush,
+                },
+                Stand::Birch => match roll {
+                    0..=69 => Tree::Birch,
+                    70..=84 => Tree::Broadleaf,
+                    85..=90 => Tree::Conifer,
+                    _ => Tree::Bush,
+                },
+                Stand::Taiga => match roll {
+                    0..=54 => Tree::Conifer,
+                    55..=79 => Tree::Pine,
+                    80..=87 => Tree::Birch,
+                    88..=93 => Tree::Dead,
+                    _ => Tree::Bush,
+                },
+                Stand::Elder => match roll {
+                    0..=47 => Tree::Broadleaf,
+                    48..=74 => Tree::Conifer,
+                    75..=86 => Tree::Dead,
+                    _ => Tree::Bush,
+                },
+                Stand::Maple => match roll {
+                    0..=74 => Tree::Broadleaf,
+                    75..=86 => Tree::Birch,
+                    _ => Tree::Bush,
+                },
+                Stand::Cherry => match roll {
+                    0..=54 => Tree::Blossom,
+                    55..=79 => Tree::Broadleaf,
+                    80..=89 => Tree::Birch,
+                    _ => Tree::Bush,
+                },
+                Stand::Mixed if forest => match roll {
+                    0..=29 => Tree::Conifer,
+                    30..=59 => Tree::Broadleaf,
+                    60..=75 => Tree::Birch,
+                    76..=84 => Tree::Pine,
+                    85..=90 => Tree::Dead,
+                    _ => Tree::Bush,
+                },
+                Stand::Mixed => match roll {
+                    0..=41 => Tree::Broadleaf,
+                    42..=61 => Tree::Birch,
+                    62..=71 => Tree::Conifer,
+                    72..=77 => Tree::Blossom,
+                    78..=81 => Tree::Dead,
+                    _ => Tree::Bush,
+                },
+            }
+        }
         _ => match roll {
             0..=30 => Tree::Conifer,
             31..=58 => Tree::Broadleaf,
@@ -18797,8 +18886,9 @@ pub fn render_into(
                 }
             }
             if matches!(world.dim, Dimension::Surface) {
-                site.biome = Some(crate::world::cached_biome_at(wx, wy, world.seed));
-                site.berry = tl == Tile::TreeTrunk && crate::world::berry_bush_at(wx, wy, world.seed);
+                let b = crate::world::cached_biome_at(wx, wy, world.seed);
+                let r = TreeSite::read(wx, wy, world.seed, b, tl == Tile::TreeTrunk);
+                (site.biome, site.berry, site.stand) = (r.biome, r.berry, r.stand);
             }
             let tundra = site.biome == Some(Biome::Tundra);
             let kind = tree_kind(wx, wy, site);
@@ -18836,7 +18926,13 @@ pub fn render_into(
                     Tree::Mangrove => 1.25,
                     Tree::Cypress => 2.10,
                     Tree::Berry => 0.48,
-                };
+                    Tree::Blossom => 1.30,
+                    Tree::Baobab => 1.70,
+                    Tree::Acacia => 1.55,
+                    Tree::Joshua => 1.30,
+                }
+                // Old growth stands taller.
+                * if site.stand == Stand::Elder { 1.22 } else { 1.0 };
             // Canopy occlusion has to be sampled at the canopy, not at the
             // roots. Testing the whole tree at ground height put every
             // tree standing near a wall or a bank into full shadow, so the
@@ -18860,6 +18956,10 @@ pub fn render_into(
                 Tree::Mangrove => (tall * 0.78, 0.74 * rs, 1.0),
                 Tree::Cypress => (tall * 0.84, 0.56 * rs, 0.80),
                 Tree::Berry => (tall * 0.60, 0.34 * rs, 1.0),
+                Tree::Blossom => (tall * 0.80, 0.66 * rs, 1.0),
+                Tree::Baobab => (tall * 0.80, 0.62 * rs, 0.70),
+                Tree::Acacia => (tall * 0.92, 0.80 * rs, 0.75),
+                Tree::Joshua => (tall * 0.70, 0.40 * rs, 0.55),
             };
             let cf = (crown_y / tall) * (crown_y / tall);
             cast_lozenge(
@@ -18878,6 +18978,10 @@ pub fn render_into(
                 Tree::Pine => jit([0.40, 0.25, 0.16], wx, wy, 0x6004, 0.12),
                 Tree::Mangrove => jit([0.36, 0.30, 0.24], wx, wy, 0x6004, 0.12),
                 Tree::Cypress => jit([0.42, 0.32, 0.24], wx, wy, 0x6004, 0.12),
+                Tree::Baobab => jit([0.56, 0.48, 0.42], wx, wy, 0x6004, 0.08),
+                Tree::Acacia => jit([0.30, 0.24, 0.18], wx, wy, 0x6004, 0.12),
+                Tree::Joshua => jit([0.40, 0.34, 0.24], wx, wy, 0x6004, 0.12),
+                Tree::Blossom => jit([0.30, 0.20, 0.18], wx, wy, 0x6004, 0.12),
                 _ => jit([0.33, 0.23, 0.15], wx, wy, 0x6004, 0.18),
             };
             // Foliage cast. One green is what made the old canopy read
@@ -18885,7 +18989,18 @@ pub fn render_into(
             // next to the ordinary one, and the odd tree already
             // turning. Conifers get the cool half only, because a fir in
             // autumn colours reads as a bug rather than as a season.
-            let cast = if matches!(kind, Tree::Conifer | Tree::Pine | Tree::Mangrove | Tree::Cypress) {
+            let cast = if site.stand == Stand::Maple && kind == Tree::Broadleaf {
+                // A maple wood in its colours: red, orange, gold.
+                match h2(wx, wy, 0x6105) % 5 {
+                    0 => [2.10, 0.80, 0.40],
+                    1 => [1.80, 1.14, 0.44],
+                    2 => [1.34, 1.06, 0.62],
+                    3 => [2.30, 0.62, 0.36],
+                    _ => [1.0, 1.0, 1.0],
+                }
+            } else if site.stand == Stand::Elder {
+                [0.80, 0.90, 0.92]
+            } else if matches!(kind, Tree::Conifer | Tree::Pine | Tree::Mangrove | Tree::Cypress | Tree::Blossom | Tree::Joshua) {
                 match h2(wx, wy, 0x6105) % 4 {
                     0 => [0.84, 0.96, 1.12],
                     1 => [1.10, 1.02, 0.86],
@@ -18985,7 +19100,7 @@ pub fn render_into(
                         );
                     }
                 }
-                Tree::Broadleaf => {
+                Tree::Broadleaf | Tree::Blossom => {
                     let fkf = 0.38 + 0.10 * r01(wx, wy, 0x6009);
                     limb(
                         &mut t,
@@ -19016,7 +19131,11 @@ pub fn render_into(
                     // attached to the tree instead of balanced on it.
                     let fk = ax(fkf);
                     let nb = 3;
-                    let green = [0.16 + hue * 0.5, 0.36 + hue, 0.15 - hue * 0.4];
+                    let green = if kind == Tree::Blossom {
+                        if h2(wx, wy, 0x6125) % 4 == 0 { [0.88, 0.86, 0.84] } else { [0.88 + hue, 0.58 + hue, 0.68] }
+                    } else {
+                        [0.16 + hue * 0.5, 0.36 + hue, 0.15 - hue * 0.4]
+                    };
                     for k in 0..nb {
                         let a = (k as f32 / nb as f32 + r01(wx, wy, 0x600A)) * TAU;
                         let out = 0.36 * rs * (0.65 + 0.70 * hf(wx, wy + k, 0x600B));
@@ -19497,6 +19616,60 @@ pub fn render_into(
                         );
                         t.tri(l, rr, tp, c);
                         t.tri(rr, l, bt, c);
+                    }
+                }
+                Tree::Baobab => {
+                    // A bottle of a trunk, wider than half its height,
+                    // and a stubby crown of short boughs holding small
+                    // flat leaf pads.
+                    limb(&mut t, &cam, V3::new(cx, gy - 0.02, cz), ax(0.40), 0.36 * rs, 0.30 * rs, 6, bark, occ, &shade);
+                    limb(&mut t, &cam, ax(0.40), ax(0.66), 0.30 * rs, 0.13 * rs, 6, bark, occ, &shade);
+                    let top = ax(0.64);
+                    let green = [0.24 + hue, 0.36 + hue, 0.14];
+                    let nb = 5;
+                    for k in 0..nb {
+                        let a = (k as f32 / nb as f32 + r01(wx, wy, 0x61B0)) * TAU;
+                        let out = 0.42 * rs * (0.7 + 0.5 * hf(wx + k, wy, 0x61B1));
+                        let up = tall * (0.20 + 0.16 * hf(wx, wy + k, 0x61B2));
+                        let tip = V3::new(top.x + a.cos() * out, top.y + up, top.z + a.sin() * out);
+                        limb(&mut t, &cam, top, tip, 0.07 * rs, 0.03 * rs, 3, bark, occ, &shade);
+                        let pad = V3::new(tip.x, tip.y + 0.04, tip.z);
+                        blob(&mut t, &cam, pad, 0.24 * rs, 0.09 * rs, 5, h2(wx, wy, 0x61B3 + k as u32), tint(k, green), occ_leaf, &shade);
+                    }
+                }
+                Tree::Acacia => {
+                    // Thin trunk forking low, and one wide, flat, thin
+                    // crown: the savanna's umbrella.
+                    let fk = ax(0.42);
+                    limb(&mut t, &cam, foot, fk, 0.075 * rs, 0.055 * rs, 4, bark, occ, &shade);
+                    let green = [0.30 + hue, 0.40 + hue, 0.15];
+                    let crown_y = gy + tall * 0.90;
+                    let nb = 3;
+                    for k in 0..nb {
+                        let a = (k as f32 / nb as f32 + r01(wx, wy, 0x61C0)) * TAU;
+                        let out = 0.34 * rs * (0.7 + 0.5 * hf(wx + k, wy, 0x61C1));
+                        let tip = V3::new(fk.x + a.cos() * out, crown_y - 0.04, fk.z + a.sin() * out);
+                        limb(&mut t, &cam, fk, tip, 0.045 * rs, 0.022 * rs, 3, bark, occ, &shade);
+                        let pad = V3::new(tip.x, crown_y, tip.z);
+                        blob(&mut t, &cam, pad, 0.50 * rs, 0.07 * rs, 7, h2(wx, wy, 0x61C2 + k as u32), tint(k, green), occ_leaf, &shade);
+                    }
+                }
+                Tree::Joshua => {
+                    // Shaggy trunk splitting into crooked arms, each
+                    // ending in a ball of spikes.
+                    let fk = ax(0.45);
+                    limb(&mut t, &cam, foot, fk, 0.085 * rs, 0.065 * rs, 4, bark, occ, &shade);
+                    let spike = [0.36 + hue, 0.46 + hue, 0.22];
+                    let na = 2 + (h2(wx, wy, 0x61D0) % 3) as i32;
+                    for k in 0..na {
+                        let a = (k as f32 / na as f32 + r01(wx, wy, 0x61D1)) * TAU;
+                        let out = 0.30 * rs * (0.6 + 0.6 * hf(wx + k, wy, 0x61D2));
+                        let elbow = V3::new(fk.x + a.cos() * out * 0.7, fk.y + tall * 0.12, fk.z + a.sin() * out * 0.7);
+                        let tip = V3::new(fk.x + a.cos() * out, gy + tall * (0.78 + 0.22 * hf(wx, wy + k, 0x61D3)), fk.z + a.sin() * out);
+                        limb(&mut t, &cam, fk, elbow, 0.055 * rs, 0.045 * rs, 3, bark, occ, &shade);
+                        limb(&mut t, &cam, elbow, tip, 0.045 * rs, 0.035 * rs, 3, bark, occ, &shade);
+                        let c = V3::new(tip.x, tip.y - 0.06, tip.z);
+                        bough(&mut t, &cam, c, 0.17 * rs, 0.22 * rs, 6, h2(wx, wy, 0x61D4 + k as u32), tint(k, spike), occ_leaf, false, &shade);
                     }
                 }
                 Tree::Bush => {

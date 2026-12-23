@@ -578,8 +578,8 @@ fn perch_at(env: &Env, wx: i32, wy: i32, h: u32) -> Option<Flock> {
                 }
             }
             let bm = biome();
-            site.biome = Some(bm);
-            site.berry = crate::world::berry_bush_at(wx, wy, env.seed);
+            let r = TreeSite::read(wx, wy, env.seed, bm, true);
+            (site.biome, site.berry, site.stand) = (r.biome, r.berry, r.stand);
             let kind = tree_kind(wx, wy, site);
             match kind {
                 Tree::Bush | Tree::Berry => None,
