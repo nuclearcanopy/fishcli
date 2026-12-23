@@ -6,7 +6,7 @@ guarded by `mines = world.dim == Dimension::Mines`).
 ## The dark
 - No sun underground: `sun` is forced to zero and `sun_up` to 0, so the
   cast-shadow pass builds nothing and `Relight` runs at full strength.
-- Ambient is `AMB`/`AMB_DN` (cool, low); the void is `VOID`.
+- Ambient is `AMB`/`AMB_DN` (cool); the void is `VOID`.
 - `Murk` (post pass, per pixel): the ambient part of a pixel fades from
   the player (`NEAR` 3 to `FAR` 12 tiles, down to `FLOOR`) into a cool
   `FOG`; light added by `Relight` is kept, so far torches still glow.
@@ -35,17 +35,20 @@ guarded by `mines = world.dim == Dimension::Mines`).
   screen are culled before their builders run.
 
 ## Fixtures
-- `plan(tile, window)`: one wall torch per 7x7 lattice cell on a floor
-  cell with a wall to the north or west (the faces the camera sees),
-  lowest hash wins; a lantern post in 55% of 12x12 cells, on a floor cell
-  with no wall within 1 and 21+ open cells within 2.
-- Winners closer than 4 (torches) or 8 (lanterns) tiles are thinned,
-  lowest hash first. Cached per thread until the tile window is rebuilt
-  (`planned`).
-- TODO: switch placement to `mines::feature_at` (layout facet) when it
-  lands; `plan` is the only place to change.
+- `plan(tile, seed, window)` from the layout (`crate::mines`): a lantern
+  per hub in view (two if r >= 6, 8 apart), near the centre, off rails,
+  lanes and track-side cells; camps get theirs as the camp lamp. Torches:
+  gallery/drift/crawl mouths into a hub first, then timber sets sorted
+  along the way (post wall N or W), kept 4 apart, so every other set;
+  then the old `TORCH_CELL` wall lattice for crawls and caverns, 5 apart.
+  Never on a rail cell. Cached per thread until the window is rebuilt.
+- Plan of 121x121: ~2.6 ms (bench, load ~3).
+- `dump_fixtures` (ignored, `FISHCLI_AT=x,y`): ASCII of fixtures, props,
+  rails, timber.
 - The player carries a lantern at the hip (`Site::carried`), warm white,
   reach 4.5.
+- Tuning (camp-hub pass): `AMB` ~0.19, `FLOOR` 0.45 at `FAR` 22, `TOPS`
+  0.35; rock crowns fade to 18% (`mine_rock::rock_col`).
 
 ## Checks
 - `cargo test --release --bin fishcli dump_mine_light -- --ignored`

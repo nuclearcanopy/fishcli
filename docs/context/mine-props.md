@@ -5,31 +5,29 @@ the object pass through one hook in `iso.rs` (search `Mines hook`).
 
 ## Placement
 
-- Pure in (seed, mine tiles); planned per 16x16 chunk (`plan_chunk`, 9-cell
-  margin) and cached in a global map; `Window` grabs the frame's chunks once.
-- `layout()` is the single swap point for the layout branch's
-  `mines::rail_at` / `feature_at`. Today: haulage lines every 13th row and
-  17th column (seed offset), laid only on runs of >= 6 floor cells, toggled per
-  24-cell block. Ends get buffer stops, crossings a points lever.
-- Timber sets: every 4th cell along a gallery 1..=3 cells wide (wall, floor,
-  wall), stored on the north/west cell; ~18% sag with a crack and prop post.
-- Blockers (cart, tipped cart, buried cart, crates, barrels, ore pile,
-  wheelbarrow, table + map + lamp, tool rack, winze + windlass, headframe,
-  platform) only on a floor `Rock`, which already blocks; the boulder is not
-  drawn there. Choice by context: on track, dead end, room (>= 40 of 7x7
-  open), backed by a wall, else open.
-- Visual-only clutter (ladder, tools, sledge, sign, chalk, rope, bucket,
-  sacks, barrel, crate, mushrooms) on walkable floor, backed by a bare N or W
-  wall (the faces the camera sees, never an ore face), never on track or a
-  timber cell. Denser near track ends/crossings and in rooms. Cobwebs in
-  N+W corners, bones in dead ends.
-- `MineExit` gets `ExitShaft` (timber frame + ladder up); nothing else within
-  2 cells of an exit (the player's landing pocket) or near the crypts.
-- No collision changes: walkability is untouched by construction.
-- Visibility: the camera sits south-east, so blockers and clutter need S, E
-  and SE open; dead-end pieces only where the mouth faces S or E.
-- LOD: past ~15-21 tiles (jittered, no ring) chalk, cobwebs, mushrooms and
-  bones drop and poles/sleepers thin out.
+- Pure in (seed, mine tiles, `crate::mines` layout); planned per 16x16 chunk
+  (`plan_chunk`, 9-cell margin) into a `Grid` holding tiles, features,
+  lanes, merged track and timber sets; cached in a global map; `Window`
+  grabs the frame's chunks once.
+- Track: `mines::rail_at`, masked off the exit pockets (2) and crypts, bits
+  re-paired. A segment with a twin 1..=3 cells north (west) is dropped and
+  the cut ends join the kept line across (one track per wide working).
+  Siding spur: a floor `Rock` in a `Gallery` niche with the line two cells
+  S/E gets rails to it and a cart. Ends get buffer stops, 3+ bits a lever.
+- Timber: `timber_at` on Gallery/Drift, spanning wall to wall (walls within
+  2 each side), stored on the north/west cell; ~18% sag.
+  `Window::timbered` answers `mine_life::Env::support`.
+- Blockers only on floor `Rock` (already blocks): carts on siding rails;
+  shaft column = `Headframe` (2x2, on the SE cell) + `ShaftFoot`; camp kit
+  cells (`mines::CAMP_KIT`: table, tool rack, then stores); collapse rubble
+  mostly stays rubble (buried/tipped cart 15%); caverns keep most boulders.
+- Visual clutter on walkable floor off track, timber and lanes, backed by a
+  bare N or W wall: alcoves (niches, drift ends) get face kit, camps their
+  stores, else sparse and busier near track ends and points.
+- `MineExit` gets `ExitShaft`; nothing else within 2 of an exit or near the
+  crypts. Walkability is untouched (blocked cells come from the layout).
+- Visibility: camera south-east; blockers and clutter need S, E, SE open.
+- LOD: past ~15-21 tiles chalk, cobwebs, mushrooms, bones drop.
 
 ## With lighting and rock (merged)
 
@@ -49,6 +47,8 @@ Busy crossing view (-79,-78), 480x300: ~4.3k prims, ~0.6 ms CPU to build
 
 ## Checks
 
-- `cargo test mine_props` (determinism, tile rules, >= 20 kinds).
+- `cargo test mine_props` (determinism, tile rules, >= 20 kinds;
+  `props_follow_the_layout`: track on layout rails, paired, no twins,
+  carts, tables, headframes).
 - Stills: `cargo test --release mine_props_dump -- --ignored` writes
   `/tmp/fishcli-mprops-*.ppm`; cost: `mine_props_cost -- --ignored --nocapture`.
