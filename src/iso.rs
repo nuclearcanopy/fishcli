@@ -23641,6 +23641,11 @@ mod tests {
     fn dump_view() {
         let seed = std::env::var("FISHCLI_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or(0xDEAD_BEEF);
         let mut world = World::new(seed);
+        // FISHCLI_DIM=mines: another plane, lit as the game lights it.
+        let dim = std::env::var("FISHCLI_DIM").ok().and_then(|d| Dimension::from_name(&d));
+        if let Some(d) = dim {
+            world.dim = d;
+        }
         let spec = std::env::var("FISHCLI_VIEW").unwrap_or_else(|_| "0,2,13,7.25".into());
         let v: Vec<f64> = spec.split(',').map(|t| t.trim().parse().unwrap()).collect();
         // The people out at that moment, the phase read as the tick.
@@ -23674,6 +23679,14 @@ mod tests {
         // FISHCLI_WET=0..1 soaks the ground and rains to match.
         let wet: f32 = std::env::var("FISHCLI_WET").ok().and_then(|s| s.parse().ok()).unwrap_or(0.0);
         let air = Air { wet, rain: wet * 0.6, ..Air::wind(0.3) };
+        let sun = match dim.and_then(crate::world::dim_light) {
+            Some((c, a, g)) => {
+                let ch = |c: u8| (255.0 + (c as f32 - 255.0) * a) / 255.0 * g;
+                (ch(c.0), ch(c.1), ch(c.2))
+            }
+            None => sun_at(v[2] as f32),
+        };
+        let sun_at = |_: f32| sun;
         // Once to warm the caches, then the frame that is timed.
         let _ = render(&world, (v[0] as i32, v[1] as i32), w, h, sun_at(v[2] as f32), v[2] as f32, v[3], air, marks);
         for a in &crops::COUNT {
