@@ -5946,7 +5946,12 @@ impl App {
             }
             // ---- trade ----
             Scene::RodShop { .. } if self.indoors.is_some() => {
-                self.narrator.say("You step back from the bar.");
+                let bar = self.indoors.as_ref().is_some_and(|i| i.build.kind == crate::world::BuildKind::Tavern);
+                self.narrator.say(if bar { "You step back from the bar." } else { "You step back from the counter." });
+            }
+            // ---- fishing trade ----
+            Scene::FishingSchool { .. } if self.indoors.is_some() => {
+                self.narrator.say("You thank the teacher and step back.");
             }
             // ---- end trade ----
             Scene::RodShop { .. } | Scene::FishingSchool { .. } => {
@@ -6276,8 +6281,9 @@ impl App {
             return;
         }
         // ---- trade ---- a tavern's door is walked through; its rods are
-        // sold over the bar inside.
-        if self.world.get(nx, ny) == Tile::DoorRod && self.world.dim == crate::world::Dimension::Surface {
+        // sold over the bar inside. The rod shop and the school likewise
+        // (fishing trade): their menus open from the counter and the desk.
+        if matches!(self.world.get(nx, ny), Tile::DoorRod | Tile::DoorSchool) && self.world.dim == crate::world::Dimension::Surface {
             if let Some(b) = crate::world::build_at(nx, ny, self.world.seed).filter(crate::interior::enterable) {
                 if self.enter(b) {
                     return;

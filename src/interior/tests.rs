@@ -430,3 +430,57 @@ fn furniture_goes_where_it_makes_sense() {
         assert!(n >= 3, "only {n} layouts of {k} in {} houses", hs.iter().filter(|h| format!("{:?}", h.0.kind) == k).count());
     }
 }
+
+// ---- fishing trade ----
+
+/// Every rod shop and school near the origin: furnished with what it
+/// sells from, all of it reachable, and someone behind the counter or
+/// the desk in the morning.
+#[test]
+fn rod_shops_and_schools_have_a_reachable_counter_and_staff() {
+    let world = World::new(0xDEAD_BEEF);
+    let mut found: Vec<Build> = Vec::new();
+    let (mut rods, mut schools) = (0, 0);
+    'scan: for v in crate::world::villages_in_rect(-1200, -1200, 1200, 1200, world.seed).into_iter().filter(|v| v.kind != crate::world::VillageKind::Floating) {
+        for &b in crate::world::settlement_plan(&v, world.seed).builds() {
+            if fishing::shop(&b).is_none() || found.iter().any(|o| o.door == b.door) {
+                continue;
+            }
+            match b.kind {
+                BuildKind::RodShop if rods < 5 => rods += 1,
+                BuildKind::FishingSchool if schools < 5 => schools += 1,
+                _ => continue,
+            }
+            assert!(enterable(&b), "{:?} at {:?}", b.kind, b.door);
+            found.push(b);
+            if rods >= 5 && schools >= 5 {
+                break 'scan;
+            }
+        }
+    }
+    assert!(rods >= 2 && schools >= 2, "{rods} rod shops, {schools} schools");
+    for b in found {
+        let p = plan(&input_for(&world, &b)).unwrap();
+        let seen = reach(&p);
+        let ok = |c: (i32, i32)| c.0 >= 0 && c.1 >= 0 && c.0 < p.w && c.1 < p.h && seen[(c.1 * p.w + c.0) as usize];
+        for it in p.items.iter().filter(|it| it.solid && it.lift == 0.0) {
+            let by = it.cells().any(|c| [Side::N, Side::E, Side::S, Side::W].iter().any(|s| ok((c.0 + s.step().0, c.1 + s.step().1))));
+            assert!(by, "{:?} at {:?} in the {:?} at {:?} cannot be reached", it.kind, (it.x, it.y), b.kind, b.door);
+        }
+        let has = |k: Furn| p.items.iter().any(|i| i.kind == k);
+        let (want, who): (&[Furn], Trade) = if b.kind == BuildKind::RodShop {
+            (&[Furn::ShopCounter, Furn::TackleShelf, Furn::RodRack], Trade::Shopkeeper)
+        } else {
+            (&[Furn::TeachDesk, Furn::Chalkboard, Furn::Bench], Trade::Teacher)
+        };
+        for &k in want {
+            assert!(has(k), "{:?} at {:?} has no {k:?}", b.kind, b.door);
+        }
+        let staff = trade::staff(&p, 11.0);
+        let s = staff.iter().find(|s| s.0 == who).unwrap_or_else(|| panic!("{:?} at {:?}: no {who:?}", b.kind, b.door));
+        assert!(ok(s.1.cell), "{:?} at {:?}: the {who:?} stands where nobody can get", b.kind, b.door);
+        if b.kind == BuildKind::FishingSchool {
+            assert!(trade::staff(&p, 10.0).iter().any(|s| s.0 == Trade::Pupil), "school at {:?}: no class at 10:00", b.door);
+        }
+    }
+}

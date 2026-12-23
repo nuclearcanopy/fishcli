@@ -218,6 +218,33 @@ pub(crate) fn shell(b: &Build, stilt: bool) -> Shell {
             ..base
         }),
         // ---- end trade ----
+        // ---- fishing trade ----
+        // The rod shop: built like the tavern, a stone shop floor under a
+        // jettied timber storey. The school: one tall limewashed hall.
+        BuildKind::RodShop => {
+            masses.push(Mass { eave: 1.40, wall: [stone[0] * 0.96, stone[1] * 0.94, stone[2] * 0.92], roof: Roof::Bare, stack: false, ..base });
+            masses.push(Mass {
+                r: (0.0, 0.0, bw + 0.22, bd + 0.22),
+                floor: 1.36,
+                foot: 1.22,
+                eave: 2.56,
+                wall: plank,
+                timber: true,
+                band: Some(1.38),
+                salt: 1,
+                open: Open::Blind,
+                roof: Roof::Pitch { along_x: bw >= bd, slope: 0.78, over: 0.28 },
+                ..base
+            });
+        }
+        BuildKind::FishingSchool => masses.push(Mass {
+            eave: 1.90,
+            wall: jit([0.74, 0.73, 0.68], kx, kz, 0x910E, 0.04),
+            band: Some(1.12),
+            stack: false,
+            roof: Roof::Hip { slope: 0.74, over: 0.30 },
+            ..base
+        }),
         _ => masses.push(base),
     }
     if let Some(st) = standing {

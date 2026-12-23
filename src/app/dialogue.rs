@@ -32,8 +32,10 @@ pub enum Who {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum LineAct {
     None,
-    /// A rod-selling tavern's keeper: the rod rack.
+    /// A rod-selling tavern's keeper or the rod shop's: the rod rack.
     Rods,
+    /// The fishing school's teacher: the lessons.
+    School,
     /// A farmer: what he is at, off the farm's schedule.
     Farmer(Walker),
 }
@@ -117,6 +119,7 @@ impl App {
             v.clear();
             match act {
                 LineAct::Rods => v.push((Opt::Act, "See the rods".to_string())),
+                LineAct::School => v.push((Opt::Act, "Take a lesson".to_string())),
                 LineAct::Farmer(_) => v.push((Opt::Act, "Ask about the work".to_string())),
                 LineAct::None => {}
             }
@@ -219,8 +222,8 @@ impl App {
                 let before = self.narrator.said();
                 match self.pop.talk.as_ref().map(|t| t.who.clone()) {
                     Some(Who::Walker(w)) => self.meet_walker(w),
-                    Some(Who::Line { act: LineAct::Rods, .. }) => {
-                        self.tavern_rods();
+                    Some(Who::Line { act: LineAct::Rods | LineAct::School, .. }) => {
+                        self.serve_menu();
                     }
                     Some(Who::Line { act: LineAct::Farmer(w), .. }) => {
                         let said = self.farmer_says(&w);

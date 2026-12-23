@@ -25,6 +25,13 @@ pub enum Trade {
     Patron,
     /// At the stones or the desk.
     Miller,
+    // ---- fishing trade ----
+    /// Behind the rod shop's counter.
+    Shopkeeper,
+    /// At the fishing school's desk.
+    Teacher,
+    /// On a school bench.
+    Pupil,
 }
 
 impl Trade {
@@ -38,6 +45,9 @@ impl Trade {
             Trade::Musician => "A fiddler, sawing out a reel.",
             Trade::Patron => "A regular, nursing a mug.",
             Trade::Miller => "The miller, white to the eyebrows.",
+            Trade::Shopkeeper => "The rod seller, threading a new ring onto a tip.",
+            Trade::Teacher => "The casting master, chalk on his sleeves.",
+            Trade::Pupil => "A pupil, practising a knot under the bench.",
         }
     }
     /// What they say when spoken to.
@@ -51,6 +61,9 @@ impl Trade {
             Trade::Musician => "The fiddler grins and does not miss a beat.",
             Trade::Patron => pick(&["\"Caught anything? Neither have I.\"", "\"Sit down, you're in my light.\"", "They raise their mug to you."]),
             Trade::Miller => pick(&["\"Grist for the mill. Mind the stones.\"", "\"Wind's good today. Can't stop to talk.\""]),
+            Trade::Shopkeeper => pick(&["\"Looking for a rod? Every one tested on the river.\"", "\"Feel the balance on that. Go on.\""]),
+            Trade::Teacher => pick(&["\"Ready for a lesson? Wrist, not arm.\"", "\"A good knot is half the catch. Sit down.\""]),
+            Trade::Pupil => pick(&["\"I've nearly got the clinch knot.\"", "\"Shh, he's drawing the cast.\""]),
         }
     }
     /// At their place at this hour.
@@ -64,6 +77,9 @@ impl Trade {
             Trade::Musician => (19.0..23.5).contains(&h),
             Trade::Patron => (11.0..23.5).contains(&h),
             Trade::Miller => (6.0..18.0).contains(&h),
+            Trade::Shopkeeper => (8.0..20.0).contains(&h),
+            Trade::Teacher => (7.0..20.0).contains(&h),
+            Trade::Pupil => (9.0..16.0).contains(&h),
         }
     }
 }
@@ -84,6 +100,9 @@ pub fn staff(plan: &Plan, hour: f32) -> Vec<(Trade, Spot, u64)> {
     let mut out = Vec::new();
     let mut patrons = 0;
     let mut miller = false;
+    // ---- fishing trade ---- a class of a few, spread over the benches.
+    let class = 2 + plan.key % 3;
+    let mut pupils = 0;
     for (k, s) in plan.spots.iter().enumerate() {
         let Some(t) = role_at(plan, s) else { continue };
         if !t.on_at(h) {
@@ -96,6 +115,13 @@ pub fn staff(plan: &Plan, hour: f32) -> Vec<(Trade, Spot, u64)> {
                 continue;
             }
             patrons += 1;
+        }
+        if t == Trade::Pupil {
+            let pick = (k as u32).wrapping_mul(0x9E37_79B9) ^ plan.key;
+            if pupils >= class || (pick >> 9) % 2 == 0 {
+                continue;
+            }
+            pupils += 1;
         }
         if t == Trade::Miller {
             // One miller: at the desk over the noon hour and at dusk,
@@ -147,6 +173,16 @@ fn role_at(plan: &Plan, s: &Spot) -> Option<Trade> {
         BuildKind::Mill => match s.act {
             Act::Work if by(Furn::Millstones) => Some(Trade::Miller),
             Act::Sit if by(Furn::MillDesk) => Some(Trade::Miller),
+            _ => None,
+        },
+        // ---- fishing trade ----
+        BuildKind::RodShop => match s.act {
+            Act::Work if by(Furn::ShopCounter) => Some(Trade::Shopkeeper),
+            _ => None,
+        },
+        BuildKind::FishingSchool => match s.act {
+            Act::Work => Some(Trade::Teacher),
+            Act::Sit if on(Furn::Bench) => Some(Trade::Pupil),
             _ => None,
         },
         _ => None,
