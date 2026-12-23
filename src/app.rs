@@ -10540,7 +10540,7 @@ fn render_stats(
     lines.push(row(
         "Skill points",
         format!(
-            "{skill_points_available} available / {skill_points_earned} earned (u: skill tree)"
+            "{skill_points_available} available / {skill_points_earned} earned (visit the school)"
         ),
     ));
 

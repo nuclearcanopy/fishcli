@@ -19,7 +19,6 @@ pub enum Menu {
     Talismans,
     Journal,
     Quests,
-    Skills,
     Stats,
     Achievements,
     Fishdex,
@@ -48,7 +47,6 @@ pub const BINDS: &[Bind] = &[
     Bind { keys: &[Char('t')], menu: Menu::Talismans, cap: "t", what: "talismans and accessories" },
     Bind { keys: &[Char('r')], menu: Menu::Journal, cap: "r", what: "journal: records of your finds" },
     Bind { keys: &[Char('q')], menu: Menu::Quests, cap: "q", what: "quests, the daily and the bounty" },
-    Bind { keys: &[Char('u')], menu: Menu::Skills, cap: "u", what: "skill tree: spend skill points" },
     Bind { keys: &[Char('p')], menu: Menu::Stats, cap: "p", what: "player stats" },
     Bind { keys: &[Char('v')], menu: Menu::Achievements, cap: "v", what: "achievements" },
     Bind { keys: &[Char('e')], menu: Menu::Fishdex, cap: "e", what: "fishdex" },
@@ -69,6 +67,7 @@ pub const WORLD: &[(&[KeyCode], &str, &str)] = &[
     (&[Char('w'), Char('a'), Char('s'), Char('d'), KeyCode::Up, KeyCode::Down, KeyCode::Left, KeyCode::Right], "wasd / arrows", "walk about inside a building"),
     (&[KeyCode::Esc], "esc", "cancel a cast; closes any menu"),
     (&[F(7), F(8), F(9), F(10)], "F7-F10", "playtest checklist: prev, next, hide, tick"),
+    (&[F(11), F(23)], "F11", "playtest checklist: jump to the entry (Shift: back)"),
 ];
 
 /// The bind a key is, exactly as pressed.
@@ -99,7 +98,6 @@ impl App {
             Menu::Talismans => self.open_pack(Page::Accessories),
             Menu::Journal => self.open_pack(Page::Journal),
             Menu::Quests => self.scene = Scene::Quests { cursor: 0 },
-            Menu::Skills => self.scene = Scene::FishingSchool { cursor: 0, tab: 0 },
             Menu::Stats => self.scene = Scene::Stats,
             Menu::Achievements => self.scene = Scene::Achievements { cursor: 0 },
             Menu::Fishdex => {
@@ -145,7 +143,6 @@ impl App {
                 Page::Workbench => return None,
             },
             Scene::Quests { .. } => Menu::Quests,
-            Scene::FishingSchool { .. } => Menu::Skills,
             Scene::Stats => Menu::Stats,
             Scene::Achievements { .. } => Menu::Achievements,
             Scene::Fishdex(d) if !d.editing_filter => Menu::Fishdex,
@@ -214,7 +211,7 @@ mod tests {
     #[test]
     fn every_menu_has_exactly_one_bind() {
         use Menu::*;
-        for m in [Pack, Gear, Talismans, Journal, Quests, Skills, Stats, Achievements, Fishdex, Cookbook, Camp, Map, Notes, Settings, Help, Palette] {
+        for m in [Pack, Gear, Talismans, Journal, Quests, Stats, Achievements, Fishdex, Cookbook, Camp, Map, Notes, Settings, Help, Palette] {
             assert_eq!(BINDS.iter().filter(|b| b.menu == m).count(), 1, "{m:?}");
         }
     }
