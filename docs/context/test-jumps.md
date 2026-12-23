@@ -18,42 +18,44 @@ Code: `src/app/testjump.rs` (+ `testjump/tests.rs`); rail in `testlist.rs`.
 cottage lhouse twostorey hut fisherhut house tavern smithy mill prison
 lighthouse watchtower warehouse boathouse roman market rodshop school pyramid
 mine portal well lakevillage bridge road bend junction lake river tundra
-hamlet town village city camp kitchen merchant), `where`, `back`,
-`time <9|19:30|noon|dusk|night>`, `weather <name|storm|auto>`, `day [n]`,
-`give <wood|pebble|wildflower|fish|bait|iron..gold|ingredient> [n]`,
-`money <n>`, `camp <shelter> <kitchen> <pds>`, `cook <recipe>`,
-`speed <x>` (one step a tick at most: about x3 is the ceiling), `noclip`,
-`jump <checklist id>`, `dhelp`. `camp` and `cook` alone stay the menus.
-Gate: `State::unlocked`, set by the hashed command (and by the m-debug jump).
+hamlet town village city camp kitchen merchant farm farmhut cropstore),
+`where`, `back`, `time <9|19:30|noon|dusk|night>`, `weather <name|storm|
+auto>`, `day [n]`, `give <wood|pebble|wildflower|fish|bait|iron..gold|
+ingredient> [n]`, `money <n>`, `camp <shelter> <kitchen> <pds>`, `cook
+<recipe>`, `farmday <act|rain|stocked>` (farm gate at that moment),
+`member <n>` (n other memberships, the store open), `speed <x>` (about x3
+is the ceiling), `noclip`, `jump <id>`, `dhelp`. Gate: `State::unlocked`
+(hashed command, or the m-debug jump). `camp`/`cook` alone stay menus.
 
 ## The kit (`Step`)
 - `Go(Thing)`: door step of the nearest `Build(kinds, min, max size)`, the
   nth distinct room `Layout`, `Well`, `Village(n)`, `LakeVillage` (causeway
   shore end), `Hamlet`/`StoneTown` (outside the wall), `Kitchen` (home pot,
   the only one), `Pyramid`, `Mine`, `Portal`, `Bridge`, `Road(Straight|Bend|
-  Junction)`, `Shore`, `River`, `Tundra`, `CampSite`, `Merchant`.
-- `Enter` (into the building found), `Hour(h)` (clock forward to it),
+  Junction)`, `Shore`, `River`, `Tundra`, `CampSite`, `Merchant`,
+  `Farm(Gate|Hut|Store|Field(stage), when)`: `when` = `Acts(acts, h0, h1)`
+  (first day, up to 42, a farmer does it in those hours; stand beside
+  him), `Rain`, `Stocked` (15+ deposited). The farm clock goes forward to
+  that minute, so such setups carry no `Hour`/`Days`.
+- `Enter`, `Use(Furn)` (walk to it indoors and use it), `Hour(h)`,
   `Weather(w)` (`weather::pin`), `Days(n)`, `Money`, `Wood`, `Item`,
-  `Ingot`, `Fish`, `Bait`, `Kit(tiers)`, `Unkit`, `Camp(tiers)` (pitched
-  here, all up), `Cook(recipe)` (ingredients, cookbook on it),
-  `Ingredients`, `Open(Camp|Pds|Debug)`, `NormalSpeed`.
-- Finders are `find(&World, from, Thing, tick)`: pure, ring search outward,
-  capped (settlements 1500, hashes 3000 tiles), a plain not-found message.
-- No animal finder (fauna is private to `iso/fauna.rs`): herds use
-  `Tundra`, rabbits and skeins `CampSite` (open country).
+  `Ingot`, `Fish`, `Bait`, `Kit(tiers)`, `Unkit`, `Camp(tiers)`,
+  `Cook(recipe)` (crops go to the `crop:` bait stack), `Ingredients`,
+  `Open(Camp|Pds|Debug|Store)`, `NormalSpeed`, `Members(n)` (n others,
+  paid), `JoinHere`, `Unjoin`, `Overdue(weeks)` (the found farm's).
+- Finders: `find(&World, from, Thing, tick)`, pure, capped ring search.
+  No animal finder: herds use `Tundra`, rabbits and skeins `CampSite`.
+- Caveats: a weather pin bakes into cached farm day plans; stock ignores takes.
 
 ## Adding a setup for a new checklist entry
-1. Add an arm to `table` in testjump.rs:
-   `"id" => j!(&[s("label for the rail", &[Go(..), Hour(12.0), ..]), ..]),`
-   or `Some(Jump::Nothing("why"))`.
-2. `cargo test testjump`: `every_checklist_entry_has_a_jump` lists any id
-   without one. Unknown ids fall back by section in `jump_for` at runtime.
-3. A new kind of place: a `Thing` variant, its arm in `find`, a row in
-   `THINGS` for `tp`, and a row in the finder tests.
+1. An arm in `table`: `"id" => j!(&[s("rail label", &[Go(..), ..]), ..]),`
+   or `Some(Jump::Nothing("why"))`. Unknown ids fall back by section.
+2. `cargo test testjump`: `every_checklist_entry_has_a_jump` lists gaps.
+3. A new place: a `Thing` variant, its `find` arm, a `THINGS` row for
+   `tp`, a row in the finder tests.
 
 ## Hooks (marked `test-jump hook`)
-app.rs: `mod testjump`, `App::jump`, `jump_key` atop `handle_key`,
-`tick_jump` in `tick`, unlock in the secret branch, the command block,
-`speed` in `step_dispatch`, `noclip` in `step` and `can_walk`.
-camp.rs: `camp_halt`, `camp_site_ok`, `camp_cookbook_at`. weather.rs:
-`pin`/`pinned`/`by_name`. world.rs: `is_mine_entrance_anchor` pub(crate).
+app.rs: `mod testjump`, `App::jump`, `jump_key`, `tick_jump`, unlock in
+the secret branch, the command block, `speed`, `noclip`. camp.rs:
+`camp_halt`, `camp_site_ok`, `camp_cookbook_at`. weather.rs: `pin`/
+`pinned`/`by_name`. world.rs: `is_mine_entrance_anchor` pub(crate).
