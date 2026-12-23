@@ -38,6 +38,7 @@ mod crops;
 mod fauna;
 mod furnish;
 mod inside;
+mod mine_light;
 mod pick;
 mod shell;
 mod shore;
