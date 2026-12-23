@@ -270,3 +270,197 @@ pub(super) fn render_mining(frame: &mut Frame, m: &crate::mining::Mining) {
     }
     frame.render_widget(Paragraph::new(lines), panel);
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mine_action::SWING_TICKS;
+
+    fn app_at_rock() -> (App, i32, i32) {
+        let mut a = App::fresh();
+        a.scene = Scene::Overworld;
+        a.world.dim = crate::world::Dimension::Mines;
+        a.player.has_pickaxe = true;
+        for r in 1..200i32 {
+            for x in -r..=r {
+                for y in [-r, r] {
+                    if a.world.get(x, y) == Tile::OreRock
+                        && crate::mining::ore_at_vein(x, y, a.world.dim, a.world.seed).min_pickaxe_tier == 1
+                    {
+                        (a.player.x, a.player.y) = (x - 1, y);
+                        a.player.facing = (1, 0);
+                        return (a, x, y);
+                    }
+                }
+            }
+        }
+        panic!("no ore rock");
+    }
+
+    fn strike(a: &mut App, off: f32) {
+        if let Scene::Mining(m) = &mut a.scene {
+            m.act.aim(off);
+        }
+        a.handle_mining_key(KeyCode::Char(' '));
+        for _ in 0..SWING_TICKS {
+            a.tick_mining();
+        }
+    }
+
+    fn depth(a: &App) -> f32 {
+        match &a.scene {
+            Scene::Mining(m) => m.act.depth,
+            _ => -1.0,
+        }
+    }
+
+    #[test]
+    fn mining_good_hits_progress_and_jars_cost_stamina() {
+        let (mut a, _, _) = app_at_rock();
+        a.interact_facing();
+        assert!(matches!(a.scene, Scene::Mining(_)), "rock opened the strike screen");
+        let d0 = depth(&a);
+        strike(&mut a, 0.0);
+        assert!(depth(&a) > d0);
+        let (d1, s1) = (depth(&a), a.stamina);
+        if let Scene::Mining(m) = &mut a.scene {
+            m.act.crack = 0.9;
+            m.act.marker = 0.1;
+        }
+        a.handle_mining_key(KeyCode::Char(' '));
+        assert_eq!(depth(&a), d1);
+        assert!(a.stamina < s1);
+    }
+
+    #[test]
+    fn mining_completion_yields_the_ore() {
+        let (mut a, x, y) = app_at_rock();
+        let ore = crate::mining::ore_at_vein(x, y, a.world.dim, a.world.seed);
+        let have = |a: &App| a.player.items.iter().filter(|i| i.name == ore.name).count();
+        let before = (have(&a), a.skills.mining_xp);
+        a.interact_facing();
+        for _ in 0..30 {
+            if matches!(&a.scene, Scene::Mining(m) if m.act.done_at.is_some()) {
+                break;
+            }
+            let w = match &a.scene {
+                Scene::Mining(m) => m.act.window,
+                _ => 0.0,
+            };
+            strike(&mut a, 0.6 * w);
+        }
+        assert!(have(&a) > before.0, "ore in the pack");
+        assert!(a.skills.mining_xp > before.1);
+        assert_eq!(crate::mining::charges_left(&a.veins, (a.world.dim, x, y)), crate::mining::MAX_CHARGES - 1);
+        // The pop plays, then the screen closes by itself.
+        for _ in 0..crate::mine_action::POP_TICKS + 2 {
+            a.tick_mining();
+        }
+        assert!(matches!(a.scene, Scene::Overworld));
+    }
+
+    #[test]
+    fn mining_depleted_rocks_refuse() {
+        let (mut a, x, y) = app_at_rock();
+        for _ in 0..crate::mining::MAX_CHARGES {
+            crate::mining::record_mine(&mut a.veins, (a.world.dim, x, y));
+        }
+        a.interact_facing();
+        assert!(matches!(a.scene, Scene::Overworld), "a resting vein will not open");
+    }
+
+    #[test]
+    fn mining_screen_draws_panel_and_side() {
+        let (mut a, _, _) = app_at_rock();
+        a.interact_facing();
+        let buf = crate::app::menus_test::draw(&mut a, 150, 49);
+        let text: String = buf.content().iter().map(|c| c.symbol()).collect();
+        for w in ["ORE", "VEIN", "YIELD", "TOOL", "hardness", "richness"] {
+            assert!(text.contains(w), "{w}");
+        }
+    }
+
+    /// `FISHCLI_MINE_STILL=/tmp/m.png FISHCLI_MINE_AT=mid cargo test mining_still -- --ignored`
+    /// AT: idle, mid (mid-swing), impact, cracked, pop.
+    #[test]
+    #[ignore]
+    fn mining_still() {
+        let out = std::env::var("FISHCLI_MINE_STILL").unwrap_or("/tmp/fishcli-mine.png".into());
+        let at = std::env::var("FISHCLI_MINE_AT").unwrap_or("mid".into());
+        let ore = std::env::var("FISHCLI_MINE_ORE").unwrap_or("gold".into());
+        let ore = crate::mining::ore_by_name(&ore).unwrap();
+        let mut a = crate::app::menus_test::app();
+        let mut m = crate::mining::Mining::with(11, 4, a.world.dim, ore, 5, 20);
+        let s = &mut m.act;
+        for _ in 0..13 {
+            s.tick();
+        }
+        let hits = match at.as_str() {
+            "idle" => 0,
+            "cracked" | "pop" => 3,
+            _ => 2,
+        };
+        for k in 0..hits {
+            s.aim(if k == 1 { 0.0 } else { s.window * 0.7 });
+            s.strike();
+            for _ in 0..SWING_TICKS + 9 {
+                s.tick();
+            }
+        }
+        match at.as_str() {
+            "mid" => {
+                s.aim(0.0);
+                s.strike();
+                s.tick();
+            }
+            "impact" => {
+                s.aim(0.0);
+                s.strike();
+                for _ in 0..crate::mine_action::IMPACT_TICK + 1 {
+                    s.tick();
+                }
+            }
+            "pop" => {
+                while s.done_at.is_none() {
+                    s.aim(0.0);
+                    s.strike();
+                    for _ in 0..SWING_TICKS {
+                        s.tick();
+                    }
+                }
+                for _ in 0..14 {
+                    s.tick();
+                }
+            }
+            _ => {}
+        }
+        a.scene = Scene::Mining(m);
+        let _ = crate::kitty::take_panel();
+        let _ = crate::app::menus_test::draw(&mut a, 150, 49);
+        let p = crate::kitty::take_panel().expect("no panel requested");
+        let (cw, ch) = (10, 21);
+        let (w, h) = (p.cols as i32 * cw, p.rows as i32 * ch);
+        let mut px = vec![0u8; (w * h * 4) as usize];
+        let t0 = std::time::Instant::now();
+        (p.draw)(&mut px, w, h);
+        println!("first draw (with base) {:.1} ms", t0.elapsed().as_secs_f64() * 1000.0);
+        let Scene::Mining(m) = &a.scene else { unreachable!() };
+        let _ = m;
+        // Frame cost with the base cached: redraw the same panel 20 times.
+        let mut best = f64::MAX;
+        for _ in 0..20 {
+            let _ = crate::app::menus_test::draw(&mut a, 150, 49);
+            let p = crate::kitty::take_panel().unwrap();
+            let t0 = std::time::Instant::now();
+            (p.draw)(&mut px, w, h);
+            best = best.min(t0.elapsed().as_secs_f64() * 1000.0);
+        }
+        println!("frame {best:.1} ms best of 20 at {w}x{h}");
+        let f = std::fs::File::create(&out).unwrap();
+        let mut e = png::Encoder::new(std::io::BufWriter::new(f), w as u32, h as u32);
+        e.set_color(png::ColorType::Rgba);
+        e.set_depth(png::BitDepth::Eight);
+        e.write_header().unwrap().write_image_data(&px).unwrap();
+        println!("wrote {out} {w}x{h}");
+    }
+}
