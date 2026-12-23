@@ -66,6 +66,7 @@ mod tests {
             .into_iter()
             .find_map(|b| find_bank_lake(w, b, true))
         else {
+            eprintln!("no cold-margin lake in reach: thaw untested");
             return;
         };
         app.world.season = Season::Winter;

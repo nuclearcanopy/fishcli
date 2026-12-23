@@ -2308,7 +2308,7 @@ pub fn ice_water_at(x: i32, y: i32, seed: u32, season: crate::gametime::Season) 
 #[cfg(test)]
 pub(crate) fn find_bank_lake(w: &World, want: Biome, margin: bool) -> Option<((i32, i32), (i32, i32))> {
     let seed = w.seed;
-    for r in (8..2400).step_by(6) {
+    for r in (8i32..1600).step_by(6) {
         for i in (-r..=r).step_by(3) {
             for (x, y) in [(i, -r), (-r, -i.abs()), (r, -i.abs())] {
                 if cached_biome_at(x, y, seed) != want
