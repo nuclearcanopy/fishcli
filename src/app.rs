@@ -39,6 +39,7 @@ pub(crate) use indoors::sacred_folk;
 mod trinkets;
 mod wayfarers;
 mod farms;
+mod ice;
 
 /// A headline event surfaced at the top of the viewport. Each kind picks
 /// its own border colour and prefix; the body is a plain string the
@@ -902,6 +903,7 @@ impl App {
         let mut app = Self::fresh();
         if let Some(data) = save::load_from_disk() {
             app.apply_save(&data);
+            app.world.season = crate::gametime::season(app.total_play_secs());
             // If a dim's generator changed since the save was written
             // (e.g. labyrinth refactor moved walls around), the player's
             // saved coords might now be a wall. Sweep them onto the
@@ -2359,9 +2361,29 @@ impl App {
     /// happen to be wall), sweep outward in expanding rings until a
     /// walkable cell is found and snap them there. Gives up after
     /// radius 80 · past that the dim is broken anyway.
+    /// Publish the season (what freezes) and, if the ice under the player
+    /// has thawed, put them ashore.
+    fn tick_ice(&mut self) {
+        let season = crate::gametime::season(self.total_play_secs());
+        if self.world.season == season {
+            return;
+        }
+        self.world.season = season;
+        let (px, py) = (self.player.x, self.player.y);
+        if !self.player.on_boat
+            && !self.jump.noclip // test-jump hook: `noclip`
+            && self.world.get(px, py) == Tile::Water
+            && !self.world.ice_at(px, py)
+        {
+            self.cancel_walk();
+            self.snap_player_to_walkable();
+            self.narrator.say("The ice gives way with the thaw. You scramble ashore, soaked.");
+        }
+    }
+
     fn snap_player_to_walkable(&mut self) {
         let (px, py) = (self.player.x, self.player.y);
-        if self.world.get(px, py).walkable() {
+        if self.world.get(px, py).walkable() || self.world.ice_at(px, py) {
             return;
         }
         for r in 1..80i32 {
@@ -2373,7 +2395,7 @@ impl App {
                     }
                     let nx = px + dx;
                     let ny = py + dy;
-                    if self.world.get(nx, ny).walkable() {
+                    if self.world.get(nx, ny).walkable() || self.world.ice_at(nx, ny) {
                         self.player.x = nx;
                         self.player.y = ny;
                         return;
@@ -2527,6 +2549,9 @@ impl App {
                         .max(1);
                 let (fx, fy) = self.player.facing;
                 let mut bd = 1;
+                // Ice fishing: the line goes down a hole at your feet.
+                let (hx, hy) = (self.player.x + fx, self.player.y + fy);
+                let max_d = if self.world.ice_at(hx, hy) { 1 } else { max_d };
                 for d in 1..=max_d {
                     let bx = self.player.x + fx * d;
                     let by = self.player.y + fy * d;
@@ -2727,6 +2752,7 @@ impl App {
             crate::roads::warm(self.player.x, self.player.y, self.world.seed);
         }
         self.anim_tick = self.anim_tick.wrapping_add(1);
+        self.tick_ice();
         if self.player.valu != self.last_seen_valu {
             self.valu_flash_gain = self.player.valu > self.last_seen_valu;
             self.last_seen_valu = self.player.valu;
@@ -3809,7 +3835,7 @@ impl App {
     /// Whether the player can stand on a tile, for route planning.
     fn can_walk(&self, x: i32, y: i32) -> bool {
         let t = self.world.get_cached(x, y);
-        (self.jump.noclip || t.walkable() || (self.player.on_boat && is_boatable(t))) // test-jump hook: `noclip`
+        (self.jump.noclip || t.walkable() || (self.player.on_boat && is_boatable(t)) || self.world.ice_at(x, y)) // test-jump hook: `noclip`
             && !self.faceless.iter().any(|&(fx, fy)| fx == x && fy == y)
             && npc::npc_at_dim(x, y, self.world.dim, self.world.seed).is_none()
             && !self.camp_blocks(x, y)
@@ -5989,6 +6015,10 @@ impl App {
         // Inspect-to-board: if the player has a boat and the inspected
         // tile is open water, step in and become the boat. Otherwise just
         // describe what's there · every tile has a describe() entry.
+        if t == Tile::Water && self.world.ice_at(tx, ty) {
+            self.narrator.say(ICE_LINE);
+            return;
+        }
         if is_boatable(t) && self.player.has_boat && !self.player.on_boat {
             self.player.on_boat = true;
             self.player.x = tx;
@@ -6026,10 +6056,13 @@ impl App {
         }
         let t = self.world.get(nx, ny);
         let noclip = self.jump.noclip; // test-jump hook: `noclip`
-        let open = |t: Tile| noclip || t.walkable() || (self.player.on_boat && is_boatable(t));
-        if !open(t) {
+        let open = |t: Tile, x: i32, y: i32| {
+            noclip || t.walkable() || (self.player.on_boat && is_boatable(t)) || (t == Tile::Water && self.world.ice_at(x, y))
+        };
+        if !open(t, nx, ny) {
             return;
         }
+        let ice = t == Tile::Water && self.world.ice_at(nx, ny);
         // No cutting corners on a diagonal: both of the orthogonal tiles
         // the step passes between have to be open too. `path_bfs` already
         // refuses such a step, but a route is planned once and the world
@@ -6037,7 +6070,7 @@ impl App {
         if dx != 0 && dy != 0 {
             let side_x = self.world.get(nx, self.player.y);
             let side_y = self.world.get(self.player.x, ny);
-            if !open(side_x) || !open(side_y) {
+            if !open(side_x, nx, self.player.y) || !open(side_y, self.player.x, ny) {
                 return;
             }
         }
@@ -6051,6 +6084,7 @@ impl App {
         if self.player.on_boat
             && matches!(self.world.dim, crate::world::Dimension::Surface)
             && is_boatable(t)
+            && !ice
             && !matches!(t, Tile::Dock)
         {
             let depth = ocean_depth_at(&self.world, nx, ny);
@@ -6067,8 +6101,11 @@ impl App {
         }
         self.player.x = nx;
         self.player.y = ny;
-        // Stepping onto a non-water tile dismounts the boat.
-        if self.player.on_boat && !is_boatable(t) {
+        // Stepping onto a non-water tile (or ice) dismounts the boat.
+        if self.player.on_boat && ice {
+            self.player.on_boat = false;
+            self.narrator.say("You climb out onto the ice, leaving the boat at its edge.");
+        } else if self.player.on_boat && !is_boatable(t) {
             self.player.on_boat = false;
             self.narrator
                 .say("You step ashore, leaving the boat behind.");
@@ -6610,6 +6647,9 @@ impl App {
                     bait_pool_pull,
                     false,
                 );
+                if self.world.ice_at(nx, ny) {
+                    self.narrator.say("You chip a hole in the ice and drop a line through.");
+                }
                 self.narrator.say("Casting line - aim for the green!");
                 self.stats.casts += 1;
                 self.cast = Some(CastState {
@@ -10332,6 +10372,9 @@ fn canonical_ore_name(s: &str) -> &'static str {
     }
     ""
 }
+
+/// Said when a boat is pushed at frozen water.
+const ICE_LINE: &str = "The water is frozen solid here. No boat goes in, but you can walk out on the ice.";
 
 fn is_boatable(t: Tile) -> bool {
     matches!(
