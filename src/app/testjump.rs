@@ -372,6 +372,20 @@ pub(crate) fn table(id: &str) -> Option<Jump> {
             Some(Jump::Nothing("no jump yet: walk out of a town gate to find its farm"))
         }
         "m-lag" => Some(Jump::Nothing("nothing to set up: play, walk far, quit normally")),
+        // ---- Menus ----
+        "mn-popup" | "mn-mouse" => j!(&[
+            s("camp site, camp menu open", &[Go(CampSite), Hour(12.0), Kit([1, 1, 1]), Open(Menu::Camp)]),
+            s("inside a tavern at noon (talk to the keeper)", &[Go(Build(&[K::Tavern], 0, ANY)), Hour(12.0), Enter]),
+        ]),
+        "mn-live" => j!(&[s("a town of 6+ at noon (open a menu, watch)", &[Go(Village(6)), Hour(12.0), Weather(Weather::Clear)])]),
+        "mn-talk" => j!(&[
+            s("a town of 6+ at noon", &[Go(Village(6)), Hour(12.0), Weather(Weather::Clear)]),
+            s("inside a tavern at noon (keeper)", &[Go(Build(&[K::Tavern], 0, ANY)), Hour(12.0), Enter]),
+            s("inside a church at 9:00 (priest)", &[Go(Build(&[K::Church], 0, ANY)), Hour(9.0), Enter]),
+        ]),
+        "mn-keys" => Some(Jump::Nothing("nothing to set up: press the menu keys anywhere")),
+        "mn-palette" => Some(Jump::Nothing("nothing to set up: press : anywhere")),
+        "mn-small" => Some(Jump::Nothing("nothing to set up: shrink the terminal")),
         _ => None,
     }
 }
