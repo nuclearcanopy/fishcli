@@ -175,7 +175,7 @@ fn cap(x: f32, z: f32) -> f32 {
     if s < -0.3 {
         return f32::MAX;
     }
-    FLOOR + 0.35 + 0.674 * s.max(0.0) + (lat - 0.55).max(0.0) * 1.6
+    FLOOR + 0.02 + 0.674 * s.max(0.0) + (lat - 1.2).max(0.0) * 1.3
 }
 
 /// Terrain height under a Mines tile that this module builds on: the
@@ -204,6 +204,9 @@ fn corner(e: &Env, cx: i32, cz: i32) -> Corner {
         _ => 0.0,
     };
     let jit = if (1..=3).contains(&n) { 0.34 } else { 0.5 };
+    // Never into the player's own cell: rock there hides his feet.
+    let k = if (0..=1).contains(&cx) && (0..=1).contains(&cz) && k < 0.0 { 0.0 } else { k };
+    let jit = if (0..=1).contains(&cx) && (0..=1).contains(&cz) { 0.0 } else { jit };
     let x = cx as f32 + sx * k + (r01(wx, wz, 0x3C01) - 0.5) * jit;
     let z = cz as f32 + sz * k + (r01(wx, wz, 0x3C02) - 0.5) * jit;
     let l = (sx * sx + sz * sz).sqrt();
@@ -224,7 +227,7 @@ fn corner(e: &Env, cx: i32, cz: i32) -> Corner {
         + 0.6 * fbm(fx * 0.19, fz * 0.19, 0x3C03, 2)
         + 0.45 * r01(wx, wz, 0x3C04)
         + if n == 4 { 0.4 * fbm(fx * 0.37, fz * 0.37, 0x3C05, 2) } else { 0.0 };
-    let top = top.min(cap(x, z).max(FLOOR + 0.4));
+    let top = top.min(cap(x, z).max(FLOOR + 0.08));
     Corner { x, z, top, ox, oz, wx, wz }
 }
 
@@ -325,7 +328,7 @@ fn build_face(e: &Env, a: &Corner, b: &Corner, n: (f32, f32), near: bool) -> Fac
             } else if t >= 1.0 {
                 // A broken crown, not a ruled edge.
                 m.y += (r01(jk, ek1, 0x3C33) - 0.5) * 0.4;
-                m.y = m.y.min(cap(m.x, m.z).max(FLOOR + 0.4));
+                m.y = m.y.min(cap(m.x, m.z).max(FLOOR + 0.08));
             } else {
                 let fl = 0.08 + 0.22 * r01(jk, ek1, 0x3C34);
                 m.x += n.0 * fl;
@@ -439,7 +442,7 @@ pub(super) fn wall(e: &Env, t: &mut Mesh, gl: &mut Mesh, lx: i32, lz: i32, tl: T
         (c00.top + c10.top + c01.top + c11.top) * 0.25 + (r01(wx, wz, 0x3C70) - 0.3) * 0.5,
         (c00.z + c10.z + c01.z + c11.z) * 0.25,
     );
-    let mid = V3::new(mid.x, mid.y.min(cap(mid.x, mid.z).max(FLOOR + 0.4)), mid.z);
+    let mid = V3::new(mid.x, mid.y.min(cap(mid.x, mid.z).max(FLOOR + 0.08)), mid.z);
     let under = V3::new(mid.x, mid.y - 2.0, mid.z);
     for i in 0..4 {
         let (a, b) = (ring[i], ring[(i + 1) % 4]);
