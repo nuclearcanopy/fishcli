@@ -48,6 +48,7 @@ const ITEMS: &[(&str, &str, &str, &str)] = &[
     ("in-sense", "Interiors", "Things where they belong", "Coat pegs and boots only by the front door, never in a bedroom. Nothing hung over a bed, a fire or a tall cupboard, or on a window. Firewood by the fire, washstands in bedrooms, cradles not in the kitchen. Anything still silly?"),
     ("in-floors", "Interiors", "Calm floors", "Boards are long planks with thin seams, flagstones big slabs with mortar lines, brick in a running bond, earth softly mottled. No dotted grid or speckle, day and night?"),
     ("in-lights", "Interiors", "Lamps and sill plants", "Lanterns and candles glow warm from dusk, with light on the wall; sill plants are small pots of green, a couple a room. Any pink or flat bright rectangles left?"),
+    ("in-highlight", "Interiors", "What you are pointing at", "Indoors the piece or person under the mouse is outlined grey, the cell a click walks to is ringed, and what x and f would act on is outlined yellow. Does it follow the mouse without lag in kitty? Never tried in a live terminal."),
     ("rd-sparse", "Roads", "Fewer roads", "The screen should no longer be flooded with roads. Too few now? Any settlement cut off?"),
     ("rd-follow", "Roads", "Road following", "Stand on a road, click far along it: you should keep to the road. Any snap back of the view when re-clicking?"),
     ("rd-speed", "Roads", "Road speed boost", "A small boost on roads (about 15%). Noticeable, too much, too little?"),
