@@ -10343,6 +10343,11 @@ pub fn render_into(
                         c
                     };
                     hgt[dx] = tile_h(tl, wx, wy);
+                    // MINE ROCK HOOK: a Mines stalagmite is a built
+                    // column on flat floor, not a terrain mound.
+                    if tl == Tile::Stalagmite && world.dim == Dimension::Mines {
+                        hgt[dx] = tile_h(Tile::CaveFloor, wx, wy);
+                    }
                     occh[dx] = solid_h(tl, wx, wy);
                     cragh[dx] = hgt[dx] + crag_h(tl);
                     // Rock takes its colour from height: dark scree at the
@@ -23724,9 +23729,16 @@ mod tests {
         for a in &crops::COUNT {
             a.store(0, std::sync::atomic::Ordering::Relaxed);
         }
-        let t0 = std::time::Instant::now();
-        let c = render(&world, (v[0] as i32, v[1] as i32), w, h, sun_at(v[2] as f32), v[2] as f32, v[3], air, marks);
-        let ms = t0.elapsed().as_secs_f64() * 1000.0;
+        // FISHCLI_REPS=n: time n frames and report the fastest.
+        let reps: usize = std::env::var("FISHCLI_REPS").ok().and_then(|s| s.parse().ok()).unwrap_or(1);
+        let mut ms = f64::MAX;
+        let mut c = None;
+        for _ in 0..reps.max(1) {
+            let t0 = std::time::Instant::now();
+            c = Some(render(&world, (v[0] as i32, v[1] as i32), w, h, sun_at(v[2] as f32), v[2] as f32, v[3], air, marks));
+            ms = ms.min(t0.elapsed().as_secs_f64() * 1000.0);
+        }
+        let c = c.unwrap();
         let n: Vec<usize> = crops::COUNT.iter().map(|a| a.load(std::sync::atomic::Ordering::Relaxed)).collect();
         eprintln!("render {ms:.1} ms; farm yard {} tris over {} cells, fields {} tris over {} cells", n[0], n[1], n[2], n[3]);
         // Where each animal was drawn, in output pixels, for cropping.

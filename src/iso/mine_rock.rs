@@ -445,6 +445,19 @@ pub(super) fn wall(e: &Env, t: &mut Mesh, gl: &mut Mesh, lx: i32, lz: i32, tl: T
     for (i, f) in faces.iter().enumerate() {
         let ek = (wx * 2 + i as i32, wz * 2 + (f.n.1 as i32));
         draw_face(e, t, f, wet, ek);
+        // Contact shade on the floor along the foot.
+        let foot = &f.g[0];
+        for c in 0..foot.len() - 1 {
+            let (a, b) = (foot[c], foot[c + 1]);
+            let o = |p: V3| {
+                let (x, z) = (p.x + f.n.0 * 0.45, p.z + f.n.1 * 0.45);
+                e.cam.project(V3::new(x, (e.ground)(x, z) + 0.02, z))
+            };
+            let lift = |p: V3| e.cam.project(V3::new(p.x, p.y + 0.1, p.z));
+            let (pa, pb, qa, qb) = (lift(a), lift(b), o(a), o(b));
+            gl.tri_blend(pa, pb, qb, [0.0; 3], 0.28, false);
+            gl.tri_blend(pa, qb, qa, [0.0; 3], 0.28, true);
+        }
         if !near {
             continue;
         }
@@ -550,7 +563,7 @@ fn ore(e: &Env, t: &mut Mesh, gl: &mut Mesh, faces: &[Face], (lx, lz): (i32, i32
                 let (u0, v0) = seam(0.08 + k as f32 * 0.21);
                 let (u1, v1) = seam(0.08 + (k + 1) as f32 * 0.21);
                 let (a, b) = (at(u0, v0), at(u1, v1));
-                let w = V3::new(0.0, 0.035, 0.0);
+                let w = V3::new(0.0, 0.06, 0.0);
                 let q = [add(a, w), add(b, w), b.sub(w), a.sub(w)].map(|p| e.cam.project(add(p, mul(*out, 0.015))));
                 let c = if full > 0.0 { cmul(look.alt, 0.55) } else { [0.12, 0.11, 0.10] };
                 t.quad_bias(q, (e.shade)(*out, c, e.occ), -0.02);
@@ -596,7 +609,7 @@ fn ore(e: &Env, t: &mut Mesh, gl: &mut Mesh, faces: &[Face], (lx, lz): (i32, i32
             let hs = h2(s.0 * 11 + k, s.1, 0x3CC2);
             match look.habit {
                 Habit::Metal => {
-                    let rad = 0.08 + 0.06 * r01(s.0 + k, s.1, 0x3CC3);
+                    let rad = 0.11 + 0.07 * r01(s.0 + k, s.1, 0x3CC3);
                     let c = if def.name == "copper" && hs % 3 == 0 { look.alt } else { look.body };
                     let c = jit(c, s.0 + k, s.1, 0x3CC4, 0.12);
                     let foot = add(p, V3::new(0.0, -rad * 0.6, 0.0));
@@ -616,7 +629,7 @@ fn ore(e: &Env, t: &mut Mesh, gl: &mut Mesh, faces: &[Face], (lx, lz): (i32, i32
                     }
                 }
                 Habit::Nodule => {
-                    let rad = 0.09 + 0.05 * r01(s.0 + k, s.1, 0x3CC3);
+                    let rad = 0.12 + 0.06 * r01(s.0 + k, s.1, 0x3CC3);
                     let c = jit(if hs % 3 == 0 { look.alt } else { look.body }, s.0 + k, s.1, 0x3CC4, 0.10);
                     let foot = add(add(p, V3::new(0.0, -rad * 0.5, 0.0)), mul(*out, rad * 0.3));
                     boulder(t, e.cam, foot, rad, rad * 1.1, 0.15, 5, hs, c, e.occ, &e.shade);
@@ -625,8 +638,8 @@ fn ore(e: &Env, t: &mut Mesh, gl: &mut Mesh, faces: &[Face], (lx, lz): (i32, i32
                     let side = V3::new(-out.z, 0.0, out.x);
                     let fan = (r01(s.0 + k, s.1, 0x3CC5) - 0.5) * 1.1;
                     let axis = add(add(*out, mul(side, fan)), V3::new(0.0, 0.35 + 0.5 * r01(s.0, s.1 + k, 0x3CC6), 0.0)).norm();
-                    let len = 0.28 + 0.30 * r01(s.0 - k, s.1, 0x3CC7);
-                    let rad = 0.055 + 0.035 * r01(s.0, s.1 - k, 0x3CC8);
+                    let len = 0.36 + 0.32 * r01(s.0 - k, s.1, 0x3CC7);
+                    let rad = 0.07 + 0.04 * r01(s.0, s.1 - k, 0x3CC8);
                     prism(e, t, add(p, mul(*out, -0.02)), axis, len, rad, &look, hs);
                 }
             }
@@ -731,8 +744,7 @@ pub(super) fn floor(e: &Env, t: &mut Mesh, gl: &mut Mesh, lx: i32, lz: i32, tl: 
     // Puddles in the dips of a damp field.
     let damp_f = fbm(fx * 0.21, fz * 0.21, 0x3E01, 2);
     let wall_near = [(1, 0), (-1, 0), (0, 1), (0, -1)].iter().any(|&(a, b)| is_rock((e.tile)(lx + a, lz + b)));
-    let wet_here = damp_f > 0.72 && r01(wx, wz, 0x3E07) < 0.3;
-    if tl == Tile::CaveFloor && (wet_here || r01(wx, wz, 0x3E02) < 0.006) && lx * lx + lz * lz > 1 {
+    if tl == Tile::CaveFloor && damp_f > 0.5 && r01(wx, wz, 0x3E02) < 0.03 && lx * lx + lz * lz > 1 {
         let (cx, cz) = (x0 + 0.3 + 0.4 * r01(wx, wz, 0x3E03), z0 + 0.3 + 0.4 * r01(wx, wz, 0x3E04));
         let r = 0.34 + 0.24 * r01(wx, wz, 0x3E05);
         let y = (e.ground)(cx, cz) + 0.03;
@@ -800,11 +812,10 @@ pub(super) fn stalagmite(e: &Env, t: &mut Mesh, lx: i32, lz: i32) {
     let cx = lx as f32 + 0.5 + (r01(wx, wz, 0x3F01) - 0.5) * 0.3;
     let cz = lz as f32 + 0.5 + (r01(wx, wz, 0x3F02) - 0.5) * 0.3;
     let gy = (e.ground)(cx, cz);
-    let cream = jit([0.56, 0.49, 0.40], wx, wz, 0x3F03, 0.08);
-    // Flowstone: a rounded pour over the mound the terrain raises here.
-    let lo = (e.ground)(cx + 0.45, cz + 0.45).min((e.ground)(cx, cz + 0.5)).min((e.ground)(cx + 0.5, cz));
-    boulder(t, e.cam, V3::new(cx, lo, cz), 0.52, gy - lo + 0.12, 0.05, 8, h2(wx, wz, 0x3F04), cmul(cream, 0.85), e.occ, &e.shade);
-    let gy = gy + 0.08;
+    let cream = jit([0.70, 0.67, 0.62], wx, wz, 0x3F03, 0.08);
+    // Flowstone: a low rounded pour around the foot.
+    boulder(t, e.cam, V3::new(cx, gy - 0.03, cz), 0.42, 0.20, 0.05, 8, h2(wx, wz, 0x3F04), cmul(cream, 0.80), e.occ, &e.shade);
+    let gy = gy + 0.06;
     let n = 1 + h2(wx, wz, 0x3F05) % 3;
     for k in 0..n as i32 {
         let (ox, oz) = if k == 0 {
@@ -814,7 +825,7 @@ pub(super) fn stalagmite(e: &Env, t: &mut Mesh, lx: i32, lz: i32) {
             (a.cos() * 0.22, a.sin() * 0.22)
         };
         let tall = if k == 0 { 0.9 + 0.7 * r01(wx, wz, 0x3F07) } else { 0.3 + 0.35 * r01(wx, wz + k, 0x3F08) };
-        let rad = if k == 0 { 0.20 + 0.08 * r01(wx, wz, 0x3F09) } else { 0.10 };
+        let rad = if k == 0 { 0.26 + 0.08 * r01(wx, wz, 0x3F09) } else { 0.12 };
         spire(e, t, V3::new(cx + ox, gy, cz + oz), tall, rad, cream, h2(wx + k, wz, 0x3F0A));
     }
 }
@@ -823,7 +834,7 @@ pub(super) fn stalagmite(e: &Env, t: &mut Mesh, lx: i32, lz: i32) {
 fn spire(e: &Env, t: &mut Mesh, foot: V3, tall: f32, rad: f32, col: [f32; 3], seed: u32) {
     let n = 5;
     let lv = [0.0, 0.35, 0.72];
-    let rs = [1.0, 0.62, 0.32];
+    let rs = [1.0, 0.68, 0.34];
     let ring = |li: usize| -> Vec<V3> {
         let kx = (((seed >> (li * 3)) & 7) as f32 / 7.0 - 0.5) * rad * 0.6;
         let kz = (((seed >> (li * 3 + 9)) & 7) as f32 / 7.0 - 0.5) * rad * 0.6;
@@ -845,6 +856,33 @@ fn spire(e: &Env, t: &mut Mesh, foot: V3, tall: f32, rad: f32, col: [f32; 3], se
                 facet(t, e.cam, &[rings[li][i], rings[li][j], rings[li + 1][j], rings[li + 1][i]], ctr, c, e.occ, &e.shade);
             } else {
                 facet(t, e.cam, &[rings[li][i], rings[li][j], tip], ctr, c, e.occ, &e.shade);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::world::{Dimension, Tile, World};
+
+    /// Ore veins near `FISHCLI_AT=x,y` in the Mines, for aiming stills.
+    #[test]
+    #[ignore]
+    fn find_ores() {
+        let mut w = World::new(0xDEAD_BEEF);
+        w.dim = Dimension::Mines;
+        let at: Vec<i32> = std::env::var("FISHCLI_AT").unwrap_or_else(|_| "40,30".into()).split(',').map(|t| t.parse().unwrap()).collect();
+        for y in at[1] - 40..=at[1] + 40 {
+            for x in at[0] - 40..=at[0] + 40 {
+                if w.get(x, y) == Tile::Stalagmite && (x - at[0]).abs() < 4 && (y - at[1]).abs() < 4 {
+                    println!("stalagmite {x},{y}");
+                }
+                if w.get(x, y) == Tile::OreRock {
+                    let o = crate::mining::ore_at_vein(x, y, Dimension::Mines, w.seed);
+                    let fx = !super::is_rock(w.get(x + 1, y));
+                    let fz = !super::is_rock(w.get(x, y + 1));
+                    println!("{x},{y} {} faces x:{fx} z:{fz}", o.name);
+                }
             }
         }
     }
