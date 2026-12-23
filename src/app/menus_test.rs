@@ -21,7 +21,7 @@ pub(crate) fn menus() -> Vec<(&'static str, fn(&mut App))> {
         ("stats", |a| a.scene = Scene::Stats),
         ("settings", |a| a.scene = Scene::Settings),
         ("quests", |a| a.scene = Scene::Quests { cursor: 0 }),
-        ("map", |a| a.scene = Scene::Map { offset: (0, 0) }),
+        ("map", |a| a.scene = Scene::Map { cam: crate::iso::relief::MapCam::at((a.player.x, a.player.y)) }),
         ("debug", |a| a.scene = Scene::Debug { cursor: 0 }),
         ("loot pool", |a| a.scene = Scene::LootPool { cursor: 0 }),
         ("fishmonger", |a| a.scene = Scene::Fishmonger { cursor: 0, step: FishmongerStep::PickFish }),
@@ -337,4 +337,83 @@ fn a_cast_holds_while_a_popup_is_up() {
         a.tick();
     }
     assert!(a.cast.is_some(), "the fish slipped off behind the menu");
+}
+
+fn school(a: &mut App, pts: u32) {
+    a.daily_bonus_points = pts;
+    a.scene = Scene::FishingSchool { cursor: 0, tab: 0 };
+}
+
+#[test]
+fn skill_school_learns_walks_and_gates_tiers() {
+    let mut a = app();
+    school(&mut a, 10);
+    press(&mut a, KeyCode::Enter);
+    assert_eq!(a.skill_tree.rank("ang-quick-strike"), 1);
+    assert!(a.skill_flash.as_ref().is_some_and(|(id, _)| id == "ang-quick-strike"));
+    // Tier II is shut at one Angler point: the step down lands but cannot learn.
+    press(&mut a, KeyCode::Char('j'));
+    let Scene::FishingSchool { cursor, .. } = a.scene else { panic!() };
+    assert_eq!(crate::skill_tree::tier_of(crate::skill_tree::nodes_in_tree(crate::skill_tree::TreeBranch::Angler)[cursor]), 1);
+    press(&mut a, KeyCode::Enter);
+    assert_eq!(a.skill_tree.spent, 1);
+    press(&mut a, KeyCode::Char('k'));
+    press(&mut a, KeyCode::Enter);
+    press(&mut a, KeyCode::Char('j'));
+    press(&mut a, KeyCode::Enter);
+    assert_eq!(a.skill_tree.spent, 3);
+    // Branch switch by number and tab.
+    press(&mut a, KeyCode::Char('5'));
+    assert!(matches!(a.scene, Scene::FishingSchool { tab: 4, .. }));
+    press(&mut a, KeyCode::Tab);
+    assert!(matches!(a.scene, Scene::FishingSchool { tab: 0, .. }));
+}
+
+#[test]
+fn skill_school_asks_for_its_picture() {
+    let mut a = app();
+    school(&mut a, 6);
+    press(&mut a, KeyCode::Enter);
+    let buf = draw(&mut a, 150, 49);
+    let text = dump(&buf);
+    assert!(text.contains("Quick Strike"), "{text}");
+    assert!(text.contains("Tier I"), "{text}");
+}
+
+/// `FISHCLI_SKILL_STILL=/tmp/tree.png cargo test skill_tree_still -- --ignored`
+#[test]
+#[ignore]
+fn skill_tree_still() {
+    let out = std::env::var("FISHCLI_SKILL_STILL").unwrap_or("/tmp/fishcli-skill-tree.png".into());
+    let mut a = app();
+    school(&mut a, 40);
+    for _ in 0..4 {
+        press(&mut a, KeyCode::Enter);
+    }
+    press(&mut a, KeyCode::Char('j'));
+    for _ in 0..3 {
+        press(&mut a, KeyCode::Enter);
+    }
+    press(&mut a, KeyCode::Char('l'));
+    press(&mut a, KeyCode::Enter);
+    press(&mut a, KeyCode::Char('j'));
+    press(&mut a, KeyCode::Enter);
+    // Mid-animation of the last rank.
+    a.anim_tick = a.skill_flash.as_ref().map_or(0, |f| f.1) + 8;
+    let _ = crate::kitty::take_panel();
+    let buf = draw(&mut a, 150, 49);
+    println!("{}", dump(&buf));
+    let p = crate::kitty::take_panel().expect("no panel requested");
+    let (cw, ch) = crate::kitty::cell_px();
+    let (w, h) = (p.cols as i32 * cw, p.rows as i32 * ch);
+    let mut px = vec![0u8; (w * h * 4) as usize];
+    let t0 = std::time::Instant::now();
+    (p.draw)(&mut px, w, h);
+    println!("draw {:.1} ms", t0.elapsed().as_secs_f64() * 1000.0);
+    let f = std::fs::File::create(&out).unwrap();
+    let mut e = png::Encoder::new(std::io::BufWriter::new(f), w as u32, h as u32);
+    e.set_color(png::ColorType::Rgba);
+    e.set_depth(png::BitDepth::Eight);
+    e.write_header().unwrap().write_image_data(&px).unwrap();
+    println!("wrote {out} {w}x{h}");
 }

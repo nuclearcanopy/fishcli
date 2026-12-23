@@ -1955,7 +1955,9 @@ pub fn road_clear(x: i32, y: i32, seed: u32) -> f32 {
 pub fn clears_tree(x: i32, y: i32, seed: u32) -> bool {
     // A big oak's second trunk stands one east of its anchor.
     let c = road_clear(x, y, seed).min(road_clear(x + 1, y, seed));
-    c < 3.3 + 0.9 * r01(x, y, seed, 0x7EE5_0001)
+    // Just past the verge (`road_clear` 2.8), ragged: woods come up to
+    // the road instead of standing a lane's width back.
+    c < 2.9 + 0.8 * r01(x, y, seed, 0x7EE5_0001)
 }
 
 /// A country track under a tile, for the renderer.

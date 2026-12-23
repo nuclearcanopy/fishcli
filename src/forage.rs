@@ -19,6 +19,7 @@ pub enum ForageAction {
     SearchCactus,
     SearchFlower,
     SearchPebble,
+    PickBerries,
 }
 
 impl ForageAction {
@@ -33,6 +34,7 @@ impl ForageAction {
             ForageAction::SearchCactus => "feel between the spines",
             ForageAction::SearchFlower => "split the petals open",
             ForageAction::SearchPebble => "kick the pebble loose",
+            ForageAction::PickBerries => "strip the berry bush",
         }
     }
 
@@ -50,6 +52,7 @@ impl ForageAction {
             ForageAction::SearchCactus => "Already searched between the spines.",
             ForageAction::SearchFlower => "These petals are picked clean.",
             ForageAction::SearchPebble => "This pebble's already been kicked over.",
+            ForageAction::PickBerries => "Picked bare. The next ripening is a while off.",
         }
     }
 }
@@ -109,6 +112,18 @@ pub fn forage_at(
         return Some((ForageAction::SearchLeaves, table));
     }
     None
+}
+
+/// A berry bush (`world::berry_bush_at` on a trunk tile): the bugs in
+/// its leaves as bait, and the fruit itself via `camp_forage`.
+pub fn berries(biome: Biome) -> (ForageAction, &'static [(&'static str, f32)]) {
+    let table: &'static [(&'static str, f32)] = match biome {
+        Biome::Forest => CANOPY_FOREST,
+        Biome::Swamp => CANOPY_SWAMP,
+        Biome::Tundra => CANOPY_TUNDRA,
+        _ => CANOPY_DEFAULT,
+    };
+    (ForageAction::PickBerries, table)
 }
 
 // Drop tables. Mix the new forage-only bugs (rock-louse, wood-grub, ...)

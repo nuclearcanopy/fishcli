@@ -59,6 +59,7 @@ mod quest;
 mod roads;
 mod rod;
 mod save;
+mod skill_art;
 mod skill_tree;
 mod spike;
 mod stats;
@@ -284,6 +285,8 @@ struct Job {
     phase: f64,
     air: iso::Air,
     marks: iso::Marks,
+    /// The relief map to lay over the world, while the map is up.
+    relief: Option<iso::relief::Req>,
     /// When it was asked for.
     sent: Instant,
 }
@@ -325,6 +328,10 @@ fn spawn_renderer(wake_tx: std::sync::mpsc::Sender<Wake>) -> std::sync::mpsc::Se
     std::thread::Builder::new()
         .name("render".into())
         .spawn(move || {
+            let mut relief = iso::relief::Cache::default();
+            // The world behind the map popup, drawn once per map session
+            // rather than once per pan or turn.
+            let mut backdrop: Option<((i32, i32), i32, i32, crate::world::Dimension, Vec<u8>)> = None;
             while let Ok(mut job) = job_rx.recv() {
                 while let Ok(newer) = job_rx.try_recv() {
                     job = newer;
@@ -334,18 +341,37 @@ fn spawn_renderer(wake_tx: std::sync::mpsc::Sender<Wake>) -> std::sync::mpsc::Se
                 let rt = Instant::now();
                 let len = (s.pw * s.ph * 4) as usize;
                 let slot = kitty::draw_frame(len, |px| {
-                    iso::render_into(
-                        px,
-                        &job.world,
-                        s.player,
-                        s.pw,
-                        s.ph,
-                        job.tint,
-                        job.hour,
-                        job.phase,
-                        job.air,
-                        job.marks,
-                    );
+                    let world_into = |px: &mut [u8]| {
+                        iso::render_into(
+                            px,
+                            &job.world,
+                            s.player,
+                            s.pw,
+                            s.ph,
+                            job.tint,
+                            job.hour,
+                            job.phase,
+                            job.air,
+                            job.marks,
+                        )
+                    };
+                    match &job.relief {
+                        Some(req) => {
+                            let key = (s.player, s.pw, s.ph, job.world.dim);
+                            match &backdrop {
+                                Some((p, w, h, d, b)) if (*p, *w, *h, *d) == key && b.len() == px.len() => px.copy_from_slice(b),
+                                _ => {
+                                    world_into(px);
+                                    backdrop = Some((key.0, key.1, key.2, key.3, px.to_vec()));
+                                }
+                            }
+                            iso::relief::draw(px, s.pw, s.ph, &job.world, req, &mut relief);
+                        }
+                        None => {
+                            backdrop = None;
+                            world_into(px);
+                        }
+                    }
                     if std::env::var_os("FISHCLI_KITTY_DEBUG").is_some() {
                         use std::io::Write as _;
                         if let Ok(mut f) = std::fs::File::create("/tmp/fishcli-canvas.ppm") {
@@ -479,6 +505,9 @@ fn request_frame(
     // change under a player who is standing still, and the picture has
     // to follow it.
     let air = app.air_now();
+    // The map is still: its picture moves with its camera, not the clock.
+    let relief = app.relief_req();
+    let anim_frame = if relief.is_some() { 0 } else { anim_frame };
     let scene_key = (app.player.x as u64 & 0xFFFF)
         | ((app.player.y as u64 & 0xFFFF) << 16)
         | ((cw as u64 & 0xFF) << 32)
@@ -506,7 +535,8 @@ fn request_frame(
         ^ ((air.wet * 100.0) as u64).wrapping_mul(0x85EB_CA77)
         ^ marks.inside.map_or(0, |iv| ((iv.focus * 200.0) as u64) << 1 | iv.cut as u64).wrapping_mul(0xA24B_AED4_963E_E407)
         // camp zoom hook: the build/cooking lens is read off the world.
-        ^ ((app.world.camp.zoom * 200.0) as u64).wrapping_mul(0x9FB2_1C65_1E98_DF25);
+        ^ ((app.world.camp.zoom * 200.0) as u64).wrapping_mul(0x9FB2_1C65_1E98_DF25)
+        ^ relief.as_ref().map_or(0, |r| r.key() | 1).wrapping_mul(0xC6A4_A793_5BD1_E995);
     if scene_key == *last_scene {
         return;
     }
@@ -532,6 +562,7 @@ fn request_frame(
         phase,
         air,
         marks,
+        relief,
         sent: Instant::now(),
     };
     *in_flight = job_tx.send(job).is_ok();
@@ -713,6 +744,7 @@ fn run(terminal: &mut ratatui::DefaultTerminal) -> Result<()> {
             if spans.is_empty() {
                 spike::hidden();
                 kitty::clear();
+                app::preview::forget();
                 last_scene = u64::MAX;
                 last_cursor = Painted::default();
                 shown = None;
@@ -721,6 +753,10 @@ fn run(terminal: &mut ratatui::DefaultTerminal) -> Result<()> {
                 // The cursor follows the mouse at once.
                 paint_hover(&app, shown, &spans, &mut last_cursor);
             }
+            // A menu's own picture goes over its popup, after any clear.
+            kitty::flush_panel();
+            // The menu's item preview, after any clear above.
+            spike::timed("preview", app::preview::present);
             dirty = false;
         }
 
@@ -805,7 +841,10 @@ fn run(terminal: &mut ratatui::DefaultTerminal) -> Result<()> {
                         dirty |= spike::timed("mouse", || handle_mouse(&mut app, shown, m));
                     }
                 }
-                Wake::Input(Event::Resize(..)) => dirty = true,
+                Wake::Input(Event::Resize(..)) => {
+                    kitty::forget_panel();
+                    dirty = true;
+                }
                 Wake::Input(_) => {}
                 Wake::Frame(done) => landed.push(done),
                 Wake::Lost(e) => return Err(e.into()),

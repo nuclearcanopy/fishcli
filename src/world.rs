@@ -292,7 +292,7 @@ struct BiomeParams {
 fn biome_params(b: Biome) -> BiomeParams {
     match b {
         Biome::Meadow => BiomeParams {
-            tree: 0.025,
+            tree: 0.030,
             big_rock: 0.0,
             medium_rock: 0.0,
             rock: 0.0015,
@@ -312,7 +312,7 @@ fn biome_params(b: Biome) -> BiomeParams {
             puddle_bonus: 0.0,
         },
         Biome::Rocky => BiomeParams {
-            tree: 0.008,
+            tree: 0.016,
             big_rock: 0.0,
             medium_rock: 0.0,
             rock: 0.022,
@@ -322,7 +322,7 @@ fn biome_params(b: Biome) -> BiomeParams {
             puddle_bonus: 0.0,
         },
         Biome::Scrub => BiomeParams {
-            tree: 0.005,
+            tree: 0.016,
             big_rock: 0.0,
             medium_rock: 0.0,
             rock: 0.0010,
@@ -332,7 +332,7 @@ fn biome_params(b: Biome) -> BiomeParams {
             puddle_bonus: 0.0,
         },
         Biome::Desert => BiomeParams {
-            tree: 0.0,
+            tree: 0.005,
             big_rock: 0.0,
             medium_rock: 0.0,
             rock: 0.0070,
@@ -343,7 +343,7 @@ fn biome_params(b: Biome) -> BiomeParams {
         },
         Biome::Tundra => BiomeParams {
             // Before `tundra_stand`, which bunches them into stands.
-            tree: 0.040,
+            tree: 0.055,
             big_rock: 0.0,
             medium_rock: 0.0,
             rock: 0.0070,
@@ -353,7 +353,7 @@ fn biome_params(b: Biome) -> BiomeParams {
             puddle_bonus: 0.0,
         },
         Biome::Swamp => BiomeParams {
-            tree: 0.050,
+            tree: 0.065,
             big_rock: 0.0,
             medium_rock: 0.0,
             rock: 0.0005,
@@ -423,10 +423,28 @@ pub fn biome_at(x: i32, y: i32, seed: u32) -> Biome {
 /// Returns None for the origin Home Village (which sits at the seed) and
 /// for cells outside any village footprint.
 fn village_biome_override(x: i32, y: i32, seed: u32) -> Option<Biome> {
-    let v = village_anchor_for(x, y, seed)?;
-    // Sample biome at the village anchor (using the no-recursion variant)
-    // so the whole village footprint shares its anchor's provenance biome.
-    Some(biome_at_noise(v.ax, v.ay, seed))
+    let mut out = [None; 9];
+    let n = village_anchors_for(x, y, seed, &mut out);
+    // The settlement itself plus a ragged margin, not its whole tile
+    // gate: the gate is a square up to 121 wide, and forcing it painted
+    // a straight-edged desert (no trees) into the forest round a town.
+    let wob = (2.5 * (value_noise_2d(x, y, seed ^ 0x7111_0B10, 0.21) + 1.0)) as i32;
+    for v in out[..n].iter().flatten() {
+        let (rx, ry) = match v.kind {
+            VillageKind::Town => {
+                let (hw, hh) = town_half_extents(v.hash);
+                (hw + 2, hh + 2)
+            }
+            VillageKind::Hamlet => (HAMLET_RING + 2, HAMLET_RING + 2),
+            VillageKind::Floating => (46, 46),
+        };
+        if (x - v.ax).abs() <= rx + wob && (y - v.ay).abs() <= ry + wob {
+            // Sample biome at the village anchor (the no-recursion
+            // variant) so the footprint shares its provenance biome.
+            return Some(biome_at_noise(v.ax, v.ay, seed));
+        }
+    }
+    None
 }
 
 /// Same as `biome_at` but does NOT consult the village override. Used by
@@ -711,6 +729,8 @@ pub struct World {
     /// What the player took from each crop store, `(town, minute,
     /// units)`, for how full the renderer draws it.
     pub farm_taken: std::sync::Arc<Vec<((i32, i32), u64, u32)>>,
+    /// Season, set by the app every tick: what freezes (`ice_at`).
+    pub season: crate::gametime::Season,
     /// Zero on the live world. On a `snapshot`, the cache generation it
     /// was taken at: once the live world moves on, this copy's view of
     /// chopped trees and chests may be stale, and it stops reading and
@@ -920,8 +940,17 @@ impl World {
             camp: Default::default(),
             farm_clock: 0.0,
             farm_taken: Default::default(),
+            season: crate::gametime::Season::Spring,
             frozen: 0,
         }
+    }
+
+    /// Frozen water the player walks on: a Water tile on the surface
+    /// where `ice_water_at` holds for the current season.
+    pub fn ice_at(&self, x: i32, y: i32) -> bool {
+        self.dim == Dimension::Surface
+            && self.get_cached(x, y) == Tile::Water
+            && ice_water_at(x, y, self.seed, self.season)
     }
 
     /// The person standing on a tile, if any: see `people`.
@@ -941,6 +970,7 @@ impl World {
             camp: self.camp.clone(),
             farm_clock: self.farm_clock,
             farm_taken: self.farm_taken.clone(),
+            season: self.season,
             frozen: GET_GEN.load(std::sync::atomic::Ordering::Relaxed) & 0xFF_FFFF,
         }
     }
@@ -1737,7 +1767,9 @@ fn tree_density_at(x: i32, y: i32, seed: u32, base: f32) -> f32 {
         let py = y.div_euclid(RING_PATCH_H);
         let ph = hash2(px, py, seed.wrapping_add(0x4E11_F00D));
         if ph % 2 != 0 {
-            return 0.0;
+            // The gaps between shore stands keep the land's own woods,
+            // thinned, so a settlement by a lake is not on a bare plain.
+            return base * 0.6;
         }
         return 0.85;
     }
@@ -1846,8 +1878,43 @@ fn tree_density(x: i32, y: i32, seed: u32) -> f32 {
     if b == Biome::Tundra {
         d * tundra_stand(x, y, seed)
     } else {
-        d
+        d * grove(x, y, seed, b)
     }
+}
+
+/// Groves and clearings: a coarse noise read once per tree grid cell
+/// (so the one-per-cell rule holds) scales the biome's density between
+/// an open floor and a dense stand. Open country gets copses, a wood
+/// gets glades. See docs/context/vegetation.md.
+fn grove(x: i32, y: i32, seed: u32, b: Biome) -> f32 {
+    let (gx, gy) = (x.div_euclid(TREE_GRID_W), y.div_euclid(TREE_GRID_H));
+    let n = value_noise_2d(gx * TREE_GRID_W + 2, gy * TREE_GRID_H + 2, seed ^ 0x6A0F_E5D1, 0.075);
+    // (floor, gain, noise threshold): density is floor + gain * ramp.
+    let (lo, gain, t0) = match b {
+        Biome::Forest => (0.65, 1.00, -0.35),
+        Biome::Swamp => (0.50, 1.30, -0.30),
+        Biome::Meadow => (0.30, 3.00, 0.0),
+        Biome::Rocky | Biome::Scrub => (0.35, 3.00, 0.0),
+        Biome::Desert => (0.0, 5.00, 0.18),
+        Biome::Tundra => (1.0, 0.0, 0.0),
+    };
+    lo + gain * ((n - t0) / 0.40).clamp(0.0, 1.0)
+}
+
+/// Whether a tree trunk tile is a berry bush: lingonberry and crowberry
+/// on the tundra, bramble and blueberry elsewhere. Read by the renderer
+/// for the model and by foraging for the harvest, so the two agree.
+pub fn berry_bush_at(x: i32, y: i32, seed: u32) -> bool {
+    let pct = match cached_biome_at(x, y, seed) {
+        Biome::Meadow => 24,
+        Biome::Forest => 12,
+        Biome::Scrub => 20,
+        Biome::Tundra => 26,
+        Biome::Swamp => 14,
+        Biome::Rocky => 12,
+        Biome::Desert => 0,
+    };
+    hash2(x, y, seed.wrapping_add(0xBE44_7B05)) % 100 < pct
 }
 
 /// Tundra trees grow in loose stands with open ground between. Read once
@@ -2252,6 +2319,71 @@ pub(crate) fn water_kind_at(x: i32, y: i32, seed: u32) -> u8 {
 /// Standing water of a lake, a pond or a settlement's own, rivers aside.
 pub(crate) fn lake_at(x: i32, y: i32, seed: u32) -> bool {
     compute_lake_info(x, y, seed).in_water
+}
+
+/// Climate temperature noise, -1..1: the `temp` term of `biome_at_noise`.
+/// Under -0.55 is tundra.
+pub fn climate_temp(x: i32, y: i32, seed: u32) -> f32 {
+    let fx = x as f32 * BIOME_FREQ;
+    let fy = y as f32 * BIOME_FREQ;
+    let s = (seed as f32) * 0.00007;
+    let wx = fx + (fx * 0.42 + fy * 0.31 + s).sin() * 3.5;
+    let wy = fy + (fx * 0.33 - fy * 0.47 + s * 1.3).sin() * 3.5;
+    (wx * 0.18 + wy * 0.07 + s).sin()
+}
+
+/// Cold margin round the tundra whose still water freezes in winter.
+const WINTER_ICE_TEMP: f32 = -0.30;
+
+/// Whether still water at (x, y) is frozen over: lakes, ponds and marsh
+/// pools in the tundra all year, and in the cold margin in winter. Rivers
+/// (unless carried through a lake) and the sea stay open. Does not check
+/// the tile: see `World::ice_at`.
+pub fn ice_water_at(x: i32, y: i32, seed: u32, season: crate::gametime::Season) -> bool {
+    if y >= 5 {
+        return false;
+    }
+    let cold = match cached_biome_at(x, y, seed) {
+        Biome::Tundra => true,
+        Biome::Desert => false,
+        _ => season == crate::gametime::Season::Winter && climate_temp(x, y, seed) < WINTER_ICE_TEMP,
+    };
+    if !cold {
+        return false;
+    }
+    let h = hydro_at(x, y, seed);
+    if h.river() {
+        return lake_at(x, y, seed);
+    }
+    h.still() || lake_at(x, y, seed)
+}
+
+/// A lake tile on the bank, `(water, land beside it)`, in `want` climate:
+/// tundra, the cold margin, or temperate (neither). For tests.
+#[cfg(test)]
+pub(crate) fn find_bank_lake(w: &World, want: Biome, margin: bool) -> Option<((i32, i32), (i32, i32))> {
+    let seed = w.seed;
+    for r in (8i32..1600).step_by(6) {
+        for i in (-r..=r).step_by(3) {
+            for (x, y) in [(i, -r), (-r, -i.abs()), (r, -i.abs())] {
+                if cached_biome_at(x, y, seed) != want
+                    || (climate_temp(x, y, seed) < WINTER_ICE_TEMP) != margin
+                    || w.get(x, y) != Tile::Water
+                    || !lake_at(x, y, seed)
+                    || hydro_at(x, y, seed).river()
+                {
+                    continue;
+                }
+                for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+                    let l = (x + dx, y + dy);
+                    if w.get(l.0, l.1).walkable() && crate::npc::npc_at_dim(l.0, l.1, w.dim, seed).is_none() {
+                        return Some(((x, y), l));
+                    }
+                }
+            }
+        }
+    }
+    None
 }
 
 fn compute_water_info(x: i32, y: i32, seed: u32) -> CellWaterInfo {
@@ -7655,6 +7787,102 @@ fn all_blue_get(_x: i32, _y: i32, _seed: u32) -> Tile {
 
 #[cfg(test)]
 mod tests {
+    /// Tundra lakes are ice all year, cold-margin lakes in winter only,
+    /// temperate lakes never; the tile itself stays Water either way.
+    #[test]
+    fn lakes_freeze_by_climate_and_season() {
+        use super::*;
+        use crate::gametime::Season;
+        let mut w = World::new(0xDEAD_BEEF);
+        let (tun, _) = find_bank_lake(&w, Biome::Tundra, true).expect("a tundra lake");
+        let (mid, _) = find_bank_lake(&w, Biome::Meadow, false).expect("a meadow lake");
+        for s in [Season::Spring, Season::Summer, Season::Autumn, Season::Winter] {
+            w.season = s;
+            assert!(w.ice_at(tun.0, tun.1), "tundra lake open in {s:?}");
+            assert!(!w.ice_at(mid.0, mid.1), "temperate lake frozen in {s:?}");
+            assert_eq!(w.get(tun.0, tun.1), Tile::Water);
+        }
+        let margin = [Biome::Meadow, Biome::Forest, Biome::Rocky, Biome::Swamp, Biome::Scrub]
+            .into_iter()
+            .find_map(|b| find_bank_lake(&w, b, true));
+        if let Some((m, _)) = margin {
+            w.season = Season::Winter;
+            assert!(w.ice_at(m.0, m.1), "margin lake open in winter");
+            w.season = Season::Summer;
+            assert!(!w.ice_at(m.0, m.1), "margin lake frozen in summer");
+        }
+        w.dim = Dimension::Mines;
+        assert!(!w.ice_at(tun.0, tun.1));
+    }
+
+    /// A settlement forces its provenance biome only over itself and a
+    /// ragged margin: past that the land keeps its own biome, so a town
+    /// in a forest is ringed by forest and trees (vegetation.md).
+    #[test]
+    fn town_biome_stops_at_its_margin() {
+        let seed = 0xDEAD_BEEF;
+        let (mut forest, mut trees, mut checked) = (0, 0, 0);
+        let w = World::new(seed);
+        for v in villages_in_rect(-1500, -1500, 1500, 0, seed) {
+            let (rx, ry) = match v.kind {
+                VillageKind::Town => {
+                    let (hw, hh) = town_half_extents(v.hash);
+                    (hw + 2, hh + 2)
+                }
+                VillageKind::Hamlet => (HAMLET_RING + 2, HAMLET_RING + 2),
+                VillageKind::Floating => (46, 46),
+            };
+            for (x, y) in [(v.ax + rx + 6, v.ay), (v.ax - rx - 6, v.ay), (v.ax, v.ay - ry - 6), (v.ax + rx + 8, v.ay - ry - 8)] {
+                if y >= 0 || village_anchors_for(x, y, seed, &mut [None; 9]) > 1 {
+                    continue;
+                }
+                checked += 1;
+                // The settlement's biome must not leak this far out. The
+                // floodplain marsh is its own override, so swamp is moot.
+                let vb = biome_at_noise(v.ax, v.ay, seed);
+                let leak = vb != Biome::Swamp && biome_at(x, y, seed) == vb && biome_at_noise(x, y, seed) != vb;
+                assert!(!leak, "{x},{y} near {:?} {},{} takes its {vb:?}", v.kind, v.ax, v.ay);
+            }
+            // Forest just outside the walls is wooded.
+            for y in v.ay - ry - 14..=v.ay + ry + 14 {
+                for x in v.ax - rx - 14..=v.ax + rx + 14 {
+                    let out = (x - v.ax).abs() > rx + 5 || (y - v.ay).abs() > ry + 5;
+                    if y < 0 && out && biome_at(x, y, seed) == Biome::Forest {
+                        // Open land only: water, road verges and farms
+                        // are meant to be bare.
+                        let t = w.get(x, y);
+                        let tree = matches!(t, Tile::TreeTrunk | Tile::TreeCanopy);
+                        if tree || (t == Tile::Grass && !tree_cleared(x, y, seed)) {
+                            forest += 1;
+                            trees += tree as i32;
+                        }
+                    }
+                }
+            }
+        }
+        assert!(checked > 20, "too few settlements checked ({checked})");
+        println!("forest round settlements: {trees}/{forest} tree tiles");
+        // Same measure on forest far from any settlement, for scale.
+        let (mut f2, mut t2) = (0, 0);
+        for y in (-1400..-40).step_by(3) {
+            for x in (-1400..1400).step_by(7) {
+                if biome_at(x, y, seed) != Biome::Forest || village_anchors_for(x, y, seed, &mut [None; 9]) > 0 {
+                    continue;
+                }
+                let t = w.get(x, y);
+                let tree = matches!(t, Tile::TreeTrunk | Tile::TreeCanopy);
+                if tree || (t == Tile::Grass && !tree_cleared(x, y, seed)) {
+                    f2 += 1;
+                    t2 += tree as i32;
+                }
+            }
+        }
+        println!("forest away from settlements: {t2}/{f2} tree tiles");
+        // Near a settlement the woods may thin (roads, lakes, farms) but
+        // not to a bare plain.
+        assert!(f2 > 0 && trees as f32 / forest as f32 > 0.5 * t2 as f32 / f2 as f32, "forest round towns is bare: {trees}/{forest} vs {t2}/{f2}");
+    }
+
     /// Every hut's door is reachable from the plaza over boardwalk by
     /// 4-connected steps only, and no plank hangs on a diagonal alone.
     #[test]

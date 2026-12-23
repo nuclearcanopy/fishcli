@@ -12,7 +12,7 @@
 //! built as triangles: a sparrow is six pixels and a lily pad a dozen,
 //! and the setup of a triangle that small costs more than its fill.
 
-use super::{h2, r01, smoothab, tree_kind, Cam, Target, Tree, TAU, V3};
+use super::{h2, r01, smoothab, tree_kind, Cam, Target, Tree, TreeSite, TAU, V3};
 use crate::hydro::HTile;
 use crate::world::{Biome, Tile};
 use std::cell::{Cell, RefCell};
@@ -35,6 +35,8 @@ pub(super) struct Env<'a> {
     pub flow: &'a [HTile],
     /// Distance to dry land per tile, as `render_into` keeps it.
     pub dist: &'a [f32],
+    /// Frozen water per tile: nothing swims or floats on it.
+    pub ice: &'a [bool],
     pub at: &'a dyn Fn(i32, i32) -> usize,
     /// The tile window was rebuilt this frame.
     pub fresh: bool,
@@ -280,7 +282,7 @@ fn build(env: &Env, s: &mut Sites) {
             let tl = env.tiles[k];
             let (wx, wy) = (px + dx, py + dy);
             match tl {
-                Tile::Water => {
+                Tile::Water if !env.ice[k] => {
                     let f = &env.flow[k];
                     let d = env.dist[k];
                     if f.river() {
@@ -409,7 +411,7 @@ fn build(env: &Env, s: &mut Sites) {
     // Shoals and ducks on still water with room to circle.
     let open = |wx: i32, wy: i32, need: f32| -> Option<f32> {
         let k = (env.at)(wx - px, wy - py);
-        (still_water(env.tiles[k], &env.flow[k], wy) && env.dist[k] >= need).then_some(env.dist[k])
+        (still_water(env.tiles[k], &env.flow[k], wy) && !env.ice[k] && env.dist[k] >= need).then_some(env.dist[k])
     };
     cells(7, &mut |cx, cy| {
         let (wx, wy) = pick(cx, cy, 7, 0x5A01);
@@ -568,18 +570,21 @@ fn perch_at(env: &Env, wx: i32, wy: i32, h: u32) -> Option<Flock> {
         Tile::TreeTrunk => {
             // The same reading of the neighbourhood the tree itself
             // makes, so crows pick the snags.
-            let (mut sandy, mut cold) = (false, false);
+            let mut site = TreeSite::default();
             for (a, b) in [(-2i32, 0i32), (2, 0), (0, -2), (0, 2), (-1, -1), (1, 1)] {
                 match env.tile(dx + a, dy + b) {
-                    Tile::Sand | Tile::Seabed => sandy = true,
-                    Tile::Mountain | Tile::MountainSnow => cold = true,
+                    Tile::Sand | Tile::Seabed => site.sandy = true,
+                    Tile::Mountain | Tile::MountainSnow => site.cold = true,
+                    Tile::Water => site.wet = true,
                     _ => {}
                 }
             }
             let bm = biome();
-            let kind = tree_kind(wx, wy, sandy, cold, bm == Biome::Tundra);
+            let r = TreeSite::read(wx, wy, env.seed, bm, true);
+            (site.biome, site.berry, site.stand) = (r.biome, r.berry, r.stand);
+            let kind = tree_kind(wx, wy, site);
             match kind {
-                Tree::Bush => None,
+                Tree::Bush | Tree::Berry => None,
                 Tree::Dead => flock(Bird::Crow, Perch::Tree, few(1, 3)),
                 Tree::Palm => flock(Bird::Gull, Perch::Tree, few(1, 2)),
                 _ if matches!(bm, Biome::Desert | Biome::Scrub | Biome::Rocky) || roll < 18 => {
@@ -621,7 +626,7 @@ fn perch_at(env: &Env, wx: i32, wy: i32, h: u32) -> Option<Flock> {
                 None
             }
         }
-        Tile::Water if roll < 30 && env.dist[k] <= 1.0 && wy < 5 => {
+        Tile::Water if roll < 30 && env.dist[k] <= 1.0 && wy < 5 && !env.ice[k] => {
             // Wading depth: right at the bank, where the shallows are.
             let bm = biome();
             if matches!(bm, Biome::Desert | Biome::Tundra) {
@@ -1325,25 +1330,25 @@ impl Pass<'_> {
                 continue;
             }
             let hq = |k: u32| ((f.h >> k) & 0xFF) as f32 / 255.0;
-            let per = 180.0 + 260.0 * hq(0);
+            let per = 60.0 + 80.0 * hq(0);
             let cyc = ((ph / per) + hq(8)).fract();
             // Two in three hold station: a slow slide downstream, then a
             // dart back up to where they started. The rest let the
             // current carry them through and fade out as they go deep.
             let (along, alpha, wig) = if f.h % 3 != 0 {
                 let a = if cyc < 0.95 { cyc / 0.95 } else { 1.0 - (cyc - 0.95) / 0.05 };
-                (-0.3 + 0.6 * a, 0.72, if cyc >= 0.95 { 1.0 } else { 0.3 })
+                (-0.6 + 1.2 * a, 0.72, if cyc >= 0.95 { 1.0 } else { 0.7 })
             } else {
                 (-1.4 + 2.8 * cyc, 0.68 * smoothab(0.0, 0.15, cyc) * (1.0 - smoothab(0.85, 1.0, cyc)), 0.2)
             };
-            let side = 0.08 * (ph * 0.05 + hq(16) * TAU).sin();
+            let side = 0.15 * (ph * 0.12 + hq(16) * TAU).sin();
             let (mut x, mut z) = (bx + f.dx * along - f.dz * side, bz + f.dz * along + f.dx * side);
             let (mut hx, mut hz) = (-f.dx, -f.dz);
             self.shy(&mut x, &mut z, &mut hx, &mut hz, 1.0);
             if !e.wet(x, z) {
                 continue;
             }
-            let w = wig * (ph * if wig > 0.5 { 1.4 } else { 0.35 } + hq(24) * TAU).sin();
+            let w = wig * (ph * if wig > 0.5 { 1.6 } else { 0.9 } + hq(24) * TAU).sin();
             self.fish(t, x, z, hx, hz, 0.62 + 0.18 * hq(4), alpha, w);
         }
         for sh in &s.shoals {
@@ -1354,8 +1359,8 @@ impl Pass<'_> {
             }
             let hq = |k: u32| ((sh.h >> k) & 0xFF) as f32 / 255.0;
             let dir = if sh.h & 1 == 0 { 1.0 } else { -1.0 };
-            let w = TAU / (500.0 + 500.0 * hq(8));
-            let (ccx, ccz) = (cx + 0.3 * (ph * 0.004 + hq(16) * TAU).sin(), cz + 0.3 * (ph * 0.003 + hq(24) * TAU).cos());
+            let w = TAU / (140.0 + 120.0 * hq(8));
+            let (ccx, ccz) = (cx + 0.6 * (ph * 0.012 + hq(16) * TAU).sin(), cz + 0.6 * (ph * 0.009 + hq(24) * TAU).cos());
             for i in 0..sh.n as i32 {
                 let hi = h2(sh.h as i32, i, 0x5A05);
                 let qi = |k: u32| ((hi >> k) & 0xFF) as f32 / 255.0;
@@ -1367,7 +1372,7 @@ impl Pass<'_> {
                 if !e.wet(x, z) {
                     continue;
                 }
-                let wg = 0.35 * (ph * 0.4 + qi(24) * TAU).sin();
+                let wg = 0.7 * (ph * 0.9 + qi(24) * TAU).sin();
                 self.fish(t, x, z, hx, hz, 0.46 + 0.12 * qi(4), 0.62, wg);
             }
             // Now and then one comes up for something on the surface.
