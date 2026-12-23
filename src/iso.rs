@@ -23641,6 +23641,10 @@ mod tests {
     fn dump_view() {
         let seed = std::env::var("FISHCLI_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or(0xDEAD_BEEF);
         let mut world = World::new(seed);
+        // FISHCLI_DIM=mines: the same view in another dimension.
+        if let Some(d) = std::env::var("FISHCLI_DIM").ok().and_then(|d| Dimension::from_name(&d)) {
+            world.dim = d;
+        }
         let spec = std::env::var("FISHCLI_VIEW").unwrap_or_else(|_| "0,2,13,7.25".into());
         let v: Vec<f64> = spec.split(',').map(|t| t.trim().parse().unwrap()).collect();
         // The people out at that moment, the phase read as the tick.
