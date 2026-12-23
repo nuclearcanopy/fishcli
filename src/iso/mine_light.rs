@@ -17,7 +17,7 @@ pub(super) const AMB_DN: [f32; 3] = [0.060, 0.056, 0.054];
 /// The most lights `Relight` keeps, nearest the player first.
 pub(super) const CAP: usize = 40;
 /// Pool brightness steps: finer than the surface's, for soft firelight.
-pub(super) const STEPS: f32 = 14.0;
+pub(super) const STEPS: f32 = 32.0;
 
 // ---- the light list ---------------------------------------------------
 
@@ -142,15 +142,33 @@ fn winners<F: Fn(i32, i32) -> Tile, C: Fn(&F, i32, i32) -> bool>(
 /// a lantern in some `LANTERN_CELL` squares that open out.
 // TODO(mines layout): take these from `mines::feature_at` once it lands.
 pub(super) fn plan<F: Fn(i32, i32) -> Tile>(tile: &F, win: (i32, i32, i32, i32)) -> HashMap<(i32, i32), Fixture> {
-    let mut m = HashMap::new();
-    winners(tile, win, LANTERN_CELL, 0x1A48, |cx, cy| r01(cx, cy, 0x1A47) < 0.55, |t, x, y| open_hub(t, x, y), |x, y| {
-        m.insert((x, y), Fixture::Lantern);
-    });
-    winners(tile, win, TORCH_CELL, 0x70C4, |_, _| true, |t, x, y| mount(t, x, y).is_some(), |x, y| {
-        if let Some(west) = mount(tile, x, y) {
-            m.insert((x, y), Fixture::Torch { west });
+    // Cell winners next to each other across a cell edge are thinned,
+    // lowest hash first, so the spacing holds both ways.
+    let thin = |mut v: Vec<(i32, i32)>, salt: u32, gap: i32| {
+        v.sort_by_key(|&(x, y)| h2(x, y, salt));
+        let mut kept: Vec<(i32, i32)> = Vec::new();
+        for p in v {
+            if kept.iter().all(|k| (k.0 - p.0).abs().max((k.1 - p.1).abs()) >= gap) {
+                kept.push(p);
+            }
         }
-    });
+        kept
+    };
+    // Margin so thinning near the window edge sees its neighbours.
+    let win = (win.0 - LANTERN_CELL, win.1 - LANTERN_CELL, win.2 + LANTERN_CELL, win.3 + LANTERN_CELL);
+    let mut m = HashMap::new();
+    let mut v = Vec::new();
+    winners(tile, win, LANTERN_CELL, 0x1A48, |cx, cy| r01(cx, cy, 0x1A47) < 0.55, |t, x, y| open_hub(t, x, y), |x, y| v.push((x, y)));
+    for p in thin(v, 0x1A48, 8) {
+        m.insert(p, Fixture::Lantern);
+    }
+    let mut v = Vec::new();
+    winners(tile, win, TORCH_CELL, 0x70C4, |_, _| true, |t, x, y| mount(t, x, y).is_some(), |x, y| v.push((x, y)));
+    for p in thin(v, 0x70C4, 4) {
+        if let Some(west) = mount(tile, p.0, p.1) {
+            m.entry(p).or_insert(Fixture::Torch { west });
+        }
+    }
     m
 }
 
@@ -302,7 +320,8 @@ pub(super) struct Murk {
     is: f32,
     rxh: V3,
     ryh: V3,
-    me: (f32, f32),
+    /// The player's feet, local world.
+    me: V3,
     flares: Vec<Flare>,
     /// Per row band of `BAND` rows, the flares that touch it.
     bins: Vec<Vec<u16>>,
@@ -316,9 +335,11 @@ const FAR: f32 = 12.0;
 const FLOOR: f32 = 0.16;
 const FOG: [f32; 3] = [0.010, 0.013, 0.020];
 const MOTES: u32 = 7;
+/// How much ambient a rock top loses against the floor.
+const TOPS: f32 = 0.5;
 
 impl Murk {
-    pub(super) fn new<'a>(cam: &Cam, lh: i32, lights: impl Iterator<Item = &'a Light>, me: (f32, f32), player: (i32, i32), wave: f32) -> Self {
+    pub(super) fn new<'a>(cam: &Cam, lh: i32, lights: impl Iterator<Item = &'a Light>, me: V3, player: (i32, i32), wave: f32) -> Self {
         let s = (cam.rx.x * cam.rx.x + cam.rx.z * cam.rx.z).sqrt();
         let is = 1.0 / s;
         let rxh = V3::new(cam.rx.x * is, cam.rx.y * is, cam.rx.z * is);
@@ -389,6 +410,7 @@ impl Murk {
             fy,
             wx: self.cam.origin.x + self.ryh.x * pb,
             wz: self.cam.origin.z + self.ryh.z * pb,
+            wy: self.cam.origin.y + self.ryh.y * pb - self.me.y,
             hits,
         }
     }
@@ -401,10 +423,13 @@ impl Murk {
         let mut c = if d.is_finite() {
             let pa = (fx - self.cam.cx) * self.is;
             let rz = self.cam.rz;
-            let wx = r.wx + self.rxh.x * pa + rz.x * d - self.me.0;
-            let wz = r.wz + self.rxh.z * pa + rz.z * d - self.me.1;
+            let wx = r.wx + self.rxh.x * pa + rz.x * d - self.me.x;
+            let wz = r.wz + self.rxh.z * pa + rz.z * d - self.me.z;
+            // Height over the player's floor: rock tops sink back so
+            // the floor reads as the way through.
+            let wy = r.wy + self.rxh.y * pa + rz.y * d;
             let r = (wx * wx + wz * wz).sqrt();
-            let f = 1.0 - (1.0 - FLOOR) * smoothab(NEAR, FAR, r);
+            let f = (1.0 - (1.0 - FLOOR) * smoothab(NEAR, FAR, r)) * (1.0 - TOPS * smoothab(0.9, 1.5, wy));
             let fog = 0.55 * smoothab(NEAR, FAR * 1.4, r);
             let mut o = [0.0; 3];
             for k in 0..3 {
@@ -438,6 +463,7 @@ pub(super) struct MurkRow {
     fy: f32,
     wx: f32,
     wz: f32,
+    wy: f32,
     hits: Vec<(usize, usize, u16)>,
 }
 

@@ -20489,7 +20489,10 @@ pub fn render_into(
             &cam,
             lh,
             omeshes.iter().chain(glmeshes.iter()).flat_map(|m| m.lights.iter()),
-            (0.5 + psx, 0.5 + psz),
+            {
+                let (x, z) = (0.5 + psx, 0.5 + psz);
+                V3::new(x, stand(x, z, x.floor() as i32, z.floor() as i32), z)
+            },
             player,
             wave,
         )
