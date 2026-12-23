@@ -21,6 +21,12 @@ enum Deal {
     ForWood(u32, Reward),
 }
 
+/// What a party's one offer is, for the dialogue's wording: `Some(true)`
+/// a gift, `Some(false)` a trade, `None` nothing (merchants, villagers).
+pub(super) fn offer_is_gift(w: &Walker) -> Option<bool> {
+    deal(w).map(|d| matches!(d, Deal::Gift(_)))
+}
+
 fn h(who: u64, salt: u64) -> u64 {
     let mut z = who ^ salt.wrapping_mul(0x9E37_79B9_7F4A_7C15);
     z = (z ^ (z >> 31)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
@@ -129,6 +135,7 @@ impl App {
             None => self.narrator.say(format!("You greet the {}.", npc.name.to_lowercase())),
         }
         self.scene = Scene::Dialogue { npc, line: 0 };
+        self.begin_talk(super::dialogue::Who::Walker(w));
         self.quest_progress("talk", &npc.id);
         self.stats.npcs_talked += 1;
     }

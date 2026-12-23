@@ -3568,6 +3568,7 @@ impl App {
         self.narrator.say(format!("You greet {}.", npc.name));
         let id = npc.id.clone();
         self.scene = Scene::Dialogue { npc, line: 0 };
+        self.begin_talk(dialogue::Who::Roster);
         self.quest_progress("talk", &id);
         self.stats.npcs_talked += 1;
     }
@@ -4222,22 +4223,7 @@ impl App {
                     _ => {}
                 }
             }
-            Scene::Dialogue { npc, line } => {
-                let total = npc.dialogue.len();
-                match code {
-                    KeyCode::Enter | KeyCode::Char(' ') => {
-                        if *line + 1 >= total {
-                            self.scene = Scene::Overworld;
-                        } else {
-                            *line += 1;
-                        }
-                    }
-                    KeyCode::Esc | KeyCode::Char('q') => {
-                        self.scene = Scene::Overworld;
-                    }
-                    _ => {}
-                }
-            }
+            Scene::Dialogue { .. } => self.talk_key(code),
             Scene::NamePrompt(_) => {}
             Scene::Mining(_) => self.handle_mining_key(code),
             Scene::Blacksmith { .. } => self.handle_blacksmith_key(code),
@@ -6092,6 +6078,7 @@ impl App {
             self.narrator.say(format!("You greet {}.", npc.name));
             let id = npc.id.clone();
             self.scene = Scene::Dialogue { npc, line: 0 };
+            self.begin_talk(dialogue::Who::Roster);
             self.quest_progress("talk", &id);
             self.stats.npcs_talked += 1;
             return;
@@ -7858,10 +7845,10 @@ impl App {
                 );
             }
             Scene::NamePrompt(buf) => render_name_prompt(frame, buf),
-            Scene::Dialogue { npc, line } => render_dialogue(frame, npc, *line),
+            Scene::Dialogue { .. } => {}
             Scene::Notes(buf) => render_notes(frame, buf),
             Scene::Pack(_) => {}
-            Scene::Help(topic) => render_help(frame, *topic),
+            Scene::Help(topic) => render_help(frame, *topic, self.pop.scroll),
             Scene::Stats => render_stats(
                 frame,
                 &self.player.name,
@@ -8076,6 +8063,9 @@ impl App {
 
         if matches!(self.scene, Scene::Pack(_)) {
             self.render_pack(frame);
+        }
+        if matches!(self.scene, Scene::Dialogue { .. }) {
+            self.render_talk(frame);
         }
         if let Scene::SellGear { cursor } = &self.scene {
             let cursor = *cursor;

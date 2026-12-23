@@ -50,21 +50,29 @@ fn wrap_words(s: &str, width: usize) -> Vec<String> {
 
 pub struct Narrator {
     messages: VecDeque<String>,
+    /// Lines said so far, ever: tells a caller whether something new was.
+    said: u64,
 }
 
 impl Narrator {
     pub fn new() -> Self {
         Self {
             messages: VecDeque::with_capacity(MAX),
+            said: 0,
         }
     }
 
-    #[cfg(test)]
     pub fn last(&self) -> Option<&str> {
         self.messages.back().map(String::as_str)
     }
 
+    /// How many lines have been said, ever.
+    pub fn said(&self) -> u64 {
+        self.said
+    }
+
     pub fn say(&mut self, msg: impl Into<String>) {
+        self.said += 1;
         if self.messages.len() == MAX {
             self.messages.pop_front();
         }
