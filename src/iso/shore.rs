@@ -198,8 +198,9 @@ fn maxf(span: usize, v: &mut [f32], r: usize) {
 
 /// Signed curvature of the shoreline near every cell, from the level sets
 /// of a well smoothed `sd` (div of its unit gradient), averaged over the
-/// cells near the line and spread a few tiles either side of it.
-fn curvature(span: usize, sd: &[f32]) -> Vec<f32> {
+/// cells near the line and spread a few tiles either side of it. Also
+/// returns that smoothed `sd`.
+fn curvature(span: usize, sd: &[f32]) -> (Vec<f32>, Vec<f32>) {
     let n = span * span;
     let mut s = sd.to_vec();
     for _ in 0..4 {
@@ -236,13 +237,19 @@ fn curvature(span: usize, sd: &[f32]) -> Vec<f32> {
     }
     // Spread along the line, but not far enough to meet the far bank of
     // a river, whose curvature has the other sign.
-    for _ in 0..2 {
-        blur(span, &mut k);
-        blur(span, &mut w);
-    }
+    rayon::join(
+        || {
+            blur(span, &mut k);
+            blur(span, &mut k);
+        },
+        || {
+            blur(span, &mut w);
+            blur(span, &mut w);
+        },
+    );
     let mut out: Vec<f32> = (0..n).map(|c| if w[c] > 0.05 { k[c] / w[c] } else { 0.0 }).collect();
     blur(span, &mut out);
-    out
+    (out, s)
 }
 
 /// Refill a buffer in place, keeping its allocation across window builds.
@@ -287,7 +294,7 @@ impl Field {
         let dry: Vec<bool> = wet.iter().map(|&w| !w).collect();
         let ((dd, nd), (dw, nw)) = rayon::join(|| chamfer(span, &dry, CAP + 1.0), || chamfer(span, &wet, CAP + 1.0));
         let runs: Vec<bool> = (0..n).map(|k| wet[k] && river(k)).collect();
-        let (sd, (steep, width)) = rayon::join(
+        let ((sd, bend), (steep, width)) = rayon::join(
             || {
                 let mut sd: Vec<f32> =
                     (0..n).map(|k| if wet[k] { (dd[k] - 0.5).min(CAP) } else { -(dw[k] - 0.5).min(CAP) }).collect();
@@ -301,7 +308,18 @@ impl Field {
                 pin(&mut sd);
                 blur(span, &mut sd);
                 pin(&mut sd);
-                sd
+                // How hard the shoreline bends, signed: + where the land
+                // bulges into the water (inside of a river bend), - where
+                // the water bites into the land (outside).
+                let (kap, soft) = curvature(span, &sd);
+                let bend: Vec<f32> = kap.iter().map(|&c| (c / BEND).clamp(-1.0, 1.0)).collect();
+                // Bends are also rounder in plan: the line there is read
+                // off the further smoothed field, pinned again.
+                for k in 0..n {
+                    let v = sd[k] + (soft[k] - sd[k]) * 0.8 * bend[k].abs();
+                    sd[k] = if wet[k] { v.max(PIN) } else { v.min(-PIN) };
+                }
+                (sd, bend)
             },
             || {
                 rayon::join(
@@ -349,11 +367,6 @@ impl Field {
             },
         );
         let (riv, hd) = steep;
-        // How hard the shoreline bends, signed: + where the land bulges
-        // into the water (inside of a river bend), - where the water
-        // bites into the land (outside).
-        let kap = curvature(span, &sd);
-        let bend: Vec<f32> = kap.iter().map(|&c| (c / BEND).clamp(-1.0, 1.0)).collect();
         // The inside of a bend is a graded point bar, the outside stays a
         // cut bank but lower and rounder; a straight reach is the crispest.
         refill(&mut self.steep, (0..n).map(|k| (riv[k] * (1.0 - 0.85 * smoothab(0.15, 0.7, bend[k]))).max(hd[k])));
@@ -367,18 +380,6 @@ impl Field {
         }));
         // A point bar is a wider strand than the river alone would give.
         refill(&mut self.width, (0..n).map(|k| width[k] + 1.2 * smoothab(0.15, 0.8, bend[k])));
-        // Bends are also rounder in plan: the line there is read off a
-        // further smoothed field, pinned again.
-        let mut soft = sd.clone();
-        for _ in 0..3 {
-            blur(span, &mut soft);
-        }
-        let mut sd = sd;
-        for k in 0..n {
-            let a = 0.8 * bend[k].abs();
-            let v = sd[k] + (soft[k] - sd[k]) * a;
-            sd[k] = if wet[k] { v.max(PIN) } else { v.min(-PIN) };
-        }
         let near = |l: u32, own: usize| if l == u32::MAX { own } else { l as usize };
         refill(&mut self.base, (0..n).map(|k| if !wet[k] { hgt[k] } else if nd[k] == u32::MAX { 0.56 } else { hgt[nd[k] as usize] }));
         refill(&mut self.lvl, (0..n).map(|k| if wet[k] { hgt[k] } else if nw[k] == u32::MAX { LEVEL } else { hgt[nw[k] as usize] }));
