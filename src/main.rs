@@ -59,6 +59,7 @@ mod quest;
 mod roads;
 mod rod;
 mod save;
+mod skill_art;
 mod skill_tree;
 mod spike;
 mod stats;
@@ -721,6 +722,8 @@ fn run(terminal: &mut ratatui::DefaultTerminal) -> Result<()> {
                 // The cursor follows the mouse at once.
                 paint_hover(&app, shown, &spans, &mut last_cursor);
             }
+            // A menu's own picture goes over its popup, after any clear.
+            kitty::flush_panel();
             dirty = false;
         }
 
@@ -805,7 +808,10 @@ fn run(terminal: &mut ratatui::DefaultTerminal) -> Result<()> {
                         dirty |= spike::timed("mouse", || handle_mouse(&mut app, shown, m));
                     }
                 }
-                Wake::Input(Event::Resize(..)) => dirty = true,
+                Wake::Input(Event::Resize(..)) => {
+                    kitty::forget_panel();
+                    dirty = true;
+                }
                 Wake::Input(_) => {}
                 Wake::Frame(done) => landed.push(done),
                 Wake::Lost(e) => return Err(e.into()),

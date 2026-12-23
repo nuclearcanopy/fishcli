@@ -647,6 +647,9 @@ pub struct App {
     pub skills: Skills,
     pub buffs: crate::buffs::Buffs,
     pub skill_tree: crate::skill_tree::SkillTree,
+    /// Node last learned in the school and the anim tick it happened on,
+    /// for the unlock animation. Not saved.
+    pub skill_flash: Option<(String, u64)>,
     /// Per-species catch count (parallel to `caught`). Mastery milestones
     /// at 1/5/10/25/50/100 each grant a skill point and a small permanent
     /// sale-value bonus for that species.
@@ -998,6 +1001,7 @@ impl App {
             skills: Skills::default(),
             buffs: crate::buffs::Buffs::default(),
             skill_tree: crate::skill_tree::SkillTree::default(),
+            skill_flash: None,
             current_pool_override: None,
             autosave_tx: spawn_autosaver(),
             last_autosave_at: Instant::now(),
@@ -1206,6 +1210,7 @@ impl App {
         self.skills = data.skills.clone();
         self.buffs = data.buffs.clone();
         self.skill_tree = data.skill_tree.clone();
+        self.skill_tree.migrate();
         self.player.has_boat = data.has_boat;
         self.player.has_pickaxe = data.has_pickaxe;
         self.player.has_bug_net = data.has_bug_net;
@@ -4044,63 +4049,55 @@ impl App {
                 }
             }
             Scene::FishingSchool { cursor, tab } => {
-                let branches = crate::skill_tree::TreeBranch::ALL;
+                use crate::skill_tree::{step_cursor, Blocker, TreeBranch};
+                let branches = TreeBranch::ALL;
                 let branch = branches[(*tab).min(branches.len() - 1)];
                 let nodes = crate::skill_tree::nodes_in_tree(branch);
                 let n = nodes.len();
+                let mut to_tab = |t: usize, cursor: &mut usize, tab: &mut usize| {
+                    *tab = t % branches.len();
+                    *cursor = crate::skill_tree::layout(branches[*tab]).first().map_or(0, |s| s.idx);
+                };
                 match code {
                     KeyCode::Char('q') | KeyCode::Esc => self.exit_subscene(),
-                    KeyCode::Char('j') | KeyCode::Down => {
-                        *cursor = (*cursor + 1).min(n.saturating_sub(1));
-                    }
-                    KeyCode::Char('k') | KeyCode::Up => {
-                        *cursor = cursor.saturating_sub(1);
-                    }
-                    KeyCode::Char('h') | KeyCode::Left => {
-                        *tab = if *tab == 0 {
-                            branches.len() - 1
-                        } else {
-                            *tab - 1
-                        };
-                        *cursor = 0;
-                    }
-                    KeyCode::Char('l') | KeyCode::Right | KeyCode::Tab => {
-                        *tab = (*tab + 1) % branches.len();
-                        *cursor = 0;
+                    KeyCode::Char('j') | KeyCode::Down => *cursor = step_cursor(branch, *cursor, 0, 1),
+                    KeyCode::Char('k') | KeyCode::Up => *cursor = step_cursor(branch, *cursor, 0, -1),
+                    KeyCode::Char('h') | KeyCode::Left => *cursor = step_cursor(branch, *cursor, -1, 0),
+                    KeyCode::Char('l') | KeyCode::Right => *cursor = step_cursor(branch, *cursor, 1, 0),
+                    KeyCode::Tab | KeyCode::Char(']') => to_tab(*tab + 1, cursor, tab),
+                    KeyCode::BackTab | KeyCode::Char('[') => to_tab(*tab + branches.len() - 1, cursor, tab),
+                    KeyCode::Char(c @ '1'..='9') => {
+                        let i = c as usize - '1' as usize;
+                        if i < branches.len() {
+                            to_tab(i, cursor, tab);
+                        }
                     }
                     KeyCode::Enter | KeyCode::Char(' ') => {
                         if n == 0 {
                             return;
                         }
                         let node = nodes[(*cursor).min(n - 1)];
-                        let lvl = self.skills.fishing_level();
-                        let available = self.skill_tree.available(
-                            lvl,
-                            self.achievements.points_granted
-                                + self.daily_bonus_points
-                                + self.challenge_bonus_points,
-                            self.mastery_milestones,
-                            self.skills.encyclopedia_level(),
-                            self.skills.cooking_level(),
-                            self.skills.mining_level(),
-                            self.skills.woodcutting_level(),
-                            self.skills.blacksmithing_level(),
-                        );
-                        if available == 0 {
-                            self.narrator.say("No skill points to spend.");
-                        } else if self.skill_tree.rank(&node.id) >= node.max_rank {
-                            self.narrator.say("Already at max rank.");
-                        } else if !self.skill_tree.is_unlocked(node) {
-                            self.narrator
-                                .say("Locked: invest 1 point in a parent node first.");
-                        } else {
-                            crate::skill_tree::invest(&mut self.skill_tree, node);
-                            self.narrator.say(format!(
-                                "Invested 1 point in {} (now {}/{}).",
-                                node.label,
-                                self.skill_tree.rank(&node.id),
-                                node.max_rank
-                            ));
+                        let available = self.skill_points_available();
+                        match self.skill_tree.blocker(node, available) {
+                            Some(Blocker::NoPoints) => self.narrator.say("No skill points to spend."),
+                            Some(Blocker::Maxed) => self.narrator.say("Already at max rank."),
+                            Some(Blocker::NeedsParent) => {
+                                self.narrator.say("Locked: learn a skill it branches from first.")
+                            }
+                            Some(Blocker::TierLocked { need, have }) => self.narrator.say(format!(
+                                "Tier locked: {need} points in {} opens it ({have} now).",
+                                branch.label()
+                            )),
+                            None => {
+                                crate::skill_tree::invest(&mut self.skill_tree, node);
+                                self.skill_flash = Some((node.id.clone(), self.anim_tick));
+                                self.narrator.say(format!(
+                                    "Learned {} (rank {}/{}).",
+                                    node.label,
+                                    self.skill_tree.rank(&node.id),
+                                    node.max_rank
+                                ));
+                            }
                         }
                     }
                     _ => {}
@@ -5590,6 +5587,24 @@ impl App {
         if !self.has_unique("Fis") && species >= 200 {
             self.grant_unique("Fis", "Drawn from the tundra by 200 species");
         }
+    }
+
+    /// Skill points earned over the save, from every stream.
+    pub(crate) fn skill_points_earned(&self) -> u32 {
+        crate::skill_tree::SkillTree::earned(
+            self.skills.fishing_level(),
+            self.achievements.points_granted + self.daily_bonus_points + self.challenge_bonus_points,
+            self.mastery_milestones,
+            self.skills.encyclopedia_level(),
+            self.skills.cooking_level(),
+            self.skills.mining_level(),
+            self.skills.woodcutting_level(),
+            self.skills.blacksmithing_level(),
+        )
+    }
+
+    pub(crate) fn skill_points_available(&self) -> u32 {
+        self.skill_points_earned().saturating_sub(self.skill_tree.spent)
     }
 
     fn exit_subscene(&mut self) {
@@ -7946,6 +7961,7 @@ impl App {
         if self.popup_scene() {
             self.render_world_layer(frame);
         }
+        let school_earned = self.skill_points_earned();
         match &mut self.scene {
             Scene::Overworld => self.render_world_layer(frame),
             Scene::RodShop { cursor } => render_rod_shop(
@@ -7955,22 +7971,20 @@ impl App {
                 self.player.rods.equipped,
                 self.player.valu,
             ),
-            Scene::FishingSchool { cursor, tab } => render_skill_tree(
-                frame,
-                *cursor,
-                *tab,
-                &self.skill_tree,
-                self.skills.fishing_level(),
-                self.achievements.points_granted
-                    + self.daily_bonus_points
-                    + self.challenge_bonus_points,
-                self.mastery_milestones,
-                self.skills.encyclopedia_level(),
-                self.skills.cooking_level(),
-                self.skills.mining_level(),
-                self.skills.woodcutting_level(),
-                self.skills.blacksmithing_level(),
-            ),
+            Scene::FishingSchool { cursor, tab } => {
+                let earned = school_earned;
+                let available = earned.saturating_sub(self.skill_tree.spent);
+                render_skill_tree(
+                    frame,
+                    *cursor,
+                    *tab,
+                    &self.skill_tree,
+                    earned,
+                    available,
+                    self.skill_flash.as_ref().map(|(id, t)| (id.as_str(), *t)),
+                    anim_tick,
+                )
+            }
             Scene::Fishing(g) => {
                 // fishing scene gets the whole frame; log is hidden during reel
                 g.render(frame, viewport(frame), anim_tick);
@@ -9404,135 +9418,315 @@ fn render_world_hud(
 
 // ---- Fishing School skill tree ----------------------------------------
 
+/// Roman numeral for a tier row (1-based).
+fn tier_numeral(t: u32) -> &'static str {
+    const R: [&str; 10] = ["I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX", "X"];
+    R.get(t as usize).copied().unwrap_or("+")
+}
+
+/// Ticks the unlock animation runs for.
+const SKILL_FLASH_TICKS: f32 = 24.0;
+
+#[allow(clippy::too_many_arguments)]
 fn render_skill_tree(
     frame: &mut Frame,
     cursor: usize,
     tab: usize,
     tree: &crate::skill_tree::SkillTree,
-    fishing_level: u32,
-    achievements: u32,
-    mastery_milestones: u32,
-    encyclopedia_level: u32,
-    cooking_level: u32,
-    mining_level: u32,
-    woodcutting_level: u32,
-    blacksmithing_level: u32,
+    earned: u32,
+    available: u32,
+    flash: Option<(&str, u64)>,
+    anim_tick: u64,
 ) {
-    use crate::skill_tree::{SkillTree, TreeBranch};
-    use ratatui::widgets::Paragraph;
-    let earned = SkillTree::earned(
-        fishing_level,
-        achievements,
-        mastery_milestones,
-        encyclopedia_level,
-        cooking_level,
-        mining_level,
-        woodcutting_level,
-        blacksmithing_level,
-    );
-    let available = tree.available(
-        fishing_level,
-        achievements,
-        mastery_milestones,
-        encyclopedia_level,
-        cooking_level,
-        mining_level,
-        woodcutting_level,
-        blacksmithing_level,
-    );
+    use crate::skill_art::{self as art, EdgeState, NodeState};
+    use crate::skill_tree::{layout, nodes_in_tree, tier_gate, Blocker, TreeBranch};
+    use ratatui::text::{Line, Span};
+    use ratatui::widgets::{Paragraph, Wrap};
+
     let branches = TreeBranch::ALL;
     let tab = tab.min(branches.len() - 1);
-    let active_branch = branches[tab];
-    let title = format!(
-        " fishing school  ({} points)  h/l tab  j/k pick  enter invest  q close ",
-        available,
-    );
-    let n_nodes = crate::skill_tree::nodes_in_tree(active_branch).len();
-    let area = popup::open(frame, 104, popup::tall(n_nodes, 9));
-    let block = crate::theme::panel(title);
+    let branch = branches[tab];
+    let tint = match tree_color(branch) {
+        Color::Rgb(r, g, b) => [r, g, b],
+        _ => [200, 200, 200],
+    };
+    let list = nodes_in_tree(branch);
+    let seats = layout(branch);
+    let cursor = if list.is_empty() { 0 } else { cursor.min(list.len() - 1) };
+    let ntiers = seats.iter().map(|s| s.tier + 1).max().unwrap_or(1);
+    let bspent = tree.branch_spent(branch);
+
+    let area = popup::open(frame, 128, 44);
+    let block = crate::theme::panel(" fishing school: skill tree ");
     let inner = block.inner(area);
     frame.render_widget(block, area);
+    if inner.height < 8 || inner.width < 40 {
+        return;
+    }
 
-    let mut lines: Vec<ratatui::text::Line> = Vec::new();
-    // Tab strip: highlight the active branch.
-    let mut tabspan: Vec<ratatui::text::Span> = Vec::new();
-    tabspan.push(ratatui::text::Span::raw("  "));
+    // Header: branch tabs, then the purse of points.
+    let mut tabs: Vec<Span> = vec![Span::raw(" ")];
     for (i, b) in branches.iter().enumerate() {
+        let pts = tree.branch_spent(*b);
         let style = if i == tab {
-            Style::default()
-                .fg(Color::Black)
-                .bg(tree_color(*b))
-                .add_modifier(Modifier::BOLD)
+            Style::default().fg(Color::Black).bg(tree_color(*b)).add_modifier(Modifier::BOLD)
         } else {
             Style::default().fg(tree_color(*b))
         };
-        tabspan.push(ratatui::text::Span::styled(
-            format!(" {} ", b.label()),
-            style,
-        ));
-        tabspan.push(ratatui::text::Span::raw(" "));
+        tabs.push(Span::styled(format!(" {} {} {pts} ", i + 1, b.label()), style));
+        tabs.push(Span::raw(" "));
     }
-    lines.push(ratatui::text::Line::from(tabspan));
-    lines.push(ratatui::text::Line::from(ratatui::text::Span::styled(
-        format!(
-            "  Fishing level: {fishing_level}    Spent: {}/{}",
-            tree.spent, earned
-        ),
-        Style::default().fg(crate::theme::MUTE),
-    )));
-    lines.push(ratatui::text::Line::from(""));
-
-    let nodes = crate::skill_tree::nodes_in_tree(active_branch);
-    for (i, node) in nodes.iter().enumerate() {
-        let rank = tree.rank(&node.id);
-        let max = node.max_rank;
-        let unlocked = tree.is_unlocked(node);
-        let selected = i == cursor;
-        let prefix = if selected { "\u{258c} " } else { "  " };
-        let status_color = if !unlocked {
-            crate::theme::MUTE
-        } else if rank >= max {
-            Color::Green
-        } else {
-            Color::White
-        };
-        let line_style = if selected {
+    let purse = Line::from(vec![
+        Span::styled(" Skill points ", Style::default().fg(crate::theme::MUTE)),
+        Span::styled(
+            format!("{available}"),
             Style::default()
-                .bg(crate::theme::BG_SEL)
-                .fg(status_color)
-                .add_modifier(Modifier::BOLD)
+                .fg(if available > 0 { Color::LightYellow } else { crate::theme::MUTE })
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(
+            format!(" to spend   {earned} earned, {} spent", tree.spent),
+            Style::default().fg(crate::theme::MUTE),
+        ),
+    ]);
+    frame.render_widget(Paragraph::new(vec![Line::from(tabs), purse]), Rect { height: 2, ..inner });
+    let foot = Rect { y: inner.bottom() - 1, height: 1, ..inner };
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(
+            " arrows/hjkl move   enter learn a rank   tab or 1-5 branch   q close",
+            Style::default().fg(crate::theme::MUTE),
+        ))),
+        foot,
+    );
+
+    // Body: the drawn tree on the left, the selected skill on the right.
+    let body = Rect { y: inner.y + 3, height: inner.height.saturating_sub(4), ..inner };
+    let dw = if body.width >= 100 { 34 } else { 28 }.min(body.width / 2);
+    let g = Rect { width: body.width - dw - 1, ..body };
+    let d = Rect { x: g.right() + 1, width: dw, ..body };
+
+    let (cw, ch) = crate::kitty::cell_px();
+    let margin = 5u16;
+    let nx0 = margin as f32;
+    let nw = (g.width.saturating_sub(margin)) as f32;
+    let rpt = (g.height as u32 / ntiers).max(2);
+    let labels = rpt >= 3;
+    let top = (g.height as u32).saturating_sub(rpt * ntiers) / 2;
+    let node_rows = if labels { rpt - 1 } else { rpt } as f32;
+    let max_of = seats.iter().map(|s| s.of).max().unwrap_or(1) as f32;
+    let radius = (0.8 * node_rows / 2.0).min(0.34 * nw / max_of * cw as f32 / ch as f32).max(0.4);
+
+    let progress = flash.and_then(|(id, t0)| {
+        let p = anim_tick.wrapping_sub(t0) as f32 / SKILL_FLASH_TICKS;
+        (p < 1.0).then_some((id, p))
+    });
+
+    let state_of = |i: usize| {
+        let n = list[i];
+        let rank = tree.rank(&n.id);
+        if rank >= n.max_rank {
+            NodeState::Mastered
+        } else if rank > 0 {
+            NodeState::Learned
+        } else if tree.blocker(n, 1).is_none() {
+            NodeState::Ready
         } else {
-            Style::default().fg(status_color)
-        };
-        let pips: String = (0..max).map(|r| if r < rank { '*' } else { '.' }).collect();
-        let lock = if !unlocked {
-            " [LOCKED - invest in a parent first]"
-        } else {
-            ""
-        };
-        let label = format!(
-            "{prefix}{} [{}] ({}/{}){}",
-            node.label, pips, rank, max, lock
-        );
-        lines.push(ratatui::text::Line::from(ratatui::text::Span::styled(
-            label, line_style,
-        )));
-        if selected {
-            lines.push(ratatui::text::Line::from(ratatui::text::Span::styled(
-                format!("    {}", node.description),
-                Style::default().fg(crate::theme::MUTE),
-            )));
+            NodeState::Locked
+        }
+    };
+
+    let mut pos = vec![(0.0f32, 0.0f32, 0u32); list.len()];
+    let mut art_nodes: Vec<art::Node> = Vec::with_capacity(list.len());
+    let mut plate_text: Vec<(u16, u16, String, Style)> = Vec::new();
+    // `art_nodes` is indexed like `list`.
+    let mut by_idx: Vec<Option<art::Node>> = vec![None; list.len()];
+    for s in &seats {
+        let n = list[s.idx];
+        let slotw = nw / s.of as f32;
+        let cx = nx0 + (s.slot as f32 + 0.5) * slotw;
+        let row0 = (top + s.tier * rpt) as f32;
+        let cy = row0 + node_rows / 2.0;
+        pos[s.idx] = (cx, cy, s.tier);
+        let state = state_of(s.idx);
+        let room = (slotw as usize).saturating_sub(2).max(3);
+        let mut label: String = n.label.chars().take(room).collect();
+        if label.chars().count() < n.label.chars().count() && room > 3 {
+            label = label.chars().take(room - 1).collect::<String>() + ".";
+        }
+        let lw = label.chars().count() as f32;
+        let ly = row0 + node_rows;
+        let plate = if labels { ((cx - lw / 2.0 - 1.0).floor(), ly, lw + 2.0) } else { (cx, ly, 0.0) };
+        if labels {
+            let fg = match state {
+                NodeState::Locked => Color::Rgb(110, 115, 130),
+                NodeState::Ready => tree_color(branch),
+                NodeState::Learned => Color::Rgb(235, 240, 250),
+                NodeState::Mastered => Color::Rgb(255, 215, 120),
+            };
+            let mut st = Style::default().fg(fg);
+            if s.idx == cursor {
+                st = st.add_modifier(Modifier::BOLD).fg(Color::Rgb(255, 225, 150));
+            }
+            plate_text.push(((plate.0 + 1.0) as u16, ly as u16, label, st));
+        }
+        let fl = progress.and_then(|(id, p)| (id == n.id).then_some(p));
+        by_idx[s.idx] = Some(art::Node {
+            cx,
+            cy,
+            rank: tree.rank(&n.id),
+            max: n.max_rank,
+            state,
+            icon: art::icon_for(&n.id, &n.effect),
+            selected: s.idx == cursor,
+            flash: fl,
+            plate,
+        });
+    }
+    art_nodes.extend(by_idx.into_iter().map(|n| n.expect("every node seated")));
+
+    let mut edges = Vec::new();
+    for (ci, child) in list.iter().enumerate() {
+        for p in &child.parents {
+            let Some(pi) = list.iter().position(|n| &n.id == p) else {
+                continue;
+            };
+            let (pr, cr) = (tree.rank(p), tree.rank(&child.id));
+            let state = match (pr > 0, cr > 0) {
+                (true, true) => EdgeState::Lit,
+                (true, false) => EdgeState::Primed,
+                _ => EdgeState::Dark,
+            };
+            // Into the node just learned first, then on to what it opened.
+            let flash = progress.and_then(|(id, p)| {
+                if id == child.id && pr > 0 {
+                    (p < 0.5).then_some(p * 2.0)
+                } else if id == list[pi].id && tree.rank(id) == 1 && p > 0.35 {
+                    Some((p - 0.35) / 0.65)
+                } else {
+                    None
+                }
+            });
+            edges.push(art::Edge { from: pi, to: ci, state, flash });
         }
     }
-    lines.push(ratatui::text::Line::from(""));
-    lines.push(ratatui::text::Line::from(ratatui::text::Span::styled(
-        "  j/k navigate, enter to invest 1 point, q/esc to leave",
-        Style::default().fg(crate::theme::MUTE),
+    let bands = (0..ntiers)
+        .map(|t| art::Band {
+            y0: (top + t * rpt) as f32 - 0.5 * (t > 0) as u32 as f32,
+            y1: (top + (t + 1) * rpt) as f32 - 0.5,
+            open: tree.tier_open(branch, t),
+        })
+        .collect();
+    let picture = art::Tree {
+        cols: g.width,
+        rows: g.height,
+        tint,
+        radius_cells: radius,
+        bands,
+        nodes: art_nodes,
+        edges,
+    };
+    let key = picture.key(cw, ch);
+    crate::kitty::request_panel(crate::kitty::Panel {
+        x: g.x,
+        y: g.y,
+        cols: g.width,
+        rows: g.height,
+        key,
+        draw: Box::new(move |px, _, _| art::draw(&picture, cw, ch, px)),
+    });
+
+    // Text over the picture: tier numerals and gates, nameplates.
+    let buf = frame.buffer_mut();
+    let mut put = |x: u16, y: u16, s: &str, st: Style| {
+        if y >= g.y && y < g.bottom() && x >= g.x && x < g.right() {
+            let w = (g.right() - x) as usize;
+            buf.set_stringn(x, y, s, w, st);
+        }
+    };
+    for t in 0..ntiers {
+        let open = tree.tier_open(branch, t);
+        let y = g.y + (top + t * rpt) as u16 + (node_rows / 2.0) as u16;
+        let st = if open {
+            Style::default().fg(tree_color(branch)).add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(Color::Rgb(95, 100, 115))
+        };
+        put(g.x + 1, y.saturating_sub(1), tier_numeral(t), st);
+        if !open {
+            put(g.x + 1, y, &format!("{}p", tier_gate(t)), Style::default().fg(Color::Rgb(150, 120, 90)));
+        }
+    }
+    for (x, y, s, st) in &plate_text {
+        put(g.x + x, g.y + y, s, *st);
+    }
+
+    // Detail panel.
+    let Some(node) = list.get(cursor) else {
+        return;
+    };
+    let rank = tree.rank(&node.id);
+    let tier = pos[cursor].2;
+    let pips: String = (0..node.max_rank).map(|r| if r < rank { '\u{25c6}' } else { '\u{25c7}' }).collect();
+    let mute = Style::default().fg(crate::theme::MUTE);
+    let parents: Vec<&str> = node
+        .parents
+        .iter()
+        .filter_map(|p| crate::skill_tree::node_by_id(p))
+        .map(|p| p.label.as_str())
+        .collect();
+    let (status, scol) = match tree.blocker(node, available) {
+        None if rank == 0 => ("Ready: enter learns rank 1.".to_string(), Color::LightGreen),
+        None => (format!("Enter learns rank {}.", rank + 1), Color::LightGreen),
+        Some(Blocker::Maxed) => ("Mastered.".to_string(), Color::Rgb(255, 215, 120)),
+        Some(Blocker::NoPoints) => ("No points to spend: level up to earn more.".to_string(), Color::LightYellow),
+        Some(Blocker::NeedsParent) => {
+            (format!("Learn {} first.", parents.join(" or ")), Color::LightRed)
+        }
+        Some(Blocker::TierLocked { need, have }) => (
+            format!("Tier {} opens at {need} {} points ({have} now).", tier_numeral(tier), branch.label()),
+            Color::LightRed,
+        ),
+    };
+    let next_gate = (0..ntiers).map(tier_gate).find(|&g| g > bspent);
+    let mut lines = vec![
+        Line::from(Span::styled(
+            node.label.clone(),
+            Style::default().fg(tree_color(branch)).add_modifier(Modifier::BOLD),
+        )),
+        Line::from(vec![
+            Span::styled(format!("Tier {}  ", tier_numeral(tier)), mute),
+            Span::styled(pips, Style::default().fg(Color::Rgb(255, 215, 120))),
+            Span::styled(format!("  {rank}/{}", node.max_rank), Style::default().fg(crate::theme::TEXT)),
+        ]),
+        Line::from(""),
+        Line::from(Span::styled(node.description.clone(), Style::default().fg(crate::theme::TEXT))),
+        Line::from(""),
+        Line::from(vec![Span::styled("Cost  ", mute), Span::raw("1 point per rank")]),
+    ];
+    if !parents.is_empty() {
+        lines.push(Line::from(vec![
+            Span::styled("From  ", mute),
+            Span::raw(parents.join(", ")),
+        ]));
+    }
+    lines.push(Line::from(""));
+    lines.push(Line::from(Span::styled(status, Style::default().fg(scol).add_modifier(Modifier::BOLD))));
+    lines.push(Line::from(""));
+    lines.push(Line::from(Span::styled(
+        match next_gate {
+            Some(gt) => format!("{}: {bspent} points, next tier at {gt}.", branch.label()),
+            None => format!("{}: {bspent} points, every tier open.", branch.label()),
+        },
+        mute,
     )));
-    let top = popup::scroll_for(cursor + 3, lines.len(), inner.height as usize) as u16;
+    let sep = Rect { x: d.x - 1, width: 1, ..d };
     frame.render_widget(
-        Paragraph::new(lines).wrap(ratatui::widgets::Wrap { trim: false }).scroll((top, 0)),
-        inner,
+        Paragraph::new(vec![Line::from(Span::styled("\u{2502}", mute)); sep.height as usize]),
+        sep,
+    );
+    frame.render_widget(
+        Paragraph::new(lines).wrap(Wrap { trim: false }),
+        Rect { x: d.x + 1, width: d.width.saturating_sub(1), ..d },
     );
 }
 
