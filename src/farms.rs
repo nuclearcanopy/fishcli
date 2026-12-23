@@ -354,7 +354,7 @@ fn rivals(v: &PVillage, seed: u32) -> Vec<Arc<Farm>> {
     for dcy in -2..=2 {
         for dcx in -2..=2 {
             let Some(o) = world::village_in_cell(cx + dcx, cy + dcy, seed) else { continue };
-            if o.kind == VillageKind::Floating || (o.hash, o.ax, o.ay) <= (v.hash, v.ax, v.ay) {
+            if o.kind == VillageKind::Floating || world::settlement_key(&o) <= world::settlement_key(v) {
                 continue;
             }
             if (o.ax - v.ax).abs() > 2 * REACH || (o.ay - v.ay).abs() > 2 * REACH {

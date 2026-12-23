@@ -23,7 +23,8 @@ walls, a farm hut in the yard, a cart track to a gate and a crop store.
   settlements, water, mountains, wells, portals and higher-ranked
   neighbours' farms; roads read farm boxes as walls; trees read
   `farms::clears`. Farms never read roads (no cycle, no raster cost).
-- Rival order is (hash, ax, ay): the higher settlement places first.
+- Rival order is `world::settlement_key` (rank, hash, ax, ay): the bigger
+  settlement places first.
 - `farms_near` skips `y > 0`; `layout` rejects any farm reaching y > 0.
 - Gate lanes (`in_lane`) keep fences out of road aprons and stubs.
 - Everything visible is a pure function of the farm clock
