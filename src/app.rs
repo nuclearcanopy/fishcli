@@ -22,6 +22,7 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 mod camp;
+mod mine_scene;
 mod dialogue;
 mod finds;
 mod indoors;
@@ -2753,6 +2754,7 @@ impl App {
         self.tick_stamina();
         self.tick_jump(); // test-jump hook
         self.tick_camp();
+        self.tick_mining();
         let max = self.stamina_max();
         self.stamina_trail = ease_stamina_trail(
             self.stamina_trail,
@@ -4905,74 +4907,6 @@ impl App {
         }
     }
 
-    fn handle_mining_key(&mut self, code: KeyCode) {
-        match code {
-            // Only Esc quits · 'q' is a valid character in ore names
-            // (turquoise) and must be available to type.
-            KeyCode::Esc => {
-                self.scene = Scene::Overworld;
-            }
-            KeyCode::Char(c) => {
-                if self.stamina <= 0.0 && !self.skill_tree.stamina_second_wind() {
-                    self.narrator.say("Too tired to swing. Fish first.");
-                    self.scene = Scene::Overworld;
-                    return;
-                }
-                let completed = {
-                    let Scene::Mining(m) = &mut self.scene else {
-                        return;
-                    };
-                    m.type_char(c)
-                };
-                if completed {
-                    self.spend_stamina(1.0);
-                }
-                let Scene::Mining(m) = &mut self.scene else {
-                    return;
-                };
-                if completed {
-                    let key = (m.dim, m.x, m.y);
-                    let ore = m.ore;
-                    crate::mining::record_mine(&mut self.veins, key);
-                    let item = crate::item::Item {
-                        name: ore.name.to_string(),
-                        category: crate::item::Category::Mineral,
-                        description: "Mined from a vein. A smith will weigh it for you."
-                            .to_string(),
-                    };
-                    self.player.items.push(item);
-                    let base_weight: u64 = (ore.value / 20).max(2);
-                    let tackle_xp = 1.0 + self.player.tackle.sum_effect("xp_mult");
-                    let faceless_boost = if crate::mining::now_secs() < self.mining_boost_until {
-                        1.25
-                    } else {
-                        1.0
-                    };
-                    let weight = ((base_weight as f32)
-                        * self.skill_tree.global_xp_mult()
-                        * self.skill_tree.mining_xp_mult()
-                        * tackle_xp
-                        * faceless_boost
-                        * self.tal_mult(crate::effects::Stat::XpGain)) as u64;
-                    let weight = weight.max(1);
-                    let before = self.skills.mining_level();
-                    self.skills.mining_xp += weight;
-                    let after = self.skills.mining_level();
-                    self.show_xp_gain("Mining", weight, self.skills.mining_xp, after);
-                    if after > before {
-                        self.narrator
-                            .say(format!("Mining level up! Now level {after}."));
-                    }
-                    self.narrator.say(format!("You chip a {} loose.", ore.name));
-                    self.scene = Scene::Overworld;
-                    self.tal_event(crate::effects::Ev::Mine);
-                    self.find_talisman(0.01, 5.0, None, None, "Something glints in the rubble");
-                }
-            }
-            _ => {}
-        }
-    }
-
     fn command_key(&mut self, code: KeyCode) {
         let Mode::Command(buf) = &mut self.mode else {
             return;
@@ -6429,21 +6363,7 @@ impl App {
                     }
                     crate::mining::VeinStatus::Ready => {}
                 }
-                let mut m = crate::mining::Mining::new(nx, ny, self.world.dim, ore);
-                // Ring perk: prewrite N letters of the ore's name so the
-                // typing minigame starts partially done.
-                // Mine speed pre-types that share of the name on top.
-                let quick = ((ore.name.len() as f32) * (1.0 - 1.0 / self.tal_mult(crate::effects::Stat::MineSpeed)))
-                    .floor()
-                    .max(0.0) as usize;
-                let prewrite = (self.player.gear.combined_perks().ore_prewrite_letters as usize + quick)
-                    .min(ore.name.len().saturating_sub(1));
-                if prewrite > 0 {
-                    for c in ore.name.chars().take(prewrite) {
-                        m.typed.push(c);
-                    }
-                }
-                self.scene = Scene::Mining(m);
+                self.open_mining(nx, ny, ore);
             }
             Tile::Dock
             | Tile::Water
@@ -8134,7 +8054,7 @@ impl App {
                 let listing = self.fishmonger_listing();
                 render_fishmonger(frame, cursor, &step_snap, &listing, self.player.valu);
             }
-            Scene::Mining(m) => render_mining(frame, m),
+            Scene::Mining(m) => mine_scene::render_mining(frame, m),
             Scene::Smelt { .. }
             | Scene::Forge { .. }
             | Scene::Blacksmith { .. }
@@ -11708,49 +11628,6 @@ fn render_tackle_shop(
         Paragraph::new(lines).wrap(ratatui::widgets::Wrap { trim: false }).scroll((top, 0)),
         inner,
     );
-}
-
-fn render_mining(frame: &mut Frame, m: &crate::mining::Mining) {
-    let area = popup::open(frame, (m.ore.name.chars().count() as u16 + 8).max(48), 11);
-    let block = crate::theme::screen("mining", "");
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
-
-    let typed_len = m.typed.chars().count();
-    let mut spans: Vec<ratatui::text::Span> = Vec::new();
-    for (i, c) in m.ore.name.chars().enumerate() {
-        let style = if i < typed_len {
-            Style::default()
-                .fg(m.ore.color)
-                .add_modifier(Modifier::BOLD)
-        } else {
-            Style::default().fg(Color::Rgb(60, 60, 60))
-        };
-        spans.push(ratatui::text::Span::styled(c.to_string(), style));
-    }
-    let title_line = ratatui::text::Line::from(spans).alignment(Alignment::Center);
-    let mut lines: Vec<ratatui::text::Line> = Vec::new();
-    lines.push(ratatui::text::Line::from(""));
-    lines.push(ratatui::text::Line::from(""));
-    lines.push(
-        ratatui::text::Line::from(ratatui::text::Span::styled(
-            "type the ore's name",
-            Style::default().fg(crate::theme::MUTE),
-        ))
-        .alignment(Alignment::Center),
-    );
-    lines.push(ratatui::text::Line::from(""));
-    lines.push(title_line);
-    lines.push(ratatui::text::Line::from(""));
-    lines.push(
-        ratatui::text::Line::from(ratatui::text::Span::styled(
-            "(esc to leave)",
-            Style::default().fg(crate::theme::MUTE),
-        ))
-        .alignment(Alignment::Center),
-    );
-    let p = Paragraph::new(lines);
-    frame.render_widget(p, inner);
 }
 
 fn render_perf_overlay(frame: &mut Frame) {

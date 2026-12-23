@@ -169,27 +169,39 @@ pub struct Mining {
     pub y: i32,
     pub dim: Dimension,
     pub ore: &'static OreDef,
-    pub typed: String,
+    /// The strike minigame (`mine_action`).
+    pub act: crate::mine_action::Strike,
+    /// Charges the vein has left before it rests, counting this one.
+    pub left: u8,
+    /// Mining XP the vein pays, with every multiplier applied.
+    pub xp: u64,
 }
 
 impl Mining {
     pub fn new(x: i32, y: i32, dim: Dimension, ore: &'static OreDef) -> Self {
-        Self { x, y, dim, ore, typed: String::new() }
+        Self::with(x, y, dim, ore, ore.min_pickaxe_tier, 1)
     }
 
-    /// Apply a typed character. Case-insensitive. Returns true when the
-    /// ore name has been fully spelled out.
-    pub fn type_char(&mut self, c: char) -> bool {
-        let target = self.ore.name;
-        let next_idx = self.typed.chars().count();
-        if next_idx >= target.chars().count() {
-            return true;
+    /// A strike at this vein with this pickaxe tier and mining level.
+    pub fn with(x: i32, y: i32, dim: Dimension, ore: &'static OreDef, pick_tier: u32, level: u32) -> Self {
+        let seed = hash3(x, y, dim as u32, 0x5EED_0A7E);
+        Self {
+            x,
+            y,
+            dim,
+            ore,
+            act: crate::mine_action::Strike::new(seed, ore, pick_tier, level),
+            left: MAX_CHARGES,
+            xp: (ore.value / 20).max(2),
         }
-        if let Some(expected) = target.chars().nth(next_idx) {
-            if c.eq_ignore_ascii_case(&expected) {
-                self.typed.push(expected);
-            }
-        }
-        self.typed.chars().count() >= target.chars().count()
     }
+}
+
+/// Charges a vein has left now (a rested vein is full again).
+pub fn charges_left(map: &VeinMap, key: VeinKey) -> u8 {
+    let s = map.get(&key).copied().unwrap_or_default();
+    if s.charges_used >= MAX_CHARGES && now_secs() >= s.ready_at_secs {
+        return MAX_CHARGES;
+    }
+    MAX_CHARGES.saturating_sub(s.charges_used)
 }

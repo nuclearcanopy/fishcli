@@ -1,0 +1,272 @@
+//! App glue for mining an ore rock: opening the strike screen, keys,
+//! ticking it, paying out, and drawing it (3D close-up in the kitty panel,
+//! side panel in text). Rules in `mine_action`, picture in
+//! `mine_action_art`.
+
+use super::*;
+use crate::mine_action::{self as act, Hit};
+use ratatui::text::{Line, Span};
+
+impl App {
+    /// XP one mined vein of `ore` pays, with every multiplier.
+    pub(crate) fn mining_xp_for(&self, ore: &crate::mining::OreDef) -> u64 {
+        let base_weight: u64 = (ore.value / 20).max(2);
+        let tackle_xp = 1.0 + self.player.tackle.sum_effect("xp_mult");
+        let faceless_boost = if crate::mining::now_secs() < self.mining_boost_until { 1.25 } else { 1.0 };
+        let weight = ((base_weight as f32)
+            * self.skill_tree.global_xp_mult()
+            * self.skill_tree.mining_xp_mult()
+            * tackle_xp
+            * faceless_boost
+            * self.tal_mult(crate::effects::Stat::XpGain)) as u64;
+        weight.max(1)
+    }
+
+    /// Step up to a ready vein the pickaxe can take.
+    pub(crate) fn open_mining(&mut self, x: i32, y: i32, ore: &'static crate::mining::OreDef) {
+        let dim = self.world.dim;
+        let mut m = crate::mining::Mining::with(x, y, dim, ore, self.player.pickaxe_tier(), self.skills.mining_level());
+        m.left = crate::mining::charges_left(&self.veins, (dim, x, y));
+        m.xp = self.mining_xp_for(ore);
+        // Ring perk letters and mine-speed talismans start the face part
+        // cracked (they used to pre-type the ore's name).
+        let n = ore.name.len() as f32;
+        let quick = 1.0 - 1.0 / self.tal_mult(crate::effects::Stat::MineSpeed);
+        let ring = self.player.gear.combined_perks().ore_prewrite_letters as f32 / n;
+        m.act.head_start(quick + ring);
+        self.scene = Scene::Mining(m);
+    }
+
+    pub(crate) fn handle_mining_key(&mut self, code: KeyCode) {
+        let Scene::Mining(m) = &self.scene else { return };
+        if m.act.done_at.is_some() {
+            // The nugget is ours already; any key past the first beat
+            // closes the screen.
+            if code == KeyCode::Esc || m.act.t >= m.act.done_at.unwrap_or(0) + 6 {
+                self.scene = Scene::Overworld;
+            }
+            return;
+        }
+        match code {
+            KeyCode::Esc => self.scene = Scene::Overworld,
+            KeyCode::Char(' ') | KeyCode::Enter | KeyCode::Char('f') | KeyCode::Char('j') => self.mining_strike(),
+            _ => {}
+        }
+    }
+
+    fn mining_strike(&mut self) {
+        let Scene::Mining(m) = &self.scene else { return };
+        if m.act.swinging() {
+            return;
+        }
+        if self.stamina <= 0.0 && !self.skill_tree.stamina_second_wind() {
+            self.narrator.say("Too tired to swing. Fish first.");
+            self.scene = Scene::Overworld;
+            return;
+        }
+        let Scene::Mining(m) = &mut self.scene else { return };
+        let Some(hit) = m.act.strike() else { return };
+        let done = m.act.done_at.is_some();
+        if hit == Hit::Jar {
+            self.spend_stamina(act::JAR_STAMINA);
+        }
+        if done {
+            self.spend_stamina(1.0);
+            self.mining_payout();
+        }
+    }
+
+    /// The vein gave: record it and pay ore, bonuses and XP.
+    fn mining_payout(&mut self) {
+        let Scene::Mining(m) = &self.scene else { return };
+        let key = (m.dim, m.x, m.y);
+        let ore = m.ore;
+        let (count, gem, bonus) = (m.act.ore_count(), m.act.gem, m.act.bonus);
+        crate::mining::record_mine(&mut self.veins, key);
+        let item = |name: &str| crate::item::Item {
+            name: name.to_string(),
+            category: crate::item::Category::Mineral,
+            description: "Mined from a vein. A smith will weigh it for you.".to_string(),
+        };
+        for _ in 0..count {
+            self.player.items.push(item(ore.name));
+        }
+        if let Some(g) = gem {
+            self.player.items.push(item(g.name));
+        }
+        let weight = self.mining_xp_for(ore) * if bonus > 0 { 3 } else { 2 } / 2;
+        let before = self.skills.mining_level();
+        self.skills.mining_xp += weight;
+        let after = self.skills.mining_level();
+        self.show_xp_gain("Mining", weight, self.skills.mining_xp, after);
+        if after > before {
+            self.narrator.say(format!("Mining level up! Now level {after}."));
+        }
+        let mut line = if count > 1 {
+            format!("Clean strikes! {count} {} come loose.", ore.name)
+        } else {
+            format!("You chip a {} loose.", ore.name)
+        };
+        if let Some(g) = gem {
+            line.push_str(&format!(" A {} glints in the rubble.", g.name));
+        }
+        self.narrator.say(line);
+        self.tal_event(crate::effects::Ev::Mine);
+        self.find_talisman(0.01, 5.0, None, None, "Something glints in the rubble");
+    }
+
+    /// Camp-style hook in `tick`: the gauge runs, the pop runs out.
+    pub(crate) fn tick_mining(&mut self) {
+        let Scene::Mining(m) = &mut self.scene else { return };
+        m.act.tick();
+        if m.act.finished() {
+            self.scene = Scene::Overworld;
+        }
+    }
+}
+
+fn rgb(c: Color) -> (u8, u8, u8) {
+    match c {
+        Color::Rgb(r, g, b) => (r, g, b),
+        _ => (200, 200, 200),
+    }
+}
+
+fn pick_name(tier: u32) -> &'static str {
+    match tier {
+        0 | 1 => "Miner's pickaxe",
+        2 => "Copper pickaxe",
+        3 => "Iron pickaxe",
+        4 => "Silver pickaxe",
+        _ => "Gold pickaxe",
+    }
+}
+
+/// Side panel width in cells.
+const SIDE: u16 = 32;
+
+pub(super) fn render_mining(frame: &mut Frame, m: &crate::mining::Mining) {
+    let a = &m.act;
+    let area = popup::open(frame, 112, 34);
+    let title = format!("mining · {}", m.ore.name);
+    let block = crate::theme::screen(title, "space strike · esc leave");
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    if inner.width < 20 || inner.height < 6 {
+        return;
+    }
+    let side = SIDE.min(inner.width / 2);
+    let art = Rect { x: inner.x, y: inner.y, width: inner.width - side - 1, height: inner.height };
+    let panel = Rect { x: art.right() + 1, y: inner.y, width: side, height: inner.height };
+
+    // The close-up.
+    let scene = crate::mine_action_art::Scene {
+        seed: a.seed,
+        ore: rgb(m.ore.color),
+        gem: act::is_gem(m.ore),
+        pick_tier: a.pick_tier,
+        t: a.t,
+        frac: a.frac(),
+        marker: a.marker,
+        crack: a.crack,
+        window: a.window,
+        core: a.core,
+        blows: a.blows.clone(),
+        done_at: a.done_at,
+        bonus_gem: a.gem.map(|g| rgb(g.color)),
+        bonus_ore: a.bonus > 0,
+    };
+    crate::kitty::request_panel(crate::kitty::Panel {
+        x: art.x,
+        y: art.y,
+        cols: art.width,
+        rows: art.height,
+        key: scene.key(),
+        draw: Box::new(move |px, w, h| crate::mine_action_art::draw(&scene, w, h, px)),
+    });
+    // Blank cells over the picture so text from the world does not show.
+    let buf = frame.buffer_mut();
+    for y in art.y..art.bottom() {
+        for x in art.x..art.right() {
+            buf[(x, y)].set_char(' ').set_style(Style::default());
+        }
+    }
+    // A word on the last blow, over the picture's top.
+    let word = match (a.done_at, a.blows.last()) {
+        (Some(_), _) => {
+            let mut s = format!("+{} {}", a.ore_count(), m.ore.name);
+            if let Some(g) = a.gem {
+                s.push_str(&format!("  +1 {}", g.name));
+            }
+            Some((s, m.ore.color))
+        }
+        (None, Some(b)) if a.t - b.tick < 14 => Some(match b.hit {
+            Hit::Perfect => ("PERFECT".to_string(), Color::Rgb(255, 225, 140)),
+            Hit::Good => ("crack".to_string(), Color::Rgb(220, 190, 150)),
+            Hit::Jar => ("jarred".to_string(), Color::Rgb(200, 110, 100)),
+        }),
+        _ => None,
+    };
+    if let Some((s, c)) = word {
+        let x = art.x + art.width.saturating_sub(s.chars().count() as u16) / 2;
+        buf.set_stringn(x, art.y + 1, &s, art.width as usize, Style::default().fg(c).add_modifier(Modifier::BOLD));
+    }
+
+    // Side panel.
+    let w = side as usize;
+    let dim = Style::default().fg(crate::theme::MUTE);
+    let val = |s: String, c: Color| Span::styled(s, Style::default().fg(c).add_modifier(Modifier::BOLD));
+    let hard = act::hardness_name(m.ore.tier);
+    let mut lines: Vec<Line> = vec![
+        crate::theme::section("ore"),
+        Line::from(vec![Span::raw("  "), val(m.ore.name.to_uppercase(), m.ore.color), Span::styled(format!("  tier {}", m.ore.tier), dim)]),
+        crate::theme::kv("hardness", val(hard.into(), crate::theme::gauge_color(1.0 - m.ore.tier as f32 / 5.0)), w),
+        crate::theme::kv("value", val(format!("{}v", m.ore.value), Color::Rgb(230, 200, 90)), w),
+        Line::from(""),
+        crate::theme::section("vein"),
+    ];
+    let pips: String = (0..crate::mining::MAX_CHARGES).map(|i| if i < m.left { '◆' } else { '◇' }).collect();
+    lines.push(crate::theme::kv("richness", val(pips, m.ore.color), w));
+    lines.push(crate::theme::kv("remaining", val(format!("{} of {}", m.left, crate::mining::MAX_CHARGES), Color::Gray), w));
+    let mut bar = vec![Span::raw("  "), Span::styled("depth ", dim)];
+    bar.extend(crate::theme::meter(a.frac(), w.saturating_sub(10), m.ore.color));
+    lines.push(Line::from(bar));
+    lines.push(Line::from(""));
+    lines.push(crate::theme::section("yield"));
+    lines.push(crate::theme::kv("expected", val(format!("{} {}", a.ore_count(), m.ore.name), m.ore.color), w));
+    let more = act::BONUS_PERFECTS.saturating_sub(a.perfects);
+    let bonus = if a.bonus > 0 || more == 0 { "+1 earned".to_string() } else { format!("{more} perfect to go") };
+    lines.push(crate::theme::kv("bonus ore", val(bonus, Color::Rgb(255, 225, 140)), w));
+    lines.push(crate::theme::kv("gem chance", val(format!("{:.0}%/perfect", act::GEM_CHANCE * 100.0), Color::Rgb(180, 160, 220)), w));
+    lines.push(crate::theme::kv("xp", val(format!("~{}", m.xp), Color::LightGreen), w));
+    lines.push(Line::from(""));
+    lines.push(crate::theme::section("tool"));
+    lines.push(crate::theme::kv(pick_name(a.pick_tier), val(format!("T{}", a.pick_tier), Color::Gray), w));
+    lines.push(crate::theme::kv("mining lvl", val(a.level.to_string(), Color::Gray), w));
+    lines.push(crate::theme::kv("window", val(format!("{:.0}%", a.window * 200.0), Color::Gray), w));
+    lines.push(crate::theme::kv("swing", val(format!("{:.2}/s", a.speed), Color::Gray), w));
+    lines.push(Line::from(""));
+    lines.push(crate::theme::section("strikes"));
+    lines.push(Line::from(vec![
+        Span::raw("  "),
+        val(format!("{} perfect", a.perfects), Color::Rgb(255, 225, 140)),
+        Span::styled("  ", dim),
+        val(format!("{} jarred", a.jars), Color::Rgb(200, 110, 100)),
+    ]));
+    if a.combo > 1 {
+        lines.push(Line::from(vec![Span::raw("  "), val(format!("streak x{}", a.combo), Color::Rgb(240, 170, 90))]));
+    }
+    let used = lines.len() as u16;
+    if panel.height > used + 2 {
+        for _ in 0..panel.height - used - 2 {
+            lines.push(Line::from(""));
+        }
+        let hint = if a.done_at.is_some() {
+            Line::from(vec![crate::theme::key("any"), Span::styled(" close", dim)])
+        } else {
+            Line::from(vec![crate::theme::key("space"), Span::styled(" strike on the glow  ", dim), crate::theme::key("esc")])
+        };
+        lines.push(hint);
+    }
+    frame.render_widget(Paragraph::new(lines), panel);
+}
