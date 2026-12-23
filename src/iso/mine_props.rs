@@ -307,6 +307,14 @@ fn pick<T: Copy>(r: f32, table: &[(T, f32)]) -> Option<T> {
 
 /// One cell's props. Pure in the grid and the seed.
 fn plan_cell(g: &Grid, x: i32, y: i32, seed: u32) -> Cell {
+    let mut c = place(g, x, y, seed);
+    if c.item.is_none() {
+        c.side = 0;
+    }
+    c
+}
+
+fn place(g: &Grid, x: i32, y: i32, seed: u32) -> Cell {
     use Item::*;
     let t = g.at(x, y);
     let mut c = Cell::default();
