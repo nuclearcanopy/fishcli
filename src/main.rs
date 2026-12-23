@@ -59,6 +59,7 @@ mod quest;
 mod roads;
 mod rod;
 mod save;
+mod skill_art;
 mod skill_tree;
 mod spike;
 mod stats;
@@ -721,6 +722,8 @@ fn run(terminal: &mut ratatui::DefaultTerminal) -> Result<()> {
                 // The cursor follows the mouse at once.
                 paint_hover(&app, shown, &spans, &mut last_cursor);
             }
+            // A menu's own picture goes over its popup, after any clear.
+            kitty::flush_panel();
             dirty = false;
         }
 

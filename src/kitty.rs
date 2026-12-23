@@ -43,6 +43,8 @@ const IMAGE_ID: u32 = 7731;
 const CURSOR_ID: u32 = 7799;
 /// The indoor focus outline's, over the world too.
 const FOCUS_ID: u32 = 7798;
+/// A menu's own picture (the skill tree), over its popup.
+const PANEL_ID: u32 = 7797;
 
 /// Whether the terminal can show the world. Checked once at startup: the
 /// overworld exists only as a bitmap, so without the protocol there is no
@@ -493,8 +495,77 @@ fn sprite_file(id: u32, px: &[u8]) -> Option<String> {
     Some(path)
 }
 
+/// A picture a menu wants under its text: cell rect, a key that changes
+/// whenever the picture would, and the painter (RGBA, pixel w, pixel h).
+pub struct Panel {
+    pub x: u16,
+    pub y: u16,
+    pub cols: u16,
+    pub rows: u16,
+    pub key: u64,
+    pub draw: Box<dyn FnOnce(&mut [u8], i32, i32) + Send>,
+}
+
+static PANEL: std::sync::Mutex<Option<Panel>> = std::sync::Mutex::new(None);
+/// Key of the panel on screen, 0 for none.
+static PANEL_SHOWN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Ask for `p` to be shown after this frame's text; a frame that asks
+/// for nothing takes the last one down.
+pub fn request_panel(p: Panel) {
+    if let Ok(mut g) = PANEL.lock() {
+        *g = Some(p);
+    }
+}
+
+/// Put up (or take down) the panel the last composed frame asked for.
+/// Redraws only when its key changed. Called after `terminal.draw`.
+pub fn flush_panel() {
+    use std::sync::atomic::Ordering;
+    let want = PANEL.lock().ok().and_then(|mut g| g.take());
+    let shown = PANEL_SHOWN.load(Ordering::Relaxed);
+    let Some(p) = want else {
+        if shown != 0 {
+            PANEL_SHOWN.store(0, Ordering::Relaxed);
+            let mut stdout = std::io::stdout();
+            let _ = write!(stdout, "\x1b_Ga=d,d=I,i={PANEL_ID},q=2\x1b\\");
+            let _ = stdout.flush();
+        }
+        return;
+    };
+    let (cw, ch) = cell_px();
+    let key = p.key ^ ((p.x as u64) << 48 | (p.y as u64) << 32 | (p.cols as u64) << 16 | p.rows as u64);
+    let key = key ^ ((cw as u64) << 40) ^ ((ch as u64) << 20) | 1;
+    if key == shown || cw <= 0 || ch <= 0 || p.cols == 0 || p.rows == 0 {
+        return;
+    }
+    let (w, h) = (p.cols as i32 * cw, p.rows as i32 * ch);
+    let mut px = vec![0u8; (w * h * 4) as usize];
+    (p.draw)(&mut px, w, h);
+    let Some(path) = sprite_file(PANEL_ID, &px) else {
+        return;
+    };
+    PANEL_SHOWN.store(key, Ordering::Relaxed);
+    let mut out = String::with_capacity(256);
+    out.push_str("\x1b7");
+    out.push_str(&format!("\x1b[{};{}H", p.y + 1, p.x + 1));
+    out.push_str(&format!(
+        "\x1b_Ga=T,f=32,s={w},v={h},i={PANEL_ID},t=f,c={},r={},z=-1,C=1,q=2{};{}\x1b\\",
+        p.cols,
+        p.rows,
+        transient(),
+        b64(path.as_bytes())
+    ));
+    out.push_str("\x1b8");
+    let mut stdout = std::io::stdout();
+    let _ = stdout.write_all(out.as_bytes());
+    let _ = stdout.flush();
+}
+
 pub fn clear() {
     let mut out = String::new();
+    out.push_str(&format!("\x1b_Ga=d,d=I,i={PANEL_ID},q=2\x1b\\"));
+    PANEL_SHOWN.store(0, std::sync::atomic::Ordering::Relaxed);
     for k in 0..64u32 {
         out.push_str(&format!("\x1b_Ga=d,d=I,i={},q=2\x1b\\", IMAGE_ID + k));
     }
@@ -503,4 +574,10 @@ pub fn clear() {
     let mut stdout = std::io::stdout();
     let _ = stdout.write_all(out.as_bytes());
     let _ = stdout.flush();
+}
+
+/// The panel the last render asked for, taken (tests and stills).
+#[cfg(test)]
+pub fn take_panel() -> Option<Panel> {
+    PANEL.lock().ok().and_then(|mut g| g.take())
 }
