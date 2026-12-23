@@ -261,6 +261,9 @@ struct TileWin {
     sbase: Vec<SBase>,
     /// Where the waterline runs and how the land meets it: see `shore`.
     shore: shore::Field,
+    /// Frozen water per tile (`world::ice_water_at`), for `ice_season`.
+    ice: Vec<bool>,
+    ice_season: Option<crate::gametime::Season>,
 }
 
 /// The static half of a scatter spot, kept with the tile window and
@@ -10299,6 +10302,8 @@ pub fn render_into(
         vbase: ref mut wvbase,
         sbase: ref mut wsbase,
         shore: ref mut wshore,
+        ice: ref mut wice,
+        ice_season: ref mut wice_season,
         ..
     } = win;
     if fresh {
@@ -10469,11 +10474,27 @@ pub fn render_into(
         wshore.build(span, player, hgt, tiles, running, col);
     }
     let dist: &[f32] = wdist;
+    // Frozen lakes: rebuilt with the window or when the season turns.
+    let ice_fresh = fresh || *wice_season != Some(world.season);
+    if ice_fresh {
+        *wice_season = Some(world.season);
+        wice.clear();
+        wice.resize(n, false);
+        if world.dim == Dimension::Surface {
+            wice.par_iter_mut().enumerate().for_each(|(k, v)| {
+                let (wx, wy) = (player.0 - radius + (k % span) as i32, player.1 - radius + (k / span) as i32);
+                *v = tiles[k] == Tile::Water && crate::world::ice_water_at(wx, wy, world.seed, world.season);
+            });
+        }
+    }
+    let ice: &[bool] = wice;
     let field: &shore::Field = wshore;
     // Distance offshore at a local point, measured from the smoothed
     // waterline. Offset by the half tile the old tile-centre measure
     // carried, so the surf zone keeps its tuning.
     let shore = |fx: f32, fz: f32| -> f32 { (field.at(fx, fz).sd + 0.5).clamp(0.0, DMAX) };
+    // Frozen water at a local point: its water tile is iced over.
+    let iced = |fx: f32, fz: f32| -> bool { ice[field.water_tile(fx, fz)] };
 
     // How exposed each tile is to the swell, from the gradient of the
     // distance field: it points away from land, so dotting it with the
@@ -11232,7 +11253,8 @@ pub fn render_into(
         let wxf = player.0 as f32 + lx;
         let wzf = player.1 as f32 + lz;
         let dryv = 1.0 - wet;
-        if wet < 0.001 {
+        // Ice lies flat at the water level.
+        if wet < 0.001 || iced(lx, lz) {
             return land * dryv;
         }
         let sd = shore(lx, lz);
@@ -11685,8 +11707,8 @@ pub fn render_into(
 
             if sd < 7.0 {
                 let w = w0;
-                // A sheltered shore gets a wet line, not breakers.
-                let wetgate = wetgate * strength.min(1.2);
+                // A sheltered shore gets a wet line, not breakers; ice none.
+                let wetgate = if iced(lmx, lmz) { 0.0 } else { wetgate * strength.min(1.2) };
                 // Three things make white water, and they peak in different
                 // places, which is what gives the shore a front-to-back
                 // structure instead of one uniform fringe:
@@ -11710,30 +11732,46 @@ pub fn render_into(
                 }
             }
         }
-        // ---- tundra ice ---------------------------------------------
+        // ---- ice -----------------------------------------------------
         //
-        // Still water in the tundra freezes from the bank outward: a
-        // ragged shelf of ice round a lake, and a small pond iced over
-        // nearly to the middle. Rivers keep running and the sea is left
-        // alone.
-        if wetgate > 0.01 && mz < 4.0 && world.dim == Dimension::Surface {
-            let cold = bfx(mx, mz).cold;
-            if cold > 0.01 && !flow[field.water_tile(lmx, lmz)].river() {
-                let reach = 0.8 + 3.2 * fbm(mx * 0.22, mz * 0.22, 0x7D41, 2);
-                let ice = smoothab(reach + 0.35, reach - 0.35, sd) * cold * wetgate;
-                if ice > 0.01 {
-                    // Clear black ice in places, white where snow has
-                    // drifted onto it, and the odd plate a shade apart.
-                    let tone = fbm(mx * 0.7, mz * 0.7, 0x7D42, 2);
-                    let clear = smoothab(0.40, 0.28, tone);
-                    let dust = smoothab(0.58, 0.72, tone);
-                    let mut ic = [0.56, 0.66, 0.74];
-                    for k in 0..3 {
-                        ic[k] += ([0.24, 0.34, 0.42][k] - ic[k]) * clear;
-                        ic[k] += ([0.74, 0.78, 0.84][k] - ic[k]) * dust;
-                        ic[k] *= 0.95 + 0.10 * n2;
-                        cc[k] += (ic[k] - cc[k]) * ice;
-                    }
+        // A frozen lake (`world::ice_water_at`) is iced to the bank: clear
+        // black ice, snow drifted on in streaks along the wind, cracks,
+        // and thin ice at the bank with the water showing through. Tundra
+        // rivers keep running under a ragged shelf along their banks, and
+        // the sea is left alone.
+        if wetgate > 0.01 && world.dim == Dimension::Surface {
+            let frozen = if iced(lmx, lmz) { 1.0 } else { 0.0 };
+            let ice = if frozen > 0.0 {
+                1.0
+            } else if mz < 4.0 {
+                let cold = bfx(mx, mz).cold;
+                if cold > 0.01 {
+                    let river = flow[field.water_tile(lmx, lmz)].river();
+                    let f = fbm(mx * 0.22, mz * 0.22, 0x7D41, 2);
+                    let reach = if river { 0.2 + 0.8 * f } else { 0.8 + 3.2 * f };
+                    smoothab(reach + 0.35, reach - 0.35, sd) * cold
+                } else {
+                    0.0
+                }
+            } else {
+                0.0
+            };
+            if ice > 0.01 {
+                let tone = fbm(mx * 0.7, mz * 0.7, 0x7D42, 2);
+                let clear = smoothab(0.40, 0.28, tone);
+                let dust = smoothab(0.58, 0.72, tone);
+                let (u, v) = (mx * 0.80 + mz * 0.60, mz * 0.80 - mx * 0.60);
+                let drift = smoothab(0.50, 0.68, fbm(u * 0.32, v * 0.09, 0x7D43, 2)) * frozen;
+                let crack = smoothab(0.045, 0.0, (fbm(mx * 0.8, mz * 0.8, 0x7D44, 2) - 0.5).abs()) * frozen;
+                let thin = smoothab(1.4, 0.4, sd) * frozen * 0.40;
+                let mut ic = [0.58, 0.68, 0.77];
+                for k in 0..3 {
+                    ic[k] += ([0.24, 0.34, 0.42][k] - ic[k]) * clear * (1.0 - drift);
+                    ic[k] += ([0.74, 0.78, 0.84][k] - ic[k]) * dust;
+                    ic[k] += ([0.90, 0.93, 0.96][k] - ic[k]) * drift;
+                    ic[k] += ([0.30, 0.40, 0.48][k] - ic[k]) * crack * (1.0 - drift) * 0.7;
+                    ic[k] *= 0.95 + 0.10 * n2;
+                    cc[k] += (ic[k] - cc[k]) * ice * (1.0 - thin);
                 }
             }
         }
@@ -11990,7 +12028,7 @@ pub fn render_into(
                 dx * dx + dz * dz < v.r * v.r
             })
         };
-        let foam = sd < 5.0 || in_vortex();
+        let foam = (sd < 5.0 || in_vortex()) && !iced(fx, fz);
         if !(stone || bush || tuft || tk != 0 || foam) {
             return;
         }
@@ -12294,8 +12332,9 @@ pub fn render_into(
         tiles,
         flow,
         dist,
+        ice,
         at: &at,
-        fresh,
+        fresh: fresh || ice_fresh,
     };
     let surface = world.dim == Dimension::Surface;
     let shakes = if surface { fauna::plan(&fenv) } else { Vec::new() };

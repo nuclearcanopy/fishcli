@@ -35,6 +35,8 @@ pub(super) struct Env<'a> {
     pub flow: &'a [HTile],
     /// Distance to dry land per tile, as `render_into` keeps it.
     pub dist: &'a [f32],
+    /// Frozen water per tile: nothing swims or floats on it.
+    pub ice: &'a [bool],
     pub at: &'a dyn Fn(i32, i32) -> usize,
     /// The tile window was rebuilt this frame.
     pub fresh: bool,
@@ -280,7 +282,7 @@ fn build(env: &Env, s: &mut Sites) {
             let tl = env.tiles[k];
             let (wx, wy) = (px + dx, py + dy);
             match tl {
-                Tile::Water => {
+                Tile::Water if !env.ice[k] => {
                     let f = &env.flow[k];
                     let d = env.dist[k];
                     if f.river() {
@@ -409,7 +411,7 @@ fn build(env: &Env, s: &mut Sites) {
     // Shoals and ducks on still water with room to circle.
     let open = |wx: i32, wy: i32, need: f32| -> Option<f32> {
         let k = (env.at)(wx - px, wy - py);
-        (still_water(env.tiles[k], &env.flow[k], wy) && env.dist[k] >= need).then_some(env.dist[k])
+        (still_water(env.tiles[k], &env.flow[k], wy) && !env.ice[k] && env.dist[k] >= need).then_some(env.dist[k])
     };
     cells(7, &mut |cx, cy| {
         let (wx, wy) = pick(cx, cy, 7, 0x5A01);
@@ -621,7 +623,7 @@ fn perch_at(env: &Env, wx: i32, wy: i32, h: u32) -> Option<Flock> {
                 None
             }
         }
-        Tile::Water if roll < 30 && env.dist[k] <= 1.0 && wy < 5 => {
+        Tile::Water if roll < 30 && env.dist[k] <= 1.0 && wy < 5 && !env.ice[k] => {
             // Wading depth: right at the bank, where the shallows are.
             let bm = biome();
             if matches!(bm, Biome::Desert | Biome::Tundra) {
