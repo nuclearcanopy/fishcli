@@ -225,15 +225,31 @@ impl App {
         }
     }
 
-    /// FARMS MERGE: crops are looked up here and only here. Until the
-    /// farms agent's crop items land they are loose `Plant` items of the
-    /// same name, which the village pantry sells as a stopgap.
-    fn crop_have(&self, id: &str) -> u32 {
-        self.item_count(id)
+    /// Crops are looked up here and only here: the `crop:<id>` stack a
+    /// crop store or the pantry put in the pack (`crate::crops`), and any
+    /// loose item of the same name an older save bought.
+    pub(crate) fn crop_have(&self, id: &str) -> u32 {
+        self.player.bait.count(&crate::crops::bait_id(id)) + self.item_count(id)
     }
 
-    fn crop_take(&mut self, id: &str, n: u32) {
-        self.take_items(id, n);
+    /// Takes from the crop stack first, then the loose items.
+    pub(crate) fn crop_take(&mut self, id: &str, n: u32) {
+        let bid = crate::crops::bait_id(id);
+        let from_stack = n.min(self.player.bait.count(&bid));
+        if from_stack > 0 {
+            if let Some(s) = self.player.bait.stock.get_mut(&bid) {
+                *s -= from_stack;
+                if *s == 0 {
+                    self.player.bait.stock.remove(&bid);
+                }
+            }
+            if self.player.bait.count(&bid) == 0 && self.player.bait.active.as_deref() == Some(bid.as_str()) {
+                self.player.bait.active = None;
+            }
+        }
+        if n > from_stack {
+            self.take_items(id, n - from_stack);
+        }
     }
 
     fn ing_have(&self, i: &Ing) -> u32 {
@@ -518,7 +534,7 @@ impl App {
                     v.push(Row {
                         text: format!("{:<14} {price}$V   (have {})", i.name, self.ing_have(i)),
                         note: match i.src {
-                            Src::Crop { .. } => "Brought in from far-off farms, priced to match. Enter buys one, B buys five.".into(),
+                            Src::Crop { .. } => "Brought in from far-off farms, at two to four times a crop store's price. Enter buys one, B buys five.".into(),
                             _ => "A pantry staple. Enter buys one, B buys five.".into(),
                         },
                         ok: self.player.valu >= price,
@@ -684,7 +700,11 @@ impl App {
                         break;
                     }
                     self.player.valu -= price;
-                    self.player.items.push(food_item(i.name, "From a village pantry."));
+                    if matches!(i.src, Src::Crop { .. }) {
+                        self.player.bait.add(&crate::crops::bait_id(i.id), 1);
+                    } else {
+                        self.player.items.push(food_item(i.name, "From a village pantry."));
+                    }
                     got += 1;
                 }
                 if got == 0 {
@@ -1540,6 +1560,10 @@ impl crate::camp::Ground for AppGround<'_> {
     fn occupied(&self, x: i32, y: i32) -> bool {
         self.0.person_at(x, y).is_some() || self.0.find_at(x, y).is_some()
     }
+    /// A farm's fields, yard, fence, track and crop store.
+    fn farm(&self, x: i32, y: i32) -> bool {
+        crate::farms::farms_near(x, y, self.0.world.seed).any(|f| f.claims(x, y, 0))
+    }
 }
 
 #[cfg(test)]
@@ -1611,6 +1635,58 @@ mod tests {
         assert_eq!(a.ing_have(i), 2);
         a.ing_take(i, 1);
         assert_eq!(a.player.inventory[0].name, hi.name);
+    }
+
+    #[test]
+    fn store_crops_cook_and_the_pantry_sells_the_same_stack() {
+        let mut a = app();
+        let potato = cooking::ing_by("potato").unwrap();
+        a.player.bait.add(&crate::crops::bait_id("potato"), 2);
+        // A loose potato from an older save counts as well.
+        a.player.items.push(food_item("potato", "old"));
+        assert_eq!(a.ing_have(potato), 3);
+        a.ing_take(potato, 2);
+        assert_eq!(a.player.bait.count(&crate::crops::bait_id("potato")), 0);
+        assert_eq!(a.ing_have(potato), 1);
+        // Every crop row is a farm crop, eggs or milk.
+        for i in cooking::INGS.iter().filter(|i| matches!(i.src, Src::Crop { .. })) {
+            assert!(crate::crops::by_id(i.id).is_some() || i.id == crate::crops::EGGS || i.id == crate::crops::MILK, "{}", i.id);
+        }
+        // The pantry puts crops in the same stack, at more than a store's price.
+        a.player.valu = 100;
+        a.camp_act(Act::Buy("potato"), 1);
+        assert_eq!(a.player.bait.count(&crate::crops::bait_id("potato")), 1);
+        let Src::Crop { pantry: Some(p) } = potato.src else { panic!() };
+        assert!(p >= 2 * crate::crops::item_value("potato"));
+    }
+
+    #[test]
+    fn no_camp_on_a_town_farm() {
+        let a = app();
+        let g = AppGround(&a);
+        let farms = crate::farms::farms_in(-700, -500, 0, 0, a.world.seed);
+        assert!(!farms.is_empty());
+        let mut refused = 0;
+        for f in &farms {
+            let (x0, y0, x1, y1) = f.rect;
+            for &(x, y) in [(x0, y0), (x1, y1), ((x0 + x1) / 2, (y0 + y1) / 2), f.store.door, f.track_path[f.track_path.len() / 2]].iter() {
+                assert!(crate::camp::Ground::farm(&g, x, y), "({x},{y})");
+            }
+            // Somewhere on the fields far enough from town that only the
+            // farm stands in the way.
+            for y in (y0 + 2..y1 - 1).step_by(5) {
+                for x in (x0 + 2..x1 - 1).step_by(5) {
+                    if f.tile(x, y) == Some(crate::world::Tile::Field) && !crate::camp::Ground::near_settlement(&g, x, y, crate::camp::SETTLEMENT_MARGIN) {
+                        // A farm path under the footprint is refused as a road first.
+                        let r = crate::camp::check_site(&g, x, y);
+                        assert!(r.is_err(), "({x},{y})");
+                        refused += (r == Err(crate::camp::Refusal::Farm)) as u32;
+                    }
+                }
+            }
+        }
+        assert!(refused > 0);
+        assert!(!crate::camp::Ground::farm(&g, farms[0].bbox.2 + 40, farms[0].bbox.3 + 40));
     }
 
     #[test]

@@ -329,8 +329,8 @@ pub trait Ground {
     fn near_settlement(&self, x: i32, y: i32, margin: i32) -> bool;
     /// A person, a find or anything else that is not terrain.
     fn occupied(&self, x: i32, y: i32) -> bool;
-    /// TODO(farms merge): wire `crate::farms` here so a camp cannot be
-    /// pitched on a town field. Returns false until then.
+    /// A town farm's ground: fields, yard, track or crop store. The app
+    /// answers from `crate::farms`; test grounds have none.
     fn farm(&self, _x: i32, _y: i32) -> bool {
         false
     }

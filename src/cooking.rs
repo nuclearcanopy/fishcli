@@ -33,9 +33,10 @@ pub enum Src {
     Forage,
     /// Bought at a village kitchen's pantry, at this price.
     Staple(u64),
-    /// A farm crop. AWAITING FARMS MERGE: until `crate::farms` lands,
-    /// `pantry` is the stopgap price a village kitchen sells it for
-    /// (None: not sold, so only farms will supply it).
+    /// A farm crop, carried as the `crop:<id>` stack a town's crop
+    /// store hands out (`crate::crops`). `pantry` is what a village
+    /// kitchen also sells it for, at two to four times the store's sale
+    /// value (None: only farms supply it).
     Crop { pantry: Option<u64> },
 }
 
@@ -58,9 +59,9 @@ const fn crop(id: &'static str, rgb: [f32; 3], pantry: Option<u64>) -> Ing {
     Ing { id, name: id, src: Src::Crop { pantry }, rgb, value: 6 }
 }
 
-/// The one table every ingredient is defined in. Crop rows are the
-/// farms agent's crop item names; wire their supply in
-/// `app/camp.rs::crop_have`/`crop_take` at the merge.
+/// The one table every ingredient is defined in. Crop rows are
+/// `crate::crops` ids (plus eggs and milk); their supply is
+/// `app/camp.rs::crop_have`/`crop_take`.
 pub const INGS: &[Ing] = &[
     // fish families
     ing("panfish", "any panfish", Src::Fish(Class::Panfish), [0.78, 0.74, 0.66], 16),
@@ -108,7 +109,7 @@ pub const INGS: &[Ing] = &[
     ing("butter", "butter", Src::Staple(12), [0.98, 0.90, 0.56], 12),
     ing("sugar", "sugar", Src::Staple(8), [0.98, 0.97, 0.95], 8),
     ing("spice mix", "spice mix", Src::Staple(15), [0.74, 0.34, 0.16], 15),
-    // crops: AWAITING FARMS MERGE
+    // crops, ids as in `crate::crops`
     crop("wheat", [0.88, 0.76, 0.42], None),
     crop("barley", [0.84, 0.74, 0.48], None),
     crop("corn", [0.98, 0.84, 0.30], Some(14)),
@@ -124,10 +125,18 @@ pub const INGS: &[Ing] = &[
     crop("lettuce", [0.52, 0.80, 0.36], None),
     crop("peas", [0.46, 0.74, 0.30], None),
     crop("rice", [0.96, 0.95, 0.90], Some(10)),
-    crop("strawberries", [0.92, 0.16, 0.20], None),
+    crop("strawberry", [0.92, 0.16, 0.20], None),
     crop("melon", [0.70, 0.88, 0.46], None),
     crop("pepper", [0.86, 0.18, 0.10], None),
     crop("leek", [0.70, 0.86, 0.56], None),
+    crop("oats", [0.88, 0.82, 0.60], None),
+    crop("rye", [0.62, 0.54, 0.38], None),
+    crop("millet", [0.80, 0.62, 0.30], None),
+    crop("chickpea", [0.86, 0.74, 0.50], None),
+    crop("radish", [0.88, 0.26, 0.32], None),
+    crop("garlic", [0.92, 0.90, 0.84], None),
+    crop("kale", [0.24, 0.40, 0.30], None),
+    crop("sunflower", [0.36, 0.30, 0.22], None),
     crop("eggs", [0.98, 0.86, 0.40], Some(16)),
     crop("milk", [0.98, 0.98, 0.96], Some(12)),
 ];
@@ -367,6 +376,10 @@ pub const RECIPES: &[Recipe] = &[
     r!("pumpkin-pie", "Pumpkin Pie", 4, ["pumpkin" => 1, "flour" => 1, "sugar" => 1, "eggs" => 1], [Mash, Knead, Bake], "wood", 12.0, 3.0, 70.0, "Spiced and set, with a crust that needed patience."),
     r!("stuffed-trophy", "Stuffed Trophy Bake", 4, ["trophy" => 1, "wild herbs" => 1, "onion" => 1, "butter" => 1], [Chop(4), Season, Bake], "rare", 14.0, 3.0, 140.0, "Your best catch, stuffed with herbs and baked whole. A feast for one."),
     r!("harbour-pie", "Harbour Pie", 4, ["sea" => 2, "leek" => 1, "flour" => 1, "butter" => 1], [Chop(3), Stir(3), Knead, Bake], "sell", 13.0, 3.0, 110.0, "Sea fish and leek under a crimped lid. Sailors would trade a map for it."),
+    // farm crops, appended so saved cook counts keep their places
+    r!("oat-porridge", "Farmhouse Porridge", 2, ["oats" => 2, "milk" => 1, "honeycomb" => 1], [Pour, Stir(4)], "stamina_regen", 10.0, 1.5, 40.0, "Oats from a town store, stirred until the spoon stands up."),
+    r!("kale-and-garlic", "Kale and Garlic Greens", 3, ["kale" => 2, "garlic" => 1, "cooking oil" => 1], [Chop(3), Flip(1), Season], "chop", 8.0, 2.0, 40.0, "Dark leaves wilted down with a lot of garlic."),
+    r!("rye-loaf", "Rye Loaf", 4, ["rye" => 2, "salt" => 1], [Knead, Bake], "wood", 14.0, 3.0, 55.0, "Dense, sour and dark. It keeps a woodcutter going till dusk."),
 ];
 
 /// The old cookbook's ids by its index, for save migration.

@@ -248,7 +248,7 @@ impl Farm {
     }
 
     /// Does anything of this farm stand within `pad` of `(x, y)`?
-    fn claims(&self, x: i32, y: i32, pad: i32) -> bool {
+    pub fn claims(&self, x: i32, y: i32, pad: i32) -> bool {
         let (bx0, by0, bx1, by1) = self.bbox;
         if x < bx0 - pad || x > bx1 + pad || y < by0 - pad || y > by1 + pad {
             return false;
