@@ -360,6 +360,9 @@ pub(crate) fn table(id: &str) -> Option<Jump> {
         // ---- Other ----
         "m-click" => j!(&[s("a town of 6+ at noon", &[Go(Village(6)), Hour(12.0)])]),
         "m-debug" => j!(&[s("open the debug console", &[Open(Menu::Debug)])]),
+        "fm-find" | "fm-rows" | "fm-day" | "fm-plough" | "fm-water" | "fm-rain" | "fm-hut" | "fm-store" | "fm-join" | "fm-cap" | "fm-lapse" | "fm-cook" | "fm-rough" => {
+            Some(Jump::Nothing("no jump yet: walk out of a town gate to find its farm"))
+        }
         "m-lag" => Some(Jump::Nothing("nothing to set up: play, walk far, quit normally")),
         _ => None,
     }

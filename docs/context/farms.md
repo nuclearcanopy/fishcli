@@ -51,8 +51,6 @@ walls, a farm hut in the yard, a cart track to a gate and a crop store.
 - `farms::life::tests::print_farmer_day` (ignored, `FISHCLI_FARM`) prints
   a day's schedule for picking stills.
 
-## Hooks in shared files (marked `FARM HOOK`)
-- `iso.rs`: `walker_folk` Farmer arm and `work`, object-pass cull and
-  `crops::cell`, walker `crops::gear`, store/hut arms, farm track colour.
-- `wayfarer.rs`: `Walker::chore`, `Kind::Farmer`.
-- `villagers.rs`: villagers keep off fields and farm paths.
+## Hooks in shared files
+See [farms-hooks.md](farms-hooks.md): the figure, the hut interior,
+camping and cooking, and every marked hook.
