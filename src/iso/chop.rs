@@ -1088,7 +1088,7 @@ mod tests {
             }
             println!("{name}: draw {best:.2} ms (best of 8, {w}x{h})");
             png(&format!("{out}-{name}-swing.png"), w, h, &px);
-            if kind == Kind::Broadleaf || kind == Kind::Conifer {
+            {
                 // Wind-up, back cut, and the tree down.
                 let mut c2 = felled(20, kind, 0);
                 c2.cut = c2.work * 0.75;
