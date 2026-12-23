@@ -187,6 +187,15 @@ pub(crate) fn table(id: &str) -> Option<Jump> {
             s("lighthouse, 12:00 (keeper asleep)", &[Go(Build(&[K::Lighthouse], 0, ANY)), Hour(12.0)]),
             s("lighthouse, 21:00 (keeper up)", &[Go(Build(&[K::Lighthouse], 0, ANY)), Hour(21.0)]),
         ]),
+        "in-smithy" => j!(&[
+            s("smithy, 10:00 (smith at the anvil)", &[Go(Build(&[K::Blacksmith], 0, ANY)), Hour(10.0)]),
+            s("smithy, 22:00 (forge glow)", &[Go(Build(&[K::Blacksmith], 0, ANY)), Hour(22.0)]),
+        ]),
+        "in-tavern" => j!(&[
+            s("tavern, 20:00 (full house)", &[Go(Build(&[K::Tavern], 0, ANY)), Hour(20.0)]),
+            s("tavern, 13:00", &[Go(Build(&[K::Tavern], 0, ANY)), Hour(13.0)]),
+        ]),
+        "in-mill" => j!(&[s("mill, 10:00 (miller at the stones)", &[Go(Build(&[K::Mill], 0, ANY)), Hour(10.0)])]),
         "in-house-vary" => j!(&[
             s("cottage, layout 1", &[Go(Layout(K::Cottage, 0)), Hour(12.0), Enter]),
             s("cottage, layout 2", &[Go(Layout(K::Cottage, 1)), Hour(12.0), Enter]),
@@ -230,6 +239,10 @@ pub(crate) fn table(id: &str) -> Option<Jump> {
             s("the nearest shrine", &[Go(Build(&[K::Shrine], 0, ANY)), Hour(12.0)]),
         ]),
         "w-dry" => j!(&[s("a town of 6+", &[Go(Village(6)), Hour(12.0)]), s("outside a hamlet", &[Go(Hamlet), Hour(12.0)])]),
+        "w-fence-join" => j!(&[
+            s("a road bend with its fence, noon", &[Go(Road(Bend::Bend)), Hour(12.0)]),
+            s("a hamlet palisade at dusk (no bright slots)", &[Go(Hamlet), Hour(18.5)]),
+        ]),
         "w-roofs" => j!(&[
             s("an L-house (roof bend), noon", &[Go(Build(&[K::LHouse], 0, ANY)), Hour(12.0)]),
             s("a church, noon", &[Go(Build(&[K::Church], 0, ANY)), Hour(12.0)]),
