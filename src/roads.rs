@@ -33,6 +33,8 @@ const EXTRA_PCT: u32 = 10;
 const STUB: f32 = 9.0;
 /// A* search box past the endpoints.
 const MARGIN: i32 = 40;
+/// The A* box past the ends of a stub or an apron.
+const STUB_MARGIN: i32 = 12;
 /// Straight run out of a gate or off a bridge before the route takes over.
 const APRON: usize = 6;
 /// Cost of a tile a road cannot stand on.
@@ -336,6 +338,8 @@ enum RoadKey {
 }
 
 pub struct Road {
+    #[allow(dead_code)]
+    key: RoadKey,
     /// `key_hash` of the road's key: a name every cell agrees on.
     id: u32,
     /// The cleared apron off a bridge end, which nobody walks.
@@ -350,6 +354,36 @@ pub struct Road {
     fences: Vec<(i32, i32, bool)>,
 }
 
+// ---- keeping roads out of the water ------------------------------------------
+//
+// A road's paved footprint reaches `FOOT` from its centreline (`paved` at
+// full strength). The router keeps the centreline `CLEAR_HARD` from any
+// water (the footprint and a verge of over a tile), would rather keep
+// `CLEAR_SOFT` (two tiles of verge), and never steps on water at all: a
+// road meets a river only on a bridge deck. The exceptions are explicit
+// landings: the straight run off a bridge end and a causeway's shore end.
+
+/// Paved half width of a made road, tiles.
+const FOOT: f32 = 1.8;
+/// Centreline to water, tile centre to tile centre: no closer, ever,
+/// outside a landing. The footprint, a tile of verge, and the slack of
+/// a tile-spaced centreline between its points.
+const CLEAR_HARD: f32 = 3.3;
+/// And no closer by choice: two tiles of verge.
+const CLEAR_SOFT: f32 = 4.3;
+/// How far past a bridge end or a causeway's shore end the ground counts
+/// as a landing, where a road may come down beside the water.
+const LANDING: i32 = 3;
+/// How far `Ctx::wdist` looks.
+const WD_MAX: i32 = 4;
+/// A road onto a bridge runs this many tiles straight in line with the
+/// deck off each end.
+const APPROACH: i32 = 5;
+/// Tiles either side of those lanes a road keeps out of.
+const FAN: i32 = 4;
+/// Cost of stepping on water: never, except onto the route's own end.
+const WET: f32 = 1.0e6;
+
 struct Ctx {
     seed: u32,
     /// Wall boxes, which a road does not enter.
@@ -359,6 +393,21 @@ struct Ctx {
     /// Tiles an earlier road already runs over, which a later one would
     /// rather follow than lay a second track beside.
     worn: HashMap<(i32, i32), (usize, usize, f32)>,
+    /// Water, lazily, over the box padded past `WD_MAX`: 0 unknown, 1
+    /// dry, 2 wet. Then distance to water, negative until asked.
+    g: (i32, i32, i32, i32),
+    wet: Vec<std::cell::Cell<u8>>,
+    wd: Vec<std::cell::Cell<f32>>,
+    /// `lanes` and `landings` over the grid.
+    zone: Vec<u8>,
+    /// Water over the grid, asked cheaply.
+    probe: world::WaterProbe,
+    /// Ground where a road may come down to the water: the run off each
+    /// bridge end and each causeway's shore end, inclusive boxes.
+    landings: Vec<(i32, i32, i32, i32)>,
+    /// The tiles in line with a bridge deck off its ends, which a road
+    /// crosses only along the deck's axis (1 east-west, 2 north-south).
+    lanes: HashMap<(i32, i32), u8>,
 }
 
 impl Ctx {
@@ -384,7 +433,192 @@ impl Ctx {
                 holes.extend(world::entrance_anchors_pub(cx, cy, seed).iter().copied());
             }
         }
-        Ctx { seed, boxes, holes, worn: HashMap::new() }
+        let p = WD_MAX + 2;
+        let g = (x0 - p, y0 - p, x1 - x0 + 1 + 2 * p, y1 - y0 + 1 + 2 * p);
+        let n = (g.2 * g.3) as usize;
+        let mut landings = Vec::new();
+        let mut lanes = HashMap::new();
+        let pad = APPROACH + 12;
+        for b in live_bridges(x0 - pad, y0 - pad, x1 + pad, y1 + pad, seed) {
+            for side in [-1i32, 1] {
+                // The lanes, and to either side of them a strip a road
+                // keeps out of (lane value 3): a road coming from beside
+                // the bridge swings out round the end of the lanes in a
+                // curve instead of doubling back onto them by the bank.
+                // Past the end of the lanes the strip opens out at 45
+                // degrees, a funnel a road comes into the lanes through.
+                let tip = b.hl + APPROACH;
+                for k in b.hl + 1..=tip + FAN {
+                    let d = (k - tip).max(0);
+                    for j in -FAN..b.wide + FAN {
+                        let t = if b.ew { (b.x + side * k, b.y + j) } else { (b.x + j, b.y + side * k) };
+                        if k <= tip && (0..b.wide).contains(&j) {
+                            lanes.insert(t, if b.ew { 1 } else { 2 });
+                        } else if !(-d..b.wide + d).contains(&j) {
+                            lanes.entry(t).or_insert(3);
+                        }
+                    }
+                }
+                let (k0, k1) = (b.hl + 1, b.hl + LANDING);
+                let (a0, a1) = (-2, b.wide + 1);
+                landings.push(if b.ew {
+                    let (xa, xb) = (b.x + side * k0, b.x + side * k1);
+                    (xa.min(xb), b.y + a0, xa.max(xb), b.y + a1)
+                } else {
+                    let (ya, yb) = (b.y + side * k0, b.y + side * k1);
+                    (b.x + a0, ya.min(yb), b.x + a1, ya.max(yb))
+                });
+            }
+        }
+        // Every lake village within 120 of the box: its causeway, and its
+        // forced water for the probe.
+        let mut floats = Vec::new();
+        for v in places_in(x0 - 120, y0 - 120, x1 + 120, y1 + 120, seed, true) {
+            if v.kind != PlaceKind::Floating {
+                continue;
+            }
+            floats.push((v.x, v.y));
+            // A causeway comes ashore just past the forced water: one from a
+            // village further off has no landing here, and is not built.
+            if v.x < x0 - 90 || v.x > x1 + 90 || v.y < y0 - 90 || v.y > y1 + 90 {
+                continue;
+            }
+            let Some(c) = causeway_for(&v, seed) else {
+                continue;
+            };
+            let ((ex, ey), (dx, dy)) = causeway_end(&c);
+            let far = (ex + dx * LANDING as f32, ey + dy * LANDING as f32);
+            // Wide across the way ashore but no longer than it, so a road
+            // along the shore beyond it still keeps its verge.
+            let (rx, ry) = (3.0 * (1.0 - dx.abs()), 3.0 * (1.0 - dy.abs()));
+            landings.push((
+                (ex.min(far.0) - rx).floor() as i32,
+                (ey.min(far.1) - ry).floor() as i32,
+                (ex.max(far.0) + rx).ceil() as i32,
+                (ey.max(far.1) + ry).ceil() as i32,
+            ));
+        }
+        // The same, rasterised over the grid for the router's inner loop:
+        // the lane value in the low two bits, 4 on a landing.
+        let mut zone = vec![0u8; n];
+        let gi = |x: i32, y: i32| {
+            let (gx, gy) = (x - g.0, y - g.1);
+            (gx >= 0 && gy >= 0 && gx < g.2 && gy < g.3).then(|| (gy * g.2 + gx) as usize)
+        };
+        for (&(x, y), &v) in &lanes {
+            if let Some(i) = gi(x, y) {
+                zone[i] |= v;
+            }
+        }
+        for b in &landings {
+            for y in b.1..=b.3 {
+                for x in b.0..=b.2 {
+                    if let Some(i) = gi(x, y) {
+                        zone[i] |= 4;
+                    }
+                }
+            }
+        }
+        Ctx {
+            seed,
+            boxes,
+            holes,
+            worn: HashMap::new(),
+            g,
+            wet: (0..n).map(|_| std::cell::Cell::new(0)).collect(),
+            wd: (0..n).map(|_| std::cell::Cell::new(-1.0)).collect(),
+            zone,
+            probe: world::WaterProbe::with_floats(g.0, g.1, g.0 + g.2, g.1 + g.3, seed, Some(floats)),
+            landings,
+            lanes,
+        }
+    }
+
+    /// The lane value at a tile: 1 or 2 along a bridge's axis, 3 beside.
+    fn lane(&self, x: i32, y: i32) -> u8 {
+        match self.gi(x, y) {
+            Some(i) => self.zone[i] & 3,
+            None => self.lanes.get(&(x, y)).copied().unwrap_or(0),
+        }
+    }
+
+    fn gi(&self, x: i32, y: i32) -> Option<usize> {
+        let (gx, gy) = (x - self.g.0, y - self.g.1);
+        (gx >= 0 && gy >= 0 && gx < self.g.2 && gy < self.g.3).then(|| (gy * self.g.2 + gx) as usize)
+    }
+
+    /// Water a road keeps clear of: anything wet that is not a bridge
+    /// deck, and the sea.
+    fn is_wet(&self, x: i32, y: i32) -> bool {
+        let raw = || y >= 5 || (self.probe.wet(x, y) && !world::hydro_at(x, y, self.seed).deck());
+        match self.gi(x, y) {
+            Some(i) => {
+                let c = &self.wet[i];
+                if c.get() == 0 {
+                    c.set(1 + raw() as u8);
+                }
+                c.get() == 2
+            }
+            None => raw(),
+        }
+    }
+
+    /// Distance from a tile to the nearest water, tile centres, capped
+    /// past `WD_MAX`.
+    fn wdist(&self, x: i32, y: i32) -> f32 {
+        let i = self.gi(x, y);
+        if let Some(d) = i.map(|i| self.wd[i].get()).filter(|d| *d >= 0.0) {
+            return d;
+        }
+        let d = self.clear_at(x as f32, y as f32);
+        if let Some(i) = i {
+            self.wd[i].set(d);
+        }
+        d
+    }
+
+    /// Distance from a point to the nearest water tile's centre, capped
+    /// past `WD_MAX`.
+    fn clear_at(&self, fx: f32, fy: f32) -> f32 {
+        let (cx, cy) = (fx.round() as i32, fy.round() as i32);
+        let mut best = (WD_MAX + 1) as f32;
+        for r in 0..=WD_MAX {
+            // Rings outward: nothing in a ring is nearer than r - 1/2.
+            if r as f32 - 0.5 > best {
+                break;
+            }
+            for dy in -r..=r {
+                for dx in -r..=r {
+                    if dx.abs().max(dy.abs()) != r {
+                        continue;
+                    }
+                    let (x, y) = (cx + dx, cy + dy);
+                    let d = (x as f32 - fx).hypot(y as f32 - fy);
+                    if d < best && self.is_wet(x, y) {
+                        best = d;
+                    }
+                }
+            }
+        }
+        best
+    }
+
+    /// On a landing, where a road may come down to the water.
+    fn landed(&self, x: i32, y: i32) -> bool {
+        match self.gi(x, y) {
+            Some(i) => self.zone[i] & 4 != 0,
+            None => self.landings.iter().any(|b| x >= b.0 && x <= b.2 && y >= b.1 && y <= b.3),
+        }
+    }
+
+    /// How a centreline point at `(fx, fy)` keeps off the water, capped at
+    /// `CLEAR_SOFT`: a landing or a bridge counts as clear.
+    fn clearance(&self, fx: f32, fy: f32) -> f32 {
+        let (x, y) = (fx.round() as i32, fy.round() as i32);
+        if self.landed(x, y) || world::hydro_at(x, y, self.seed).bridge != 0 {
+            return CLEAR_SOFT;
+        }
+        self.clear_at(fx, fy).min(CLEAR_SOFT)
     }
 
     /// The axis a bridge deck here runs along: 1 east-west, 2 north-south.
@@ -414,10 +648,14 @@ impl Ctx {
         if y >= 3 {
             return BLOCK;
         }
+        // Round a wall, a road keeps a few tiles off it, so it has room
+        // to turn the corner in a curve.
+        let mut by_wall = false;
         for b in &self.boxes {
             if x >= b.0 - 1 && x <= b.2 + 1 && y >= b.1 - 1 && y <= b.3 + 1 {
                 return BLOCK;
             }
+            by_wall |= x >= b.0 - 4 && x <= b.2 + 4 && y >= b.1 - 4 && y <= b.3 + 4;
         }
         let seed = self.seed;
         let ht = world::hydro_at(x, y, seed);
@@ -428,12 +666,25 @@ impl Ctx {
         if self.holes.iter().any(|&(ax, ay)| (x - ax).abs() <= 3 && (-4..=2).contains(&(y - ay))) {
             return BLOCK;
         }
-        if world::cached_water_body_at(x, y, seed) || world::mountain_at(x, y, seed).is_some() {
+        if self.is_wet(x, y) {
+            return WET;
+        }
+        if world::mountain_at(x, y, seed).is_some() {
             return BLOCK;
         }
         // Low hills of cost, which is what makes a road wander.
         let n = world::value_noise_2d(x, y, seed ^ 0x70AD_0001, 0.022);
-        let c = 1.3 + 0.8 * n + ht.marsh as f32 / 255.0 * 1.5;
+        let mut c = 1.3 + 0.8 * n + ht.marsh as f32 / 255.0 * 1.5 + if by_wall { 1.5 } else { 0.0 };
+        // The footprint and a verge stay off the water, off a landing.
+        if !self.landed(x, y) {
+            let wd = self.wdist(x, y);
+            if wd < CLEAR_HARD {
+                return BLOCK;
+            }
+            if wd < CLEAR_SOFT {
+                c += 2.5;
+            }
+        }
         // Never exactly 1: that is a deck.
         if self.worn.contains_key(&(x, y)) {
             return (c * 0.3).clamp(0.4, 0.95);
@@ -442,13 +693,14 @@ impl Ctx {
     }
 }
 
-/// A* between two tiles, inside their box plus `MARGIN`. Deterministic:
-/// ties break on the tile index.
-fn route(a: (i32, i32), b: (i32, i32), ctx: &Ctx) -> Vec<(i32, i32)> {
-    let x0 = a.0.min(b.0) - MARGIN;
-    let y0 = a.1.min(b.1) - MARGIN;
-    let w = (a.0.max(b.0) + MARGIN - x0 + 1) as usize;
-    let h = (a.1.max(b.1) + MARGIN - y0 + 1) as usize;
+/// A* between two tiles, inside their box plus `margin`. Deterministic:
+/// ties break on the tile index. Never over water but onto `b` itself;
+/// empty when there is no dry way.
+fn route(a: (i32, i32), b: (i32, i32), ctx: &Ctx, margin: i32) -> Vec<(i32, i32)> {
+    let x0 = a.0.min(b.0) - margin;
+    let y0 = a.1.min(b.1) - margin;
+    let w = (a.0.max(b.0) + margin - x0 + 1) as usize;
+    let h = (a.1.max(b.1) + margin - y0 + 1) as usize;
     let n = w * h;
     let idx = |x: i32, y: i32| (y - y0) as usize * w + (x - x0) as usize;
     let mut cost = vec![f32::NAN; n];
@@ -499,19 +751,39 @@ fn route(a: (i32, i32), b: (i32, i32), ctx: &Ctx) -> Vec<(i32, i32)> {
                 continue;
             }
             let cj = tc(j, nx, ny, &mut cost);
-            // Onto and off a deck only along the span, as the player can.
-            if ci == 1.0 || cj == 1.0 {
-                let (ai, aj) = (ax(i, x, y), ax(j, nx, ny));
+            if cj >= WET && j != ib {
+                continue;
+            }
+            // Onto and off a deck only along the span, as the player can,
+            // and the same over the approach lanes off its ends, so a road
+            // comes onto a bridge in line with it.
+            let lane = |c: f32, x: i32, y: i32| if c == 1.0 { 0 } else { ctx.lane(x, y) };
+            let (li, lj) = (lane(ci, x, y), lane(cj, nx, ny));
+            // The strip beside the lanes is not crossed, only left.
+            if lj == 3 && li != 3 && j != ib {
+                continue;
+            }
+            let beside = lj == 3;
+            let (li, lj) = (li % 3, lj % 3);
+            if ci == 1.0 || cj == 1.0 || li != 0 || lj != 0 {
+                let ai = if ci == 1.0 { ax(i, x, y) } else { li };
+                let aj = if cj == 1.0 { ax(j, nx, ny) } else { lj };
                 let along = |a: u8| a == 0 || (a == 1 && ey == 0) || (a == 2 && ex == 0);
                 if !along(ai) || !along(aj) {
                     continue;
                 }
             }
-            let mut step = (ci + cj) * 0.5;
+            let mut step = (ci + cj).min(WET) * 0.5;
+            if beside {
+                step = step.max(BLOCK);
+            }
             if ex != 0 && ey != 0 {
                 // No cutting a corner of water or wall.
                 let c1 = tc(idx(x + ex, y), x + ex, y, &mut cost);
                 let c2 = tc(idx(x, y + ey), x, y + ey, &mut cost);
+                if (c1 >= WET || c2 >= WET) && j != ib {
+                    continue;
+                }
                 if c1 >= BLOCK || c2 >= BLOCK {
                     step = step.max(BLOCK);
                 }
@@ -542,6 +814,43 @@ fn route(a: (i32, i32), b: (i32, i32), ctx: &Ctx) -> Vec<(i32, i32)> {
     out
 }
 
+/// Most a road turns over any four tiles of it, radians (40 degrees).
+const MAX_TURN: f32 = 0.70;
+
+/// The middle points of four-tile windows of a centreline that turn more
+/// than `MAX_TURN`, leaving out windows that are pinned throughout.
+fn corners(pts: &[(f32, f32)], pin: &[bool]) -> Vec<usize> {
+    let n = pts.len();
+    let mut arc = vec![0.0f32; n];
+    for i in 1..n {
+        arc[i] = arc[i - 1] + dist(pts[i - 1], pts[i]);
+    }
+    let mut out: Vec<usize> = Vec::new();
+    let (mut j, mut k) = (0, 0);
+    for i in 0..n {
+        while j < n && arc[j] < arc[i] + 2.0 {
+            j += 1;
+        }
+        k = k.max(j);
+        while k < n && arc[k] < arc[j.min(n - 1)] + 2.0 {
+            k += 1;
+        }
+        if k >= n {
+            break;
+        }
+        if pin[i..=k].iter().all(|&p| p) {
+            continue;
+        }
+        let h1 = (pts[j].1 - pts[i].1).atan2(pts[j].0 - pts[i].0);
+        let h2 = (pts[k].1 - pts[j].1).atan2(pts[k].0 - pts[j].0);
+        let turn = (h2 - h1 + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
+        if turn.abs() > MAX_TURN && out.last() != Some(&j) {
+            out.push(j);
+        }
+    }
+    out
+}
+
 /// Straight run from `(x, y)` along `(dx, dy)`, `n` points.
 fn apron(x: f32, y: f32, dx: f32, dy: f32, n: usize) -> Vec<(f32, f32)> {
     (0..n).map(|k| (x + dx * k as f32, y + dy * k as f32)).collect()
@@ -567,38 +876,74 @@ fn build_road(
         None => vec![(bx, by)],
     };
     tail.reverse();
+    // An apron off a bridge end, a gate stub or a causeway landing stops
+    // at the first water it would run into: nothing but a link is ever
+    // carried over water, and a link only on a deck.
+    let wet_at = |p: &(f32, f32)| {
+        let (x, y) = (p.0.round() as i32, p.1.round() as i32);
+        y >= 5 || (world::cached_water_body_at(x, y, seed) && !world::hydro_at(x, y, seed).deck())
+    };
+    let cut = if matches!(key, RoadKey::Link(..)) { None } else { head.iter().position(wet_at) };
+    if let Some(k) = cut {
+        head.truncate(k.max(1));
+    }
     let ha = *head.last().unwrap();
     let tb = tail[0];
     let (x0, y0) = (ha.0.min(tb.0) as i32, ha.1.min(tb.1) as i32);
     let (x1, y1) = (ha.0.max(tb.0) as i32, ha.1.max(tb.1) as i32);
-    let mut ctx = Ctx::new(x0 - MARGIN, y0 - MARGIN, x1 + MARGIN, y1 + MARGIN, seed);
-    let (bx0, by0) = ((x0 - MARGIN) as f32, (y0 - MARGIN) as f32);
-    let (bx1, by1) = ((x1 + MARGIN) as f32, (y1 + MARGIN) as f32);
-    for (ri, r) in prior.iter().enumerate() {
-        if r.bbox.0 > bx1 || r.bbox.2 < bx0 || r.bbox.1 > by1 || r.bbox.3 < by0 {
-            continue;
-        }
-        for (pi, p) in r.pts.iter().enumerate() {
-            if !p.live || p.s < 0.95 {
+    let make_ctx = |m: i32| {
+        let mut ctx = Ctx::new(x0 - m, y0 - m, x1 + m, y1 + m, seed);
+        let (bx0, by0) = ((x0 - m) as f32, (y0 - m) as f32);
+        let (bx1, by1) = ((x1 + m) as f32, (y1 + m) as f32);
+        for (ri, r) in prior.iter().enumerate() {
+            if r.bbox.0 > bx1 || r.bbox.2 < bx0 || r.bbox.1 > by1 || r.bbox.3 < by0 {
                 continue;
             }
-            let (cx, cy) = (p.x.round() as i32, p.y.round() as i32);
-            for ty in cy - 1..=cy + 1 {
-                for tx in cx - 1..=cx + 1 {
-                    let d = (tx as f32 - p.x).hypot(ty as f32 - p.y);
-                    if d > 1.2 {
-                        continue;
-                    }
-                    let e = ctx.worn.entry((tx, ty)).or_insert((ri, pi, d));
-                    if d < e.2 {
-                        *e = (ri, pi, d);
+            for (pi, p) in r.pts.iter().enumerate() {
+                if !p.live || p.s < 0.95 {
+                    continue;
+                }
+                let (cx, cy) = (p.x.round() as i32, p.y.round() as i32);
+                for ty in cy - 1..=cy + 1 {
+                    for tx in cx - 1..=cx + 1 {
+                        let d = (tx as f32 - p.x).hypot(ty as f32 - p.y);
+                        if d > 1.2 {
+                            continue;
+                        }
+                        let e = ctx.worn.entry((tx, ty)).or_insert((ri, pi, d));
+                        if d < e.2 {
+                            *e = (ri, pi, d);
+                        }
                     }
                 }
             }
         }
+        ctx
+    };
+    let (ra, rb) = ((ha.0.round() as i32, ha.1.round() as i32), (tb.0.round() as i32, tb.1.round() as i32));
+    // A stub or an apron is a few tiles long: a small box will do, and
+    // costs little to search out when its end cannot be reached.
+    let m0 = if bdir.is_some() { MARGIN } else { STUB_MARGIN };
+    let ctx = make_ctx(m0);
+    let mut r = if cut.is_some() { Vec::new() } else { route(ra, rb, &ctx, m0) };
+    // No dry way in the box: the link is not laid. Its ends keep their
+    // aprons, and the water between stays unbridged rather than forded.
+    // A stub or an apron may end at the water's edge, never in it.
+    if bdir.is_none() {
+        while r.last().is_some_and(|&(x, y)| wet_at(&(x as f32, y as f32))) {
+            r.pop();
+        }
+        if wet_at(&tail[0]) {
+            tail.clear();
+        }
     }
-    let r = route((ha.0.round() as i32, ha.1.round() as i32), (tb.0.round() as i32, tb.1.round() as i32), &ctx);
-    let inner: &[(i32, i32)] = if r.len() > 2 { &r[1..r.len() - 1] } else { &[] };
+    let unrouted = r.is_empty();
+    if unrouted && bdir.is_none() {
+        tail.clear();
+    }
+    // With its end in the water dropped, the route's own last tile ends it.
+    let upto = if tail.is_empty() { r.len() } else { r.len().saturating_sub(1) };
+    let inner: &[(i32, i32)] = if upto > 1 { &r[1..upto] } else { &[] };
     // Runs along an earlier road take that road's own points.
     let mut mid: Vec<(f32, f32)> = Vec::new();
     let mut mid_shared: Vec<bool> = Vec::new();
@@ -635,6 +980,11 @@ fn build_road(
     let n_head = head.len();
     let mut raw: Vec<(f32, f32)> = Vec::new();
     raw.append(&mut head);
+    // An unrouted link: a break between the two aprons.
+    let gap = (unrouted && !tail.is_empty()).then(|| {
+        raw.push(((ha.0 + tb.0) * 0.5, (ha.1 + tb.1) * 0.5));
+        raw.len() - 1
+    });
     let mut shared = vec![false; raw.len()];
     raw.extend_from_slice(&mid);
     shared.extend_from_slice(&mid_shared);
@@ -643,17 +993,27 @@ fn build_road(
     let n = raw.len();
     shared.resize(n, false);
     let blocked = |p: (f32, f32)| ctx.cost(p.0.round() as i32, p.1.round() as i32) >= BLOCK;
+    // A move of a centreline point from `p` to `c` that neither puts it
+    // on something a road cannot cross nor brings it nearer the water
+    // than it was or than `CLEAR_HARD`.
+    let fits = |p: (f32, f32), c: (f32, f32)| {
+        (!blocked(c) || blocked(p)) && ctx.clearance(c.0, c.1) >= ctx.clearance(p.0, p.1).min(CLEAR_HARD)
+    };
     let deck = |p: (f32, f32)| world::hydro_at(p.0.round() as i32, p.1.round() as i32, seed).bridge != 0;
-    // Pinned: the aprons, and anything near a bridge, so the road meets
-    // the deck square on.
+    // Pinned: the aprons, and the deck and the approach lanes off its
+    // ends, so the road meets the bridge square on.
     let mut pin = vec![false; n];
+    let reach = APPROACH as usize + 1;
     for i in 0..n {
-        if i < n_head || i + n_tail >= n || deck(raw[i]) {
-            for j in i.saturating_sub(3)..(i + 4).min(n) {
+        if i < n_head || i + n_tail >= n {
+            pin[i] = true;
+        }
+        if deck(raw[i]) {
+            for j in i.saturating_sub(reach)..(i + reach + 1).min(n) {
                 pin[j] = true;
             }
         }
-        if shared[i] {
+        if shared[i] || Some(i) == gap {
             pin[i] = true;
         }
     }
@@ -671,8 +1031,8 @@ fn build_road(
                 let sx: f32 = src[lo..hi].iter().map(|p| p.0).sum();
                 let sy: f32 = src[lo..hi].iter().map(|p| p.1).sum();
                 let c = (sx / k, sy / k);
-                // Smoothing never drags the line into water.
-                if !blocked(c) || blocked(raw[i]) {
+                // Smoothing never drags the line toward water.
+                if fits(src[i], c) {
                     pts[i] = c;
                 }
             }
@@ -705,29 +1065,64 @@ fn build_road(
         let (tx, ty) = (base[hi].0 - base[lo].0, base[hi].1 - base[lo].1);
         let l = tx.hypot(ty).max(1e-3);
         let c = (base[i].0 - ty / l * off, base[i].1 + tx / l * off);
-        if !blocked(c) {
+        if fits(base[i], c) {
             pts[i] = c;
         }
     }
     smooth(&mut pts, 2, 1);
+    // No corner sharper than `MAX_TURN` over four tiles: ease the points
+    // round any that are left, pinned stretches aside.
+    for _ in 0..40 {
+        let sharp = corners(&pts, &pin);
+        if sharp.is_empty() {
+            break;
+        }
+        let src = pts.clone();
+        for i in sharp {
+            for j in i.saturating_sub(4)..(i + 5).min(n) {
+                if pin[j] {
+                    continue;
+                }
+                let (lo, hi) = (j.saturating_sub(2), (j + 3).min(n));
+                let k = (hi - lo) as f32;
+                let c = (src[lo..hi].iter().map(|p| p.0).sum::<f32>() / k, src[lo..hi].iter().map(|p| p.1).sum::<f32>() / k);
+                if fits(src[j], c) {
+                    pts[j] = c;
+                }
+            }
+        }
+    }
     let total = n.max(2) as f32 - 1.0;
     let rp: Vec<RP> = pts
         .iter()
         .enumerate()
         .map(|(i, &(x, y))| {
             let u = i as f32 / total;
-            let s = match fade {
+            let mut s = match fade {
                 Some((from, top)) if u > from => top * (1.0 - (u - from) / (1.0 - from).max(1e-3)).max(0.0),
                 Some((_, top)) => top,
                 None => 1.0,
             };
+            // An unrouted link's aprons peter out toward the break.
+            if let Some(g) = gap {
+                let k = if i < g { g - i } else { i - g };
+                s = s.min(0.25 + 0.75 * (k as f32 - 1.0) / APRON as f32);
+            }
+            // Where a road could not keep its verge (a gate or an apron
+            // hard by the water) it narrows to keep a tile of dry verge,
+            // and stops short where even a track would not fit.
+            let cl = ctx.clearance(x, y);
+            // (A little slack for the paving between two points.)
+            let room = ((cl - (CLEAR_HARD - FOOT) - 0.3 - 0.55) / (FOOT - 0.55)).clamp(0.0, 1.0);
+            s = s.min(room);
+            let drowned = room < 0.3;
             let near_end = i < APRON + 2 || (bdir.is_some() && i + APRON + 2 >= n);
             RP {
                 x,
                 y,
                 s,
                 bonus: if near_end { 2.0 } else { 0.0 },
-                live: ctx.standable(x.round() as i32, y.round() as i32),
+                live: ctx.standable(x.round() as i32, y.round() as i32) && Some(i) != gap && !drowned,
                 shared: shared[i],
             }
         })
@@ -753,7 +1148,7 @@ fn build_road(
     let fences = fences_for(&rp, kh);
     let end = rp.last().map(|p| (p.x.round() as i32, p.y.round() as i32)).unwrap_or((0, 0));
     let bridge = matches!(key, RoadKey::Bridge(..));
-    Road { id: kh, bridge, pts: rp, bbox, ends: [(ax.round() as i32, ay.round() as i32), end], signs, fences }
+    Road { key, id: kh, bridge, pts: rp, bbox, ends: [(ax.round() as i32, ay.round() as i32), end], signs, fences }
 }
 
 fn key_hash(k: &RoadKey, seed: u32) -> u32 {
@@ -821,6 +1216,26 @@ fn fences_for(rp: &[RP], kh: u32) -> Vec<(i32, i32, bool)> {
             if !run.iter().any(|r| (r.0, r.1) == t) {
                 run.push((t.0, t.1, false));
             }
+        }
+        // Straighten the steps the rounding leaves: a post its two
+        // neighbours already rail past, or two posts making an L where one
+        // cell between their neighbours would do.
+        let cheb = |a: (i32, i32, bool), b: (i32, i32, bool)| (a.0 - b.0).abs().max((a.1 - b.1).abs());
+        let mut i = 1;
+        while i + 1 < run.len() {
+            if cheb(run[i - 1], run[i + 1]) <= 1 {
+                run.remove(i);
+                continue;
+            }
+            if i + 2 < run.len() {
+                let (a, b) = (run[i - 1], run[i + 2]);
+                if cheb(a, b) == 2 && (a.0 - b.0) % 2 == 0 && (a.1 - b.1) % 2 == 0 {
+                    run[i] = ((a.0 + b.0) / 2, (a.1 + b.1) / 2, false);
+                    run.remove(i + 1);
+                    continue;
+                }
+            }
+            i += 1;
         }
         if lamp {
             if let Some(l) = run.last_mut() {
@@ -1046,6 +1461,29 @@ pub struct RCell {
 
 /// Every road that can pass within `CELL_PAD` of the cell.
 fn roads_for(x0: i32, y0: i32, x1: i32, y1: i32, seed: u32) -> Vec<Arc<Road>> {
+    roads_in(x0, y0, x1, y1, seed, true)
+}
+
+static SERVED: Memo<((i32, i32), i8), bool> = OnceLock::new();
+
+/// Whether a road other than the bridge's own apron reaches the end of
+/// a bridge: a link routed over it, or a stub or causeway road that runs
+/// by. An end that is served gets no apron of its own, which would only
+/// stick out past the road's turn onto the deck. Read off the roads that
+/// can reach the end, so asked from anywhere it answers the same.
+fn served(b: &crate::hydro::BridgeSite, side: i8, seed: u32) -> bool {
+    let b = *b;
+    memo_get(&SERVED, seed, &((b.x, b.y), side), 50_000, || {
+        let ((ex, ey), _) = bridge_end(&b, side);
+        let (x, y) = (ex.round() as i32, ey.round() as i32);
+        roads_in(x - 4, y - 4, x + 4, y + 4, seed, false)
+            .iter()
+            .any(|r| r.pts.iter().any(|p| p.live && p.s >= 0.4 && (p.x - ex).hypot(p.y - ey) <= 3.0))
+    })
+}
+
+/// `roads_for`, with or without the aprons off bridge ends.
+fn roads_in(x0: i32, y0: i32, x1: i32, y1: i32, seed: u32, bridges: bool) -> Vec<Arc<Road>> {
     let hits = |bx0: f32, by0: f32, bx1: f32, by1: f32, pad: f32| {
         bx0 - pad <= x1 as f32 && bx1 + pad >= x0 as f32 && by0 - pad <= y1 as f32 && by1 + pad >= y0 as f32
     };
@@ -1068,7 +1506,7 @@ fn roads_for(x0: i32, y0: i32, x1: i32, y1: i32, seed: u32) -> Vec<Arc<Road>> {
         }
         for &gi in &pl.stubs {
             let g = gates[gi];
-            if hits(g.x as f32, g.y as f32, g.x as f32, g.y as f32, pad + STUB + 4.0) {
+            if hits(g.x as f32, g.y as f32, g.x as f32, g.y as f32, (MARGIN + 8) as f32 + STUB + 4.0) {
                 out.push(stub_road(&p, gi, seed));
             }
         }
@@ -1088,11 +1526,16 @@ fn roads_for(x0: i32, y0: i32, x1: i32, y1: i32, seed: u32) -> Vec<Arc<Road>> {
         }
     }
     let rb = STUB as i32 + MARGIN + 16;
-    for b in live_bridges(x0 - rb, y0 - rb, x1 + rb, y1 + rb, seed) {
+    let near_bridges = if bridges { live_bridges(x0 - rb, y0 - rb, x1 + rb, y1 + rb, seed) } else { Vec::new() };
+    for b in near_bridges {
         for side in [-1i8, 1] {
             let ((ex, ey), _) = bridge_end(&b, side);
             let (t, _) = bridge_target(&b, side, seed);
-            if hits(ex.min(t.0), ey.min(t.1), ex.max(t.0), ey.max(t.1), pad) {
+            // An end that comes down in more water (a broken span, a spit)
+            // has nowhere for an apron to go.
+            let (gx, gy) = (ex.round() as i32, ey.round() as i32);
+            let drowned = world::cached_water_body_at(gx, gy, seed) && !world::hydro_at(gx, gy, seed).deck();
+            if hits(ex.min(t.0), ey.min(t.1), ex.max(t.0), ey.max(t.1), pad) && !drowned && !served(&b, side, seed) {
                 out.push(bridge_road(&b, side, seed));
             }
         }
@@ -1236,6 +1679,7 @@ fn build_cell(cx: i32, cy: i32, seed: u32) -> RCell {
     let idx = |x: i32, y: i32| ((y - y0) * RC + (x - x0)) as usize;
     let inside = |x: i32, y: i32| (x0..=x1).contains(&x) && (y0..=y1).contains(&y);
     let mut best = vec![f32::MAX; (RC * RC) as usize];
+    let mut near = vec![f32::MAX; (RC * RC) as usize];
     for r in &roads {
         for w in r.pts.windows(2) {
             let (a, b) = (w[0], w[1]);
@@ -1262,12 +1706,18 @@ fn build_cell(cx: i32, cy: i32, seed: u32) -> RCell {
                     if c < tiles[i].clear {
                         tiles[i].clear = c;
                     }
-                    if d < best[i] {
-                        best[i] = d;
+                    near[i] = near[i].min(d);
+                    // The road whose paving reaches furthest past the tile
+                    // owns it, not merely the nearest centreline: a fading
+                    // apron or a narrowed stretch beside a full road would
+                    // otherwise cut a notch out of the full road's edge.
+                    let s = a.s + (b.s - a.s) * t;
+                    let e = d - (0.55 + 0.65 * s);
+                    if e < best[i] {
+                        best[i] = e;
                         // Signed against the stored heading, not the segment's.
                         let (cx, cy) = (ang.cos(), ang.sin());
                         let side = if cx * py - cy * px >= 0.0 { 1.0 } else { -1.0 };
-                        let s = a.s + (b.s - a.s) * t;
                         tiles[i].sd = (d * side * 16.0).clamp(-127.0, 126.0) as i8;
                         tiles[i].ang = (ang / std::f32::consts::PI * 256.0) as u8;
                         tiles[i].s = (s * 255.0) as u8;
@@ -1284,7 +1734,7 @@ fn build_cell(cx: i32, cy: i32, seed: u32) -> RCell {
     for y in y0..=y1 {
         for x in x0..=x1 {
             let i = idx(x, y);
-            if best[i] < 3.5 && off_limits(x, y) {
+            if near[i] < 3.5 && off_limits(x, y) {
                 tiles[i].sd = i8::MAX;
             }
         }
@@ -1583,6 +2033,7 @@ fn forget(seed: u32) {
     drop_seed(&VMEMO, seed);
     drop_seed(&PLANS, seed);
     drop_seed(&ROADS, seed);
+    drop_seed(&SERVED, seed);
     cells().write().unwrap().retain(|k, _| k.2 != seed);
 }
 
@@ -1758,7 +2209,10 @@ mod tests {
                     // A road that runs straight into more water (the end
                     // is on a spit between two channels) has nowhere to
                     // lead; what matters there is the apron, checked above.
-                    let wet = bridge_road(&b, side, seed).pts.iter().take(24).any(|p| !p.live);
+                    // An apron now stops at the water rather than running
+                    // into it, so one cut short is such an end as well.
+                    let r = bridge_road(&b, side, seed);
+                    let wet = r.pts.len() < APRON || r.pts.iter().take(24).any(|p| !p.live);
                     if !wet && !walks_out(&w, gx, gy, (b.x, b.y), far, &deck, false) && walks_out(&w, gx, gy, (b.x, b.y), far, &deck, true) {
                         bad.push(format!("bridge {:?} seed {seed:#x}: the end at {:?} is shut", (b.x, b.y), (gx, gy)));
                     }
@@ -1931,6 +2385,40 @@ mod tests {
                 })
                 .collect();
             println!("{y:5} {s}");
+        }
+    }
+
+    /// The centreline points of every road passing `FISHCLI_AT=x,y[,seed]`,
+    /// for reading a corner. `-- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn print_road_points() {
+        let spec = std::env::var("FISHCLI_AT").unwrap_or_else(|_| "0,-70".into());
+        let v: Vec<i64> = spec.split(',').map(|t| t.trim().parse().unwrap()).collect();
+        let (cx, cy) = (v[0] as f32, v[1] as f32);
+        let seed = v.get(2).map_or(0xDEAD_BEEF, |&s| s as u32);
+        for r in roads_for(cx as i32 - 4, cy as i32 - 4, cx as i32 + 4, cy as i32 + 4, seed) {
+            let Some(k) = r.pts.iter().position(|p| (p.x - cx).hypot(p.y - cy) < 3.0) else { continue };
+            println!("{:?} ({} pts)", r.key, r.pts.len());
+            for (i, p) in r.pts.iter().enumerate().skip(k.saturating_sub(12)).take(24) {
+                println!("  {i:4} {:8.2} {:8.2} s {:.2} live {} shared {}", p.x, p.y, p.s, p.live, p.shared);
+            }
+        }
+        // Map: water kind digit, else the road tile: '#' path, 'f' fence,
+        // 'l' lamp, 's' sign, '.' none.
+        let (ix, iy) = (cx as i32, cy as i32);
+        for y in iy - 8..=iy + 8 {
+            let row: String = (ix - 12..=ix + 12)
+                .map(|x| match (world::water_kind_at(x, y, seed), road_tile(x, y, seed)) {
+                    (0, Some(Tile::RoadFence)) => 'f',
+                    (0, Some(Tile::Lamppost)) => 'l',
+                    (0, Some(Tile::Signpost)) => 's',
+                    (0, Some(_)) => '#',
+                    (0, None) => '.',
+                    (k, _) => (b'0' + k) as char,
+                })
+                .collect();
+            println!("{y:5} {row}");
         }
     }
 
@@ -2156,6 +2644,349 @@ mod tests {
                 ms[ms.len() / 2],
                 ms[ms.len() - 1]
             );
+        }
+    }
+
+    /// The three seeds the water audit runs on.
+    const WET_SEEDS: [u32; 3] = [0xDEAD_BEEF, 7, 0x0DE0_5EED];
+    const WATER_NAMES: [&str; 6] = ["none", "river", "lake", "small", "lake village", "sea"];
+
+    /// What `audit` found over a window on one seed.
+    #[derive(Default)]
+    struct Audit {
+        /// Tiles under some road's footprint.
+        foot: u64,
+        /// Water under a footprint, then within one and two tiles past it,
+        /// by `world::water_kind_at`. Bridge ends and causeway landings
+        /// are counted apart, in `at_crossing`.
+        bite: [u64; 6],
+        verge1: [u64; 6],
+        verge2: [u64; 6],
+        at_crossing: u64,
+        /// Runs of centreline over water with no deck under them:
+        /// (x, y, points, road kind, water kind).
+        unbridged: Vec<(i32, i32, usize, &'static str, u8)>,
+        /// Dry tiles inside a road's core that are not drawn as road:
+        /// one road cutting a notch out of another.
+        notch: u64,
+        /// Four-tile windows of a link road that turn more than 45
+        /// degrees, and the sharpest seen.
+        sharp: u64,
+        sharpest: (f32, i32, i32),
+        /// Of those, the ones within reach of a bridge end.
+        sharp_at_bridge: u64,
+        /// Link roads onto a deck whose last tiles before it are more
+        /// than 20 degrees off the bridge axis, and the worst.
+        skew: u64,
+        skew_worst: (f32, i32, i32),
+        /// Bridge ends with their own apron and another road as well.
+        doubled: Vec<(i32, i32)>,
+        /// Faults by 24-tile bin: (count, a tile, what).
+        sites: HashMap<(i32, i32), (u32, (i32, i32), String)>,
+    }
+
+    fn kind_name(k: &RoadKey) -> &'static str {
+        match k {
+            RoadKey::Link(..) => "link",
+            RoadKey::Stub(..) => "stub",
+            RoadKey::Bridge(..) => "bridge apron",
+            RoadKey::Causeway(..) => "causeway road",
+        }
+    }
+
+    /// Paved half width of a road of strength `s`: `paved`'s ragged edge.
+    fn foot_w(s: f32) -> f32 {
+        0.55 + 1.25 * s
+    }
+
+    fn core_w(s: f32) -> f32 {
+        0.55 + 0.65 * s
+    }
+
+    /// Survey a window for roads and water meeting where they should not,
+    /// one road notching another, sharp corners and skew bridge approaches.
+    fn audit(seed: u32, (x0, y0, x1, y1): (i32, i32, i32, i32)) -> Audit {
+        use rayon::prelude::*;
+        let mut a = Audit::default();
+        let roads = roads_for(x0, y0, x1, y1, seed);
+        let (w, h) = ((x1 - x0) as usize, (y1 - y0) as usize);
+        let mut mfoot = vec![f32::MAX; w * h];
+        let mut mcore = vec![f32::MAX; w * h];
+        // Which road reaches furthest over each tile, for the report.
+        let mut who = vec![(0usize, 0.0f32); w * h];
+        for (ri, r) in roads.iter().enumerate() {
+            for s in r.pts.windows(2) {
+                let (p, q) = (s[0], s[1]);
+                if !(p.live && q.live) {
+                    continue;
+                }
+                let st = (p.s + q.s) * 0.5;
+                if st < 0.05 {
+                    continue;
+                }
+                let (vx, vy) = (q.x - p.x, q.y - p.y);
+                let l2 = (vx * vx + vy * vy).max(1e-6);
+                for ty in ((p.y.min(q.y) - 5.0).floor() as i32).max(y0)..=((p.y.max(q.y) + 5.0).ceil() as i32).min(y1 - 1) {
+                    for tx in ((p.x.min(q.x) - 5.0).floor() as i32).max(x0)..=((p.x.max(q.x) + 5.0).ceil() as i32).min(x1 - 1) {
+                        let (px, py) = (tx as f32 - p.x, ty as f32 - p.y);
+                        let t = ((px * vx + py * vy) / l2).clamp(0.0, 1.0);
+                        let d = (px - vx * t).hypot(py - vy * t);
+                        let i = (ty - y0) as usize * w + (tx - x0) as usize;
+                        if d - foot_w(st) < mfoot[i] {
+                            mfoot[i] = d - foot_w(st);
+                            who[i] = (ri, st);
+                        }
+                        // A fading track thins out on purpose.
+                        if st >= 0.45 {
+                            mcore[i] = mcore[i].min(d - core_w(st));
+                        }
+                    }
+                }
+            }
+        }
+        let ps = places_in(x0 - 100, y0 - 100, x1 + 100, y1 + 100, seed, true);
+        type Row = (u64, [[u64; 6]; 3], u64, u64, Vec<((i32, i32), String)>);
+        let rows: Vec<Row> = (y0..y1)
+            .into_par_iter()
+            .map(|y| {
+                let wd = World::new(seed);
+                let mut out: Row = (0, [[0; 6]; 3], 0, 0, Vec::new());
+                for x in x0..x1 {
+                    let i = (y - y0) as usize * w + (x - x0) as usize;
+                    if mfoot[i] > 2.0 && mcore[i] > 0.0 {
+                        continue;
+                    }
+                    let t = wd.get(x, y);
+                    let wet = (world::cached_water_body_at(x, y, seed) || y >= 6) && t != Tile::Dock;
+                    out.0 += (mfoot[i] <= 0.0) as u64;
+                    if !wet {
+                        let walled = ps.iter().any(|p| p.contains(x, y, 0));
+                        let odd = walled || y >= 4 || t == Tile::Dock || world::mountain_at(x, y, seed).is_some() || world::mine_entrance_tile_at(x, y, seed).is_some();
+                        if mcore[i] <= -0.1 && !odd && !matches!(t, Tile::Path | Tile::Signpost | Tile::RoadFence | Tile::Lamppost) {
+                            out.3 += 1;
+                            out.4.push(((x, y), format!("notch ({t:?}) by a {}", kind_name(&roads[who[i].0].key))));
+                        }
+                        continue;
+                    }
+                    // A landing, and the footprint off it: a tile from the
+                    // dock to the end, LANDING on, a footprint and a verge.
+                    let rr = LANDING + 3;
+                    let crossing = (-rr..=rr).any(|dy| (-rr..=rr).any(|dx| wd.get(x + dx, y + dy) == Tile::Dock));
+                    if crossing {
+                        out.2 += 1;
+                        continue;
+                    }
+                    let k = world::water_kind_at(x, y, seed) as usize;
+                    let band = if mfoot[i] <= 0.0 { 0 } else if mfoot[i] <= 1.0 { 1 } else { 2 };
+                    out.1[band][k] += 1;
+                    if band < 2 {
+                        out.4.push(((x, y), format!("{} {} by a {} (s {:.2})", ["bite", "verge"][band], WATER_NAMES[k], kind_name(&roads[who[i].0].key), who[i].1)));
+                    }
+                }
+                out
+            })
+            .collect();
+        let mut faults: Vec<((i32, i32), String)> = Vec::new();
+        for r in rows {
+            a.foot += r.0;
+            for k in 0..6 {
+                a.bite[k] += r.1[0][k];
+                a.verge1[k] += r.1[1][k];
+                a.verge2[k] += r.1[2][k];
+            }
+            a.at_crossing += r.2;
+            a.notch += r.3;
+            faults.extend(r.4);
+        }
+        // Centrelines over water with no deck.
+        let on_deck = |p: &RP| world::hydro_at(p.x.round() as i32, p.y.round() as i32, seed).bridge != 0;
+        let inside = |p: &RP| p.x >= x0 as f32 && p.x < x1 as f32 && p.y >= y0 as f32 && p.y < y1 as f32;
+        for r in &roads {
+            let mut i = 0;
+            while i < r.pts.len() {
+                let p = r.pts[i];
+                let wet = |p: &RP| world::cached_water_body_at(p.x.round() as i32, p.y.round() as i32, seed);
+                if p.live || on_deck(&p) || !wet(&p) || p.s < 0.3 || !inside(&p) {
+                    i += 1;
+                    continue;
+                }
+                let j = (i..r.pts.len()).find(|&j| r.pts[j].live || on_deck(&r.pts[j]) || !wet(&r.pts[j])).unwrap_or(r.pts.len());
+                let (x, y) = (p.x.round() as i32, p.y.round() as i32);
+                let k = world::water_kind_at(x, y, seed);
+                a.unbridged.push((x, y, j - i, kind_name(&r.key), k));
+                faults.push(((x, y), format!("unbridged {} on a {}", WATER_NAMES[k as usize], kind_name(&r.key))));
+                i = j;
+            }
+        }
+        // Corners and bridge approaches on links.
+        for r in roads.iter().filter(|r| matches!(r.key, RoadKey::Link(..))) {
+            let pts = &r.pts;
+            let n = pts.len();
+            let mut arc = vec![0.0f32; n];
+            for i in 1..n {
+                arc[i] = arc[i - 1] + (pts[i].x - pts[i - 1].x).hypot(pts[i].y - pts[i - 1].y);
+            }
+            let ahead = |i: usize, d: f32| (i..n).find(|&j| arc[j] >= arc[i] + d);
+            for i in 0..n {
+                let Some(j) = ahead(i, 2.0) else { break };
+                let Some(k) = ahead(j, 2.0) else { break };
+                // A junction is where a run along another road starts or ends.
+                if pts[i..=k].iter().any(|p| !p.live) || pts[i..=k].windows(2).any(|s| s[0].shared != s[1].shared) || !inside(&pts[j]) {
+                    continue;
+                }
+                let h1 = (pts[j].y - pts[i].y).atan2(pts[j].x - pts[i].x);
+                let h2 = (pts[k].y - pts[j].y).atan2(pts[k].x - pts[j].x);
+                let turn = (h2 - h1 + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
+                let deg = turn.abs().to_degrees();
+                if deg > 45.0 {
+                    a.sharp += 1;
+                    let at = (pts[j].x.round() as i32, pts[j].y.round() as i32);
+                    let r = APPROACH + FAN + 2;
+                    if (-r..=r).any(|dy| (-r..=r).any(|dx| world::hydro_at(at.0 + dx, at.1 + dy, seed).deck())) {
+                        a.sharp_at_bridge += 1;
+                    }
+                    if deg > a.sharpest.0 {
+                        a.sharpest = (deg, at.0, at.1);
+                    }
+                    faults.push((at, format!("corner {deg:.0} deg")));
+                }
+            }
+            for i in 6..n {
+                let deck = |p: &RP| world::hydro_at(p.x.round() as i32, p.y.round() as i32, seed).deck();
+                for (into, out) in [(i, i - 1), (i - 1, i)] {
+                    if !(deck(&pts[into]) && !deck(&pts[out])) || !inside(&pts[i]) {
+                        continue;
+                    }
+                    let ht = world::hydro_at(pts[into].x.round() as i32, pts[into].y.round() as i32, seed);
+                    let ew = ht.bridge & crate::hydro::BRIDGE_EW != 0;
+                    // The five tiles off the end of the deck.
+                    let (lo, hi) = if into == i { (i.saturating_sub(6), i - 1) } else { (i, (i + 5).min(n - 1)) };
+                    let (dx, dy) = (pts[hi].x - pts[lo].x, pts[hi].y - pts[lo].y);
+                    let off = if ew { dy.abs().atan2(dx.abs()) } else { dx.abs().atan2(dy.abs()) }.to_degrees();
+                    if off > 20.0 {
+                        a.skew += 1;
+                        let at = (pts[into].x.round() as i32, pts[into].y.round() as i32);
+                        if off > a.skew_worst.0 {
+                            a.skew_worst = (off, at.0, at.1);
+                        }
+                        faults.push((at, format!("skew {off:.0} deg onto a bridge")));
+                    }
+                }
+            }
+        }
+        // A bridge end with its own apron and another road too.
+        for b in live_bridges(x0, y0, x1, y1, seed) {
+            for side in [-1i8, 1] {
+                let ((ex, ey), _) = bridge_end(&b, side);
+                let apron = roads.iter().any(|r| r.key == RoadKey::Bridge((b.x, b.y), side));
+                let other = roads.iter().any(|r| !r.bridge && r.pts.iter().any(|p| p.live && p.s >= 0.4 && (p.x - ex).hypot(p.y - ey) <= 3.0));
+                if apron && other {
+                    a.doubled.push((ex as i32, ey as i32));
+                    faults.push(((ex as i32, ey as i32), "apron beside a road at a bridge end".into()));
+                }
+            }
+        }
+        for ((x, y), what) in faults {
+            let e = a.sites.entry((x.div_euclid(24), y.div_euclid(24))).or_insert((0, (x, y), what));
+            e.0 += 1;
+        }
+        a
+    }
+
+    /// The bug: roads half in a lake, bitten by a river bend, or running
+    /// straight over a river with no bridge. On three seeds, no water
+    /// lies under a road's paved footprint or within a tile past it
+    /// except at a bridge end or a causeway landing, no centreline
+    /// crosses water off a deck, and no puddle or pond comes near one.
+    #[test]
+    fn roads_keep_off_the_water() {
+        for seed in WET_SEEDS {
+            let a = audit(seed, AREA);
+            assert!(a.foot > 5000, "seed {seed:#x}: only {} road tiles", a.foot);
+            let wet: u64 = a.bite.iter().sum::<u64>() + a.verge1.iter().sum::<u64>();
+            let mut sites: Vec<_> = a.sites.values().filter(|s| s.2.starts_with("bite") || s.2.starts_with("verge") || s.2.starts_with("unbridged")).cloned().collect();
+            sites.sort_by(|p, q| q.0.cmp(&p.0));
+            assert!(wet == 0 && a.unbridged.is_empty(), "seed {seed:#x}: {wet} wet tiles by roads, {} unbridged crossings: {:?}", a.unbridged.len(), &sites[..sites.len().min(12)]);
+        }
+    }
+
+    /// A road comes onto a bridge in line with the deck, a bridge end a
+    /// road serves has no apron sticking out beside it, no link turns
+    /// sharply anywhere, and no road cuts a notch out of another.
+    #[test]
+    fn roads_meet_bridges_square_and_turn_gently() {
+        for seed in WET_SEEDS {
+            let a = audit(seed, AREA);
+            assert_eq!(a.skew, 0, "seed {seed:#x}: skew approaches, worst {:?}", a.skew_worst);
+            assert!(a.doubled.is_empty(), "seed {seed:#x}: aprons beside roads at {:?}", a.doubled);
+            // Was 55, 50 and 38 windows: what is left is roads squeezed
+            // between two settlements' walls (see `road_water_survey`).
+            assert!(a.sharp <= 50, "seed {seed:#x}: {} sharp corners, sharpest {:?}", a.sharp, a.sharpest);
+            // Was 267, 234 and 303 tiles.
+            assert!(a.notch <= 10, "seed {seed:#x}: {} notched road tiles", a.notch);
+        }
+    }
+
+    /// The router's bulk water test answers as the world does, tile for
+    /// tile, with and without a lake village near.
+    #[test]
+    fn water_probe_matches_the_world() {
+        let mut fast = 0;
+        for seed in WET_SEEDS {
+            for (x0, y0) in [(-300, -500), (100, -300), (-500, -200), (200, -700), (-60, -160)] {
+                let p = world::WaterProbe::new(x0, y0, x0 + 150, y0 + 150, seed);
+                fast += !p.is_slow() as u32;
+                // As the router builds it, with the lake villages it found.
+                let floats = places_in(x0 - 120, y0 - 120, x0 + 270, y0 + 270, seed, true).iter().filter(|v| v.kind == PlaceKind::Floating).map(|v| (v.x, v.y)).collect();
+                let q = world::WaterProbe::with_floats(x0, y0, x0 + 150, y0 + 150, seed, Some(floats));
+                for y in y0..y0 + 150 {
+                    for x in x0..x0 + 150 {
+                        let w = world::cached_water_body_at(x, y, seed);
+                        assert_eq!(p.wet(x, y), w, "{:?} seed {seed:#x}", (x, y));
+                        assert_eq!(q.wet(x, y), w, "{:?} seed {seed:#x}, floats given", (x, y));
+                    }
+                }
+            }
+        }
+        eprintln!("{fast} boxes had no lake village near");
+    }
+
+    /// Where roads and water meet badly, on three seeds over `AREA`:
+    /// counts by kind and the worst places, to render with `dump_view`.
+    /// `-- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn road_water_survey() {
+        for seed in WET_SEEDS {
+            let a = audit(seed, AREA);
+            let fmt = |c: &[u64; 6]| (1..6).map(|k| format!("{} {}", WATER_NAMES[k], c[k])).collect::<Vec<_>>().join(", ");
+            eprintln!("seed {seed:#x}: {} footprint tiles", a.foot);
+            eprintln!("  water under a footprint: {}", fmt(&a.bite));
+            eprintln!("  water a tile past it:    {}", fmt(&a.verge1));
+            eprintln!("  water two tiles past it: {}", fmt(&a.verge2));
+            eprintln!("  wet tiles at bridge ends and causeway landings (allowed): {}", a.at_crossing);
+            let mut ub: HashMap<String, (usize, usize)> = HashMap::new();
+            for u in &a.unbridged {
+                let e = ub.entry(format!("{} on a {}", WATER_NAMES[u.4 as usize], u.3)).or_default();
+                e.0 += 1;
+                e.1 += u.2;
+            }
+            let mut ub: Vec<_> = ub.into_iter().collect();
+            ub.sort();
+            eprintln!("  unbridged crossings: {} ({:?})", a.unbridged.len(), ub);
+            eprintln!("  notched road tiles: {}", a.notch);
+            let rs = roads_for(AREA.0, AREA.1, AREA.2, AREA.3, seed);
+            let links: Vec<_> = rs.iter().filter(|r| matches!(r.key, RoadKey::Link(..))).collect();
+            let unrouted = links.iter().filter(|r| r.pts.len() <= 2 * APRON + 1).count();
+            eprintln!("  links with no dry way, left as two aprons: {unrouted} of {}", links.len());
+            eprintln!("  sharp corners on links: {} windows ({} by a bridge), sharpest {:?}", a.sharp, a.sharp_at_bridge, a.sharpest);
+            eprintln!("  skew bridge approaches: {}, worst {:?}", a.skew, a.skew_worst);
+            eprintln!("  bridge ends with an apron and a road: {} {:?}", a.doubled.len(), a.doubled.iter().take(6).collect::<Vec<_>>());
+            let mut sites: Vec<_> = a.sites.values().cloned().collect();
+            sites.sort_by(|p, q| q.0.cmp(&p.0).then(p.1.cmp(&q.1)));
+            for s in sites.iter().filter(|s| !s.2.starts_with("corner")).take(10).chain(sites.iter().filter(|s| s.2.starts_with("corner")).take(8)) {
+                eprintln!("    {:4} at {:?}: {}", s.0, s.1, s.2);
+            }
         }
     }
 

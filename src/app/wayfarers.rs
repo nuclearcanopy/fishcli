@@ -227,7 +227,10 @@ mod tests {
         for _ in 0..400_000 {
             app.anim_tick += 1;
             app.tick_people();
-            if let Some(w) = app.world.people.iter().find(|w| w.fig == 0) {
+            // Not one crossing a bridge: the deck stands above the ground
+            // the chest probe below is measured from.
+            let seed = app.world.seed;
+            if let Some(w) = app.world.people.iter().find(|w| w.fig == 0 && !crate::world::hydro_at(w.tile.0, w.tile.1, seed).deck()) {
                 let me = (w.tile.0, w.tile.1 + 4);
                 (app.player.x, app.player.y) = me;
                 return (*w, me);
