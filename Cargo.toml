@@ -18,6 +18,10 @@ rayon = "1.10"
 png = "0.17"
 memmap2 = "0.9.12"
 
+[features]
+# Demonstration build: no playtest checklist rail or its F9/F11 keys.
+demo = []
+
 [profile.release]
 # Tuned for the binary, not for the build. This used to run unoptimised
 # LTO to keep edit-test cycles near 30s, at a stated 5-10% cost in the

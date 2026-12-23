@@ -156,6 +156,8 @@ impl Default for TestList {
             }
         }
         t.cur = ITEMS.iter().position(|i| !t.done.contains(i.0)).unwrap_or(0);
+        // Demo builds never show the rail.
+        t.hidden |= cfg!(feature = "demo");
         t
     }
 }
@@ -241,6 +243,7 @@ impl TestList {
     pub fn key(&mut self, code: crossterm::event::KeyCode) -> bool {
         use crossterm::event::KeyCode::F;
         match code {
+            F(9) if cfg!(feature = "demo") => return false,
             F(9) => {
                 self.hidden = !self.hidden;
                 self.store();

@@ -1475,6 +1475,9 @@ impl App {
     /// F11 runs the selected checklist entry's jump, Shift+F11 goes back.
     /// Hooked atop `handle_key` while the rail is showing.
     pub(crate) fn jump_key(&mut self, key: KeyEvent) -> bool {
+        if cfg!(feature = "demo") {
+            return false;
+        }
         let shift = key.modifiers.contains(crossterm::event::KeyModifiers::SHIFT);
         match key.code {
             KeyCode::F(11) if shift => self.jump_back(),
