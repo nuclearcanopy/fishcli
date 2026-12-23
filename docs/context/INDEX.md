@@ -15,3 +15,4 @@ One line per topic file. Read this, then only the file that matches the task.
 - [farms-hooks.md](farms-hooks.md): the farmer's figure, the farm hut interior, crops in camp cooking, every farm hook.
 - [bridge-styles.md](bridge-styles.md): river bridges take their look from the nearest settlement; classes, selection, cost, what gameplay must not change.
 - [ui-popups.md](ui-popups.md): menus as centred popups over the live world, what pauses behind them, the bottom dialogue, the key-per-menu table and command palette, adding a menu.
+- [shores.md](shores.md): where ground meets water: the smoothed waterline field, cut river banks vs graded beaches, the facet cut, checks.
