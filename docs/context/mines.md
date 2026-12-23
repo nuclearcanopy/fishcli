@@ -60,3 +60,6 @@ Query API (src/mines.rs) for the render/props/life facets:
   crypt doors, every walkable cell and ore face; rails pair; every
   feature occurs; order-independent). ASCII plan: `FISHCLI_AT=x,y cargo
   test --bin fishcli dump_plan -- --ignored --nocapture`.
+- Light/rock facets (mine-lighting.md, mine-rock.md) read tiles only, so
+  they work on this layout unchanged; torches could move to `timber_at`
+  and lanterns to `hubs_near` (not done).
