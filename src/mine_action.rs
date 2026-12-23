@@ -39,8 +39,6 @@ pub struct Blow {
 
 pub struct Strike {
     pub seed: u32,
-    /// Ore tier, 1..5.
-    pub hardness: u32,
     pub pick_tier: u32,
     pub level: u32,
     /// Depth the face must be cracked to free the ore, and how far it is.
@@ -107,7 +105,6 @@ impl Strike {
         let speed = (0.55 + 0.11 * hardness as f32 - 0.05 * edge - 0.004 * lvl).clamp(0.38, 1.3);
         let mut s = Self {
             seed,
-            hardness,
             pick_tier,
             level,
             need: 3.0 + 0.8 * hardness as f32,

@@ -147,7 +147,6 @@ pub struct Scene {
     pub gem: bool,
     pub pick_tier: u32,
     pub t: u32,
-    pub frac: f32,
     pub marker: f32,
     pub crack: f32,
     pub window: f32,
@@ -214,7 +213,7 @@ fn smin(a: f32, b: f32, k: f32) -> f32 {
 impl Shape {
     fn new(seed: u32, half_w: f32) -> Self {
         let rx = (half_w * 0.86).min(5.0);
-        let r = |k: u32| hf(k as i32, 7, seed) * 6.283;
+        let r = |k: u32| hf(k as i32, 7, seed) * std::f32::consts::TAU;
         let mut s = Shape {
             rx,
             ry: 3.45,
@@ -577,9 +576,31 @@ impl Tgt<'_> {
         // A face seen from behind shows its other side.
         let fnrm = norm(cross(sub(p[1], p[0]), sub(p[2], p[0])));
         let flip = dot(fnrm, p[0]) > 0.0;
+        // Each barycentric weight is linear in x along a row: clip the
+        // row to where all three are >= 0 instead of scanning the bbox.
+        let ea = [(s[1].1 - s[2].1) / area, (s[2].1 - s[0].1) / area, (s[0].1 - s[1].1) / area];
+        let pr = [(1, 2), (2, 0), (0, 1)];
         for y in y0..=y1 {
-            for x in x0..=x1 {
-                let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
+            let fy = y as f32 + 0.5;
+            let (mut lo, mut hi) = (x0 as f32, x1 as f32 + 1.0);
+            for k in 0..3 {
+                let (a, b) = pr[k];
+                // Weight k at fx = 0.
+                let c = (s[a].0 * (s[b].1 - fy) - s[b].0 * (s[a].1 - fy)) / area;
+                if ea[k].abs() < 1e-9 {
+                    if c < 0.0 {
+                        hi = lo - 1.0;
+                    }
+                } else if ea[k] > 0.0 {
+                    lo = lo.max(-c / ea[k] - 0.5);
+                } else {
+                    hi = hi.min(-c / ea[k] - 0.5);
+                }
+            }
+            let xa = (lo.floor() as i32).max(x0);
+            let xb = (hi.ceil() as i32).min(x1);
+            for x in xa..=xb {
+                let fx = x as f32 + 0.5;
                 let w0 = ((s[1].0 - fx) * (s[2].1 - fy) - (s[2].0 - fx) * (s[1].1 - fy)) / area;
                 let w1 = ((s[2].0 - fx) * (s[0].1 - fy) - (s[0].0 - fx) * (s[2].1 - fy)) / area;
                 let w2 = 1.0 - w0 - w1;
@@ -1064,7 +1085,7 @@ fn layer_for(job: BakeJob) -> Option<Arc<Layer>> {
     let last = g.layer.as_ref().filter(|l| l.key.same_rock(&job.key)).cloned();
     if !g.busy {
         g.busy = true;
-        std::thread::spawn(move || {
+        bake_pool().spawn(move || {
             let l = Arc::new(bake(&job));
             if let Ok(mut g) = SLOT.lock() {
                 g.layer = Some(l);
@@ -1075,12 +1096,24 @@ fn layer_for(job: BakeJob) -> Option<Arc<Layer>> {
     last
 }
 
+/// Its own threads, so a bake never queues ahead of the frame's work
+/// on the global pool.
+fn bake_pool() -> &'static rayon::ThreadPool {
+    static POOL: std::sync::OnceLock<rayon::ThreadPool> = std::sync::OnceLock::new();
+    POOL.get_or_init(|| {
+        let n = std::thread::available_parallelism().map_or(2, |n| n.get());
+        rayon::ThreadPoolBuilder::new().num_threads((n / 2).max(1)).thread_name(|i| format!("mine-bake-{i}")).build().expect("bake pool")
+    })
+}
+
 /// A worker is baking a layer.
+#[cfg(test)]
 pub fn baking() -> bool {
     SLOT.lock().map(|g| g.busy).unwrap_or(false)
 }
 
 /// Bake the layer for this scene now, on this thread (stills, tests).
+#[cfg(test)]
 pub fn settle(sc: &Scene, w: i32, h: i32) {
     let l = Arc::new(bake(&BakeJob::of(sc, w, h)));
     if let Ok(mut g) = SLOT.lock() {
@@ -1240,7 +1273,13 @@ fn relight(col: &mut [V3], z: &[f32], w: i32, h: i32, cx: f32, cy: f32, f: f32, 
     let (sx, sy) = (cx + f * lp[0] / lp[2], cy - f * lp[1] / lp[2]);
     let (x0, x1) = ((sx - rp).max(0.0) as i32, (sx + rp).min(w as f32 - 1.0) as i32);
     let (y0, y1) = ((sy - rp).max(0.0) as i32, (sy + rp).min(h as f32 - 1.0) as i32);
-    for py in y0..=y1 {
+    if x1 < x0 || y1 < y0 {
+        return;
+    }
+    let wu = w as usize;
+    let rows = &mut col[y0 as usize * wu..(y1 as usize + 1) * wu];
+    rows.par_chunks_mut(wu).enumerate().for_each(|(r, cr)| {
+        let py = y0 + r as i32;
         for px in x0..=x1 {
             let i = (py * w + px) as usize;
             let zz = z[i].min(ZB);
@@ -1248,10 +1287,11 @@ fn relight(col: &mut [V3], z: &[f32], w: i32, h: i32, cx: f32, cy: f32, f: f32, 
             let d = sub(p, lp);
             let att = 1.0 / (1.0 + dot(d, d) * k);
             if att > 0.04 {
-                col[i] = add(col[i], mul(had(col[i], lc), att));
+                let c = &mut cr[px as usize];
+                *c = add(*c, mul(had(*c, lc), att));
             }
         }
-    }
+    });
 }
 
 /// Paint the scene into `out` (RGBA, `w` x `h`).
@@ -1273,7 +1313,7 @@ pub fn draw(sc: &Scene, w: i32, h: i32, out: &mut [u8]) {
 
     // Camera shake after an impact.
     let (shx, shy) = match (last, since) {
-        (Some(bl), Some(s)) if s >= IMPACT_TICK && s < IMPACT_TICK + 6 => {
+        (Some(bl), Some(s)) if (IMPACT_TICK..IMPACT_TICK + 6).contains(&s) => {
             let k = (1.0 - (s - IMPACT_TICK) as f32 / 6.0).powi(2);
             let amp = match bl.hit {
                 Hit::Jar => 0.016,
@@ -1292,7 +1332,7 @@ pub fn draw(sc: &Scene, w: i32, h: i32, out: &mut [u8]) {
     // impact flash and the freed nugget's glow.
     let flick = 0.9 + 0.05 * (t * 0.9).sin() + 0.04 * (t * 2.3 + 1.0).sin() + 0.02 * (t * 5.1).sin();
     let flash = match (last, since) {
-        (Some(bl), Some(s)) if s >= IMPACT_TICK && s < IMPACT_TICK + 5 => {
+        (Some(bl), Some(s)) if (IMPACT_TICK..IMPACT_TICK + 5).contains(&s) => {
             let k = 1.0 - (s - IMPACT_TICK) as f32 / 5.0;
             let tp = target(&shape, bl.at);
             let c = match bl.hit {
@@ -1314,7 +1354,8 @@ pub fn draw(sc: &Scene, w: i32, h: i32, out: &mut [u8]) {
         add(lerp(from, hover, k), [0.0, arc + bob, 0.0])
     });
     let glow = nug_at.map(|p| (p, mul(add(ore, [0.2; 3]), 0.8)));
-    let lights = Lights { flash, glow, ..lights_at(flick) };
+    // Flicker scales the whole image in the tonemap.
+    let lights = Lights { flash, glow, ..lights_at(1.0) };
     let pulse = 0.6 + 0.4 * (t * 0.45).sin();
     let gem = sc.gem;
 
@@ -1323,16 +1364,26 @@ pub fn draw(sc: &Scene, w: i32, h: i32, out: &mut [u8]) {
         let (col, zb) = &mut *bufs;
         col.resize(n, [0.0; 3]);
         zb.resize(n, f32::MAX);
-        // The baked rock, shaken and flickering; black until it lands.
+        // The baked rock, shaken; black until it lands.
         match &layer {
             Some(l) => {
                 col.par_chunks_mut(w as usize).zip(zb.par_chunks_mut(w as usize)).enumerate().for_each(|(py, (cr, zr))| {
-                    let sy = (py as i32 - oy).clamp(0, h - 1);
-                    for px in 0..w as usize {
-                        let sx = (px as i32 - ox).clamp(0, w - 1);
-                        let i = (sy * w + sx) as usize;
-                        cr[px] = mul(l.col[i], flick);
-                        zr[px] = l.z[i];
+                    // Plain row copies; flicker is applied in the tonemap.
+                    let sy = (py as i32 - oy).clamp(0, h - 1) as usize;
+                    let wu = w as usize;
+                    let (sc_, sz) = (&l.col[sy * wu..][..wu], &l.z[sy * wu..][..wu]);
+                    let o = ox.clamp(-(w - 1), w - 1);
+                    let k = o.unsigned_abs() as usize;
+                    if o >= 0 {
+                        cr[k..].copy_from_slice(&sc_[..wu - k]);
+                        zr[k..].copy_from_slice(&sz[..wu - k]);
+                        cr[..k].fill(sc_[0]);
+                        zr[..k].fill(sz[0]);
+                    } else {
+                        cr[..wu - k].copy_from_slice(&sc_[k..]);
+                        zr[..wu - k].copy_from_slice(&sz[k..]);
+                        cr[wu - k..].fill(sc_[wu - 1]);
+                        zr[wu - k..].fill(sz[wu - 1]);
                     }
                 });
             }
@@ -1443,7 +1494,7 @@ pub fn draw(sc: &Scene, w: i32, h: i32, out: &mut [u8]) {
             // Sparkles round it.
             for s in 0..8 {
                 let ph = (t * 0.2 + s as f32 * 0.8) % 1.0;
-                let a = hf(s, 2, sc.seed) * 6.283;
+                let a = hf(s, 2, sc.seed) * std::f32::consts::TAU;
                 let rr = h as f32 * (0.06 + 0.1 * hf(s, 3, sc.seed));
                 let (qx, qy) = (sx + a.cos() * rr, sy + a.sin() * rr);
                 let k = (ph * std::f32::consts::PI).sin() * gl;
@@ -1505,16 +1556,22 @@ pub fn draw(sc: &Scene, w: i32, h: i32, out: &mut [u8]) {
         // Vignette and tonemap.
         let lut = tone_lut();
         let col = &*col;
-        out.par_chunks_mut(w as usize * 4).enumerate().for_each(|(py, row)| {
-            let vy = (py as f32 / h as f32 - 0.5) * 2.0;
-            for px in 0..w as usize {
+        // Vignette 1 - 0.45 (0.6 vx^2 + vy^2) splits into a column term and a row term.
+        let vcol: Vec<f32> = (0..w)
+            .map(|px| {
                 let vx = (px as f32 / w as f32 - 0.5) * 2.0;
-                let vg = (1.0 - 0.45 * (vx * vx * 0.6 + vy * vy)).max(0.0) * 1.8 * 256.0;
-                let c = col[py * w as usize + px];
-                for k in 0..3 {
-                    row[px * 4 + k] = lut[((c[k] * vg).max(0.0) as usize).min(4095)];
-                }
-                row[px * 4 + 3] = 255;
+                0.45 * 0.6 * vx * vx
+            })
+            .collect();
+        let wu = w as usize;
+        let gain = 1.8 * 256.0 * flick;
+        out.par_chunks_mut(wu * 4).zip(col.par_chunks(wu)).enumerate().for_each(|(py, (row, cr))| {
+            let vy = (py as f32 / h as f32 - 0.5) * 2.0;
+            let base = 1.0 - 0.45 * vy * vy;
+            for ((o, c), vc) in row.chunks_exact_mut(4).zip(cr).zip(&vcol) {
+                let vg = (base - vc).max(0.0) * gain;
+                let q = |v: f32| lut[((v * vg).max(0.0) as usize).min(4095)];
+                o.copy_from_slice(&[q(c[0]), q(c[1]), q(c[2]), 255]);
             }
         });
         lap(&mut t0, "tone", &mut prof);
@@ -1614,7 +1671,6 @@ mod tests {
             gem: false,
             pick_tier: 1,
             t: 40,
-            frac: 0.4,
             marker: 0.3,
             crack: 0.6,
             window: 0.08,

@@ -178,6 +178,7 @@ pub struct Mining {
 }
 
 impl Mining {
+    #[cfg(test)]
     pub fn new(x: i32, y: i32, dim: Dimension, ore: &'static OreDef) -> Self {
         Self::with(x, y, dim, ore, ore.min_pickaxe_tier, 1)
     }

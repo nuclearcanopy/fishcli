@@ -171,7 +171,6 @@ pub(super) fn render_mining(frame: &mut Frame, m: &crate::mining::Mining) {
         gem: act::is_gem(m.ore),
         pick_tier: a.pick_tier,
         t: a.t,
-        frac: a.frac(),
         marker: a.marker,
         crack: a.crack,
         window: a.window,
