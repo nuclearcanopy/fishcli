@@ -38,6 +38,7 @@ mod crops;
 mod fauna;
 mod furnish;
 mod inside;
+mod mine_props;
 mod pick;
 mod shell;
 mod shore;
@@ -12312,6 +12313,8 @@ pub fn render_into(
     // would paint over the glow.
     // FARM HOOK: the farms in the window and their clock (`crops`).
     let yard = crops::Yard::new(world, player, radius + 2, wind);
+    // Mines hook: track, timbering and clutter (`mine_props`).
+    let mine_win = mine_props::Window::new(world, player, radius + 2);
     let object = |mut t: &mut Mesh, sh: &mut Mesh, gl: &mut Mesh, dx: i32, dy: i32| {
         let i = at(dx, dy);
         let wx = player.0 + dx;
@@ -12381,6 +12384,11 @@ pub fn render_into(
         let camp_here = world.camp.piece_at(wx, wy);
         // FARM HOOK: crops, props and beasts stand on open ground too.
         let farm = if matches!(tl, Tile::Field | Tile::FarmProp) { yard.at(wx, wy) } else { None };
+        // Mines hook: a blocker stands in for the floor rock it sits on.
+        let mine = mine_win.get(wx, wy);
+        if tl == Tile::Rock && mine.is_some_and(|c| c.item.is_some_and(|i| i.blocks())) {
+            is_rock = false;
+        }
         if !is_struct
             && !is_rock
             && !is_deck
@@ -12395,6 +12403,7 @@ pub fn render_into(
             && kerb.is_none()
             && camp_here.is_none()
             && farm.is_none()
+            && mine.is_none()
             && !(dx == 0 && dy == 0)
         {
             return;
@@ -12744,6 +12753,29 @@ pub fn render_into(
                 turn: SOUTH,
             };
             site.find(&mut *t, sh, prop, spent);
+        }
+
+        // Mines hook: see `mine_props.rs`. Open floor under it, so carry on.
+        if let Some(mc) = mine {
+            let site = Site {
+                cam: &cam,
+                shade: &shade,
+                ground: &floor_at,
+                cx: x0 + 0.5,
+                cz: z0 + 0.5,
+                gy,
+                wx,
+                wy,
+                occ: shadowed(&occh, &at, radius, dx, dy, gy + 0.4, sun_dir, throw.soft),
+                wave,
+                detail: true,
+                throw,
+                shadow,
+                turn: SOUTH,
+            };
+            // Clutter thins out past a jittered reach, so there is no ring.
+            let far = ((dx * dx + dy * dy) as f32).sqrt() > 15.0 + 6.0 * r01(wx, wy, 0x3F1D);
+            mine_props::draw(&site, &mut *t, sh, &mc, far);
         }
 
         // camp hook: the player's camp, see `camp.rs`.
