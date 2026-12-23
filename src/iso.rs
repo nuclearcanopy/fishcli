@@ -9924,6 +9924,8 @@ struct Relight {
     sun_dir: V3,
     lw: usize,
     lh: usize,
+    /// Brightness steps a pool is cut into.
+    steps: f32,
 }
 
 impl Relight {
@@ -9938,7 +9940,7 @@ impl Relight {
         player: (i32, i32),
         (hgt, occh, at): (&[f32], &[f32], &F),
         (amb, amb_dn, sun_col, sun_dir): ([f32; 3], [f32; 3], [f32; 3], V3),
-        cap: usize,
+        (cap, steps): (usize, f32),
     ) -> Option<Self> {
         if dark <= 0.0 {
             return None;
@@ -10024,7 +10026,7 @@ impl Relight {
                 b.push(k as u32);
             }
         }
-        Some(Self { lights, bins, cam: *cam, is, rxh, ryh, amb, amb_dn, sun_col, sun_dir, lw: lw as usize, lh: lh as usize })
+        Some(Self { lights, bins, cam: *cam, is, rxh, ryh, amb, amb_dn, sun_col, sun_dir, lw: lw as usize, lh: lh as usize, steps })
     }
 
     /// Row `y` relit: the first column any light reaches and the new
@@ -10142,7 +10144,7 @@ impl Relight {
                 let m = a[0].max(a[1]).max(a[2]);
                 if m > 1e-4 {
                     let b = bay[(x + dx0) & 3] * (1.0 / 16.0) - 0.5;
-                    let q = ((m * LIGHT_STEPS + 0.5 + b * 0.5).floor() / LIGHT_STEPS).max(0.0);
+                    let q = ((m * self.steps + 0.5 + b * 0.5).floor() / self.steps).max(0.0);
                     let k = q / m;
                     // The light this pixel was shaded with, from its
                     // normal, so its albedo can be read back out.
@@ -20470,7 +20472,7 @@ pub fn render_into(
         player,
         (hgt, occ_in.as_deref().unwrap_or(occh), &at),
         (amb, amb_dn, sun_col, sun_dir),
-        if mines { mine_light::CAP } else { usize::MAX },
+        if mines { (mine_light::CAP, mine_light::STEPS) } else { (usize::MAX, LIGHT_STEPS) },
     );
     let murk = mines.then(|| {
         mine_light::Murk::new(
@@ -20552,6 +20554,8 @@ pub fn render_into(
         }
     }
     let dx0 = snap_x.rem_euclid(4) as usize;
+    // Dither depth; the gamma curve blows it up in the mines' blacks.
+    let dith = if mines { 0.007 } else { 0.022 };
     runs.into_par_iter().for_each(|(y, dst)| {
         let ddy2 = (y as f32 - lcy).powi(2);
         // Dither keyed on the world pixel, not the screen one: a
@@ -20593,7 +20597,7 @@ pub fn render_into(
                     }
                 }
             }
-            let ch = |k: usize| gamma[(((c[k] * vig + b * 0.022).clamp(0.0, 1.0)) * 1023.0) as usize] as u32;
+            let ch = |k: usize| gamma[(((c[k] * vig + b * dith).clamp(0.0, 1.0)) * 1023.0) as usize] as u32;
             row[x] = ch(0) | ch(1) << 8 | ch(2) << 16 | 0xFF00_0000;
         }
         let wide: Vec<u32> = cols.iter().map(|&sc| row[sc as usize]).collect();

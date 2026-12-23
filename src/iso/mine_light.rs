@@ -10,10 +10,12 @@ use std::f32::consts::TAU;
 /// Sky (void) colour underground.
 pub(super) const VOID: [f32; 3] = [0.004, 0.004, 0.006];
 /// Ambient from above and bounced from below: cool and low.
-pub(super) const AMB: [f32; 3] = [0.050, 0.058, 0.082];
-pub(super) const AMB_DN: [f32; 3] = [0.040, 0.036, 0.034];
+pub(super) const AMB: [f32; 3] = [0.085, 0.098, 0.140];
+pub(super) const AMB_DN: [f32; 3] = [0.060, 0.056, 0.054];
 /// The most lights `Relight` keeps, nearest the player first.
 pub(super) const CAP: usize = 40;
+/// Pool brightness steps: finer than the surface's, for soft firelight.
+pub(super) const STEPS: f32 = 14.0;
 
 // ---- the light list ---------------------------------------------------
 
@@ -61,8 +63,8 @@ pub(super) enum Fixture {
     Lantern,
 }
 
-const TORCH_CELL: i32 = 5;
-const LANTERN_CELL: i32 = 9;
+const TORCH_CELL: i32 = 7;
+const LANTERN_CELL: i32 = 12;
 
 fn wall(t: Tile) -> bool {
     matches!(t, Tile::CaveWall | Tile::OreRock | Tile::Stalactite)
@@ -125,7 +127,7 @@ pub(super) fn fixture_at<F: Fn(i32, i32) -> Tile>(tile: &F, x: i32, y: i32) -> O
             return Some(Fixture::Torch { west });
         }
     }
-    if r01(x.div_euclid(LANTERN_CELL), y.div_euclid(LANTERN_CELL), 0x1A47) < 0.7
+    if r01(x.div_euclid(LANTERN_CELL), y.div_euclid(LANTERN_CELL), 0x1A47) < 0.55
         && open_hub(tile, x, y)
         && wins(tile, x, y, LANTERN_CELL, 0x1A48, |t, i, j| open_hub(t, i, j))
     {
@@ -138,7 +140,7 @@ pub(super) fn fixture_at<F: Fn(i32, i32) -> Tile>(tile: &F, x: i32, y: i32) -> O
 
 const TORCH_RGB: [f32; 3] = [1.15, 0.62, 0.26];
 const LANTERN_RGB: [f32; 3] = [1.05, 0.78, 0.42];
-const CARRY_RGB: [f32; 3] = [1.00, 0.80, 0.52];
+const CARRY_RGB: [f32; 3] = [1.20, 1.00, 0.70];
 const IRON: [f32; 3] = [0.16, 0.15, 0.15];
 const TIMBER: [f32; 3] = [0.30, 0.21, 0.13];
 
@@ -160,7 +162,7 @@ where
         let lick = 1.0 + 0.18 * (w * 1.9 + ph).sin() + 0.10 * (w * 4.3 + ph * 1.7).sin();
         let sway = 0.025 * (w * 1.3 + ph * 0.7).sin();
         let (bx, bz) = (WRIGHT.x, WRIGHT.z);
-        for (hw, hh, col, a) in [(0.055f32, h * lick, [1.0, 0.46, 0.10], 0.70), (0.028, h * 0.55 * lick, [1.0, 0.90, 0.55], 0.95)] {
+        for (hw, hh, col, a) in [(0.07f32, h * lick, [1.0, 0.46, 0.10], 0.70), (0.035, h * 0.55 * lick, [1.0, 0.90, 0.55], 0.95)] {
             let hw = hw.max(PX * 0.5);
             gl.tri_blend(
                 self.p(x - bx * hw, y, z - bz * hw),
@@ -202,7 +204,7 @@ where
                 self.limb(t, at(0.03, y - 0.10, 0.0), at(0.15, y + 0.10, 0.0), 0.9, TIMBER);
                 self.bx(t, lo(0.11, y + 0.04, -0.035, 0.19, y + 0.10, 0.035), hi(0.11, y + 0.04, -0.035, 0.19, y + 0.10, 0.035), IRON);
                 let f = at(0.155, y + 0.11, 0.0);
-                self.tongue(gl, f[0], f[1], f[2], 0.20, ph);
+                self.tongue(gl, f[0], f[1], f[2], 0.30, ph);
                 self.glow(gl, f[0], f[1] + 0.07, f[2], 0.16, [1.0, 0.55, 0.18], 0.22);
                 let l = at(0.30, y + 0.18, 0.0);
                 self.emit(t, l[0], l[1], l[2], TORCH_RGB, 4.2, 0.22);
@@ -284,8 +286,13 @@ impl Murk {
         let is = 1.0 / s;
         let rxh = V3::new(cam.rx.x * is, cam.rx.y * is, cam.rx.z * is);
         let ryh = V3::new(cam.ry.x * is, cam.ry.y * is, cam.ry.z * is);
+        // The same nearest `CAP` that `Relight` keeps.
+        let o = cam.origin;
+        let mut ls: Vec<&Light> = lights.collect();
+        ls.sort_by(|a, b| ((a.p.x - o.x).powi(2) + (a.p.z - o.z).powi(2)).total_cmp(&((b.p.x - o.x).powi(2) + (b.p.z - o.z).powi(2))));
+        ls.truncate(CAP);
         let mut flares = Vec::new();
-        for l in lights.filter(|l| l.out == (0.0, 0.0)) {
+        for l in ls.into_iter().filter(|l| l.out == (0.0, 0.0)) {
             let (sx, sy, sd) = cam.project(l.p);
             if sy < -40.0 || sy > lh as f32 + 40.0 {
                 continue;
@@ -382,7 +389,9 @@ mod tests {
         (0..60i32)
             .flat_map(|r| (-r..=r).flat_map(move |i| [(near.0 + i, near.1 - r), (near.0 + i, near.1 + r), (near.0 - r, near.1 + i), (near.0 + r, near.1 + i)]))
             .find(|&(x, y)| {
-                w.get(x, y) == Tile::CaveFloor && {
+                w.get(x, y) == Tile::CaveFloor
+                    && (0..=3).all(|j| (0..=3).all(|i| !wall(x + i, y + j)))
+                    && {
                     let n = (-4..=4).flat_map(|j| (-4..=4).map(move |i| (i, j))).filter(|&(i, j)| wall(x + i, y + j)).count();
                     (28..=45).contains(&n)
                 }
