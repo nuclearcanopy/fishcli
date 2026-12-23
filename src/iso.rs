@@ -20574,6 +20574,7 @@ pub fn render_into(
         let crow = &t.col[y * lw as usize..][..lw as usize];
         let drow = &t.depth[y * lw as usize..][..lw as usize];
         let lit = relight.as_ref().and_then(|r| r.row(y, &t.col, &t.depth, bay, dx0));
+        let mrow = murk.as_ref().map(|m| m.row(y));
         let mut row = vec![0u32; lw as usize];
         for x in 0..lw as usize {
             let vig = 1.0 - 0.52 * ((vigx[x] + ddy2) * inv_r2);
@@ -20582,8 +20583,8 @@ pub fn render_into(
             if let Some(v) = lit.as_ref().and_then(|(xa, lc)| lc.get(x.wrapping_sub(*xa))) {
                 c = *v;
             }
-            if let Some(m) = &murk {
-                c = m.px(x, y, crow[x], c, drow[x]);
+            if let (Some(m), Some(r)) = (&murk, &mrow) {
+                c = m.px(r, x, crow[x], c, drow[x]);
             }
             // Murk, folded in here because this is the one pass that has
             // both the finished colour and the depth it was written at.

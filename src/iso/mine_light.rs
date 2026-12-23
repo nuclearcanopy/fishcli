@@ -370,18 +370,40 @@ impl Murk {
         Self { cam: *cam, is, rxh, ryh, me, flares, bins }
     }
 
-    /// One pixel: `base` as rasterised, `lit` after `Relight`, `d` its
-    /// depth.
+    /// What row `y` needs: its share of the world reconstruction and the
+    /// flares that cross it, with their column spans.
+    pub(super) fn row(&self, y: usize) -> MurkRow {
+        let fy = y as f32 + 0.5;
+        let pb = (self.cam.cy - fy) * self.is;
+        let mut hits = Vec::new();
+        for &k in &self.bins[(y / BAND).min(self.bins.len() - 1)] {
+            let f = &self.flares[k as usize];
+            let dy = fy - f.sy;
+            let h2 = f.r * f.r - dy * dy;
+            if h2 > 0.0 {
+                let h = h2.sqrt();
+                hits.push(((f.sx - h).floor().max(0.0) as usize, (f.sx + h).ceil().max(0.0) as usize, k));
+            }
+        }
+        MurkRow {
+            fy,
+            wx: self.cam.origin.x + self.ryh.x * pb,
+            wz: self.cam.origin.z + self.ryh.z * pb,
+            hits,
+        }
+    }
+
+    /// One pixel of row `r`: `base` as rasterised, `lit` after
+    /// `Relight`, `d` its depth.
     #[inline]
-    pub(super) fn px(&self, x: usize, y: usize, base: [f32; 3], lit: [f32; 3], d: f32) -> [f32; 3] {
-        let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
+    pub(super) fn px(&self, r: &MurkRow, x: usize, base: [f32; 3], lit: [f32; 3], d: f32) -> [f32; 3] {
+        let fx = x as f32 + 0.5;
         let mut c = if d.is_finite() {
             let pa = (fx - self.cam.cx) * self.is;
-            let pb = (self.cam.cy - fy) * self.is;
             let rz = self.cam.rz;
-            let wx = self.cam.origin.x + self.rxh.x * pa + self.ryh.x * pb + rz.x * d;
-            let wz = self.cam.origin.z + self.rxh.z * pa + self.ryh.z * pb + rz.z * d;
-            let r = ((wx - self.me.0).powi(2) + (wz - self.me.1).powi(2)).sqrt();
+            let wx = r.wx + self.rxh.x * pa + rz.x * d - self.me.0;
+            let wz = r.wz + self.rxh.z * pa + rz.z * d - self.me.1;
+            let r = (wx * wx + wz * wz).sqrt();
             let f = 1.0 - (1.0 - FLOOR) * smoothab(NEAR, FAR, r);
             let fog = 0.55 * smoothab(NEAR, FAR * 1.4, r);
             let mut o = [0.0; 3];
@@ -393,9 +415,12 @@ impl Murk {
         } else {
             FOG
         };
-        for &k in &self.bins[y / BAND] {
+        for &(x0, x1, k) in &r.hits {
+            if x < x0 || x > x1 {
+                continue;
+            }
             let f = &self.flares[k as usize];
-            let (dx, dy) = (fx - f.sx, fy - f.sy);
+            let (dx, dy) = (fx - f.sx, r.fy - f.sy);
             let q = (dx * dx + dy * dy) / (f.r * f.r);
             if q >= 1.0 || d < f.sd - 0.4 {
                 continue;
@@ -407,6 +432,13 @@ impl Murk {
         }
         c
     }
+}
+
+pub(super) struct MurkRow {
+    fy: f32,
+    wx: f32,
+    wz: f32,
+    hits: Vec<(usize, usize, u16)>,
 }
 
 #[cfg(test)]
