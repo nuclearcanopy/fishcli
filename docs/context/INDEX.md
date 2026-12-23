@@ -28,3 +28,4 @@ One line per topic file. Read this, then only the file that matches the task.
 - [vegetation.md](vegetation.md): trees, groves, berry bushes and ground cover per biome; swamp mud, puddles and reeds; the tree model picker.
 - [vegetation-stands.md](vegetation-stands.md): forest stands (oak, birch, taiga, old growth, maple, cherry), savanna and desert species, ferns, logs, flowers.
 - [mine-rock.md](mine-rock.md): Mines cave rock mass, ore veins and glow, vein-state and strike hooks, floor dressing, checking.
+- [mine-life.md](mine-life.md): mines ambient life (bats, glow-worms, drips, mist, faceless figures), the adit yard above and ladderway below, hooks, minecart plan.

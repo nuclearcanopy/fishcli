@@ -38,6 +38,7 @@ mod crops;
 mod fauna;
 mod furnish;
 mod inside;
+mod mine_life;
 mod mine_light;
 pub(crate) mod mine_rock;
 mod pick;
@@ -4084,6 +4085,8 @@ const WRIGHT: V3 = V3 {
 enum Gate {
     /// Timber-framed adit into the Mines.
     Adit,
+    /// The ladderway up out of the Mines: see `mine_life::gate`.
+    Exit,
     /// Flooded A-frame shaft into the Lakebed.
     Shaft,
     /// Cave mouth in the flank of a river-source mountain.
@@ -4113,6 +4116,7 @@ fn gate_at(t: Tile, wx: i32, wy: i32, seed: u32) -> Option<Gate> {
             Gate::Adit
         }),
         Tile::MountainEntrance => Some(Gate::Grotto),
+        Tile::MineExit => Some(Gate::Exit),
         Tile::DimPortal => crate::world::dim_portal_for(wx, wy, seed).map(Gate::Dim),
         Tile::PortalFrame => match crate::world::portal_frame_at(wx, wy, seed) {
             Some((Dimension::Pyramid, dx, dy)) => Some(Gate::Pyr(dx, dy)),
@@ -4662,126 +4666,7 @@ where
     // putting the dark at ground level inside it, which is also how a
     // real adit or a real crater actually looks from outside.
 
-    /// Mines: a timber-framed adit driven into a bank.
-    ///
-    /// The generator already lays a halo of `Rock` round the anchor, but
-    /// scattered boulders are not a hillside: without a mass behind it
-    /// the drift is a doorframe standing in a field with daylight on
-    /// both sides. So the model raises its own bank over the back of the
-    /// opening, then cuts the opening into it: two squared uprights, a
-    /// lintel, a headboard, and a cart standing on rails at the mouth
-    /// with the track running out across the approach. The cart is the
-    /// piece that makes it a working mine rather than a hole - it is the
-    /// one part of the model that implies somebody comes out of here.
-    fn adit(&self, t: &mut Mesh, sh: &mut Mesh) {
-        let timber = [0.38, 0.26, 0.16];
-        let spoil = [0.33, 0.31, 0.30];
-        // The bank. Three overlapping masses behind and above the mouth,
-        // tall enough to shut off the view down the drift from a camera
-        // that is looking at the ground from thirty-four degrees up.
-        for (k, (x, z, r, h)) in [
-            (0usize, (0.0f32, -1.45f32, 1.15f32, 1.65f32)),
-            (1, (-1.05, -0.85, 0.80, 1.35)),
-            (2, (1.05, -0.85, 0.80, 1.35)),
-        ] {
-            self.stone(
-                t,
-                x,
-                z,
-                r * (0.9 + 0.2 * self.r(0x10 ^ k as u32)),
-                h * (0.9 + 0.25 * self.r(0x11 ^ k as u32)),
-                0.45,
-                jit(spoil, self.wx + k as i32, self.wy, 0xD301, 0.10),
-                0x5301 ^ k as u32,
-            );
-        }
-        self.lozenge(sh, 0.0, -1.2, 1.5, 1.5, 1.0, 0.9);
-        self.mouth(t, 0.42, -0.05, 1.28, 0.10, 1.05, [0.30, 0.26, 0.22]);
-        // Set and lintel at the mouth, standing proud of the bank.
-        for sx in [-1.0f32, 1.0] {
-            let lean = (self.r(0x12) - 0.5) * 0.07;
-            self.bx(
-                t,
-                [sx * 0.36, 0.0, -0.04],
-                [sx * 0.58 + lean, 1.32, 0.30],
-                timber,
-            );
-        }
-        self.bx(t, [-0.70, 1.32, -0.08], [0.70, 1.58, 0.32], timber);
-        // Headboard: short planks stacked over the lintel, holding back
-        // the spoil above the opening.
-        for k in 0..3 {
-            let y = 1.58 + 0.12 * k as f32;
-            let w = 0.64 - 0.11 * k as f32;
-            let c = jit(timber, self.wx + k, self.wy, 0xD302, 0.16);
-            self.bx(t, [-w, y, 0.02], [w, y + 0.11, 0.24], c);
-        }
-        self.slab_shadow(sh, -0.70, -0.1, 0.70, 0.32, 1.9);
-        // Track: sleepers and two rails, running from inside the drift
-        // out across the approach so the mine reads as connected to
-        // somewhere.
-        let iron = [0.36, 0.33, 0.32];
-        for k in 0..7 {
-            let z = -0.7 + 0.42 * k as f32;
-            let gy = self.g(0.0, z);
-            self.bx(
-                t,
-                [-0.32, gy, z - 0.06],
-                [0.32, gy + 0.07, z + 0.06],
-                jit([0.30, 0.22, 0.15], self.wx + k, self.wy, 0xD303, 0.14),
-            );
-        }
-        for sx in [-1.0f32, 1.0] {
-            for k in 0..6 {
-                let z0 = -0.8 + 0.46 * k as f32;
-                let z1 = z0 + 0.46;
-                let y = self.g(sx * 0.18, (z0 + z1) * 0.5) + 0.07;
-                self.bx(t, [sx * 0.13, y, z0], [sx * 0.23, y + 0.07, z1], iron);
-            }
-        }
-        // The cart, half out of the mouth. Kept inside the arch and
-        // nudged off the centre line, because the anchor is the one tile
-        // the player has to be able to stand on and it should never look
-        // plugged.
-        let cx = (self.r(0x13) - 0.5) * 0.12;
-        let cz = 0.40;
-        let cy = self.g(cx, cz) + 0.14;
-        // Bright for its material, because the cart stands against the
-        // bank and the bank is grey stone in shade: an honest rusted
-        // brown put it a few percent off the rock behind it and the one
-        // piece of the model that says "worked mine" disappeared.
-        let rust = [0.58, 0.31, 0.17];
-        self.bx(
-            t,
-            [cx - 0.30, cy, cz - 0.32],
-            [cx + 0.30, cy + 0.44, cz + 0.32],
-            rust,
-        );
-        // Ore heaped over the lip, in the stone of the vein rather than
-        // in cart-brown, so you can see it is carrying something.
-        self.disc(t, cx, cy + 0.46, cz, 0.25, 6, [0.46, 0.46, 0.50], 1.0);
-        for sx in [-1.0f32, 1.0] {
-            for sz in [-1.0f32, 1.0] {
-                self.pole(
-                    t,
-                    [cx + sx * 0.24, cy - 0.02, cz + sz * 0.22],
-                    [cx + sx * 0.34, cy - 0.02, cz + sz * 0.22],
-                    0.090,
-                    0.090,
-                    iron,
-                );
-            }
-        }
-        self.lozenge(sh, cx, cz, 0.32, 0.46, 0.30, 0.9);
-        // Spoil tipped to one side of the mouth.
-        if self.detail {
-            for k in 0..3 {
-                let sx = 0.95 + 0.25 * self.r(0x14 ^ k);
-                let z = 0.45 - 0.45 * k as f32;
-                self.stone(t, sx, z, 0.20, 0.17, 0.7, spoil, 0x5311 ^ k);
-            }
-        }
-    }
+    // Mines: the adit and its yard live in `mine_life::gate`.
 
     /// Lakebed: a headframe over a flooded shaft on a lake island.
     ///
@@ -5470,9 +5355,10 @@ where
     }
 
     /// Raise whichever structure this gate asks for.
-    fn build(&self, t: &mut Mesh, sh: &mut Mesh, g: Gate) {
+    fn build(&self, t: &mut Mesh, sh: &mut Mesh, gl: &mut Mesh, g: Gate) {
         match g {
-            Gate::Adit => self.adit(t, sh),
+            Gate::Adit => self.adit_yard(t, sh, gl),
+            Gate::Exit => self.exit_shaft(t, sh, gl),
             Gate::Shaft => self.shaft(t, sh),
             Gate::Grotto => self.grotto(t, sh),
             Gate::Pyr(dx, dy) => self.pyramid_cell(t, sh, dx, dy),
@@ -12888,6 +12774,22 @@ pub fn render_into(
         let is_span = (is_deck && span.deck()) || span.bridge & crate::hydro::BRIDGE_GAP != 0;
         let is_roof = matches!(tl, Tile::Roof);
         let mut is_rock = is_boulder(tl);
+        // The mine yard builds over this part of its halo.
+        if tl == Tile::Rock && surface {
+            let yard = (-1..=1).any(|oy| {
+                [-3, -2, 2, 3].into_iter().any(|ox| {
+                    let (ax, ay) = (dx - ox, dy - oy);
+                    ax.abs() <= radius
+                        && ay.abs() <= radius
+                        && tiles[at(ax, ay)] == Tile::MineEntrance
+                        && mine_life::gate::yard_cell(ox, oy)
+                        && gate_at(Tile::MineEntrance, wx - ox, wy - oy, world.seed) == Some(Gate::Adit)
+                })
+            });
+            if yard {
+                return;
+            }
+        }
         let mut is_struct = matches!(
             tl,
             Tile::Wall
@@ -13296,8 +13198,12 @@ pub fn render_into(
                 shadow,
                 turn: SOUTH,
             };
-            site.build(&mut *t, sh, g);
-            return;
+            site.build(&mut *t, sh, gl, g);
+            // Standing on the anchor, which is where a gate drops you,
+            // the player still has to be drawn: on down to the figure.
+            if !(dx == 0 && dy == 0) {
+                return;
+            }
         }
 
         // ---- the kerb -----------------------------------------------
@@ -20321,6 +20227,28 @@ pub fn render_into(
         fauna::draw(&fenv, &mut t, &look);
         lap("fauna");
     }
+    // Life and ambience underground: see `mine_life`. Its glows join
+    // the frame's lights through `life`.
+    let mut life = Mesh::default();
+    if world.dim == Dimension::Mines {
+        let menv = mine_life::Env {
+            cam: &cam,
+            player,
+            eye: (0.5 + slx, 0.5 + slz),
+            walking: (slx, slz) != (0.0, 0.0),
+            radius,
+            seed: world.seed,
+            phase,
+            tiles,
+            at: &at,
+            ground: &|x, z| ground(x, z).0,
+            light: shade(V3::new(0.35, 0.8, 0.45).norm(), [1.0; 3], 0.0),
+            faceless: &world.faceless,
+            support: &|_, _| false,
+        };
+        mine_life::draw(&menv, &mut t, &mut life.lights);
+        lap("mine life");
+    }
     // ---- rod, line and bobber -----------------------------------------
     //
     // The cast used to live entirely in a text panel. Putting the tackle
@@ -21361,7 +21289,7 @@ pub fn render_into(
         o
     });
     let relight = Relight::new(
-        omeshes.iter().chain(glmeshes.iter()).flat_map(|m| m.lights.iter()),
+        omeshes.iter().chain(glmeshes.iter()).chain(std::iter::once(&life)).flat_map(|m| m.lights.iter()),
         &cam,
         (lw, lh),
         smoothab(0.12, 0.70, night),
@@ -21375,7 +21303,7 @@ pub fn render_into(
         mine_light::Murk::new(
             &cam,
             lh,
-            omeshes.iter().chain(glmeshes.iter()).flat_map(|m| m.lights.iter()),
+            omeshes.iter().chain(glmeshes.iter()).chain(std::iter::once(&life)).flat_map(|m| m.lights.iter()),
             {
                 let (x, z) = (0.5 + psx, 0.5 + psz);
                 V3::new(x, stand(x, z, x.floor() as i32, z.floor() as i32), z)
@@ -21766,7 +21694,7 @@ mod tests {
 
     /// Held by the frame-time test and by the tests that render, so the
     /// timing measures a frame and not its neighbours.
-    static HEAVY: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    pub(super) static HEAVY: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     /// Every pixel of the view gets drawn, at any window size and with
     /// the camera slid to either end of a step. A tile window too small
@@ -23651,6 +23579,7 @@ mod tests {
                     Some((
                         match g {
                             Gate::Adit => "Mines".to_string(),
+                            Gate::Exit => return None,
                             Gate::Shaft => "Lakebed".to_string(),
                             Gate::Grotto => "MountainCave".to_string(),
                             Gate::Dim(d) => format!("{d:?}"),

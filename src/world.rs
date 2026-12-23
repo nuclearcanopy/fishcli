@@ -729,6 +729,9 @@ pub struct World {
     /// What the player took from each crop store, `(town, minute,
     /// units)`, for how full the renderer draws it.
     pub farm_taken: std::sync::Arc<Vec<((i32, i32), u64, u32)>>,
+    /// The faceless wandering the Mines, as the app last stepped them,
+    /// for the renderer (`iso/mine_life.rs`).
+    pub faceless: std::sync::Arc<Vec<(i32, i32)>>,
     /// Season, set by the app every tick: what freezes (`ice_at`).
     pub season: crate::gametime::Season,
     /// Zero on the live world. On a `snapshot`, the cache generation it
@@ -940,6 +943,7 @@ impl World {
             camp: Default::default(),
             farm_clock: 0.0,
             farm_taken: Default::default(),
+            faceless: Default::default(),
             season: crate::gametime::Season::Spring,
             frozen: 0,
         }
@@ -970,6 +974,7 @@ impl World {
             camp: self.camp.clone(),
             farm_clock: self.farm_clock,
             farm_taken: self.farm_taken.clone(),
+            faceless: self.faceless.clone(),
             season: self.season,
             frozen: GET_GEN.load(std::sync::atomic::Ordering::Relaxed) & 0xFF_FFFF,
         }
