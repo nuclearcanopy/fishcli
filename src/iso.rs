@@ -11564,15 +11564,17 @@ pub fn render_into(
             // across each other to hide the reset.
             let ft = flow[field.water_tile(lmx, lmz)];
             if ft.river() {
-                let sp = (ft.vx * ft.vx + ft.vz * ft.vz).sqrt().max(1e-3);
-                let (fdx, fdz) = (ft.vx / sp, ft.vz / sp);
+                let v = (ft.vx * ft.vx + ft.vz * ft.vz).sqrt().max(1e-3);
+                let (fdx, fdz) = (ft.vx / v, ft.vz / v);
+                // Floor on the drift so no reach reads as still water.
+                let sp = v.max(0.5);
                 let (ox, oz) = (lmx - (lmx.floor() + 0.5), lmz - (lmz.floor() + 0.5));
                 let along = ft.s + ox * fdx + oz * fdz;
                 let off = ft.d + (oz * fdx - ox * fdz);
                 let across = (off / ft.hw).clamp(-1.0, 1.0);
                 // Where the channel opens into a lake or the sea the
                 // current is lost in it.
-                let run = smoothab(ft.hw + 3.2, ft.hw + 1.4, sd) * wetgate;
+                let run = smoothab(ft.hw + 3.2, ft.hw + 1.4, sd).max(0.35) * wetgate;
                 let prof = 1.0 - 0.6 * across * across;
                 let mean = along - wave * sp * 0.78;
                 let shear = sp * (prof - 0.78);
@@ -11595,7 +11597,7 @@ pub fn render_into(
                 for k in 0..3 {
                     let mut c = cc[k] + (tint[k] - cc[k]) * 0.42;
                     c += (bar[k] - c) * 0.24 * shallow;
-                    c *= 1.0 + (n - 0.5) * 0.60;
+                    c *= 1.0 + (n - 0.5) * 0.85;
                     c += (SKY_RIM[k] - c) * glint * 0.36;
                     c += (fc[k] - c) * foam;
                     cc[k] += (c - cc[k]) * run;
