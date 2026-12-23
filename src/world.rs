@@ -1755,7 +1755,9 @@ fn tree_density_at(x: i32, y: i32, seed: u32, base: f32) -> f32 {
         let py = y.div_euclid(RING_PATCH_H);
         let ph = hash2(px, py, seed.wrapping_add(0x4E11_F00D));
         if ph % 2 != 0 {
-            return 0.0;
+            // The gaps between shore stands keep the land's own woods,
+            // thinned, so a settlement by a lake is not on a bare plain.
+            return base * 0.6;
         }
         return 0.85;
     }
@@ -1877,8 +1879,8 @@ fn grove(x: i32, y: i32, seed: u32, b: Biome) -> f32 {
     let n = value_noise_2d(gx * TREE_GRID_W + 2, gy * TREE_GRID_H + 2, seed ^ 0x6A0F_E5D1, 0.075);
     // (floor, gain, noise threshold): density is floor + gain * ramp.
     let (lo, gain, t0) = match b {
-        Biome::Forest => (0.30, 1.50, -0.15),
-        Biome::Swamp => (0.35, 1.70, -0.10),
+        Biome::Forest => (0.65, 1.00, -0.35),
+        Biome::Swamp => (0.50, 1.30, -0.30),
         Biome::Meadow => (0.30, 3.00, 0.0),
         Biome::Rocky | Biome::Scrub => (0.35, 3.00, 0.0),
         Biome::Desert => (0.0, 5.00, 0.18),
@@ -7705,15 +7707,39 @@ mod tests {
                 for x in v.ax - rx - 14..=v.ax + rx + 14 {
                     let out = (x - v.ax).abs() > rx + 5 || (y - v.ay).abs() > ry + 5;
                     if y < 0 && out && biome_at(x, y, seed) == Biome::Forest {
-                        forest += 1;
-                        trees += matches!(w.get(x, y), Tile::TreeTrunk | Tile::TreeCanopy) as i32;
+                        // Open land only: water, road verges and farms
+                        // are meant to be bare.
+                        let t = w.get(x, y);
+                        let tree = matches!(t, Tile::TreeTrunk | Tile::TreeCanopy);
+                        if tree || (t == Tile::Grass && !tree_cleared(x, y, seed)) {
+                            forest += 1;
+                            trees += tree as i32;
+                        }
                     }
                 }
             }
         }
         assert!(checked > 20, "too few settlements checked ({checked})");
         println!("forest round settlements: {trees}/{forest} tree tiles");
-        assert!(forest < 200 || trees * 6 > forest, "forest round towns is bare: {trees}/{forest}");
+        // Same measure on forest far from any settlement, for scale.
+        let (mut f2, mut t2) = (0, 0);
+        for y in (-1400..-40).step_by(3) {
+            for x in (-1400..1400).step_by(7) {
+                if biome_at(x, y, seed) != Biome::Forest || village_anchors_for(x, y, seed, &mut [None; 9]) > 0 {
+                    continue;
+                }
+                let t = w.get(x, y);
+                let tree = matches!(t, Tile::TreeTrunk | Tile::TreeCanopy);
+                if tree || (t == Tile::Grass && !tree_cleared(x, y, seed)) {
+                    f2 += 1;
+                    t2 += tree as i32;
+                }
+            }
+        }
+        println!("forest away from settlements: {t2}/{f2} tree tiles");
+        // Near a settlement the woods may thin (roads, lakes, farms) but
+        // not to a bare plain.
+        assert!(f2 > 0 && trees as f32 / forest as f32 > 0.5 * t2 as f32 / f2 as f32, "forest round towns is bare: {trees}/{forest} vs {t2}/{f2}");
     }
 
     /// Every hut's door is reachable from the plaza over boardwalk by
