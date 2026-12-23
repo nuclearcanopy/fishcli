@@ -31,6 +31,17 @@ the object pass through one hook in `iso.rs` (search `Mines hook`).
 - LOD: past ~15-21 tiles (jittered, no ring) chalk, cobwebs, mushrooms and
   bones drop and poles/sleepers thin out.
 
+## With lighting and rock (merged)
+
+- Floor `Rock` in the Mines gets flat floor height like rock and dripstone
+  (tile-pass `flat_under` hook), so carts and tables sit level.
+- A wall-side item yields its cell to a `mine_light` torch or lantern.
+- The table lamp emits a small steady light (1.8 tiles), the exit shaft a
+  grey daylight (2.6), through `Site::emit`.
+- Dark stills: `FISHCLI_DIM=mines FISHCLI_VIEW=127,-245,13,7.25 cargo test
+  --release --bin fishcli dump_view -- --ignored` (crossing room, seed
+  default); exit at (-314,-496).
+
 ## Cost
 
 Busy crossing view (-79,-78), 480x300: ~4.3k prims, ~0.6 ms CPU to build
