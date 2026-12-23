@@ -39,6 +39,7 @@ mod fauna;
 mod furnish;
 mod inside;
 mod mine_light;
+pub(crate) mod mine_rock;
 mod pick;
 mod shell;
 mod shore;
@@ -10728,6 +10729,11 @@ pub fn render_into(
                         c
                     };
                     hgt[dx] = tile_h(tl, wx, wy);
+                    // MINE ROCK HOOK: Mines rock and dripstone are built
+                    // on flat floor, not on a terrain mound.
+                    if world.dim == Dimension::Mines && mine_rock::flat_under(tl) {
+                        hgt[dx] = tile_h(Tile::CaveFloor, wx, wy);
+                    }
                     occh[dx] = solid_h(tl, wx, wy);
                     cragh[dx] = hgt[dx] + crag_h(tl);
                     // Rock takes its colour from height: dark scree at the
@@ -12936,8 +12942,11 @@ pub fn render_into(
         let farm = if matches!(tl, Tile::Field | Tile::FarmProp) { yard.at(wx, wy) } else { None };
         // Mines: a torch or lantern on this floor cell (`mine_light`).
         let fixture = fixtures.as_ref().and_then(|f| f.get(&(wx, wy)).copied());
+        // MINE ROCK HOOK: open mine floor carries gravel and puddles.
+        let mine_floor = world.dim == Dimension::Mines && matches!(tl, Tile::CaveFloor | Tile::Pebble);
         if !is_struct
             && fixture.is_none()
+            && !mine_floor
             && !is_rock
             && !is_deck
             && !is_span
@@ -13123,6 +13132,49 @@ pub fn render_into(
             throw.soft,
         );
         let base = jit(base, wx, wy, 0xA11C, 0.07);
+
+        // MINE ROCK HOOK: cave rock, ore, dripstone and floor dressing
+        // in the Mines are `mine_rock`'s.
+        if world.dim == Dimension::Mines
+            && (mine_floor || tl == Tile::Stalagmite || mine_rock::is_rock(tl))
+        {
+            let env = mine_rock::Env {
+                cam: &cam,
+                shade: &shade,
+                ground: &|x, z| ground(x, z).0,
+                tile: &|x, z| tiles[at(x, z)],
+                org: player,
+                seed: world.seed,
+                dim: world.dim,
+                phase,
+                // Rock is shaded at its own height, not at the floor its
+                // cell stands on, which every neighbour shades.
+                occ: if mine_rock::is_rock(tl) {
+                    shadowed(&occh, &at, radius, dx, dy, gy + 2.0, sun_dir, throw.soft)
+                } else {
+                    occ
+                },
+            };
+            if mine_rock::is_rock(tl) {
+                mine_rock::wall(&env, t, gl, dx, dy, tl);
+                return;
+            }
+            if tl == Tile::Stalagmite {
+                mine_rock::stalagmite(&env, t, dx, dy);
+                return;
+            }
+            mine_rock::floor(&env, t, gl, dx, dy, tl);
+            if gate.is_none()
+                && fitting.is_none()
+                && find.is_none()
+                && who.is_none()
+                && here.is_none()
+                && camp_here.is_none()
+                && !(dx == 0 && dy == 0)
+            {
+                return;
+            }
+        }
 
         // Everything here is built at full detail however far away it
         // is. There used to be a distance switch that dropped bough
@@ -20241,6 +20293,10 @@ pub fn render_into(
     }
 
     lap("objects");
+    if prof {
+        let n = |ms: &[Mesh]| ms.iter().map(|m| m.v.len()).sum::<usize>();
+        eprintln!("  object tris: {}, glow tris: {}", n(&omeshes), n(&glmeshes));
+    }
     // Indoors the animals would walk through the room: the outside they
     // belong to is a blur anyway.
     if surface && inside_plan.is_none() {
@@ -24545,6 +24601,10 @@ mod tests {
     fn dump_view() {
         let seed = std::env::var("FISHCLI_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or(0xDEAD_BEEF);
         let mut world = World::new(seed);
+        // FISHCLI_DIM=mines: the same view in another dimension.
+        if let Some(d) = std::env::var("FISHCLI_DIM").ok().and_then(|d| Dimension::from_name(&d)) {
+            world.dim = d;
+        }
         let spec = std::env::var("FISHCLI_VIEW").unwrap_or_else(|_| "0,2,13,7.25".into());
         let v: Vec<f64> = spec.split(',').map(|t| t.trim().parse().unwrap()).collect();
         // The people out at that moment, the phase read as the tick.
@@ -24583,9 +24643,16 @@ mod tests {
         for a in &crops::COUNT {
             a.store(0, std::sync::atomic::Ordering::Relaxed);
         }
-        let t0 = std::time::Instant::now();
-        let c = render(&world, (v[0] as i32, v[1] as i32), w, h, sun_at(v[2] as f32), v[2] as f32, v[3], air, marks);
-        let ms = t0.elapsed().as_secs_f64() * 1000.0;
+        // FISHCLI_REPS=n: time n frames and report the fastest.
+        let reps: usize = std::env::var("FISHCLI_REPS").ok().and_then(|s| s.parse().ok()).unwrap_or(1);
+        let mut ms = f64::MAX;
+        let mut c = None;
+        for _ in 0..reps.max(1) {
+            let t0 = std::time::Instant::now();
+            c = Some(render(&world, (v[0] as i32, v[1] as i32), w, h, sun_at(v[2] as f32), v[2] as f32, v[3], air, marks));
+            ms = ms.min(t0.elapsed().as_secs_f64() * 1000.0);
+        }
+        let c = c.unwrap();
         let n: Vec<usize> = crops::COUNT.iter().map(|a| a.load(std::sync::atomic::Ordering::Relaxed)).collect();
         eprintln!("render {ms:.1} ms; farm yard {} tris over {} cells, fields {} tris over {} cells", n[0], n[1], n[2], n[3]);
         // Where each animal was drawn, in output pixels, for cropping.
