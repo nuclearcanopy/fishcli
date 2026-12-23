@@ -172,8 +172,10 @@ pub(super) fn plan<F: Fn(i32, i32) -> Tile>(tile: &F, win: (i32, i32, i32, i32))
     m
 }
 
+type Plan = Arc<HashMap<(i32, i32), Fixture>>;
+
 thread_local! {
-    static PLAN: std::cell::RefCell<Option<Arc<HashMap<(i32, i32), Fixture>>>> = const { std::cell::RefCell::new(None) };
+    static PLAN: std::cell::RefCell<Option<Plan>> = const { std::cell::RefCell::new(None) };
 }
 
 /// `plan`, kept per thread until the tile window is rebuilt (`fresh`).
@@ -206,6 +208,7 @@ where
 {
     /// Register an emissive light at a model point: the `LightSet::push`
     /// of a builder working in model space.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn emit(&self, t: &mut Mesh, x: f32, y: f32, z: f32, rgb: [f32; 3], radius: f32, flicker: f32) {
         t.lights.push(self.v(x, y, z), rgb, radius, flicker);
     }
@@ -451,8 +454,8 @@ impl Murk {
                 continue;
             }
             let g = (1.0 - q) * (1.0 - q);
-            for i in 0..3 {
-                c[i] += f.rgb[i] * g;
+            for (c, f) in c.iter_mut().zip(f.rgb) {
+                *c += f * g;
             }
         }
         c
