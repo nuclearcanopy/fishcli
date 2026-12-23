@@ -8768,6 +8768,8 @@ struct TreeSite {
     biome: Option<Biome>,
     berry: bool,
     stand: Stand,
+    /// A trunk tile, not a canopy tile of a bigger footprint.
+    trunk: bool,
 }
 
 impl TreeSite {
@@ -8776,6 +8778,7 @@ impl TreeSite {
             biome: Some(b),
             berry: trunk && crate::world::berry_bush_at(wx, wy, seed),
             stand: stand_at(wx, wy, seed, b),
+            trunk,
             ..TreeSite::default()
         }
     }
@@ -8829,11 +8832,13 @@ fn tree_kind(wx: i32, wy: i32, s: TreeSite) -> Tree {
             _ => Tree::Bush,
         },
         // Scrub is the savanna: baobab and umbrella thorn over grass.
+        // Baobabs only on a footprint's trunk tile, so a giant stands
+        // alone with acacias round it rather than in a row of giants.
         (Some(Biome::Scrub), _) => match roll {
-            0..=37 => Tree::Acacia,
-            38..=57 => Tree::Baobab,
-            58..=67 => Tree::Pine,
-            68..=79 => Tree::Dead,
+            0..=27 if s.trunk => Tree::Baobab,
+            0..=69 => Tree::Acacia,
+            70..=77 => Tree::Pine,
+            78..=87 => Tree::Dead,
             _ => Tree::Bush,
         },
         (Some(Biome::Rocky), _) => match roll {
@@ -19242,7 +19247,7 @@ pub fn render_into(
             if matches!(world.dim, Dimension::Surface) {
                 let b = crate::world::cached_biome_at(wx, wy, world.seed);
                 let r = TreeSite::read(wx, wy, world.seed, b, tl == Tile::TreeTrunk);
-                (site.biome, site.berry, site.stand) = (r.biome, r.berry, r.stand);
+                (site.biome, site.berry, site.stand, site.trunk) = (r.biome, r.berry, r.stand, r.trunk);
             }
             let tundra = site.biome == Some(Biome::Tundra);
             let kind = tree_kind(wx, wy, site);
@@ -19281,7 +19286,7 @@ pub fn render_into(
                     Tree::Cypress => 2.10,
                     Tree::Berry => 0.48,
                     Tree::Blossom => 1.30,
-                    Tree::Baobab => 1.70,
+                    Tree::Baobab => 2.15,
                     Tree::Acacia => 1.55,
                     Tree::Joshua => 1.30,
                 }
