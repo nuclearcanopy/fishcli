@@ -210,6 +210,34 @@ impl Town {
                 });
             }
         }
+        // A city has no more wells and stalls than a hamlet but ten
+        // times the people: one stand per 3x3, and street corners a few
+        // tiles apart added until there is one spot per two residents.
+        // The home village's square is spots enough already.
+        if id != (0, 0) {
+            let apart = |a: (i32, i32), b: (i32, i32), d: i32| (a.0 - b.0).abs().max((a.1 - b.1).abs()) >= d;
+            let mut kept: Vec<(i32, i32)> = Vec::new();
+            for &c in &spots {
+                if kept.iter().all(|&k| apart(k, c, 3)) {
+                    kept.push(c);
+                }
+            }
+            let want = residents.len().div_ceil(2);
+            if kept.len() < want {
+                let mut cand: Vec<(u64, (i32, i32))> =
+                    streets.iter().map(|&c| (mix((c.0 as u32 as u64) << 32 ^ c.1 as u32 as u64 ^ (seed as u64) << 13), c)).collect();
+                cand.sort_unstable();
+                for (_, c) in cand {
+                    if kept.len() >= want {
+                        break;
+                    }
+                    if kept.iter().all(|&k| apart(k, c, 4)) {
+                        kept.push(c);
+                    }
+                }
+            }
+            spots = kept;
+        }
         Town { id, bounds, homes, roster, spots, streets, open, residents }
     }
 
