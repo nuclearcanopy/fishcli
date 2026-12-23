@@ -3504,7 +3504,7 @@ fn walker_folk(w: &crate::wayfarer::Walker, wx: i32, wy: i32) -> Folk {
         }
         // FARM HOOK: a farmer in a smock under straw; the tool comes
         // off his chore and the rest of his kit is `crops::gear`.
-        Kind::Farmer => ([0.62, 0.58, 0.46], Role::Farmer, crops::farmer_kit(w.chore)),
+        Kind::Farmer => ([0.44, 0.52, 0.62], Role::Farmer, crops::farmer_kit(w.chore)),
     };
     let look = dress(&kk, role, tunic);
     Folk {
@@ -23515,6 +23515,11 @@ mod tests {
         }
         people.extend(farmers);
         world.people = std::sync::Arc::new(people);
+        // FISHCLI_ZOOM=z,dx,dy: the camp lens, for close stills.
+        if let Some(z) = std::env::var("FISHCLI_ZOOM").ok() {
+            let z: Vec<f32> = z.split(',').map(|t| t.trim().parse().unwrap()).collect();
+            world.camp = std::sync::Arc::new(crate::camp::Show { zoom: z[0], focus: (z[1], z[2]), ..Default::default() });
+        }
         let (w, h) = (1500, 1000);
         let marks = Marks { hover: None, focus: None, hover_obj: None, target: None, cast: None, slide: (0.0, 0.0), inside: None };
         // FISHCLI_WET=0..1 soaks the ground and rains to match.

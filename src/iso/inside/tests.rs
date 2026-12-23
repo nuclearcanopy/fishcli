@@ -114,6 +114,7 @@ fn dump_interior() {
             walked: 0.0,
             moving: false,
             home: Some(b.door),
+            chore: 0,
         };
         folk[k] = Some(Indoor { w, act: s.act, at: (plan.origin.0 as f32 + s.at.0, plan.origin.1 as f32 + s.at.1), face: s.face, trade: None });
     }

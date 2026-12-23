@@ -809,7 +809,7 @@ where
             // At the hand, low at the hip: a crop picked goes into it.
             let c = at(ga + 0.03, gu - 0.09, gd + 0.04);
             if gear == Gear::Basket {
-                s.pole(t, [c[0], c[1] - 0.07, c[2]], [c[0], c[1] + 0.05, c[2]], 0.075, 0.095, [0.62, 0.48, 0.28]);
+                s.pole(t, [c[0], c[1] - 0.08, c[2]], [c[0], c[1] + 0.05, c[2]], 0.085, 0.11, [0.50, 0.36, 0.20]);
                 s.limb(t, [c[0] - 0.08, c[1] + 0.05, c[2]], [c[0], c[1] + 0.13, c[2]], 0.5, [0.50, 0.38, 0.22]);
                 s.limb(t, [c[0], c[1] + 0.13, c[2]], [c[0] + 0.08, c[1] + 0.05, c[2]], 0.5, [0.50, 0.38, 0.22]);
             } else {
@@ -838,13 +838,13 @@ where
             // The ox ahead in the furrow, the plough between them, its
             // stilts in both hands.
             let (bx, bz) = (ox + fx * 1.05, oz + fz * 1.05);
-            beast(s, t, sh, bx, bz, f.face, [0.46, 0.32, 0.20], 1.0, w.walked);
+            beast(s, t, sh, bx, bz, f.face, [0.34, 0.22, 0.14], 1.0, w.walked);
             let share = at(0.0, 0.03, 0.40);
             for a in [ARM_OUT, -ARM_OUT] {
-                s.limb(t, at(a, ARM_UP - 0.10, 0.16), share, 0.6, WOOD);
+                s.limb(t, at(a, ARM_UP - 0.10, 0.16), share, 1.0, DARK_WOOD);
             }
-            s.limb(t, share, [bx - fx * 0.32, ground + 0.36, bz - fz * 0.32], 0.5, DARK_WOOD);
-            s.limb(t, share, at(0.0, -0.02, 0.52), 0.8, [0.34, 0.34, 0.36]);
+            s.limb(t, share, [bx - fx * 0.32, ground + 0.36, bz - fz * 0.32], 0.9, DARK_WOOD);
+            s.limb(t, share, at(0.0, -0.02, 0.56), 1.4, [0.30, 0.30, 0.33]);
         }
         _ => {}
     }
