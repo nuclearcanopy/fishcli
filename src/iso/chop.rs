@@ -148,6 +148,9 @@ struct Poly {
     ctr: V3,
     col: [f32; 3],
     sheet: bool,
+    /// Drawn at this colour, unshaded (a face lit only by bounce that
+    /// still has to read).
+    flat: bool,
 }
 
 /// Polygons in a part's own frame, moved as one before drawing.
@@ -158,10 +161,10 @@ struct Kit {
 
 impl Kit {
     fn f(&mut self, pts: &[V3], ctr: V3, col: [f32; 3]) {
-        self.v.push(Poly { pts: pts.to_vec(), ctr, col, sheet: false });
+        self.v.push(Poly { pts: pts.to_vec(), ctr, col, sheet: false, flat: false });
     }
     fn sheet(&mut self, pts: &[V3], col: [f32; 3]) {
-        self.v.push(Poly { pts: pts.to_vec(), ctr: pts[0], col, sheet: true });
+        self.v.push(Poly { pts: pts.to_vec(), ctr: pts[0], col, sheet: true, flat: false });
     }
 
     fn emit<F: Fn(V3) -> V3>(&self, t: &mut Target, cam: &Cam, xf: F, shade: &impl Fn(V3, [f32; 3], f32) -> [f32; 3]) {
@@ -169,7 +172,9 @@ impl Kit {
         for p in &self.v {
             buf.clear();
             buf.extend(p.pts.iter().map(|&q| xf(q)));
-            if p.sheet {
+            if p.flat {
+                facet(t, cam, &buf, xf(p.ctr), p.col, 0.0, &|_: V3, c: [f32; 3], _: f32| c);
+            } else if p.sheet {
                 sheet(t, cam, &buf, p.col, 0.0, shade);
             } else {
                 facet(t, cam, &buf, xf(p.ctr), p.col, 0.0, shade);
@@ -459,6 +464,18 @@ fn build_tree(c: &Chopping, low: &mut Kit, up: &mut Kit) -> Shape {
     for k in 0..n {
         up.f(&[hub, base[k], base[(k + 1) % n]], above, WOOD);
     }
+    // The notch's top cut, exact: an arc of bark down to the chord.
+    if let Some(a) = an {
+        let m = 12;
+        let roof: Vec<V3> = (0..=m)
+            .map(|i| {
+                let ang = ff - a + 2.0 * a * i as f32 / m as f32;
+                pal(ang, under(ang).max(hc), r)
+            })
+            .collect();
+        // Faces down, so it is lit from below only: paint it brighter.
+        up.v.push(Poly { pts: roof, ctr: above, col: [WOOD[0] * 0.80, WOOD[1] * 0.76, WOOD[2] * 0.68], sheet: false, flat: true });
+    }
     // Top of a broken or ending trunk.
     let last = ys.len() - 1;
     let cap: Vec<V3> = (0..n).map(|k| pt(k, last)).collect();
@@ -481,7 +498,7 @@ fn crown(t: &TreeLook, sh: &Shape, up: &mut Kit) {
             let nt = 7;
             for k in 0..nt {
                 let f = k as f32 / (nt - 1) as f32;
-                let y = h * (0.30 + 0.64 * f);
+                let y = h * (0.40 + 0.56 * f);
                 let rad = w * 1.25 * (1.0 - 0.74 * f) * (0.9 + 0.2 * hf(k, 0, s));
                 let lit = 1.0 + 0.14 * f;
                 let col = [t.leaf[0] * lit, t.leaf[1] * lit, t.leaf[2] * lit];
