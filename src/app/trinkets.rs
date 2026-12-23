@@ -177,7 +177,7 @@ impl App {
             }
         }
         self.narrator.say(
-            "Your old almanac habits came with you: a tin wristwatch, a storm glass and a pocket astrolabe are in your pack (:gear, :acc).",
+            "Your old almanac habits came with you: a tin wristwatch, a storm glass and a pocket astrolabe are in your pack (g gear, t talismans).",
         );
     }
 
@@ -189,7 +189,7 @@ impl App {
         let first = !self.player.accessories.found.contains(&id);
         self.player.accessories.grant(id, 1);
         let r = d.rarity.label();
-        self.narrator.say(format!("{from}: a {r} talisman, the {}. (:acc)", d.name));
+        self.narrator.say(format!("{from}: a {r} talisman, the {}. (t)", d.name));
         if first {
             self.push_banner(BannerKind::Discovery, format!("Talisman: {} ({r})", d.name), 100);
         }
@@ -198,7 +198,7 @@ impl App {
     pub(crate) fn grant_wear(&mut self, id: &str, from: &str) {
         let Some(w) = crate::equipment::wear(id) else { return };
         self.player.wardrobe.grant(id, 1);
-        self.narrator.say(format!("{from}: {}. Wear it from :gear.", w.name));
+        self.narrator.say(format!("{from}: {}. Wear it from your gear (g).", w.name));
         self.push_banner(BannerKind::Discovery, format!("Found: {}", w.name), 100);
     }
 
@@ -404,7 +404,7 @@ impl App {
     }
 
     pub(crate) fn render_pack(&mut self, frame: &mut Frame) {
-        let area = viewport(frame);
+        let area = super::popup::open(frame, 140, u16::MAX);
         self.with_pack(|p, d| p.render(frame, area, d));
     }
 

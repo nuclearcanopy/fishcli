@@ -119,7 +119,7 @@ impl Fishdex {
         challenge_done: &[String],
         bounty: Option<&crate::procedural_quests::ProceduralQuest>,
     ) {
-        let area = frame.area();
+        let area = crate::app::popup::open(frame, 140, u16::MAX);
         let total = fish().len();
         let caught_count = caught.iter().filter(|c| **c).count();
         let visible_idx = self.visible(caught);

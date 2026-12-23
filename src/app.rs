@@ -22,8 +22,13 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 mod camp;
+mod dialogue;
 mod finds;
 mod indoors;
+mod keys;
+#[cfg(test)]
+mod menus_test;
+pub(crate) mod popup;
 pub use indoors::{Frame as IndoorFrame, Press as IndoorPress};
 mod testlist;
 // test-jump hook: checklist jumps and debug commands.
@@ -523,7 +528,7 @@ fn render_too_small(frame: &mut ratatui::Frame, area: Rect) {
         x: area.x,
         y: mid_y,
         width: area.width,
-        height: 3.min(area.height),
+        height: 3.min(area.bottom() - mid_y),
     };
     frame.render_widget(ratatui::widgets::Clear, area);
     frame.render_widget(para, band);
@@ -534,6 +539,8 @@ pub struct App {
     pub player: Player,
     pub scene: Scene,
     pub mode: Mode,
+    /// Popup UI state: free scroll for text popups, the open dialogue.
+    pub pop: popup::PopState,
     pub running: bool,
     pub anim_tick: u64,
     /// Purse attention flash. Armed whenever the balance moves, so money
@@ -3957,11 +3964,23 @@ impl App {
                     self.exit_subscene();
                 }
             }
-            Scene::Help(_) | Scene::Stats => {
-                if matches!(code, KeyCode::Esc | KeyCode::Char('q')) {
-                    self.scene = Scene::Overworld;
+            Scene::Help(_) | Scene::Stats => match code {
+                KeyCode::Esc | KeyCode::Char('q') => self.scene = Scene::Overworld,
+                KeyCode::Char('j') | KeyCode::Down => self.pop.scroll += 1,
+                KeyCode::Char('k') | KeyCode::Up => self.pop.scroll = self.pop.scroll.saturating_sub(1),
+                KeyCode::PageDown => self.pop.scroll += 10,
+                KeyCode::PageUp => self.pop.scroll = self.pop.scroll.saturating_sub(10),
+                KeyCode::Tab | KeyCode::Char('h') | KeyCode::Char('l') | KeyCode::Left | KeyCode::Right => {
+                    if let Scene::Help(t) = &mut self.scene {
+                        *t = match t {
+                            HelpTopic::Controls => HelpTopic::Commands,
+                            HelpTopic::Commands => HelpTopic::Controls,
+                        };
+                        self.pop.scroll = 0;
+                    }
                 }
-            }
+                _ => {}
+            },
             Scene::Settings => match code {
                 KeyCode::Esc | KeyCode::Char('q') => self.scene = Scene::Overworld,
                 KeyCode::Char('j') | KeyCode::Down => {
@@ -7779,40 +7798,14 @@ impl App {
         } else {
             None
         };
+        // Menus are popups over the live world: draw the world first.
+        popup::reset();
+        self.pop.track(&self.scene);
+        if self.popup_scene() {
+            self.render_world_layer(frame);
+        }
         match &mut self.scene {
-            Scene::Overworld => {
-                self.sync_world_light();
-                let area = viewport(frame);
-                // Title carries the place you're standing in; the border
-                // footer carries the raw coordinates and dimension, so the
-                // chrome reads as a map cartouche instead of a debug print.
-                let where_now = self
-                    .current_location
-                    .clone()
-                    .unwrap_or_else(|| self.world.dim.label().to_string());
-                // The biome lives in the status bar; keep it out of here.
-                let block = crate::theme::panel_hint(
-                    where_now,
-                    format!("{},{}", self.player.x, self.player.y),
-                );
-                let inner = block.inner(area);
-                frame.render_widget(block, area);
-                let _world_scope = crate::perf::Scope::new("render.world");
-                frame.render_widget(crate::world::WorldSurface, inner);
-                crate::perf::flush_world_atomics();
-                // Weather visual effects were removed for perf reasons.
-                // The HUD still displays the current weather as text.
-                let knows = self.knows_all();
-                render_world_hud(
-                    frame,
-                    inner,
-                    knows,
-                    self.total_play_secs(),
-                    self.world.dim,
-                    self.current_biome.unwrap_or(crate::world::Biome::Meadow),
-                    self.world.seed,
-                );
-            }
+            Scene::Overworld => self.render_world_layer(frame),
             Scene::RodShop { cursor } => render_rod_shop(
                 frame,
                 *cursor,
@@ -7920,6 +7913,7 @@ impl App {
                     self.skills.woodcutting_level(),
                     self.skills.blacksmithing_level(),
                 ),
+                self.pop.scroll,
             ),
             Scene::Settings => render_settings(frame, self.settings_cursor, &self.settings),
             Scene::Quests { cursor } => render_quests(
@@ -8455,7 +8449,7 @@ fn render_map(
             }
         }
     }
-    let area = viewport(frame);
+    let area = popup::open(frame, u16::MAX, u16::MAX);
     let block = crate::theme::screen(
         "map",
         "hjkl pan  ·  q close  ·  @ you  ·  M mine  ·  D door  ·  Δ§Ω†❄☼☄∞ΨΦ◊ portals",
@@ -8730,7 +8724,7 @@ fn render_quests(
     use crate::theme;
     use ratatui::layout::{Constraint, Direction, Layout};
     use ratatui::text::{Line, Span};
-    let area = viewport(frame);
+    let area = popup::open(frame, 112, 36);
     let block = theme::screen("tasks", "j/k move  ·  p pin  ·  b bounty  ·  q close");
     let inner = block.inner(area);
     frame.render_widget(block, area);
@@ -8935,7 +8929,7 @@ fn render_quests(
 
 fn render_rod_shop(frame: &mut Frame, cursor: u32, owned: u32, equipped: u32, valu: u64) {
     use crate::rod::rods;
-    let area = viewport(frame);
+    let area = popup::open(frame, 84, popup::tall(rods().len(), 2));
     let block = crate::theme::screen(
         format!("rod shop  ·  {owned} owned  ·  #{equipped} equipped"),
         "j/k browse  ·  enter buy  ·  e equip  ·  q close",
@@ -9273,7 +9267,6 @@ fn render_skill_tree(
 ) {
     use crate::skill_tree::{SkillTree, TreeBranch};
     use ratatui::widgets::Paragraph;
-    let area = viewport(frame);
     let earned = SkillTree::earned(
         fishing_level,
         achievements,
@@ -9301,6 +9294,8 @@ fn render_skill_tree(
         " fishing school  ({} points)  h/l tab  j/k pick  enter invest  q close ",
         available,
     );
+    let n_nodes = crate::skill_tree::nodes_in_tree(active_branch).len();
+    let area = popup::open(frame, 104, popup::tall(n_nodes, 9));
     let block = crate::theme::panel(title);
     let inner = block.inner(area);
     frame.render_widget(block, area);
@@ -9381,8 +9376,9 @@ fn render_skill_tree(
         "  j/k navigate, enter to invest 1 point, q/esc to leave",
         Style::default().fg(crate::theme::MUTE),
     )));
+    let top = popup::scroll_for(cursor + 3, lines.len(), inner.height as usize) as u16;
     frame.render_widget(
-        Paragraph::new(lines).wrap(ratatui::widgets::Wrap { trim: false }),
+        Paragraph::new(lines).wrap(ratatui::widgets::Wrap { trim: false }).scroll((top, 0)),
         inner,
     );
 }
@@ -9408,7 +9404,11 @@ fn render_fishmonger(
     valu: u64,
 ) {
     use ratatui::widgets::Paragraph;
-    let area = viewport(frame);
+    let rows = match step {
+        FishmongerStep::PickFish => listing.len().max(1) + 2,
+        _ => 8,
+    };
+    let area = popup::open(frame, 76, popup::tall(rows, 3));
     let block = crate::theme::screen(
         format!("fishmonger  ·  {} types in the basket  ·  {}$V", listing.len(), valu),
         "q/esc back",
@@ -9451,7 +9451,8 @@ fn render_fishmonger(
                     Style::default().fg(crate::theme::MUTE),
                 )));
             }
-            frame.render_widget(Paragraph::new(lines), inner);
+            let top = popup::scroll_for(cursor, lines.len(), inner.height as usize) as u16;
+            frame.render_widget(Paragraph::new(lines).scroll((top, 0)), inner);
         }
         FishmongerStep::PickQuantity { picked, max } => {
             let opts = ["Sell ALL", "Sell ONE", "Sell X (type a number)", "Quit"];
@@ -9559,7 +9560,7 @@ const LOOT_POOLS: &[(&str, &str)] = &[
 
 fn render_loot_pool(frame: &mut Frame, cursor: usize, current: Option<&str>) {
     use ratatui::widgets::Paragraph;
-    let area = viewport(frame);
+    let area = popup::open(frame, 70, popup::tall(LOOT_POOLS.len(), 2));
     let block = crate::theme::screen(
         "THE ROD - select loot pool",
         "j/k browse, enter pick, q close",
@@ -9946,7 +9947,7 @@ fn render_debug_console(
     player_xy: (i32, i32),
 ) {
     use ratatui::widgets::Paragraph;
-    let area = viewport(frame);
+    let area = popup::open(frame, 110, u16::MAX);
     let block = crate::theme::screen(
         "developer console - h/l adjust, H/L big step, enter action, q/esc close",
         "",
@@ -10505,11 +10506,8 @@ fn render_stats(
     crew_hunger: u32,
     skill_points_available: u32,
     skill_points_earned: u32,
+    scroll: usize,
 ) {
-    let area = viewport(frame);
-    let block = crate::theme::screen("stats", "q/esc to close");
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
 
     let h = play_secs / 3600;
     let m = (play_secs % 3600) / 60;
@@ -10710,8 +10708,13 @@ fn render_stats(
     lines.push(row("Fishmonger", format!("{fish_today}/{fish_cap} sold")));
     lines.push(row("Blacksmith", format!("{ore_today}/{ore_cap} sold")));
 
+    let area = popup::open(frame, 96, popup::tall(lines.len(), 2));
+    let block = crate::theme::screen("stats", "j/k scroll  ·  q/esc close");
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    let top = scroll.min(lines.len().saturating_sub(inner.height as usize)) as u16;
     frame.render_widget(
-        Paragraph::new(lines).wrap(ratatui::widgets::Wrap { trim: false }),
+        Paragraph::new(lines).wrap(ratatui::widgets::Wrap { trim: false }).scroll((top, 0)),
         inner,
     );
 }
@@ -10743,8 +10746,6 @@ fn render_settings(frame: &mut Frame, cursor: usize, s: &Settings) {
     // A short options list doesn't need the whole terminal. Dim the
     // backdrop and float a card, so the screen reads as a dialog instead
     // of three lines marooned in an empty frame.
-    let area = viewport(frame);
-    theme::dim_area(frame.buffer_mut(), area, 0.55);
     let rows: [(&str, String, &str); 4] = [
         (
             "autosave",
@@ -10767,12 +10768,11 @@ fn render_settings(frame: &mut Frame, cursor: usize, s: &Settings) {
             "overworld redraws per second (max = uncapped)",
         ),
     ];
-    let card = theme::centered(area, 62.min(area.width), 15.min(area.height));
+    let card = popup::open(frame, 62, 15);
     let block = theme::panel_hint("settings", "j/k move  ·  h/l adjust  ·  q close")
         .border_style(Style::default().fg(theme::BORDER_HI))
         .padding(ratatui::widgets::Padding::new(2, 2, 1, 1));
     let inner = block.inner(card);
-    frame.render_widget(ratatui::widgets::Clear, card);
     frame.render_widget(block, card);
 
     let mut body: Vec<Line> = Vec::new();
@@ -10948,7 +10948,8 @@ fn render_notes(frame: &mut Frame, buf: &NotesBuf) {
             }
         })
         .collect();
-    let p = Paragraph::new(lines).wrap(ratatui::widgets::Wrap { trim: false });
+    let top = popup::scroll_for(buf.cursor_row, lines.len(), inner.height as usize) as u16;
+    let p = Paragraph::new(lines).wrap(ratatui::widgets::Wrap { trim: false }).scroll((top, 0));
     frame.render_widget(p, inner);
 }
 
@@ -10960,7 +10961,7 @@ fn render_achievements(
     progress: &crate::achievements::AchievementProgress,
 ) {
     use ratatui::widgets::Paragraph;
-    let area = viewport(frame);
+    let area = popup::open(frame, 100, popup::tall(crate::achievements::chains().len() + 1, 2));
     let title = format!(
         " achievements - {} points earned, q to leave ",
         progress.points_granted
@@ -11028,15 +11029,16 @@ fn render_achievements(
             )));
         }
     }
+    let top = popup::scroll_for(cursor, lines.len(), inner.height as usize) as u16;
     frame.render_widget(
-        Paragraph::new(lines).wrap(ratatui::widgets::Wrap { trim: false }),
+        Paragraph::new(lines).wrap(ratatui::widgets::Wrap { trim: false }).scroll((top, 0)),
         inner,
     );
 }
 
 fn render_shipwright(frame: &mut Frame, cursor: usize, hull_tier: u32, valu: u64, wood: u32) {
     use ratatui::widgets::Paragraph;
-    let area = viewport(frame);
+    let area = popup::open(frame, 92, 16);
     let title = format!(" shipwright  j/k pick  enter buy  q close  |  {valu}$V  {wood}wood ");
     let block = crate::theme::panel(title);
     let inner = block.inner(area);
@@ -11122,7 +11124,7 @@ fn render_bait_shop(
     valu: u64,
 ) {
     use ratatui::widgets::Paragraph;
-    let area = viewport(frame);
+    let area = popup::open(frame, 100, popup::tall(rows.len() + 3, 2));
     let title = format!(
         " {}  j/k pick  enter buy  e equip  u unequip  q close  |  {} valu ",
         who.unwrap_or("bait"),
@@ -11174,8 +11176,9 @@ fn render_bait_shop(
             )));
         }
     }
+    let top = popup::scroll_for(cursor + 2, lines.len(), inner.height as usize) as u16;
     frame.render_widget(
-        Paragraph::new(lines).wrap(ratatui::widgets::Wrap { trim: false }),
+        Paragraph::new(lines).wrap(ratatui::widgets::Wrap { trim: false }).scroll((top, 0)),
         inner,
     );
 }
@@ -11189,8 +11192,8 @@ fn render_tackle_shop(
 ) {
     use crate::tackle::Slot;
     use ratatui::widgets::Paragraph;
-    let area = viewport(frame);
     let slot = Slot::ALL[slot_idx % Slot::ALL.len()];
+    let area = popup::open(frame, 100, popup::tall(crate::tackle::defs_for_slot(slot).len() + 3, 2));
     let owned = equipped.tier(slot);
     let title = format!(
         " tackle  ({})  h/l slot  j/k pick  enter buy  q close  |  {} valu ",
@@ -11266,15 +11269,15 @@ fn render_tackle_shop(
             )));
         }
     }
+    let top = popup::scroll_for(cursor + 2, lines.len(), inner.height as usize) as u16;
     frame.render_widget(
-        Paragraph::new(lines).wrap(ratatui::widgets::Wrap { trim: false }),
+        Paragraph::new(lines).wrap(ratatui::widgets::Wrap { trim: false }).scroll((top, 0)),
         inner,
     );
 }
 
 fn render_mining(frame: &mut Frame, m: &crate::mining::Mining) {
-    let area = viewport(frame);
-    frame.render_widget(Clear, area);
+    let area = popup::open(frame, (m.ore.name.chars().count() as u16 + 8).max(48), 11);
     let block = crate::theme::screen("mining", "");
     let inner = block.inner(area);
     frame.render_widget(block, area);
@@ -11376,8 +11379,7 @@ fn render_perf_overlay(frame: &mut Frame) {
 }
 
 fn render_lure_bench(frame: &mut Frame, cursor: usize, stock: &crate::bait::BaitStock, valu: u64) {
-    let area = viewport(frame);
-    frame.render_widget(Clear, area);
+    let area = popup::open(frame, 84, popup::tall(crate::lure_recipes::recipes().len() + 5, 2));
     let title = format!(" bait bench · j/k pick · enter craft · esc leave · {valu}$V ");
     let block = crate::theme::panel(title);
     let inner = block.inner(area);
@@ -11418,7 +11420,8 @@ fn render_lure_bench(frame: &mut Frame, cursor: usize, stock: &crate::bait::Bait
             }
         }
     }
-    let p = Paragraph::new(lines).wrap(ratatui::widgets::Wrap { trim: false });
+    let top = popup::scroll_for(cursor + 1, lines.len(), inner.height as usize) as u16;
+    let p = Paragraph::new(lines).wrap(ratatui::widgets::Wrap { trim: false }).scroll((top, 0));
     frame.render_widget(p, inner);
 }
 
@@ -11428,8 +11431,7 @@ fn render_scales(
     bank: u64,
     spent: &std::collections::BTreeMap<String, u32>,
 ) {
-    let area = viewport(frame);
-    frame.render_widget(Clear, area);
+    let area = popup::open(frame, 76, popup::tall(App::SCALES_AXES.len() + 3, 2));
     let title = format!(" scales · j/k pick · enter spend 1 · esc leave · bank {bank} ");
     let block = crate::theme::panel(title);
     let inner = block.inner(area);
@@ -11460,8 +11462,7 @@ fn render_scales(
 }
 
 fn render_bug_catch(frame: &mut Frame, b: &crate::bug_catch::BugCatch, tick: u64) {
-    let area = viewport(frame);
-    frame.render_widget(Clear, area);
+    let area = popup::open(frame, 84, 9);
     let secs_left = if b.deadline_tick > tick {
         ((b.deadline_tick - tick) as f32 / 20.0).ceil() as u32
     } else {
@@ -11535,8 +11536,7 @@ fn render_bug_catch(frame: &mut Frame, b: &crate::bug_catch::BugCatch, tick: u64
 }
 
 fn render_chopping(frame: &mut Frame, c: &crate::chop::Chopping, tick: u64) {
-    let area = viewport(frame);
-    frame.render_widget(Clear, area);
+    let area = popup::open(frame, (c.sequence.len() as u16 * 3 + 6).max(64), 12);
     let lockout_secs = if c.is_locked(tick) {
         ((c.lockout_until_tick - tick) as f32 / 20.0).ceil() as u32
     } else {
@@ -11628,8 +11628,7 @@ fn render_sell_gear(
     ore_sold_today: u32,
     cap: u32,
 ) {
-    let area = viewport(frame);
-    frame.render_widget(Clear, area);
+    let area = popup::open(frame, 80, popup::tall(owned.len().max(1), 2));
     let block = crate::theme::screen(
         format!("sell forged gear  ·  today {ore_sold_today}/{cap}"),
         "j/k pick  ·  enter sell  ·  q back",
@@ -11680,7 +11679,8 @@ fn render_sell_gear(
             )));
         }
     }
-    frame.render_widget(Paragraph::new(lines), inner);
+    let top = popup::scroll_for(cursor, lines.len(), inner.height as usize) as u16;
+    frame.render_widget(Paragraph::new(lines).scroll((top, 0)), inner);
 }
 
 fn render_blacksmith_menu(
@@ -11693,8 +11693,7 @@ fn render_blacksmith_menu(
     ore_sold_today: u32,
     cap: u32,
 ) {
-    let area = viewport(frame);
-    frame.render_widget(Clear, area);
+    let area = popup::open(frame, 88, 12);
     let block = crate::theme::screen("blacksmith", "j/k pick, Enter select, q/esc leave");
     let inner = block.inner(area);
     frame.render_widget(block, area);
@@ -11743,8 +11742,7 @@ fn render_smelt(
     avail: Vec<(&'static crate::mining::OreDef, u32)>,
     ingots: &std::collections::BTreeMap<String, u32>,
 ) {
-    let area = viewport(frame);
-    frame.render_widget(Clear, area);
+    let area = popup::open(frame, 96, popup::tall(avail.len().max(1) + 2, 2));
     let block = crate::theme::screen(
         "smelting",
         "j/k pick ore · type the ore's name to smelt one ingot · esc to leave",
@@ -11801,7 +11799,7 @@ fn render_smelt(
         spans.push(ratatui::text::Span::styled(c.to_string(), style));
     }
     lines.push(ratatui::text::Line::from(spans));
-    frame.render_widget(Paragraph::new(lines), inner);
+    render_list_with_footer(frame, inner, lines, 2, cursor);
 }
 
 fn render_forge(
@@ -11813,8 +11811,7 @@ fn render_forge(
     valu: u64,
     bs_level: u32,
 ) {
-    let area = viewport(frame);
-    frame.render_widget(Clear, area);
+    let area = popup::open(frame, 110, popup::tall(avail.len().max(1) + 2, 2));
     let block = crate::theme::screen(
         format!("forging  ·  blacksmithing lv {bs_level}"),
         "j/k pick  ·  type the item name  ·  esc leave",
@@ -11874,57 +11871,23 @@ fn render_forge(
         spans.push(ratatui::text::Span::styled(c.to_string(), style));
     }
     lines.push(ratatui::text::Line::from(spans));
-    frame.render_widget(Paragraph::new(lines), inner);
+    render_list_with_footer(frame, inner, lines, 2, cursor);
 }
 
-fn render_dialogue(frame: &mut Frame, npc: &Npc, line: usize) {
-    // Fullscreen, top-down. All previously-seen lines render above the
-    // current one (waterfall style), so the player sees the full conversation.
-    let area = viewport(frame);
-    frame.render_widget(Clear, area);
-    let block = crate::theme::panel(format!(" {} ", npc.name));
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
-
-    let total = npc.dialogue.len();
-    let shown = (line + 1).min(total);
-    let mut lines: Vec<ratatui::text::Line> = Vec::with_capacity(shown + 4);
-    for (i, dline) in npc.dialogue.iter().take(shown).enumerate() {
-        // dim past lines, bold the current one
-        let style = if i + 1 == shown {
-            Style::default()
-                .fg(crate::theme::TEXT)
-                .add_modifier(Modifier::BOLD)
-        } else {
-            Style::default().fg(crate::theme::DIM)
-        };
-        lines.push(ratatui::text::Line::from(ratatui::text::Span::styled(
-            dline.clone(),
-            style,
-        )));
-        lines.push(ratatui::text::Line::from(""));
-    }
-    lines.push(ratatui::text::Line::from(""));
-    let footer = if line + 1 >= total {
-        "(enter/space to leave)".to_string()
-    } else {
-        format!(
-            "({}/{} - enter/space to continue, q to leave)",
-            line + 1,
-            total
-        )
-    };
-    lines.push(ratatui::text::Line::from(ratatui::text::Span::styled(
-        footer,
-        Style::default().fg(crate::theme::MUTE),
-    )));
-    let p = Paragraph::new(lines).wrap(ratatui::widgets::Wrap { trim: false });
-    frame.render_widget(p, inner);
+/// A cursor list whose last `foot` lines stay pinned under it while the
+/// rest scrolls to keep row `cursor` in view.
+fn render_list_with_footer(frame: &mut Frame, inner: Rect, mut lines: Vec<ratatui::text::Line<'static>>, foot: usize, cursor: usize) {
+    let foot = foot.min(lines.len());
+    let tail = lines.split_off(lines.len() - foot);
+    let fh = (foot as u16).min(inner.height);
+    let list = Rect { height: inner.height - fh, ..inner };
+    let top = popup::scroll_for(cursor, lines.len(), list.height as usize) as u16;
+    frame.render_widget(Paragraph::new(lines).scroll((top, 0)), list);
+    frame.render_widget(Paragraph::new(tail), Rect { y: list.bottom(), height: fh, ..inner });
 }
 
 fn render_name_prompt(frame: &mut Frame, buf: &str) {
-    let area = viewport(frame);
-    frame.render_widget(Clear, area);
+    let area = popup::open(frame, 64, 20);
 
     let outer = crate::theme::screen("fishcli", "");
     let inner = outer.inner(area);

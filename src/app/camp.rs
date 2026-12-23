@@ -28,7 +28,7 @@ pub(crate) struct Job {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Tab {
+pub(crate) enum Tab {
     Camp,
     Pds,
     Cook,
@@ -51,8 +51,8 @@ impl Tab {
 }
 
 pub(crate) struct Panel {
-    tab: Tab,
-    sel: usize,
+    pub(crate) tab: Tab,
+    pub(crate) sel: usize,
     /// Opened at a village kitchen: crafting, the pantry and selling.
     kitchen: bool,
 }
@@ -84,9 +84,9 @@ struct Row {
 /// Runtime camp state that is not saved.
 #[derive(Default)]
 pub(crate) struct Rt {
-    job: Option<Job>,
-    run: Option<Run>,
-    panel: Option<Panel>,
+    pub(crate) job: Option<Job>,
+    pub(crate) run: Option<Run>,
+    pub(crate) panel: Option<Panel>,
     /// Walk back to the camp, then do this.
     pending: Option<(Part, bool)>,
     t0: Option<std::time::Instant>,
@@ -627,7 +627,7 @@ impl App {
                 self.pay(&crate::camp::CAMP_SET);
                 self.camp.craft_set();
                 self.narrator.say("The cook rolls a hay bed, a fire kit and a small pouch into one bundle. \"The pouch is bigger on the inside. Don't ask.\"");
-                self.narrator.say("Camp set crafted. Pitch it in the wild from the camp menu (:camp).");
+                self.narrator.say("Camp set crafted. Pitch it in the wild from the camp menu (c).");
             }
             Act::Pitch => self.pitch_here(),
             Act::Build(p) => self.begin_work(p, false),
@@ -1448,10 +1448,8 @@ impl App {
         let Some(p) = self.camp_rt.panel.as_ref() else { return };
         let (tab, sel, kitchen) = (p.tab, p.sel, p.kitchen);
         let rows = self.rows(tab, kitchen);
-        let w = term.width.saturating_sub(4).min(100);
-        let h = term.height.saturating_sub(4).min(28);
-        let r = Rect::new(term.x + (term.width - w) / 2, term.y + (term.height - h) / 2, w, h);
-        frame.render_widget(Clear, r);
+        let _ = term;
+        let r = super::popup::open(frame, 100, popup_h(rows.len()));
         let title = if kitchen { " village kitchen " } else { " camp " };
         let block = crate::theme::panel_hint(title, " h/l tab  j/k pick  enter do  q close ");
         let inner = block.inner(r);
@@ -1487,6 +1485,12 @@ impl App {
             frame.render_widget(Paragraph::new(Line::styled(format!(" {}", row.note), Style::default().fg(crate::theme::DIM))).wrap(ratatui::widgets::Wrap { trim: true }), d);
         }
     }
+}
+
+/// The camp panel's height for `rows` list rows: tabs, tier line, gap,
+/// note and border.
+fn popup_h(rows: usize) -> u16 {
+    super::popup::tall(rows.max(6), 8)
 }
 
 fn part_name(p: Part, t: u8) -> &'static str {
