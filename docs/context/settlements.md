@@ -50,3 +50,7 @@ rule (+4 tiles, hash order) on the new rolls.
 - Villagers: a city (43 residents) had 4 spots round one well and a
   knot of 8 people. Spots are now one per 3x3 plus street spots 4 apart
   up to one per two residents (`Town::survey`); home square unchanged.
+  In `Villagers::step` nobody enters a cell that would put five in any
+  3x3: they wait, or (sparse looks) go back along their way, or step
+  aside. Covered by `about_by_day_and_in_by_night`.
+- Land/water digest repinned once after merging main's vegetation pass.
