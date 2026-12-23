@@ -241,7 +241,7 @@ fn rock_col(y: f32, fx: f32, fz: f32) -> [f32; 3] {
     let warp = fbm(fx * 0.13, fz * 0.13, 0x3C10, 2) * 2.2 + (fx * 0.05 + fz * 0.03).sin() * 0.4;
     let b = (y * 3.4 + warp).floor() as i32;
     let c = BANDS[b.rem_euclid(4) as usize];
-    let fade = 1.0 - 0.90 * smooth(1.25, 3.3, y);
+    let fade = 1.0 - 0.82 * smooth(1.3, 3.8, y);
     cmul(c, fade)
 }
 
