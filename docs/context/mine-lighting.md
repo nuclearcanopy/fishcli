@@ -10,6 +10,8 @@ guarded by `mines = world.dim == Dimension::Mines`).
 - `Murk` (post pass, per pixel): the ambient part of a pixel fades from
   the player (`NEAR` 3 to `FAR` 12 tiles, down to `FLOOR`) into a cool
   `FOG`; light added by `Relight` is kept, so far torches still glow.
+  Rock tops more than about 1 tile over the player's floor lose `TOPS`
+  of their ambient, so the floor reads as the way through.
 - Dither drops to 0.007 in the mines: gamma blows it up in the blacks.
 
 ## Lights
@@ -46,6 +48,9 @@ guarded by `mines = world.dim == Dimension::Mines`).
 ## Checks
 - `cargo test --release --bin fishcli dump_mine_light -- --ignored`
   writes `/tmp/mine-light-{0,1,2}.ppm` (or `$FISHCLI_DUMP`).
-- `bench_mine_light` (ignored): mean ms/frame at 2560x1600, tile (34, 18).
+- `bench_mine_light` (ignored): mean ms/frame at 2560x1600, tile (34, 18),
+  standing and walking, plus one `plan` over 121x121 (about 2.7 ms).
+- Measured under load avg ~30 (other builds), interleaved old/new test
+  binaries, 4 runs each: ~125 ms before, ~129 ms after (noise ~15 ms).
   Add `FISHCLI_ISO_PROF=1` for the stage split. Use
   `CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16`.
