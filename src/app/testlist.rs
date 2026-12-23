@@ -20,6 +20,7 @@ const ITEMS: &[(&str, &str, &str, &str)] = &[
     ("ppl-look", "People", "New chibi people", "Big heads, small bodies, eyes when facing you. Do they read well at normal zoom? Too boxy?"),
     ("ppl-dress", "People", "Dress by trade", "Smith apron, cook toque, miner helm and pick, guards in helm and tabard, merchants with packs. Hats and hair varied?"),
     ("ppl-me", "People", "Your own figure", "Red coat, teal bucket hat, mustard scarf, pack. Easy to pick out of a crowd?"),
+    ("ppl-walk", "People", "Calm walk", "Walk on grass, on a road and indoors: about two strides a second, no bob, no shimmer, legs ease in and out at start and stop. Still vibrating anywhere?"),
     ("ppl-click", "People", "Click people to talk", "Villagers, guards, named NPCs: does a click land on the new shape and open talk?"),
     ("ppl-homes", "People", "Villagers live in houses", "3 to 4 per house at most, out by day, home at night. Any crowd standing about with nothing to do?"),
     ("ppl-road", "People", "Travellers on roads", "Merchants and others walking the roads and crossing bridges, not loitering. Click one: trinkets, trades, shop menu."),

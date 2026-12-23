@@ -44,7 +44,8 @@ pub struct InsideView {
     pub cut: bool,
     /// 0 outside, 1 fully inside: zoom and blur ride this.
     pub focus: f32,
-    /// The player's pose: facing, tiles walked, walking 0..1.
+    /// The player's pose: facing, stride phase in radians (see
+    /// `WalkClock`), walking 0..1.
     pub face: (f32, f32),
     pub step: f32,
     pub gait: f32,
@@ -82,9 +83,10 @@ fn sc(c: [f32; 3], s: f32) -> [f32; 3] {
 
 /// Everything inside one building. `s` is centred on the building's
 /// north-west corner at its floor, unturned, so model coordinates are
-/// plan-local tiles. `me` is where the player stands, plan-local.
+/// plan-local tiles. `me` is where the player stands, plan-local, and
+/// `nudge` the offset his figure is drawn at: see `iso::nudge`.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn draw<SH, G>(s: &Site<'_, SH, G>, t: &mut Mesh, plan: &Plan, sh: &Shell, iv: &InsideView, me: (f32, f32), night: f32, wave: f32)
+pub(super) fn draw<SH, G>(s: &Site<'_, SH, G>, t: &mut Mesh, plan: &Plan, sh: &Shell, iv: &InsideView, me: (f32, f32), nudge: (f32, f32), night: f32, wave: f32)
 where
     SH: Fn(V3, [f32; 3], f32) -> [f32; 3],
     G: Fn(f32, f32) -> f32,
@@ -203,7 +205,7 @@ where
         let mut f = walker_folk(&w, 0, 0);
         f.off = (0.0, 0.0);
         f.face = iv.face;
-        f.step = iv.step / stride_of(FOLK_H) * TAU;
+        f.step = iv.step;
         f.gait = iv.gait;
         f.tall = FOLK_H;
         f.build = 1.0;
@@ -222,7 +224,7 @@ where
         f.back = Back::Pack([0.33, 0.25, 0.17], [0.52, 0.44, 0.32]);
         f.kit = Kit::None;
         f.work = 0.0;
-        let ps = Site { cx: s.cx + me.0, cz: s.cz + me.1, ..base };
+        let ps = Site { cx: s.cx + me.0 + nudge.0, cz: s.cz + me.1 + nudge.1, ..base };
         ps.person(t, &mut Mesh::default(), &f);
     }
 }

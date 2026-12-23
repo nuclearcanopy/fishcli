@@ -582,6 +582,8 @@ pub struct App {
     /// carried: the slide starts this far along, and has already begun
     /// toward the next tile when the step is due inside a tick.
     step_lead: f32,
+    /// The player's stride, carried across steps, tiles and doors.
+    pub(crate) walk_clock: crate::iso::WalkClock,
     /// When the current tick began, for the fraction of a tick elapsed.
     tick_at: std::time::Instant,
     /// Tile the player stepped off on the last accepted step; the view
@@ -961,6 +963,7 @@ impl App {
             step_tick: None,
             step_ticks: 1.0,
             step_lead: 0.0,
+            walk_clock: crate::iso::WalkClock::default(),
             tick_at: std::time::Instant::now(),
             step_from: None,
             hover_tile: None,
@@ -3085,6 +3088,10 @@ impl App {
         self.step_ticks = dur;
         self.step_lead = if after != before { lead } else { 0.0 };
         self.step_tick = Some(self.anim_tick);
+        if after != before {
+            let len = if dx != 0 && dy != 0 { std::f32::consts::SQRT_2 } else { 1.0 };
+            self.walk_clock.fire(self.anim_tick, len, dur);
+        }
     }
 
     /// A made road under a tile: quicker going, and what a clicked
@@ -3218,7 +3225,7 @@ impl App {
         // a conversation too.
         let inside = self.inside_view();
         if !matches!(self.scene, Scene::Overworld) || inside.is_some() {
-            return crate::iso::Marks { inside, slide: self.view_slide(), ..Default::default() };
+            return crate::iso::Marks { inside, slide: self.view_slide(), walk: self.walk_marks(), ..Default::default() };
         }
         // Any object under the cursor gets a grey outline instead of the
         // ground ring; the one being walked to, or the one a menu is
@@ -3241,7 +3248,24 @@ impl App {
             }),
             slide: self.view_slide(),
             inside: None,
+            walk: self.walk_marks(),
         }
+    }
+
+    /// The player's stride for the renderer, now: see `WalkClock`.
+    pub fn walk_marks(&self) -> crate::iso::Walk {
+        let frac = (self.tick_at.elapsed().as_secs_f32() / 0.050).clamp(0.0, 1.0);
+        self.walk_at(frac)
+    }
+
+    /// `walk_marks` at `frac` of the way through the current tick.
+    fn walk_at(&self, frac: f32) -> crate::iso::Walk {
+        let going = !self.walk_path.is_empty() || self.held_dir.is_some() || self.indoor_going();
+        let (phase, gait) = self.walk_clock.pose(self.anim_tick, frac, going);
+        let (fx, fy) = self.player.facing;
+        let m = ((fx * fx + fy * fy) as f32).sqrt();
+        let face = if m > 0.0 { (fx as f32 / m, fy as f32 / m) } else { (0.0, 0.0) };
+        crate::iso::Walk { phase, gait, face }
     }
 
     /// Returns true if the hover changed, i.e. if the frame needs redrawing.
@@ -12773,6 +12797,159 @@ mod tests {
             assert!((0.07..0.13).contains(&m), "sample {i} moved {m:.3}: {moves:?}");
         }
         assert!((ticks as f32) <= want.ceil() + 2.0, "{ticks} ticks, {want} wanted");
+    }
+
+    /// Samples the player's stride every quarter tick until the walk is
+    /// over and the gait has settled: (cycles walked, gait) per sample.
+    fn stride_samples(app: &mut App, ticks: usize) -> Vec<(f64, f32)> {
+        let tau = std::f32::consts::TAU;
+        let mut out: Vec<(f64, f32)> = Vec::new();
+        let mut last = 0.0f32;
+        let mut total = 0.0f64;
+        for _ in 0..ticks {
+            app.tick();
+            for f in [0.0, 0.25, 0.5, 0.75] {
+                let w = app.walk_at(f);
+                // Unwrapped: a sample never moves a whole cycle.
+                total += ((w.phase - last) / tau).rem_euclid(1.0) as f64;
+                last = w.phase;
+                out.push((total, w.gait));
+            }
+        }
+        out
+    }
+
+    /// Full cycles a second over the samples where the gait is full,
+    /// and the largest step between two samples, in cycles.
+    fn cadence_of(s: &[(f64, f32)]) -> (f64, f64) {
+        let full: Vec<usize> = (1..s.len()).filter(|&i| s[i].1 >= 0.999 && s[i - 1].1 >= 0.999).collect();
+        let cycles: f64 = full.iter().map(|&i| s[i].0 - s[i - 1].0).sum();
+        let hz = cycles / (full.len() as f64 * 0.0125);
+        let most = (1..s.len()).map(|i| s[i].0 - s[i - 1].0).fold(0.0, f64::max);
+        (hz, most)
+    }
+
+    /// A clicked walk on grass at 60 frames a second, cropped round the
+    /// player, to `FISHCLI_DUMP/walk-sheet.ppm` (12 frames a row), with
+    /// each frame's stride phase and gait printed.
+    #[test]
+    #[ignore]
+    fn dump_walk_frames() {
+        let mut app = App::fresh();
+        app.stamina = 0.0;
+        let (px, py) = (app.player.x, app.player.y);
+        // Up into the square: open ground, no wall to pass behind.
+        let goal = (6..14)
+            .rev()
+            .flat_map(|r| [(px, py - r), (px - r, py), (px + r, py)])
+            .find(|&t| {
+                let mut a = App::fresh();
+                a.click_tile(t);
+                a.resolve_click();
+                a.walk_path.len() >= 5 && a.walk_path.iter().all(|&(x, y)| x == px || y == py)
+            })
+            .expect("a straight walk near spawn");
+        app.click_tile(goal);
+        let (w, h, c, z) = (480, 320, 60, 4);
+        let mut cells: Vec<Vec<u8>> = Vec::new();
+        let mut settled = 0;
+        for k in 0..80 {
+            app.tick();
+            for sub in 0..3 {
+                let f = sub as f32 / 3.0;
+                let walk = app.walk_at(f);
+                let marks = crate::iso::Marks { slide: app.slide_at(f), walk, ..Default::default() };
+                let img = crate::iso::render(&app.world, (app.player.x, app.player.y), w, h, (1.0, 1.0, 1.0), 13.0, (k as f64 + f as f64) * 0.05, crate::iso::Air::wind(0.3), marks);
+                println!("frame {} tick {k} phase {:.3} gait {:.2} slide {:?}", cells.len(), walk.phase, walk.gait, app.slide_at(f));
+                if cells.len() == 12 {
+                    let mut full = format!("P6\n{w} {h}\n255\n").into_bytes();
+                    full.extend(img.px.chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]]));
+                    let dir = std::env::var("FISHCLI_DUMP").unwrap_or_else(|_| "/tmp".into());
+                    std::fs::write(format!("{dir}/walk-frame12.ppm"), full).unwrap();
+                }
+                let (x0, y0) = ((w - c) / 2, (h - c) / 2 - 14);
+                let mut cell = Vec::with_capacity((c * c * 3) as usize);
+                for y in 0..c {
+                    for x in 0..c {
+                        let i = (((y0 + y) * w + x0 + x) * 4) as usize;
+                        cell.extend_from_slice(&img.px[i..i + 3]);
+                    }
+                }
+                cells.push(cell);
+            }
+            if app.walk_path.is_empty() && walk_settled(&app) {
+                settled += 1;
+                if settled > 4 {
+                    break;
+                }
+            }
+        }
+        let per = 12;
+        let rows = cells.len().div_ceil(per);
+        let (sw, sh) = (per as i32 * c * z, rows as i32 * c * z);
+        let mut out = format!("P6\n{sw} {sh}\n255\n").into_bytes();
+        for y in 0..sh {
+            for x in 0..sw {
+                let (cx, cy) = ((x / (c * z)) as usize, (y / (c * z)) as usize);
+                let k = cy * per + cx;
+                let (ix, iy) = ((x % (c * z)) / z, (y % (c * z)) / z);
+                if k < cells.len() {
+                    let i = ((iy * c + ix) * 3) as usize;
+                    out.extend_from_slice(&cells[k][i..i + 3]);
+                } else {
+                    out.extend_from_slice(&[0, 0, 0]);
+                }
+            }
+        }
+        let dir = std::env::var("FISHCLI_DUMP").unwrap_or_else(|_| "/tmp".into());
+        std::fs::write(format!("{dir}/walk-sheet.ppm"), out).unwrap();
+    }
+
+    fn walk_settled(app: &App) -> bool {
+        app.walk_at(0.0).gait == 0.0
+    }
+
+    /// The player's stride is calm on grass and on a road, runs on
+    /// without a jump at any tile, and eases in and out.
+    #[test]
+    fn the_walk_keeps_a_calm_cadence() {
+        let mut app = App::fresh();
+        app.stamina = 0.0;
+        let (px, py) = (app.player.x, app.player.y);
+        let goal = (4..14)
+            .flat_map(|r| [(px + r, py), (px - r, py), (px, py + r), (px, py - r)])
+            .find(|&t| {
+                let mut a = App::fresh();
+                a.click_tile(t);
+                a.resolve_click();
+                a.walk_path.len() >= 4 && a.walk_path.iter().all(|&(x, y)| (x == px || y == py) && !a.on_road(x, y))
+            })
+            .expect("a straight grass walk near spawn");
+        app.click_tile(goal);
+        let s = stride_samples(&mut app, 60);
+        let (hz, most) = cadence_of(&s);
+        assert!((1.6..=2.5).contains(&hz), "{hz:.2} Hz on grass");
+        // 2.5 Hz is 0.031 cycles a quarter tick; a jump is far more.
+        assert!(most < 0.05, "a {most:.3} cycle jump on grass");
+        // Eased: neither the first sample nor the last is at full gait,
+        // and no quarter tick moves the gait by more than an eighth.
+        assert!(s[0].1 < 0.5 && s.last().unwrap().1 == 0.0, "{:?} .. {:?}", s[0], s.last());
+        for w in s.windows(2) {
+            assert!((w[1].1 - w[0].1).abs() <= 0.13, "gait snapped: {w:?}");
+        }
+
+        let mut app = App::fresh();
+        app.stamina = 100.0;
+        let (a, _, b) = road_stretch(&app, 20.0, |a, _, b| {
+            let mut app = App::fresh();
+            (app.player.x, app.player.y) = a;
+            app.path_to(b).is_some_and(|p| p.iter().all(|t| app.on_road(t.0, t.1)))
+        });
+        (app.player.x, app.player.y) = a;
+        app.click_tile(b);
+        let (hz, most) = cadence_of(&stride_samples(&mut app, 80));
+        assert!((1.6..=2.5).contains(&hz), "{hz:.2} Hz on a road");
+        assert!(most < 0.05, "a {most:.3} cycle jump on a road");
     }
 
     /// Clicking somewhere no route reaches is cheap: the search window

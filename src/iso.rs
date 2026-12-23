@@ -2656,22 +2656,112 @@ const FOLK_H: f32 = 1.08;
 const ARM_OUT: f32 = 0.172;
 const ARM_UP: f32 = 0.360;
 
-/// Ground covered by one whole gait cycle, in tiles, for a figure of
-/// this standing height.
+/// Whole stride cycles a second for someone walking at `v` tiles a
+/// second.
 ///
-/// One cycle is two paces, and a pace is a little over half the leg
-/// that takes it. Scaled by height so a tall person covers the same
-/// street in fewer steps.
+/// The figure is a tenth of a tile across the leg and the game walks
+/// the player at six or seven tiles a second, so a stride honest to the
+/// leg is a dozen cycles a second: a blur, read as vibrating. Cadence is
+/// chosen for the look instead, a stroll at the villagers' pace and a
+/// brisk walk capped at `CADENCE_MAX` however fast the walker goes; at
+/// speed the stride lengthens rather than quickens.
+fn cadence(v: f32) -> f32 {
+    (0.9 + 0.5 * v.max(0.0)).min(CADENCE_MAX)
+}
+const CADENCE_MAX: f32 = 2.2;
+
+/// Ground covered by one whole gait cycle, in tiles, at `v` tiles a
+/// second: see `cadence`.
+fn stride_of(v: f32) -> f32 {
+    v.max(1e-3) / cadence(v)
+}
+
+/// The road people's and villagers' walking pace, tiles a second: see
+/// `wayfarer` and `villagers`.
+const WALK_V: f32 = 0.42;
+/// A pottering villager's mean pace round their own cell.
+const ROAM_V: f32 = 0.2;
+
+/// Seconds in a simulation tick.
+const TICK_S: f32 = 0.05;
+/// Ticks a walk takes to ease in or out.
+const EASE_TICKS: f32 = 3.0;
+/// Ticks the stride may run past a step's end while the next is due.
+const CARRY_TICKS: f32 = 1.5;
+
+/// The player's stride, kept by the app across steps, tiles and doors.
 ///
-/// One function because there are two things walking: villagers round
-/// their own cell, and the watch along a wall-walk. Both drive the
-/// stride off distance covered rather than off a clock, which is the
-/// only way the legs cannot skate, and both used to carry their own
-/// number for how much distance a cycle is worth. Two numbers for one
-/// quantity is two gaits, and they disagreed by a tenth and only one
-/// of them scaled with the figure.
-fn stride_of(tall: f32) -> f32 {
-    0.46 * tall
+/// Steps are whole tiles outdoors and thirds of one indoors, and the old
+/// phase was read off the slide within the current tile: one cycle a
+/// tile, restarting at each. This carries one phase through every step
+/// at the step's own cadence, so it never restarts or jumps at a tile
+/// edge or a threshold, and eases the gait in and out over
+/// `EASE_TICKS` rather than snapping it.
+#[derive(Clone, Copy, Default, Debug)]
+pub struct WalkClock {
+    /// Cycles walked when the current step fired.
+    at: f64,
+    /// Tick it fired on.
+    fired: u64,
+    /// Cycles a tick during it.
+    rate: f32,
+    /// Ticks it lasts.
+    until: f32,
+    /// Tick the gait began easing in.
+    since: f32,
+    live: bool,
+}
+
+impl WalkClock {
+    /// Cycles walked. Runs on `CARRY_TICKS` past the step's end
+    /// whether or not another is coming, so the next step picks the
+    /// phase up exactly where the picture had it; on a stop the gait is
+    /// already fading over that stretch.
+    fn cycles(&self, tick: u64, frac: f32) -> f64 {
+        if !self.live {
+            return self.at;
+        }
+        let e = tick.wrapping_sub(self.fired) as f32 + frac;
+        self.at + (e.clamp(0.0, self.until + CARRY_TICKS) * self.rate) as f64
+    }
+
+    /// Gait before easing, 0..1.
+    fn amount(&self, tick: u64, frac: f32, going: bool) -> f32 {
+        if !self.live {
+            return 0.0;
+        }
+        let now = tick as f32 + frac;
+        let e = tick.wrapping_sub(self.fired) as f32 + frac;
+        let run = (now - self.since) / EASE_TICKS;
+        // A stop starts settling as the step ends; a walk with more to
+        // come holds through the carry and only settles if the next
+        // step is late past it.
+        let from = self.until + if going { CARRY_TICKS } else { 0.0 };
+        let stop = 1.0 - (e - from).max(0.0) / EASE_TICKS;
+        run.min(stop).clamp(0.0, 1.0)
+    }
+
+    /// A step of `len` tiles taking `ticks` ticks has started on `tick`.
+    pub fn fire(&mut self, tick: u64, len: f32, ticks: f32) {
+        let g = self.amount(tick, 0.0, true);
+        self.at = self.cycles(tick, 0.0);
+        // Ease in from wherever the gait has got to, so a walk taken up
+        // again while still settling does not jump.
+        self.since = tick as f32 - g * EASE_TICKS;
+        self.fired = tick;
+        self.live = true;
+        let ticks = ticks.max(0.5);
+        self.rate = cadence(len / (ticks * TICK_S)) * TICK_S;
+        self.until = ticks;
+    }
+
+    /// Stride phase in radians and gait 0..1 at `frac` through `tick`.
+    /// `going` while another step is queued or held.
+    pub fn pose(&self, tick: u64, frac: f32, going: bool) -> (f32, f32) {
+        let ph = (self.cycles(tick, frac).rem_euclid(1.0) as f32) * TAU;
+        let g = self.amount(tick, frac, going);
+        (ph, g * g * (3.0 - 2.0 * g))
+    }
 }
 
 /// One person, at one instant: where they are standing relative to the
@@ -3424,8 +3514,7 @@ fn folk_at(wx: i32, wy: i32, wave: f32, tint: [f32; 3], job: Option<Job>, role: 
         (total, part)
     };
     let look = dress(&k, role, tint);
-    let tall = look.tall;
-    let stride = stride_of(tall);
+    let stride = stride_of(ROAM_V);
     let step = if roams {
         let loops = (t / TAU).floor();
         let (circuit, part) = walked(t - loops * TAU);
@@ -3510,7 +3599,7 @@ fn walker_folk(w: &crate::wayfarer::Walker, wx: i32, wy: i32) -> Folk {
     Folk {
         off,
         face: w.face,
-        step: w.walked / stride_of(look.tall) * TAU,
+        step: w.walked / stride_of(WALK_V) * TAU,
         gait: if w.moving { 1.0 } else { 0.0 },
         kit,
         // FARM HOOK: a farmer's tool works on the farm clock.
@@ -3725,7 +3814,7 @@ fn watch_on(
                 face,
                 // The same gait the street walks: distance covered
                 // over `stride_of`.
-                step: walked / stride_of(look.tall) * TAU,
+                step: walked / stride_of(PACE) * TAU,
                 // Dies away into the turn with the speed, so he stops
                 // marching on the spot at the turret.
                 gait: (sn.abs() * 1.4).min(1.0),
@@ -5391,20 +5480,18 @@ where
 
         let (fx, fz) = f.face;
         let (rx, rz) = (-fz, fx);
-        let sn = f.step.sin();
-        // Bob, at twice the step rate: a walker rises on each leg. A
-        // touch bouncier than a real walk, which suits the proportions.
-        let bob = f.gait * 0.050 * s * (1.0 - (f.step * 2.0).cos());
-        // Weight onto the stance leg once per pace.
-        let sway = f.gait * 0.045 * sn;
+        // No bob, no sway and no nod. At ten pixels tall a bob of a
+        // fraction of a pixel only flips a row on and off, twice a
+        // stride, which reads as the figure vibrating. The legs and arms
+        // carry the walk; the body rides level. Only a lean into the
+        // walk, which holds still while walking.
         let lean = f.gait * 0.04;
         // Place a part in the figure's own frame: `a` across, `u` up,
         // `d` fore, as fractions of the height, the horizontals taken
         // through `build`.
         let at = |a: f32, u: f32, d: f32| {
-            let a = (a + if u > 0.12 { sway } else { 0.0 }) * w;
-            let d = (d + lean * u) * w;
-            [ox + rx * a + fx * d, base + bob + u * s, oz + rz * a + fz * d]
+            let (a, d) = (a * w, (d + lean * u) * w);
+            [ox + rx * a + fx * d, base + u * s, oz + rz * a + fz * d]
         };
         let part = |t: &mut Mesh, a: f32, u: f32, d: f32, h: [f32; 3], col: [f32; 3]| {
             self.blk(t, at(a, u, d), [ax(h[0]), up(h[1]), ax(h[2])], f.face, col);
@@ -5415,13 +5502,18 @@ where
             part(t, a, (lo + hi) * 0.5, d, [ha, (hi - lo) * 0.5, hd], col);
         };
         let mul = |c: [f32; 3], k: f32| [c[0] * k, c[1] * k, c[2] * k];
-        // How far a foot travels fore and aft.
-        let swing = f.gait * 0.10;
+        // How far a foot travels fore and aft, and the shape of it: a
+        // sine pushed into a clipped one, so each limb holds at the end
+        // of its swing and passes quickly through the middle. Two clear
+        // poses and a pass read at this size; a smooth sine spends most
+        // of its time on in-between positions a pixel cannot show.
+        let swing = f.gait * 0.12;
+        let pace = |ph: f32| (ph.sin() * 1.8).clamp(-1.0, 1.0);
 
         // ---- legs, body, arms ----
         let shoe = [0.20, 0.14, 0.10];
         for (i, sg) in [(0usize, -1.0f32), (1, 1.0)] {
-            let sw = (f.step + i as f32 * std::f32::consts::PI).sin() * swing;
+            let sw = pace(f.step + i as f32 * std::f32::consts::PI) * swing;
             // The trailing leg is darkened a touch so two legs of one
             // colour are still two.
             let k = if sw * sg < 0.0 { 0.88 } else { 1.0 };
@@ -5449,7 +5541,7 @@ where
         // and goes where the tool is: see `Kit::hand`.
         let hand = f.kit.hand(f.work);
         for (i, sg) in [(0usize, -1.0f32), (1, 1.0)] {
-            let sw = (f.step + (1 - i) as f32 * std::f32::consts::PI).sin() * swing * 0.8;
+            let sw = pace(f.step + (1 - i) as f32 * std::f32::consts::PI) * swing * 0.8;
             let (across, rise, ahead) = match hand.filter(|_| sg > 0.0) {
                 Some(h) => h,
                 None => (ARM_OUT, ARM_UP, sw),
@@ -5459,8 +5551,7 @@ where
         }
         // On the back, bouncing a quarter of the bob behind the body.
         let behind = |t: &mut Mesh, lo: f32, hi: f32, ha: f32, hd: f32, col: [f32; 3]| {
-            let mut c = at(0.0, (lo + hi) * 0.5, -0.098 - hd);
-            c[1] -= bob * 0.25;
+            let c = at(0.0, (lo + hi) * 0.5, -0.098 - hd);
             self.blk(t, c, [ax(ha), up((hi - lo) * 0.5), ax(hd)], f.face, col);
         };
         match f.back {
@@ -5482,13 +5573,10 @@ where
         }
 
         // ---- head ----
-        // It keeps a little of its own level while the body rises under
-        // it, which reads as a nod rather than a spring.
-        let nod = f.gait * 0.014 * (1.0 - (f.step * 2.0).cos());
         const HA: f32 = 0.200;
         const HD: f32 = 0.180;
         let span_h = |t: &mut Mesh, a: f32, lo: f32, hi: f32, d: f32, ha: f32, hd: f32, col: [f32; 3]| {
-            span(t, a, lo - nod, hi - nod, d, ha, hd, col);
+            span(t, a, lo, hi, d, ha, hd, col);
         };
         // Two crossed boxes, so the vertical corners are cut and the
         // head reads round rather than as a crate.
@@ -5558,7 +5646,7 @@ where
         // ---- face ----
         // Screen pixels, only when the face is towards the camera.
         if fx * TOCAM.x + fz * TOCAM.z > 0.08 {
-            let eu = 0.672 - nod;
+            let eu = 0.672;
             let l = at(-0.085, eu, HD);
             let r = at(0.085, eu, HD);
             let (lx, ly, lz) = self.p(l[0], l[1], l[2]);
@@ -8771,6 +8859,19 @@ pub struct Marks {
     /// The building the player is in or has just left: cutaway, zoom
     /// and the blur round it. See `inside`.
     pub inside: Option<InsideView>,
+    /// The player's stride, kept by the app: see `WalkClock`.
+    pub walk: Walk,
+}
+
+/// The player's walk as the app hands it over.
+#[derive(Default, Clone, Copy, Debug)]
+pub struct Walk {
+    /// Stride phase, radians.
+    pub phase: f32,
+    /// 0 standing to 1 walking, eased.
+    pub gait: f32,
+    /// Unit facing in world plan; zero for none known.
+    pub face: (f32, f32),
 }
 
 /// Screen pixel inside the world canvas to the world tile under it.
@@ -8939,6 +9040,25 @@ fn view_cam(
     let mut cam = Cam::new(lw, lh, scale, V3::new(0.5 + slx + focus.0, eye_y, 0.5 + slz + focus.1));
     let (snap, frac) = cam.snap(player);
     (cam, snap, frac)
+}
+
+/// The ground offset, in tiles, that moves a point by `(-fx, +fy)`
+/// rendered pixels on screen.
+///
+/// The camera follows the player, but the frame is snapped to the
+/// rendered pixel grid and his feet land at a new fraction of a pixel
+/// every frame. Rasterised there, his outline gained and lost a whole
+/// rendered pixel (three on screen) from frame to frame while walking,
+/// which on a ten pixel figure is the vibration. `player_pin` moves him
+/// by this so his feet sit on a whole pixel every frame and only his
+/// limbs change; the cost is that he sits under a screen pixel off where
+/// the slide alone would put him.
+fn nudge(fx: f32, fy: f32, scale: f32) -> (f32, f32) {
+    // Screen x is `s c (x - z)` and screen y `s c sin(pitch) (x + z)`
+    // at this yaw: see `Cam::new`.
+    let c = std::f32::consts::FRAC_1_SQRT_2 * scale;
+    let (a, b) = (-fx / c, fy / (c * PITCH.sin()));
+    ((a + b) * 0.5, (b - a) * 0.5)
 }
 
 /// Rendered pixels of border round the frame, so the glide never pulls
@@ -11207,6 +11327,20 @@ pub fn render_into(
         }
     };
 
+    // Where the player figure and his shadow are drawn, the slide moved
+    // by under a pixel so his feet sit on a whole rendered pixel: see
+    // `nudge`.
+    let pin = |slx: f32, slz: f32, y: f32| -> (f32, f32) {
+        let (sx, sy, _) = cam.project(V3::new(0.5 + slx, y, 0.5 + slz));
+        let scale = TILE_PX / RES_DIV as f32 / std::f32::consts::SQRT_2 * view.zoom;
+        let n = nudge(sx - sx.round(), sy.round() - sy, scale);
+        (slx + n.0, slz + n.1)
+    };
+    let (psx, psz) = {
+        let (x, z) = (0.5 + slx, 0.5 + slz);
+        pin(slx, slz, stand(x, z, x.floor() as i32, z.floor() as i32))
+    };
+
     // Terrain mesh. Vertices are shared by construction, so the surface
     // is watertight: no hairline cracks, no black lattice.
     const SUB: i32 = 2;
@@ -12843,7 +12977,8 @@ pub fn render_into(
                         turn: SOUTH,
                     };
                     let me = (0.5 + slx - ax0, 0.5 + slz - az0);
-                    inside::draw(&site, t, ip, &shl, iv, me, night, wave);
+                    let (nx, nz) = pin(slx, slz, floor);
+                    inside::draw(&site, t, ip, &shl, iv, me, (nx - slx, nz - slz), night, wave);
                     return;
                 }
             }
@@ -19154,7 +19289,7 @@ pub fn render_into(
                 ground: &walk_at,
                 cx: x0 + 0.5,
                 cz: z0 + 0.5,
-                gy: walk_at(x0 + 0.5 + slx, z0 + 0.5 + slz),
+                gy: walk_at(x0 + 0.5 + psx, z0 + 0.5 + psz),
                 wx,
                 wy,
                 occ: occ * 0.4,
@@ -19166,19 +19301,17 @@ pub fn render_into(
                 shadow: 0.0,
                 turn: SOUTH,
             };
-            let fl = (slx * slx + slz * slz).sqrt();
-            // Facing, in order of what is actually known: the way he
-            // is sliding, else the way the rod is pointed, else south
-            // at the camera. There is no general facing in `Marks` and
-            // this is not the place to add one.
-            let face = match (fl > 1e-3, marks.cast) {
-                (true, _) => (slx / fl, slz / fl),
-                (false, Some(cv)) => {
+            // Facing: the rod's way while a cast is out, else the way
+            // the app last stepped him, else south at the camera.
+            let wf = marks.walk.face;
+            let face = match marks.cast {
+                Some(cv) => {
                     let (fx, fz) = cv.facing;
                     let m = (((fx * fx + fz * fz) as f32).sqrt()).max(1.0);
                     (fx as f32 / m, fz as f32 / m)
                 }
-                _ => (0.0, 1.0),
+                None if wf.0 * wf.0 + wf.1 * wf.1 > 0.5 => wf,
+                None => (0.0, 1.0),
             };
             // camp hook: a work pose while building or cooking at camp.
             let (kit, work, face) = camp::player_pose(world, (wx, wy)).unwrap_or((Kit::None, 0.0, face));
@@ -19186,14 +19319,12 @@ pub fn render_into(
                 &mut *t,
                 &mut Mesh::default(),
                 &Folk {
-                    off: (slx, slz),
+                    off: (psx, psz),
                     face,
-                    // Stride off the slide, so he walks when he walks.
-                    // `slide` runs 1 to 0 across a step, so the phase
-                    // has to be read off its magnitude rather than
-                    // integrated: there is no state to integrate with.
-                    step: (1.0 - fl) * std::f32::consts::PI * 2.0,
-                    gait: (fl * 3.0).min(1.0),
+                    // The app's own stride clock: one phase carried
+                    // across tiles, at a calm cadence. See `WalkClock`.
+                    step: marks.walk.phase,
+                    gait: marks.walk.gait,
                     tall: FOLK_H,
                     build: 1.0,
                     tunic: [0.72, 0.29, 0.25],
@@ -19270,7 +19401,7 @@ pub fn render_into(
     // fishing game is played: thrown with the rest, their shadow landed
     // on the water under the planks and the planks were drawn over it.
     if sun_up > 0.02 && inside_plan.is_none() {
-        let (pcx, pcz) = (0.5 + slx, 0.5 + slz);
+        let (pcx, pcz) = (0.5 + psx, 0.5 + psz);
         let mut sh = Mesh::default();
         footprint(
             &mut sh,
@@ -20805,6 +20936,7 @@ mod tests {
                 }),
                 slide: (0.0, 0.0),
                 inside: None,
+                walk: Walk::default(),
             },
         );
         let mut f = std::fs::File::create("/tmp/fishcli-frame.ppm").unwrap();
@@ -22553,6 +22685,7 @@ mod tests {
                     }),
                     slide: (0.0, 0.0),
                     inside: None,
+                    walk: Walk::default(),
                 },
             );
             ppm(&format!("fxp-cast-{name}"), &c, w, h);
@@ -23168,7 +23301,7 @@ mod tests {
             );
             // And the rate is the one the stride length asks for.
             let want = std::f32::consts::TAU
-                / (0.46 * folk_at(cell.0, cell.1, 1.0, [0.5; 3], None, Role::Townsfolk).tall);
+                / stride_of(ROAM_V);
             assert!(
                 (lo - want).abs() < want * 0.06,
                 "stride at {cell:?} is {lo} radians a tile, wanted {want}"
@@ -23331,6 +23464,7 @@ mod tests {
                     }),
                     slide: (0.0, 0.0),
                     inside: None,
+                    walk: Walk::default(),
                 },
             );
             per = per.min(start.elapsed().as_secs_f64() * 1000.0);
@@ -23353,6 +23487,69 @@ mod tests {
         let (c, a, g) = crate::gametime::sun_light(secs);
         let ch = |c: u8| (255.0 + (c as f32 - 255.0) * a.clamp(0.0, 1.0)) / 255.0 * g.clamp(0.05, 2.0);
         (ch(c.0), ch(c.1), ch(c.2))
+    }
+
+    /// Cadence is calm at every pace and capped however fast the walk,
+    /// and the stride clock runs on across steps of any length without
+    /// a jump.
+    #[test]
+    fn the_stride_is_calm_and_continuous() {
+        // Villagers, the player on grass, on a road, indoors, with gear.
+        for v in [WALK_V, ROAM_V, PACE] {
+            assert!((0.9..=1.3).contains(&cadence(v)), "{} Hz at {v}", cadence(v));
+        }
+        for v in [3.33, 6.67, 7.84, 10.0, 50.0] {
+            assert!((1.6..=2.5).contains(&cadence(v)), "{} Hz at {v}", cadence(v));
+        }
+        // Grass, road, diagonal, indoor thirds, grass: one phase through.
+        let mut c = WalkClock::default();
+        let steps = [(1.0, 3.0), (1.0, 2.55), (std::f32::consts::SQRT_2, 4.0), (1.0 / 3.0, 2.0), (1.0, 3.0)];
+        let (mut tick, mut last) = (0u64, 0.0f32);
+        for (k, &(len, dur)) in steps.iter().cycle().take(25).enumerate() {
+            c.fire(tick, len, dur);
+            let end = tick + dur.ceil() as u64;
+            while tick < end {
+                for q in 0..4 {
+                    let (ph, g) = c.pose(tick, q as f32 * 0.25, true);
+                    let d = ((ph - last) / TAU).rem_euclid(1.0);
+                    assert!(d < 0.04, "step {k} tick {tick}: phase moved {d} cycles");
+                    if k > 0 {
+                        assert!(g > 0.99, "gait dipped to {g} mid-walk at step {k}");
+                    }
+                    last = ph;
+                }
+                tick += 1;
+            }
+        }
+        // And stops: the legs settle within a few ticks, gently.
+        let mut prev = 1.0;
+        for q in 0..40 {
+            let (_, g) = c.pose(tick + q / 4, (q % 4) as f32 * 0.25, false);
+            assert!(prev - g <= 0.15, "gait fell {prev} to {g}");
+            prev = g;
+        }
+        assert_eq!(prev, 0.0);
+    }
+
+    /// The head rides level through a whole stride: nothing above the
+    /// shoulders moves up or down while walking.
+    #[test]
+    fn a_walking_head_rides_level() {
+        let scale = TILE_PX / RES_DIV as f32 / std::f32::consts::SQRT_2;
+        let cam = Cam::new(200.0, 200.0, scale, V3::new(0.0, 0.0, 0.0));
+        let k = |s: u32| r01(3, 9, s);
+        let base = Folk { gait: 1.0, kit: Kit::None, back: Back::None, ..dress(&k, Role::Townsfolk, [0.5, 0.4, 0.3]) };
+        for face in [SOUTH, (1.0, 0.0), (0.7071, 0.7071)] {
+            let top = |step: f32| {
+                let m = folk_mesh(&Folk { step, face, ..base }, &cam, (0.0, 0.0));
+                m.v.iter().map(|p| p.a.1.min(p.b.1).min(p.c.1)).fold(f32::MAX, f32::min)
+            };
+            let t0 = top(0.0);
+            for i in 1..24 {
+                let t = top(i as f32 / 24.0 * TAU);
+                assert!((t - t0).abs() < 1e-3, "head top moved {} px at {face:?}", t - t0);
+            }
+        }
     }
 
     /// People drawn through `Site::person` on their own, for checking a
@@ -23526,7 +23723,7 @@ mod tests {
             world.camp = std::sync::Arc::new(crate::camp::Show { zoom: z[0], focus: (z[1], z[2]), ..Default::default() });
         }
         let (w, h) = (1500, 1000);
-        let marks = Marks { hover: None, focus: None, hover_obj: None, target: None, cast: None, slide: (0.0, 0.0), inside: None };
+        let marks = Marks { hover: None, focus: None, hover_obj: None, target: None, cast: None, slide: (0.0, 0.0), inside: None, walk: Walk::default() };
         // FISHCLI_WET=0..1 soaks the ground and rains to match.
         let wet: f32 = std::env::var("FISHCLI_WET").ok().and_then(|s| s.parse().ok()).unwrap_or(0.0);
         let air = Air { wet, rain: wet * 0.6, ..Air::wind(0.3) };
@@ -23767,6 +23964,7 @@ mod tests {
             cast: None,
             slide: (0.3, 0.0),
             inside: None,
+            walk: Walk::default(),
         };
         let scenes: [((i32, i32), Air, f32); 4] = [
             ((0, 2), Air::wind(0.35), 13.0),
@@ -23852,6 +24050,7 @@ mod tests {
             }),
             slide: (0.0, 0.0),
             inside: None,
+            walk: Walk::default(),
         };
         for (w, h) in [(1184, 752), (1500, 1000), (1960, 1248), (2560, 1600)] {
             let _ = render(

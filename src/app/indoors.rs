@@ -152,10 +152,10 @@ impl App {
                 for (k, f) in self.indoor_folk.iter().take(crate::iso::INDOOR_FOLK).enumerate() {
                     folk[k] = Some(*f);
                 }
-                let t = self.indoor_t(self.frac());
-                let moving = t < 1.0;
-                let walked = i.walked + if moving { (t - 1.0) / SUB as f32 } else { 0.0 };
-                ((i.face.0 as f32, i.face.1 as f32), walked, if moving { 1.0 } else { 0.0 })
+                // The stride is the app's one clock, shared with the
+                // street, so it carries through the door unbroken.
+                let w = self.walk_marks();
+                ((i.face.0 as f32, i.face.1 as f32), w.phase, w.gait)
             }
             None => ((0.0, 1.0), 0.0, 0.0),
         };
@@ -180,6 +180,11 @@ impl App {
         let t = self.indoor_t(frac);
         let to = Plan::mid(i.cell);
         Some((i.from.0 + (to.0 - i.from.0) * t, i.from.1 + (to.1 - i.from.1) * t))
+    }
+
+    /// More indoor steps are queued.
+    pub(crate) fn indoor_going(&self) -> bool {
+        self.indoors.as_ref().is_some_and(|i| !i.path.is_empty())
     }
 
     /// The camera slide indoors: where the player is drawn less the
@@ -371,6 +376,10 @@ impl App {
         i.cell = to;
         i.step_at = now;
         i.walked += 1.0 / SUB as f32;
+        self.walk_clock.fire(now, 1.0 / SUB as f32, CELL_TICKS as f32);
+        let Some(i) = &mut self.indoors else {
+            return false;
+        };
         let (b, (tx, ty)) = (i.build, i.plan.tile_of(to));
         if out {
             i.leaving = true;
@@ -1205,6 +1214,57 @@ mod tests {
         assert!(app.indoors.is_none(), "still inside at {:?}", app.indoors.as_ref().map(|i| i.cell));
         assert_eq!((app.player.x, app.player.y), (b.door.0, b.door.1 + 1));
         assert_eq!(app.indoor_slide(), None);
+    }
+
+    /// The stride runs on through the door and through every third of
+    /// a tile indoors: no restart, no jump, and a calm cadence.
+    #[test]
+    fn the_stride_carries_through_the_door() {
+        let tau = std::f32::consts::TAU;
+        let mut app = App::fresh();
+        let b = house(&app);
+        app.player.x = b.door.0;
+        app.player.y = b.door.1 + 2;
+        // One step up to the door, then in, then about inside and out.
+        app.step_dispatch(0, -1);
+        let mut last = (app.walk_at(0.0).phase, app.anim_tick as f32, 0.0f32);
+        let (mut total, mut most, mut secs) = (0.0f64, 0.0f64, 0.0f64);
+        // Cycles a second between successive samples, so a jump shows
+        // however far apart they are. Only where the legs are swinging:
+        // a step taken from rest starts on the tick it was keyed in,
+        // and that catch-up lands while the gait is still at nothing.
+        let mut sample = |app: &App, f: f32| {
+            let w = app.walk_at(f);
+            let t = app.anim_tick as f32 + f;
+            let d = ((w.phase - last.0) / tau).rem_euclid(1.0) as f64;
+            let dt = (t - last.1) as f64 * 0.05;
+            let seen = w.gait.min(last.2) > 0.3;
+            last = (w.phase, t, w.gait);
+            total += d;
+            secs += dt;
+            if seen {
+                most = most.max(d / dt);
+            }
+        };
+        for _ in 0..3 {
+            app.tick();
+            sample(&app, 0.5);
+        }
+        app.player.facing = (0, -1);
+        app.interact_facing();
+        assert!(app.indoors.is_some(), "the door did not open");
+        for k in 0..40 {
+            if k > 12 {
+                key(&mut app, if k < 26 { 'k' } else { 'j' });
+            }
+            app.tick();
+            for f in [0.0, 0.5] {
+                sample(&app, f);
+            }
+        }
+        // Never faster than 2.5 Hz between any two samples: a jump at a
+        // tile, a third or the threshold would be far faster.
+        assert!(total > 0.5 && most <= 2.5, "{total:.2} cycles in {secs:.2} s, {most:.2} Hz at most");
     }
 
     #[test]
