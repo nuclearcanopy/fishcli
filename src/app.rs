@@ -281,8 +281,9 @@ pub enum Scene {
     Quests {
         cursor: usize,
     },
+    /// The 3D relief map (`iso::relief`).
     Map {
-        offset: (i32, i32),
+        cam: crate::iso::relief::MapCam,
     },
     /// Hidden developer console. Only reachable via a SHA-512 gated command.
     /// Cursor selects an editable field or action; h/l adjust by step,
@@ -3393,6 +3394,31 @@ impl App {
     }
 
     /// Tiles the isometric renderer should outline this frame.
+    /// What the render thread needs to draw the relief map, while the map
+    /// is up and its popup was laid out.
+    pub fn relief_req(&self) -> Option<crate::iso::relief::Req> {
+        let Scene::Map { cam } = &self.scene else {
+            return None;
+        };
+        let r = map_rect()?;
+        let (ox, oy, _, _) = crate::kitty::world_rect();
+        let (cw, ch) = crate::kitty::cell_px();
+        let seen = self.seen_cells.get(&self.world.dim).cloned().unwrap_or_default();
+        let dim = self.world.dim as u64;
+        // `discoveries::pack`: 5 bits of dimension, 29 signed bits per axis.
+        let unpack = |v: u64| ((v << 35) as i64 >> 35) as i32;
+        let finds = self.finds.spent.iter().filter(|&&k| k >> 58 == dim).map(|&k| (unpack(k >> 29), unpack(k))).collect();
+        Some(crate::iso::relief::Req {
+            cam: *cam,
+            rect: ((r.x as i32 - ox as i32) * cw, (r.y as i32 - oy as i32) * ch, r.width as i32 * cw, r.height as i32 * ch),
+            seen_key: crate::iso::relief::seen_key(&seen),
+            seen: std::sync::Arc::new(seen),
+            player: (self.player.x, self.player.y),
+            camp: self.world.camp.at,
+            finds: std::sync::Arc::new(finds),
+        })
+    }
+
     pub fn marks(&self) -> crate::iso::Marks {
         // Indoors the view stays zoomed in on the house under a menu or
         // a conversation too.
@@ -4172,14 +4198,30 @@ impl App {
                 KeyCode::Char('l') | KeyCode::Right => self.adjust_setting(1),
                 _ => {}
             },
-            Scene::Map { offset } => match code {
-                KeyCode::Esc | KeyCode::Char('q') => self.scene = Scene::Overworld,
-                KeyCode::Left | KeyCode::Char('h') => offset.0 -= 1,
-                KeyCode::Right | KeyCode::Char('l') => offset.0 += 1,
-                KeyCode::Up | KeyCode::Char('k') => offset.1 -= 1,
-                KeyCode::Down | KeyCode::Char('j') => offset.1 += 1,
-                _ => {}
-            },
+            Scene::Map { cam } => {
+                use std::f32::consts::FRAC_PI_8;
+                match code {
+                    KeyCode::Esc | KeyCode::Char('q') => self.scene = Scene::Overworld,
+                    KeyCode::Left | KeyCode::Char('h') => cam.pan(-1.0, 0.0),
+                    KeyCode::Right | KeyCode::Char('l') => cam.pan(1.0, 0.0),
+                    KeyCode::Up | KeyCode::Char('k') => cam.pan(0.0, 1.0),
+                    KeyCode::Down | KeyCode::Char('j') => cam.pan(0.0, -1.0),
+                    KeyCode::Char('+') | KeyCode::Char('=') => cam.zoom_by(1),
+                    KeyCode::Char('-') | KeyCode::Char('_') => cam.zoom_by(-1),
+                    KeyCode::Char('[') | KeyCode::Char('<') => cam.rotate(-FRAC_PI_8),
+                    KeyCode::Char(']') | KeyCode::Char('>') => cam.rotate(FRAC_PI_8),
+                    KeyCode::Char('t') | KeyCode::PageUp => cam.tilt(0.1),
+                    KeyCode::Char('g') | KeyCode::PageDown => cam.tilt(-0.1),
+                    KeyCode::Char('c') | KeyCode::Char('0') => {
+                        *cam = crate::iso::relief::MapCam { yaw: cam.yaw, pitch: cam.pitch, zoom: cam.zoom, ..crate::iso::relief::MapCam::at((self.player.x, self.player.y)) }
+                    }
+                    _ => {}
+                }
+                let b = self.seen_cells.get(&self.world.dim).and_then(crate::iso::relief::seen_bounds);
+                if let (Scene::Map { cam }, Some(b)) = (&mut self.scene, b) {
+                    cam.clamp_to(b);
+                }
+            }
             Scene::Quests { cursor } => {
                 let active = active_quest_ids(&self.quest_done);
                 match code {
@@ -5227,7 +5269,7 @@ impl App {
             }
             "m" | "map" => {
                 self.mark_seen_around_player();
-                self.scene = Scene::Map { offset: (0, 0) };
+                self.scene = Scene::Map { cam: crate::iso::relief::MapCam::at((self.player.x, self.player.y)) };
                 self.mode = Mode::Insert;
             }
             "o" | "options" | "settings" => {
@@ -7999,6 +8041,7 @@ impl App {
         // Menus are popups over the live world: draw the world first.
         popup::reset();
         preview::reset();
+        MAP_RECT.with(|m| m.set(None));
         self.pop.track(&self.scene);
         if self.popup_scene() {
             self.render_world_layer(frame);
@@ -8124,16 +8167,10 @@ impl App {
                 self.daily_completed,
                 self.bounty.as_ref(),
             ),
-            Scene::Map { offset } => {
+            Scene::Map { cam } => {
                 let empty = std::collections::HashSet::new();
                 let set = self.seen_cells.get(&self.world.dim).unwrap_or(&empty);
-                render_map(
-                    frame,
-                    &self.world,
-                    (self.player.x, self.player.y),
-                    *offset,
-                    set,
-                );
+                render_map(frame, &self.world, *cam, set);
             }
             Scene::Debug { cursor } => render_debug_console(
                 frame,
@@ -8604,226 +8641,71 @@ pub fn coarse_cell(x: i32, y: i32) -> (i32, i32) {
     (x.div_euclid(MAP_CELL_W), y.div_euclid(MAP_CELL_H))
 }
 
+thread_local! {
+    /// The map popup's inner cell rect this frame, where the relief goes.
+    static MAP_RECT: std::cell::Cell<Option<Rect>> = const { std::cell::Cell::new(None) };
+}
+
+/// The relief map's cell rect, if the map was drawn last frame.
+pub fn map_rect() -> Option<Rect> {
+    MAP_RECT.with(|m| m.get())
+}
+
+/// The map popup: a kitty surface the render thread fills with the
+/// relief (`iso::relief`), and town names laid over it as text.
 fn render_map(
     frame: &mut Frame,
     world: &World,
-    player: (i32, i32),
-    offset: (i32, i32),
+    cam: crate::iso::relief::MapCam,
     seen: &std::collections::HashSet<(i32, i32)>,
 ) {
-    use ratatui::buffer::Buffer;
-    use ratatui::widgets::Widget;
-    struct MapView<'a> {
-        world: &'a World,
-        player: (i32, i32),
-        offset: (i32, i32),
-        seen: &'a std::collections::HashSet<(i32, i32)>,
-    }
-    impl<'a> Widget for MapView<'a> {
-        fn render(self, area: Rect, buf: &mut Buffer) {
-            let pcx = self.player.0.div_euclid(MAP_CELL_W) + self.offset.0;
-            let pcy = self.player.1.div_euclid(MAP_CELL_H) + self.offset.1;
-            let player_coarse = (
-                self.player.0.div_euclid(MAP_CELL_W),
-                self.player.1.div_euclid(MAP_CELL_H),
-            );
-            let half_w = (area.width as i32) / 2;
-            let half_h = (area.height as i32) / 2;
-            for sy in 0..area.height {
-                for sx in 0..area.width {
-                    let cx = area.x + sx;
-                    let cy = area.y + sy;
-                    let cell = &mut buf[(cx, cy)];
-                    let mcx = pcx - half_w + sx as i32;
-                    let mcy = pcy - half_h + sy as i32;
-                    if (mcx, mcy) == player_coarse {
-                        cell.set_char('@').set_style(
-                            Style::default()
-                                .fg(crate::theme::TEXT)
-                                .add_modifier(Modifier::BOLD)
-                                .bg(crate::theme::BG_SEL),
-                        );
-                        continue;
-                    }
-                    if !self.seen.contains(&(mcx, mcy)) {
-                        cell.set_char(' ')
-                            .set_style(Style::default().bg(Color::Rgb(8, 8, 12)));
-                        continue;
-                    }
-                    let wx = mcx * MAP_CELL_W + MAP_CELL_W / 2;
-                    let wy = mcy * MAP_CELL_H + MAP_CELL_H / 2;
-                    let (g, s) = map_glyph_for(self.world, wx, wy);
-                    cell.set_char(g).set_style(s);
-                }
-            }
-        }
-    }
+    use crate::iso::relief;
     let area = popup::open(frame, u16::MAX, u16::MAX);
     let block = crate::theme::screen(
-        "map",
-        "hjkl pan  ·  q close  ·  @ you  ·  M mine  ·  D door  ·  Δ§Ω†❄☼☄∞ΨΦ◊ portals",
+        format!("map  1:{}", cam.step()),
+        "hjkl pan  ·  +/- zoom  ·  [ ] turn  ·  t/g tilt  ·  c centre  ·  q close",
     );
     let inner = block.inner(area);
     frame.render_widget(block, area);
-    frame.render_widget(
-        MapView {
-            world,
-            player,
-            offset,
-            seen,
-        },
-        inner,
-    );
-
-    // overlay village name labels for any village whose center is in view & seen
-    let pcx = player.0.div_euclid(MAP_CELL_W) + offset.0;
-    let pcy = player.1.div_euclid(MAP_CELL_H) + offset.1;
-    let half_w = (inner.width as i32) / 2;
-    let half_h = (inner.height as i32) / 2;
-    let view_x_lo = (pcx - half_w) * MAP_CELL_W;
-    let view_x_hi = (pcx + half_w) * MAP_CELL_W;
-    let view_y_lo = (pcy - half_h) * MAP_CELL_H;
-    let view_y_hi = (pcy + half_h) * MAP_CELL_H;
-    for v in crate::world::villages_in_rect(view_x_lo, view_y_lo, view_x_hi, view_y_hi, world.seed)
-    {
-        let vcx = v.ax.div_euclid(MAP_CELL_W);
-        let vcy = v.ay.div_euclid(MAP_CELL_H);
-        if !seen.contains(&(vcx, vcy)) {
-            continue;
-        }
-        let sx = vcx - (pcx - half_w);
-        let sy = vcy - (pcy - half_h);
-        if sx < 0 || sy < 0 || sx >= inner.width as i32 || sy >= inner.height as i32 {
-            continue;
-        }
-        let label = crate::world::village_name(v.hash);
-        // place label one row above the dot, centered
-        let lw = label.len() as i32;
-        let lx = (sx - lw / 2).max(0).min(inner.width as i32 - lw);
-        let ly = (sy - 1).max(0);
-        let buf = frame.buffer_mut();
-        for (i, ch) in label.chars().enumerate() {
-            let cx = (inner.x as i32 + lx + i as i32) as u16;
-            let cy = (inner.y as i32 + ly) as u16;
-            buf[(cx, cy)].set_char(ch).set_style(
-                Style::default()
-                    .fg(crate::theme::TEXT)
-                    .add_modifier(Modifier::BOLD),
-            );
+    if inner.width == 0 || inner.height == 0 {
+        return;
+    }
+    MAP_RECT.with(|m| m.set(Some(inner)));
+    let buf = frame.buffer_mut();
+    for y in inner.top()..inner.bottom() {
+        for x in inner.left()..inner.right() {
+            buf[(x, y)].set_char(' ').set_style(Style::default().bg(crate::kitty::SENTINEL));
         }
     }
-}
-
-fn biome_map_bg(b: crate::world::Biome) -> Color {
-    use crate::world::Biome;
-    match b {
-        Biome::Meadow => Color::Rgb(40, 70, 40),
-        Biome::Forest => Color::Rgb(25, 50, 28),
-        Biome::Rocky => Color::Rgb(75, 70, 55),
-        Biome::Scrub => Color::Rgb(85, 78, 55),
-        Biome::Desert => Color::Rgb(115, 90, 55),
-        Biome::Tundra => Color::Rgb(110, 115, 120),
-        Biome::Swamp => Color::Rgb(35, 50, 30),
+    if world.dim != crate::world::Dimension::Surface {
+        return;
     }
-}
-
-fn map_glyph_for(world: &World, x: i32, y: i32) -> (char, Style) {
-    use crate::world::Dimension;
-    let bg = match world.dim {
-        Dimension::Surface => biome_map_bg(world.biome(x, y)),
-        Dimension::Mines => Color::Rgb(28, 18, 14),
-        Dimension::Atlantis => Color::Rgb(10, 28, 60),
-        Dimension::Inferno => Color::Rgb(40, 12, 8),
-        // specialty dims: dark backdrop matching their theme
-        _ => Color::Rgb(20, 20, 30),
-    };
-    let t = world.get(x, y);
-    let (g, fg) = match t {
-        Tile::Water => ('~', Color::Rgb(120, 170, 220)),
-        Tile::Sand => (',', Color::Rgb(220, 200, 145)),
-        Tile::Dock => ('=', Color::Rgb(210, 175, 110)),
-        Tile::BathWater => ('~', Color::Rgb(140, 195, 215)),
-        Tile::Well => ('O', Color::Rgb(200, 200, 215)),
-        Tile::Wall => ('#', Color::Rgb(180, 145, 95)),
-        Tile::Roof => ('#', Color::Rgb(200, 100, 70)),
-        Tile::DoorRod | Tile::DoorSchool => ('D', Color::Rgb(245, 215, 90)),
-        Tile::DoorHouse => ('D', Color::Rgb(180, 150, 110)),
-        Tile::DimPortal => {
-            let dest = crate::world::dim_portal_for(x, y, world.seed)
-                .unwrap_or(crate::world::Dimension::Surface);
-            let glyph = match dest {
-                crate::world::Dimension::Pyramid => 'Δ',
-                crate::world::Dimension::HotSpring => '§',
-                crate::world::Dimension::Iceshelf => '❄',
-                crate::world::Dimension::SwampCave => 'Ω',
-                crate::world::Dimension::BogCathedral => '†',
-                crate::world::Dimension::MirrorLake => '☼',
-                crate::world::Dimension::Crater => '☄',
-                crate::world::Dimension::Colosseum => '∞',
-                crate::world::Dimension::Sewer => 'Ψ',
-                crate::world::Dimension::Wreckage => 'Φ',
-                crate::world::Dimension::AllBlue => '◊',
-                _ => '¤',
-            };
-            (glyph, Color::Rgb(230, 200, 255))
+    // Town names, over each seen town's marker.
+    let (cw, ch) = crate::kitty::cell_px();
+    let (pw, ph) = (inner.width as i32 * cw, inner.height as i32 * ch);
+    let span = relief::GRID * cam.step();
+    let (fx, fy) = (cam.focus.0 as i32, cam.focus.1 as i32);
+    let mut towns: Vec<((i32, i32), String)> =
+        crate::world::villages_in_rect(fx - span / 2, fy - span / 2, fx + span / 2, fy + span / 2, world.seed)
+            .into_iter()
+            .map(|v| ((v.ax, v.ay), crate::world::village_name(v.hash)))
+            .collect();
+    towns.push((relief::home_centre(), "Home".to_string()));
+    let style = Style::default().fg(crate::theme::TEXT).bg(Color::Rgb(14, 16, 22)).add_modifier(Modifier::BOLD);
+    for (at, name) in towns {
+        if !seen.contains(&coarse_cell(at.0, at.1)) {
+            continue;
         }
-        Tile::TreeCanopy | Tile::TreeTrunk => ('T', Color::Rgb(110, 200, 95)),
-        Tile::BigRock | Tile::MediumRock | Tile::Rock => ('#', Color::Rgb(170, 170, 170)),
-        Tile::Path => ('.', Color::Rgb(195, 170, 130)),
-        Tile::Lamppost => ('i', Color::Rgb(240, 215, 130)),
-        Tile::RoadFence => ('=', Color::Rgb(150, 110, 70)),
-        Tile::Signpost => ('T', Color::Rgb(200, 160, 100)),
-        Tile::Field => ('"', Color::Rgb(170, 150, 80)),
-        Tile::FarmProp => ('&', Color::Rgb(200, 170, 110)),
-        Tile::CropBin => ('B', Color::Rgb(220, 180, 90)),
-        Tile::Bench => ('=', Color::Rgb(170, 115, 70)),
-        Tile::Stall => ('n', Color::Rgb(205, 110, 80)),
-        Tile::Cactus => ('Y', Color::Rgb(130, 180, 100)),
-        Tile::Pebble => ('.', Color::Rgb(170, 160, 130)),
-        Tile::Flower => ('*', Color::Rgb(210, 190, 180)),
-        Tile::Grass => ('.', Color::Rgb(130, 175, 130)),
-        Tile::MineEntrance => ('M', Color::Rgb(255, 180, 80)),
-        Tile::MineFrame => ('#', Color::Rgb(120, 80, 45)),
-        Tile::CaveFloor | Tile::CaveWall | Tile::Stalactite | Tile::Stalagmite => {
-            ('#', Color::Rgb(90, 65, 45))
+        let Some((sx, sy)) = relief::label_px(&cam, pw, ph, world, seen, at, relief::TOWN_LIFT) else {
+            continue;
+        };
+        let lw = name.chars().count() as i32;
+        let (cx, cy) = ((sx / cw as f32) as i32 - lw / 2, (sy / ch as f32) as i32 - 1);
+        if cy < 0 || cy >= inner.height as i32 || cx < 0 || cx + lw > inner.width as i32 {
+            continue;
         }
-        Tile::OreRock => ('*', Color::Rgb(220, 200, 90)),
-        Tile::MineralWater => ('~', Color::Rgb(120, 200, 240)),
-        Tile::MineExit => ('<', Color::LightYellow),
-        Tile::Seabed => (',', Color::Rgb(170, 190, 200)),
-        Tile::CoralTrunk | Tile::CoralCanopy => ('*', Color::Rgb(240, 130, 150)),
-        Tile::Kelp => ('i', Color::Rgb(80, 200, 130)),
-        Tile::DeepWater => ('~', Color::Rgb(80, 130, 200)),
-        Tile::Anemone => ('o', Color::Rgb(255, 150, 90)),
-        Tile::InfernoWall | Tile::InfernoFloor => ('#', Color::Rgb(180, 70, 30)),
-        Tile::Lava => ('~', Color::Rgb(255, 110, 30)),
-        Tile::LandmarkWall => ('H', Color::Rgb(220, 220, 220)),
-        Tile::LandmarkDoor => ('D', Color::LightYellow),
-        Tile::Tombstone => ('T', Color::Rgb(180, 180, 190)),
-        Tile::Smelter => ('S', Color::Rgb(255, 140, 60)),
-        Tile::Forge => ('F', Color::Rgb(255, 90, 60)),
-        Tile::CookingPot => ('O', Color::Rgb(255, 200, 120)),
-        Tile::BaitBench => ('=', Color::Rgb(180, 130, 80)),
-        Tile::Curio => ('*', Color::Rgb(220, 200, 160)),
-        Tile::Chest => ('$', Color::Rgb(255, 215, 90)),
-        Tile::PortalFrame => ('#', Color::Rgb(190, 175, 200)),
-        Tile::Mountain => ('^', Color::Rgb(140, 140, 145)),
-        Tile::MountainSnow => ('^', Color::Rgb(245, 245, 250)),
-        Tile::MountainEntrance => ('M', Color::Rgb(220, 220, 230)),
-    };
-    // water cells override the biome bg with deep blue
-    let final_bg = if matches!(t, Tile::Water) {
-        Color::Rgb(10, 25, 65)
-    } else {
-        bg
-    };
-    (
-        g,
-        Style::default()
-            .fg(fg)
-            .bg(final_bg)
-            .add_modifier(Modifier::BOLD),
-    )
+        buf.set_string(inner.x + cx as u16, inner.y + cy as u16, name, style);
+    }
 }
 
 /// Small chip pinned to the top-right of the viewport showing the current
