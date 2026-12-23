@@ -37,7 +37,7 @@ pub(crate) fn menus() -> Vec<(&'static str, fn(&mut App))> {
         ("shipwright", |a| a.scene = Scene::Shipwright { cursor: 0 }),
         ("chopping", |a| {
             let mut r = 7;
-            a.scene = Scene::Chopping(crate::chop::Chopping::new(1, &mut r));
+            a.scene = Scene::Chopping(Box::new(crate::chop::Chopping::new(1, &mut r)));
         }),
         ("achievements", |a| a.scene = Scene::Achievements { cursor: 0 }),
         ("bug catch", |a| {

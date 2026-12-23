@@ -174,6 +174,11 @@ impl App {
                 if talking && self.talk_click(col, row) {
                     return true;
                 }
+                // A click on the chopping screen swings.
+                if matches!(self.scene, Scene::Chopping(_)) && self.on_popup(col, row) {
+                    self.handle_key(key(KeyCode::Char(' ')));
+                    return true;
+                }
                 let game = matches!(self.scene, Scene::Mining(_) | Scene::Chopping(_) | Scene::BugCatch(_));
                 if !self.on_popup(col, row) && !game {
                     self.handle_key(key(KeyCode::Esc));

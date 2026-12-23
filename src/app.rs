@@ -22,6 +22,7 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 mod camp;
+mod chop;
 mod dialogue;
 mod finds;
 mod indoors;
@@ -330,9 +331,8 @@ pub enum Scene {
     Shipwright {
         cursor: usize,
     },
-    /// Lumberjacking minigame: type the displayed F/G/H/J sequence to
-    /// chop the tree. Wrong key locks input for 3s and halves the yield.
-    Chopping(crate::chop::Chopping),
+    /// Woodcutting: swing meter and the 3D tree (`app/chop.rs`).
+    Chopping(Box<crate::chop::Chopping>),
     /// Achievements menu: shows active (next-unmet) tier per chain plus
     /// completed-tier history at the bottom. q/esc leaves.
     Achievements {
@@ -1917,105 +1917,6 @@ impl App {
         }
     }
 
-    /// Begin the chopping minigame on the tree the player is facing.
-    /// The actual yield + xp grant happens inside the Chopping scene's
-    /// completion path; the world's tree anchor is recorded here so the
-    /// completion path can mark it chopped (with a respawn timer).
-    fn do_chop(&mut self) {
-        let (dx, dy) = self.player.facing;
-        let tx = self.player.x + dx;
-        let ty = self.player.y + dy;
-        let t = self.world.get(tx, ty);
-        if !matches!(
-            t,
-            crate::world::Tile::TreeTrunk | crate::world::Tile::TreeCanopy
-        ) {
-            self.narrator
-                .say("Nothing to chop. Face a tree and `:chop` again.");
-            return;
-        }
-        if self.stamina <= 0.0 && !self.skill_tree.stamina_second_wind() {
-            self.narrator.say("Too tired to swing. Fish first.");
-            return;
-        }
-        // Resolve which anchor this trunk/canopy belongs to so the chop
-        // can mark exactly one tree as cut down. Village oaks are static
-        // (no anchor in the proc system), so they fall back to (tx, ty)
-        // as a pseudo-anchor · chopping a village oak still removes its
-        // canopy via the chopped-map lookup on that cell.
-        let anchor =
-            crate::world::find_tree_anchor_pub(tx, ty, self.world.seed).unwrap_or((tx, ty));
-        self.pending_chop_anchor = Some(anchor);
-        let lvl = self.skills.woodcutting_level();
-        let mut c = crate::chop::Chopping::new(lvl, &mut self.rng_state);
-        // Chop speed trims the sequence, never below three keys.
-        let keep = (c.sequence.len() as f32 / self.tal_mult(crate::effects::Stat::ChopSpeed)).round() as usize;
-        c.sequence.truncate(keep.clamp(3.min(c.sequence.len()), c.sequence.len()));
-        self.scene = Scene::Chopping(c);
-        self.mode = Mode::Insert;
-        self.narrator
-            .say("Chopping. Type the F/G/H/J sequence. Wrong key → 3s lockout.".to_string());
-        self.tutorial_advance(5);
-    }
-
-    fn handle_chop_key(&mut self, code: KeyCode) {
-        let tick = self.anim_tick;
-        let completed = match (&mut self.scene, code) {
-            (_, KeyCode::Esc) => {
-                self.scene = Scene::Overworld;
-                return;
-            }
-            (Scene::Chopping(c), KeyCode::Char(ch)) => c.type_char(ch, tick),
-            _ => false,
-        };
-        if completed {
-            // Pull yield first; the borrow ends before we mutate xp/stamina.
-            let base_yield = match &self.scene {
-                Scene::Chopping(c) => c.wood_yield,
-                _ => 0,
-            };
-            // Species multiplier: pine > round > bush; village oaks = 2x.
-            let species_mult = self
-                .pending_chop_anchor
-                .map(|(ax, ay)| crate::world::tree_yield_mult_at(ax, ay, self.world.seed))
-                .unwrap_or(1.0);
-            let yield_ = ((base_yield as f32
-                * species_mult
-                * self.tal_mult(crate::effects::Stat::WoodYield))
-            .round() as u32)
-                .max(1);
-            self.spend_stamina(2.0);
-            self.player.wood = self.player.wood.saturating_add(yield_);
-            let lvl = self.skills.woodcutting_level();
-            let xp = ((5 + (lvl as u64) / 3) as f32 * self.tal_mult(crate::effects::Stat::XpGain)) as u64;
-            self.skills.woodcutting_xp += xp;
-            let after = self.skills.woodcutting_level();
-            self.show_xp_gain("Woodcutting", xp, self.skills.woodcutting_xp, after);
-            self.narrator.say(format!(
-                "*thunk* +{yield_} wood. (Stash: {})",
-                self.player.wood
-            ));
-            if after > lvl {
-                self.narrator
-                    .say(format!("Woodcutting level up! Now level {after}."));
-            }
-            // Mark the felled tree gone. Respawn in 10 real-time minutes
-            // mirrors the vein-cooldown cadence; keeps clearings sparse
-            // without making the world feel deforested forever.
-            if let Some(anchor) = self.pending_chop_anchor.take() {
-                self.world.chop_tree(anchor.0, anchor.1, 10 * 60);
-            }
-            // Counters for achievement chains (forester / lumberjack-tier).
-            self.stats.wood_chopped = self.stats.wood_chopped.saturating_add(yield_ as u64);
-            self.stats.trees_felled = self.stats.trees_felled.saturating_add(1);
-            self.quest_progress_silent("chop", "any");
-            self.scene = Scene::Overworld;
-            self.tal_event(crate::effects::Ev::Chop);
-            let biome = self.current_biome;
-            self.find_talisman(0.01, 0.0, biome, None, "Something falls out of the branches");
-        }
-    }
-
     /// Open the shipwright upgrade menu · switches to Scene::Shipwright
     /// with the cursor on the cheapest available hull upgrade.
     fn do_open_shipwright(&mut self) {
@@ -2753,6 +2654,7 @@ impl App {
         self.tick_stamina();
         self.tick_jump(); // test-jump hook
         self.tick_camp();
+        self.tick_chop();
         let max = self.stamina_max();
         self.stamina_trail = ease_stamina_trail(
             self.stamina_trail,
@@ -3518,6 +3420,7 @@ impl App {
             return true;
         }
         self.find_at(x, y).is_some()
+            || (dim == crate::world::Dimension::Surface && matches!(t, Tile::TreeTrunk | Tile::TreeCanopy))
             || crate::forage::forage_at(t, self.world.biome(x, y), dim).is_some()
             || (t == Tile::Field && self.crop_describe(x, y).is_some())
     }
@@ -6201,6 +6104,10 @@ impl App {
             self.narrator.say(line);
             return;
         }
+        // chop hook: using a tree fells it.
+        if self.world.dim == crate::world::Dimension::Surface && self.try_chop_at(nx, ny) {
+            return;
+        }
         if let Some(npc) = npc::npc_at_dim(nx, ny, self.world.dim, self.world.seed) {
             if npc.id == "sailor" {
                 self.interact_sailor();
@@ -8171,8 +8078,8 @@ impl App {
                     self.player.wood,
                 );
             }
-            Scene::Chopping(c) => {
-                render_chopping(frame, c, self.anim_tick);
+            Scene::Chopping(_) => {
+                // Drawn below: the side panel reads the player's skills.
             }
             Scene::Achievements { .. } => {
                 // Handled below to side-step the &mut self.scene borrow that
@@ -8237,6 +8144,9 @@ impl App {
         }
         if matches!(self.scene, Scene::Dialogue { .. }) {
             self.render_talk(frame);
+        }
+        if matches!(self.scene, Scene::Chopping(_)) {
+            self.render_chopping(frame);
         }
         if let Scene::SellGear { cursor } = &self.scene {
             let cursor = *cursor;
@@ -11969,89 +11879,6 @@ fn render_bug_catch(frame: &mut Frame, b: &crate::bug_catch::BugCatch, tick: u64
     frame.render_widget(p, inner);
 }
 
-fn render_chopping(frame: &mut Frame, c: &crate::chop::Chopping, tick: u64) {
-    let area = popup::open(frame, (c.sequence.len() as u16 * 3 + 6).max(64), 12);
-    let lockout_secs = if c.is_locked(tick) {
-        ((c.lockout_until_tick - tick) as f32 / 20.0).ceil() as u32
-    } else {
-        0
-    };
-    let title_color = if lockout_secs > 0 {
-        Color::Red
-    } else {
-        Color::LightGreen
-    };
-    let title = if lockout_secs > 0 {
-        format!(" chopping · LOCKED OUT {lockout_secs}s · Esc to leave ")
-    } else {
-        " chopping · type the F/G/H/J sequence · Esc to leave ".to_string()
-    };
-    let block = crate::theme::panel(title);
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
-
-    // Sequence row: typed prefix bright green, current letter highlighted,
-    // remaining dim gray.
-    let mut spans: Vec<ratatui::text::Span> = Vec::with_capacity(c.sequence.len() * 2);
-    for (i, ch) in c.sequence.iter().enumerate() {
-        let label = format!(" {} ", ch.to_ascii_uppercase());
-        let style = if i < c.typed {
-            Style::default()
-                .fg(Color::Black)
-                .bg(Color::LightGreen)
-                .add_modifier(Modifier::BOLD)
-        } else if i == c.typed {
-            if lockout_secs > 0 {
-                Style::default()
-                    .fg(crate::theme::TEXT)
-                    .bg(Color::Red)
-                    .add_modifier(Modifier::BOLD)
-            } else {
-                Style::default()
-                    .fg(Color::Black)
-                    .bg(Color::Yellow)
-                    .add_modifier(Modifier::BOLD)
-            }
-        } else {
-            Style::default().fg(crate::theme::MUTE)
-        };
-        spans.push(ratatui::text::Span::styled(label, style));
-    }
-    let seq_line = ratatui::text::Line::from(spans).alignment(Alignment::Center);
-
-    let progress = format!(
-        " {}/{}  (yield: +{} wood) ",
-        c.typed,
-        c.sequence.len(),
-        c.wood_yield
-    );
-
-    let mut lines: Vec<ratatui::text::Line> = Vec::new();
-    lines.push(ratatui::text::Line::from(""));
-    lines.push(ratatui::text::Line::from(""));
-    lines.push(ratatui::text::Line::from(""));
-    lines.push(seq_line);
-    lines.push(ratatui::text::Line::from(""));
-    lines.push(
-        ratatui::text::Line::from(ratatui::text::Span::styled(
-            progress,
-            Style::default().fg(crate::theme::MUTE),
-        ))
-        .alignment(Alignment::Center),
-    );
-    if lockout_secs > 0 {
-        lines.push(ratatui::text::Line::from(""));
-        lines.push(
-            ratatui::text::Line::from(ratatui::text::Span::styled(
-                format!("wrong key. keys ignored for {lockout_secs}s."),
-                Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
-            ))
-            .alignment(Alignment::Center),
-        );
-    }
-    let p = Paragraph::new(lines);
-    frame.render_widget(p, inner);
-}
 
 fn render_sell_gear(
     frame: &mut Frame,

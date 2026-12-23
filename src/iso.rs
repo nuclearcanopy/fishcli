@@ -34,6 +34,7 @@ use rayon::prelude::*;
 
 mod bridge;
 mod camp;
+pub mod chop;
 mod crops;
 mod fauna;
 mod furnish;
@@ -12348,6 +12349,8 @@ pub fn render_into(
                 | Tile::LandmarkDoor
         );
         let is_cactus = tl == Tile::Cactus;
+        // chop hook: a felled tree's stump.
+        let stump = world.stump_at(wx, wy);
         // Which dimension entrance this cell hosts, if any. Resolved
         // before the cull because these tiles are in none of the sets
         // above: falling through to ordinary ground is exactly the bug
@@ -12387,6 +12390,7 @@ pub fn render_into(
             && !is_span
             && !is_tree(tl)
             && !is_cactus
+            && !stump
             && gate.is_none()
             && fitting.is_none()
             && find.is_none()
@@ -18604,6 +18608,13 @@ pub fn render_into(
                     );
                 }
             }
+        }
+
+        if stump {
+            let cx = x0 + 0.5 + (r01(wx, wy, 0x6001) - 0.5) * 0.42;
+            let cz = z0 + 0.5 + (r01(wx, wy, 0x6002) - 0.5) * 0.42;
+            let gy = ground(cx, cz).0;
+            chop::stump(&mut t, &cam, V3::new(cx, gy, cz), wx, wy, occ, &shade);
         }
 
         if is_cactus {
