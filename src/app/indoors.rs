@@ -12,7 +12,7 @@
 
 use super::*;
 use crate::interior::{Act, Plan, Side, SUB};
-use crate::iso::{Indoor, InsideView};
+use crate::iso::{Indoor, InsideView, Highlight};
 use crate::wayfarer::Walker;
 use crate::world::Build;
 use std::collections::VecDeque;
@@ -40,6 +40,8 @@ pub(crate) struct Inside {
     walked: f32,
     /// Stepped out through the front door: the view is easing out.
     leaving: bool,
+    /// A clicked floor cell being walked to, for its ring.
+    goal: Option<(i32, i32)>,
 }
 
 /// What to do at the end of a clicked walk.
@@ -102,6 +104,17 @@ pub enum Press {
     Move,
     Left,
     Right,
+}
+
+/// The indoor highlight, see `App::indoor_lit`.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct IndoorLit {
+    /// Under the pointer: outlined grey, or a ring on a floor cell.
+    pub hover: Option<Highlight>,
+    /// The cell a click on the hover walks to, when it is not the hover.
+    pub walk: Option<(i32, i32)>,
+    /// Being walked to, or faced: outlined yellow.
+    pub focus: Option<Highlight>,
 }
 
 impl App {
@@ -218,6 +231,7 @@ impl App {
             face: (0, -1),
             walked: 0.0,
             leaving: false,
+            goal: None,
             plan,
         });
         self.fade = Some(Fade { build: b, from: level, to: 1.0, at: Instant::now() });
@@ -384,6 +398,7 @@ impl App {
             return;
         };
         i.then = None;
+        i.goal = None;
         i.path.clear();
         let c = i.cell;
         // Out of the front door is the way out: the porch is walkable
@@ -747,10 +762,13 @@ impl App {
             // back at its own zoom.
             return false;
         }
+        let hit = self.indoor_hit(fr, px, py);
+        let changed = hit != self.indoor_hover;
+        self.indoor_hover = hit;
         if press == Press::Move {
-            return false;
+            return changed;
         }
-        let Some(hit) = self.indoor_hit(fr, px, py) else { return false };
+        let Some(hit) = hit else { return false };
         if press == Press::Right {
             let c = match hit {
                 Hit::Floor(c) => c,
@@ -763,10 +781,54 @@ impl App {
         true
     }
 
-    /// Walk to what was clicked, and use it there.
-    pub(crate) fn indoor_click(&mut self, hit: Hit) {
-        let Some(i) = &self.indoors else { return };
-        let plan = i.plan.clone();
+    /// The pointer left the world: nothing indoors is under it. True if
+    /// that changed anything.
+    pub fn clear_indoor_hover(&mut self) -> bool {
+        self.indoor_hover.take().is_some()
+    }
+
+    /// What the indoor highlight shows: the piece or floor cell under
+    /// the pointer, the cell a click there would walk to, and the piece
+    /// being walked to or faced, which `x` and `f` act on.
+    pub fn indoor_lit(&self) -> IndoorLit {
+        let Some(i) = &self.indoors else { return IndoorLit::default() };
+        let lit = |h: Hit| match h {
+            Hit::Item(k) => Some(Highlight::Item(k)),
+            Hit::Person(k) if k < FOLK_MAX => Some(Highlight::Person(k)),
+            Hit::Floor(c) => Some(Highlight::Cell(c)),
+            _ => None,
+        };
+        // Walking to something: that, as the overworld outlines the
+        // thing being walked to. Walking to a cell: a ring on it.
+        // Otherwise whatever is faced.
+        let focus = match i.then {
+            Some(Then::Use(k)) => Some(Highlight::Item(k)),
+            Some(Then::Talk(who)) => self.indoor_folk.iter().take(FOLK_MAX).position(|f| f.w.who == who).map(Highlight::Person),
+            Some(Then::Leave(_)) => None,
+            None => match i.goal {
+                Some(g) if !i.path.is_empty() => Some(Highlight::Cell(g)),
+                _ => self.faced().and_then(|c| self.hit_cell(c)).filter(|h| matches!(h, Hit::Item(_) | Hit::Person(_))).and_then(lit),
+            },
+        };
+        let live = matches!(self.scene, Scene::Overworld) && self.menu.is_none() && !i.leaving;
+        let Some(h) = self.indoor_hover.filter(|_| live) else {
+            return IndoorLit { focus, ..IndoorLit::default() };
+        };
+        let (goals, _) = self.click_goals(&i.plan, h);
+        let walk = if goals.contains(&i.cell) { Some(i.cell) } else { self.indoor_route(&goals).and_then(|r| r.last().copied()) };
+        // A wall or anything else a click cannot get to is not a target.
+        let hover = match h {
+            Hit::Floor(_) if walk.is_none() => None,
+            _ => lit(h),
+        };
+        let hover = hover.filter(|&l| Some(l) != focus);
+        // The ring on the hovered cell is the hover itself.
+        let walk = walk.filter(|&w| hover != Some(Highlight::Cell(w)) && focus != Some(Highlight::Cell(w)));
+        IndoorLit { hover, walk, focus }
+    }
+
+    /// Where a click on `hit` walks to, and what it does there.
+    fn click_goals(&self, plan: &Plan, hit: Hit) -> (Vec<(i32, i32)>, Option<Then>) {
         let near = |cells: Vec<(i32, i32)>| -> Vec<(i32, i32)> {
             let mut v = Vec::new();
             for c in cells {
@@ -777,7 +839,7 @@ impl App {
             }
             v
         };
-        let (goals, then) = match hit {
+        match hit {
             Hit::Floor(c) => (vec![c], None),
             Hit::Item(k) => (near(plan.items[k].cells().collect()), Some(Then::Use(k))),
             Hit::Person(k) => {
@@ -786,8 +848,15 @@ impl App {
                 let c = (((f.at.0 - o.0 as f32) * SUB as f32).floor() as i32, ((f.at.1 - o.1 as f32) * SUB as f32).floor() as i32);
                 (near(vec![c]), Some(Then::Talk(f.w.who)))
             }
-            Hit::Out(t) => (vec![porch(&plan)[1]], Some(Then::Leave(Some(t)))),
-        };
+            Hit::Out(t) => (vec![porch(plan)[1]], Some(Then::Leave(Some(t)))),
+        }
+    }
+
+    /// Walk to what was clicked, and use it there.
+    pub(crate) fn indoor_click(&mut self, hit: Hit) {
+        let Some(i) = &self.indoors else { return };
+        let plan = i.plan.clone();
+        let (goals, then) = self.click_goals(&plan, hit);
         // Already there: just turn and do it.
         let here = self.indoors.as_ref().unwrap().cell;
         let route = if goals.contains(&here) { Some(Vec::new()) } else { self.indoor_route(&goals) };
@@ -799,6 +868,7 @@ impl App {
         };
         let ready = self.indoor_t(0.0) >= 1.0;
         let i = self.indoors.as_mut().unwrap();
+        i.goal = if then.is_none() { route.last().copied() } else { None };
         i.path = route.into();
         i.then = then;
         if ready {
@@ -1242,4 +1312,217 @@ mod tests {
         }
     }
     // ---- end trade ----
+
+    // ---- indoor highlight ----
+
+    /// A frame through the player's camera at the full indoor zoom.
+    fn frame(app: &App) -> Frame {
+        Frame { player: (app.player.x, app.player.y), slide: app.view_slide(), zoom: 2.5, w: 1500, h: 1000 }
+    }
+
+    /// The output pixel a point (plan cell fractions, height over the
+    /// floor) is drawn at.
+    fn screen(app: &App, fr: Frame, c: (f32, f32), y: f32) -> (f32, f32) {
+        let i = app.indoors.as_ref().unwrap();
+        let iv = app.inside_view().unwrap();
+        let o = i.plan.origin;
+        let p = (o.0 as f32 + c.0 / SUB as f32, o.1 as f32 + c.1 / SUB as f32, y);
+        crate::iso::lit_screen(&app.world, &iv, fr.player, fr.w, fr.h, fr.slide, fr.zoom, p)
+    }
+
+    /// The hover sprite as `paint_hover` builds it.
+    fn hover_sprite(app: &App, fr: Frame) -> Option<crate::iso::Sprite> {
+        let lit = app.indoor_lit();
+        let mut parts = Vec::new();
+        parts.extend(lit.walk.map(|c| (Highlight::Cell(c), crate::iso::LIT_RING)));
+        parts.extend(lit.hover.map(|l| (l, crate::iso::LIT_HOVER)));
+        crate::iso::lit_sprite(&app.world, fr.player, fr.w, fr.h, fr.slide, fr.zoom, &app.inside_view().unwrap(), &parts)
+    }
+
+    /// Whether `s` draws the hover outline both left and right of `p`
+    /// on its row: the point is inside it.
+    fn enclosed(s: &crate::iso::Sprite, p: (f32, f32)) -> bool {
+        let (x, y) = (p.0 as i32 - s.x, p.1 as i32 - s.y);
+        if x < 0 || y < 0 || x >= s.w || y >= s.h {
+            return false;
+        }
+        let on = |x: i32| {
+            let i = ((y * s.w + x) * 4) as usize;
+            s.px[i..i + 4] == crate::iso::LIT_HOVER
+        };
+        (0..x).any(on) && (x..s.w).any(on)
+    }
+
+    #[test]
+    fn hovering_any_cell_of_a_piece_outlines_the_whole_piece() {
+        let mut app = App::fresh();
+        go_in(&mut app);
+        let plan = app.indoors.as_ref().unwrap().plan.clone();
+        let fr = frame(&app);
+        let (mut whole, mut blocks) = (0, 0);
+        for (k, it) in plan.items.iter().enumerate() {
+            if it.w * it.h < 2 || it.lift != 0.0 || !it.solid || it.kind.height() == crate::interior::Height::Flat {
+                continue;
+            }
+            let top = it.kind.top().max(0.1) * 0.8;
+            let mut hit = 0;
+            for c in it.cells() {
+                let (px, py) = screen(&app, fr, (c.0 as f32 + 0.5, c.1 as f32 + 0.5), top);
+                app.indoor_mouse(Press::Move, fr, px, py);
+                let lit = app.indoor_lit();
+                // Something in front can take the pointer; this piece
+                // has to be lit whole whenever it has it.
+                if app.indoor_hover != Some(Hit::Item(k)) {
+                    continue;
+                }
+                hit += 1;
+                assert_eq!(lit.hover, Some(Highlight::Item(k)), "{:?} cell {c:?}", it.kind);
+                let s = hover_sprite(&app, fr).expect("nothing drawn");
+                // A solid block of a piece covers the middle of every
+                // cell it stands on, so the outline has to go round all
+                // of them. (A hoist or a ladder is open framing.)
+                use crate::interior::Furn::*;
+                if matches!(it.kind, Bed | Table | Bench | Chest | Cupboard | Dresser | Counter | Pew | Desk | Altar | Barrel | Sacks) {
+                    blocks += 1;
+                    for d in it.cells() {
+                        let p = screen(&app, fr, (d.0 as f32 + 0.5, d.1 as f32 + 0.5), top);
+                        assert!(enclosed(&s, p), "{:?}: hovering {c:?} left {d:?} outside the outline", it.kind);
+                    }
+                }
+                // And a ring where a click on it would walk to.
+                if let Some(w) = lit.walk {
+                    assert!(it.cells().any(|t| (t.0 - w.0).abs() + (t.1 - w.1).abs() == 1), "walk ring at {w:?}, not beside {:?}", it.kind);
+                }
+            }
+            if hit == it.w * it.h {
+                whole += 1;
+            }
+        }
+        assert!(whole > 0, "no multi-cell piece took the pointer on every one of its cells");
+        assert!(blocks > 1, "no solid multi-cell piece was checked");
+    }
+
+    #[test]
+    fn hovering_empty_floor_rings_that_cell() {
+        let mut app = App::fresh();
+        go_in(&mut app);
+        let plan = app.indoors.as_ref().unwrap().plan.clone();
+        let fr = frame(&app);
+        let mut rung = 0;
+        for c in (0..plan.h).flat_map(|y| (0..plan.w).map(move |x| (x, y))) {
+            if !plan.walkable(c) || plan.items.iter().any(|it| it.covers(c)) || app.folk_on(c).is_some() {
+                continue;
+            }
+            let (px, py) = screen(&app, fr, (c.0 as f32 + 0.5, c.1 as f32 + 0.5), 0.0);
+            app.indoor_mouse(Press::Move, fr, px, py);
+            let lit = app.indoor_lit();
+            match app.indoor_hover {
+                Some(Hit::Floor(f)) if f == c => {
+                    assert_eq!(lit.hover, Some(Highlight::Cell(c)));
+                    assert_eq!(lit.walk, None, "the hovered cell is where it walks");
+                    let s = hover_sprite(&app, fr).expect("nothing drawn");
+                    let (x, y) = (px as i32 - s.x, py as i32 - s.y);
+                    assert!(x >= 0 && y >= 0 && x < s.w && y < s.h, "ring off the pointer at {c:?}");
+                    rung += 1;
+                }
+                // Something standing in front took the pointer.
+                Some(Hit::Item(_) | Hit::Person(_)) => assert!(lit.hover.is_some()),
+                h => panic!("floor at {c:?} picked as {h:?}"),
+            }
+        }
+        assert!(rung > 0, "no open floor in the house");
+        // Off the world: nothing.
+        assert!(app.clear_indoor_hover());
+        assert_eq!(app.indoor_lit().hover, None);
+    }
+
+    #[test]
+    fn the_piece_faced_is_outlined_for_the_keys() {
+        let mut app = App::fresh();
+        go_in(&mut app);
+        let plan = app.indoors.as_ref().unwrap().plan.clone();
+        // A piece with open floor beside it, and the cell that names it.
+        let (k, at, d) = plan
+            .items
+            .iter()
+            .enumerate()
+            .filter(|(_, it)| it.solid && it.lift == 0.0)
+            .find_map(|(k, it)| {
+                it.cells().find_map(|c| {
+                    [(0, 1), (1, 0), (0, -1), (-1, 0)].into_iter().find_map(|d: (i32, i32)| {
+                        let n = (c.0 - d.0, c.1 - d.1);
+                        (app.walkable_in(n) && !it.covers(n) && app.hit_cell(c) == Some(Hit::Item(k))).then_some((k, n, d))
+                    })
+                })
+            })
+            .expect("no piece with floor beside it");
+        let i = app.indoors.as_mut().unwrap();
+        i.cell = at;
+        i.face = d;
+        assert_eq!(app.indoor_lit().focus, Some(Highlight::Item(k)));
+        // What `x` would describe is what is lit.
+        assert_eq!(app.faced().and_then(|c| app.hit_cell(c)), Some(Hit::Item(k)));
+        let fr = frame(&app);
+        let s = crate::iso::lit_sprite(&app.world, fr.player, fr.w, fr.h, fr.slide, fr.zoom, &app.inside_view().unwrap(), &[(Highlight::Item(k), crate::iso::LIT_FOCUS)]);
+        assert!(s.is_some_and(|s| s.px.chunks_exact(4).any(|p| p == crate::iso::LIT_FOCUS)), "no yellow outline drawn");
+        // Hovering the same piece does not draw it twice.
+        app.indoor_hover = Some(Hit::Item(k));
+        assert_eq!(app.indoor_lit().hover, None);
+        // Turned away from it, it goes dark.
+        app.indoors.as_mut().unwrap().face = (-d.0, -d.1);
+        assert_ne!(app.indoor_lit().focus, Some(Highlight::Item(k)));
+    }
+
+    /// Cost of the highlight per pointer move: the pick, the highlight
+    /// state and both sprites, over a grid of pointer positions.
+    /// `cargo test --release -- --ignored --exact
+    /// app::indoors::tests::highlight_timing --nocapture`
+    #[test]
+    #[ignore]
+    fn highlight_timing() {
+        let mut app = App::fresh();
+        go_in(&mut app);
+        let fr = frame(&app);
+        let iv = app.inside_view().unwrap();
+        let (mut pick, mut lit, mut spr) = (Vec::new(), Vec::new(), Vec::new());
+        let (mut piece_spr, mut floor_spr) = (Vec::new(), Vec::new());
+        let mut bytes = 0usize;
+        for gy in 0..20 {
+            for gx in 0..30 {
+                let (px, py) = (fr.w as f32 * (gx as f32 + 0.5) / 30.0, fr.h as f32 * (gy as f32 + 0.5) / 20.0);
+                let t = Instant::now();
+                app.indoor_mouse(Press::Move, fr, px, py);
+                pick.push(t.elapsed().as_secs_f64() * 1e3);
+                let t = Instant::now();
+                let l = app.indoor_lit();
+                lit.push(t.elapsed().as_secs_f64() * 1e3);
+                let t = Instant::now();
+                let mut parts = Vec::new();
+                parts.extend(l.walk.map(|c| (Highlight::Cell(c), crate::iso::LIT_RING)));
+                parts.extend(l.hover.map(|h| (h, crate::iso::LIT_HOVER)));
+                let s = crate::iso::lit_sprite(&app.world, fr.player, fr.w, fr.h, fr.slide, fr.zoom, &iv, &parts);
+                let f = l.focus.and_then(|h| crate::iso::lit_sprite(&app.world, fr.player, fr.w, fr.h, fr.slide, fr.zoom, &iv, &[(h, crate::iso::LIT_FOCUS)]));
+                let dt = t.elapsed().as_secs_f64() * 1e3;
+                spr.push(dt);
+                match l.hover {
+                    Some(Highlight::Cell(_)) => floor_spr.push(dt),
+                    Some(_) => piece_spr.push(dt),
+                    None => {}
+                }
+                bytes = bytes.max(s.map_or(0, |s| s.px.len())).max(f.map_or(0, |s| s.px.len()));
+            }
+        }
+        let stat = |v: &mut Vec<f64>| {
+            v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            (v.iter().sum::<f64>() / v.len() as f64, v[v.len() / 2], v[v.len() * 99 / 100], v[v.len() - 1])
+        };
+        for (name, v) in [("pick", &mut pick), ("indoor_lit", &mut lit), ("sprites, all", &mut spr), ("sprites, piece hovered", &mut piece_spr), ("sprites, floor hovered", &mut floor_spr)] {
+            if v.is_empty() {
+                continue;
+            }
+            let (mean, med, p99, max) = stat(v);
+            eprintln!("{name}: mean {mean:.3} ms, median {med:.3}, p99 {p99:.3}, max {max:.3} (n {})", v.len());
+        }
+        eprintln!("largest sprite {} KB raw", bytes / 1024);
+    }
 }

@@ -41,6 +41,8 @@ pub const SENTINEL: Color = Color::Rgb(1, 2, 3);
 const IMAGE_ID: u32 = 7731;
 /// The hover cursor's own image, over the world one.
 const CURSOR_ID: u32 = 7799;
+/// The indoor focus outline's, over the world too.
+const FOCUS_ID: u32 = 7798;
 
 /// Whether the terminal can show the world. Checked once at startup: the
 /// overworld exists only as a bitmap, so without the protocol there is no
@@ -399,45 +401,77 @@ pub fn show_frame(i: usize, w: i32, h: i32, ox: u16, oy: u16, spans: &[Span]) {
 /// and no world render. Clipped to the surface cells, or it would sit
 /// over a panel's background.
 pub fn paint_cursor(sprite: Option<&crate::iso::Sprite>, ox: u16, oy: u16, spans: &[Span]) {
+    paint_sprite(CURSOR_ID, sprite, ox, oy, spans);
+}
+
+/// The indoor focus outline (what `x` and `f` act on): a sprite of its
+/// own, so the one that follows the mouse stays small.
+pub fn paint_focus(sprite: Option<&crate::iso::Sprite>, ox: u16, oy: u16, spans: &[Span]) {
+    paint_sprite(FOCUS_ID, sprite, ox, oy, spans);
+}
+
+/// Raw sprites over this many bytes go through a tmpfs file rather than
+/// base64 down the pty: an outline round a bed at the indoor zoom is a
+/// few hundred kilobytes, nearly all of it transparent.
+const SPRITE_INLINE_MAX: usize = 48 * 1024;
+
+fn paint_sprite(id: u32, sprite: Option<&crate::iso::Sprite>, ox: u16, oy: u16, spans: &[Span]) {
     let mut out = String::new();
-    out.push_str(&format!("\x1b_Ga=d,d=I,i={CURSOR_ID},q=2\x1b\\"));
+    out.push_str(&format!("\x1b_Ga=d,d=I,i={id},q=2\x1b\\"));
     if let Some(s) = sprite {
         let (cw, ch) = cell_px();
         if cw > 0 && ch > 0 && s.w > 0 && s.h > 0 {
             let mut px = s.px.clone();
-            for y in 0..s.h {
-                for x in 0..s.w {
-                    let (cx, cy) = ((s.x + x) / cw + ox as i32, (s.y + y) / ch + oy as i32);
+            // Clipped to the surface a cell at a time.
+            let (c0, r0) = (s.x.div_euclid(cw), s.y.div_euclid(ch));
+            let (c1, r1) = ((s.x + s.w - 1).div_euclid(cw), (s.y + s.h - 1).div_euclid(ch));
+            for r in r0..=r1 {
+                for c in c0..=c1 {
+                    let (cx, cy) = (c + ox as i32, r + oy as i32);
                     let on = spans.iter().any(|p| {
                         cx >= p.x as i32 && cx < (p.x + p.w) as i32 && cy >= p.y as i32 && cy < (p.y + p.h) as i32
                     });
-                    if !on {
-                        px[((y * s.w + x) * 4 + 3) as usize] = 0;
+                    if on {
+                        continue;
+                    }
+                    for y in (r * ch - s.y).max(0)..((r + 1) * ch - s.y).min(s.h) {
+                        for x in (c * cw - s.x).max(0)..((c + 1) * cw - s.x).min(s.w) {
+                            px[((y * s.w + x) * 4 + 3) as usize] = 0;
+                        }
                     }
                 }
             }
-            let data = b64(&px);
-            let (col, row) = (ox as i32 + s.x / cw, oy as i32 + s.y / ch);
+            let (col, row) = (ox as i32 + s.x.div_euclid(cw), oy as i32 + s.y.div_euclid(ch));
+            let (xo, yo) = (s.x.rem_euclid(cw), s.y.rem_euclid(ch));
             out.push_str("\x1b7");
             out.push_str(&format!("\x1b[{};{}H", row + 1, col + 1));
-            // Direct data has to come in chunks of at most 4096 bytes.
-            let chunks: Vec<&str> = data
-                .as_bytes()
-                .chunks(4096)
-                .map(|c| std::str::from_utf8(c).unwrap_or(""))
-                .collect();
-            for (k, c) in chunks.iter().enumerate() {
-                let more = (k + 1 < chunks.len()) as u8;
-                if k == 0 {
-                    out.push_str(&format!(
-                        "\x1b_Ga=T,f=32,s={},v={},i={CURSOR_ID},t=d,X={},Y={},z=-1,C=1,q=2,m={more};{c}\x1b\\",
-                        s.w,
-                        s.h,
-                        s.x % cw,
-                        s.y % ch
-                    ));
-                } else {
-                    out.push_str(&format!("\x1b_Gm={more};{c}\x1b\\"));
+            let file = if px.len() > SPRITE_INLINE_MAX { sprite_file(id, &px) } else { None };
+            if let Some(path) = file {
+                out.push_str(&format!(
+                    "\x1b_Ga=T,f=32,s={},v={},i={id},t=f,X={xo},Y={yo},z=-1,C=1,q=2{};{}\x1b\\",
+                    s.w,
+                    s.h,
+                    transient(),
+                    b64(path.as_bytes())
+                ));
+            } else {
+                let data = b64(&px);
+                // Direct data has to come in chunks of at most 4096 bytes.
+                let chunks: Vec<&str> = data
+                    .as_bytes()
+                    .chunks(4096)
+                    .map(|c| std::str::from_utf8(c).unwrap_or(""))
+                    .collect();
+                for (k, c) in chunks.iter().enumerate() {
+                    let more = (k + 1 < chunks.len()) as u8;
+                    if k == 0 {
+                        out.push_str(&format!(
+                            "\x1b_Ga=T,f=32,s={},v={},i={id},t=d,X={xo},Y={yo},z=-1,C=1,q=2,m={more};{c}\x1b\\",
+                            s.w, s.h
+                        ));
+                    } else {
+                        out.push_str(&format!("\x1b_Gm={more};{c}\x1b\\"));
+                    }
                 }
             }
             out.push_str("\x1b8");
@@ -448,12 +482,24 @@ pub fn paint_cursor(sprite: Option<&crate::iso::Sprite>, ox: u16, oy: u16, spans
     let _ = stdout.flush();
 }
 
+/// Write a sprite's pixels to the next of three tmpfs files for `id`
+/// (kitty reads them asynchronously, so one is never overwritten while
+/// it may still be read) and return its path.
+fn sprite_file(id: u32, px: &[u8]) -> Option<String> {
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % 3;
+    let path = format!("/dev/shm/fishcli-sprite-{id}-{n}.rgba");
+    std::fs::write(&path, px).ok()?;
+    Some(path)
+}
+
 pub fn clear() {
     let mut out = String::new();
     for k in 0..64u32 {
         out.push_str(&format!("\x1b_Ga=d,d=I,i={},q=2\x1b\\", IMAGE_ID + k));
     }
     out.push_str(&format!("\x1b_Ga=d,d=I,i={CURSOR_ID},q=2\x1b\\"));
+    out.push_str(&format!("\x1b_Ga=d,d=I,i={FOCUS_ID},q=2\x1b\\"));
     let mut stdout = std::io::stdout();
     let _ = stdout.write_all(out.as_bytes());
     let _ = stdout.flush();

@@ -150,9 +150,45 @@ fn dump_interior() {
     let t1 = std::time::Instant::now();
     let _ = render(&world, player, w, h, sun_at(hour), hour, 7.25, Air::wind(0.2), out_marks);
     eprintln!("frame outside in {:.1} ms (same spot, zoom 1)", t1.elapsed().as_secs_f64() * 1000.0);
+    // ---- indoor highlight ----
+    // `FISHCLI_LIT=item:K|person:K|cell:X,Y` lays the hover highlight
+    // over the still, `FISHCLI_LIT_FOCUS` the same for the faced piece.
+    let mut px = c.px.to_vec();
+    let lit = |k: &str| {
+        let v = env(k)?;
+        let (what, at) = v.split_once(':')?;
+        let n: Vec<i32> = at.split(',').filter_map(|t| t.trim().parse().ok()).collect();
+        match what {
+            "item" => Some(Highlight::Item(n[0] as usize)),
+            "person" => Some(Highlight::Person(n[0] as usize)),
+            _ => Some(Highlight::Cell((n[0], n[1]))),
+        }
+    };
+    for (k, rgba) in [("FISHCLI_LIT_FOCUS", LIT_FOCUS), ("FISHCLI_LIT", LIT_HOVER)] {
+        let Some(l) = lit(k) else { continue };
+        let rgba = if matches!(l, Highlight::Cell(_)) { LIT_RING } else { rgba };
+        let t = std::time::Instant::now();
+        let s = lit_sprite(&world, player, w, h, slide, iv.zoom(), &iv, &[(l, rgba)]);
+        eprintln!("{k} {l:?}: sprite in {:.3} ms, {} KB", t.elapsed().as_secs_f64() * 1000.0, s.as_ref().map_or(0, |s| s.px.len() / 1024));
+        let Some(s) = s else { continue };
+        for y in 0..s.h {
+            for x in 0..s.w {
+                let (ox, oy) = (s.x + x, s.y + y);
+                let i = ((y * s.w + x) * 4) as usize;
+                let a = s.px[i + 3] as f32 / 255.0;
+                if a == 0.0 || ox < 0 || oy < 0 || ox >= w || oy >= h {
+                    continue;
+                }
+                let o = ((oy * w + ox) * 4) as usize;
+                for ch in 0..3 {
+                    px[o + ch] = (px[o + ch] as f32 * (1.0 - a) + s.px[i + ch] as f32 * a) as u8;
+                }
+            }
+        }
+    }
     let dir = env("FISHCLI_DUMP").unwrap_or_else(|| "/tmp".into());
     let name = env("FISHCLI_NAME").unwrap_or_else(|| "interior".into());
     let mut out = format!("P6\n{w} {h}\n255\n").into_bytes();
-    out.extend(c.px.chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]]));
+    out.extend(px.chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]]));
     std::fs::write(format!("{dir}/{name}.ppm"), out).unwrap();
 }

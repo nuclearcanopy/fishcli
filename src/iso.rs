@@ -50,6 +50,9 @@ pub(crate) use shell::{shell, Shell};
 // ---- sacred ----
 pub(crate) use shell::{church, lancets};
 pub use inside::CLERIC_FIG;
+pub use inside::{lit_sprite, Highlight, LIT_FOCUS, LIT_HOVER, LIT_RING};
+#[cfg(test)]
+pub(crate) use inside::lit_screen;
 
 // ---- camera -----------------------------------------------------------
 

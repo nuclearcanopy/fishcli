@@ -218,7 +218,7 @@ fn handle_mouse(app: &mut App, shown: Option<Shown>, m: MouseEvent) -> bool {
     if app.indoor_active() {
         app.set_hover(None);
         let Some((px, py, ww, wh)) = pointer_px(m.column, m.row) else {
-            return false;
+            return app.clear_indoor_hover();
         };
         let (player, slide, zoom) = match shown {
             Some(s) => (s.player, s.slide, s.zoom),
@@ -518,22 +518,81 @@ fn request_frame(
 
 /// Put the hover sprite where the mouse is, through the camera of the
 /// frame it sits on. Does nothing if it is already there.
-fn paint_hover(
-    app: &App,
-    shown: Option<Shown>,
-    spans: &[kitty::Span],
-    last_cursor: &mut Option<(Option<(i32, i32)>, Shown)>,
-) {
+///
+/// Indoors the cursor sprite is the indoor highlight instead (the piece
+/// or floor cell under the pointer, and where a click walks to), and a
+/// second sprite outlines what is walked to or faced: see
+/// `App::indoor_lit`. Both are sprites so neither waits on a render.
+fn paint_hover(app: &App, shown: Option<Shown>, spans: &[kitty::Span], last: &mut Painted) {
     let Some(s) = shown else {
         return;
     };
-    let hover = app.marks().hover;
-    let ckey = (hover, s);
-    if *last_cursor != Some(ckey) {
-        *last_cursor = Some(ckey);
-        let sprite = hover.and_then(|t| iso::hover_sprite(&app.world, s.player, s.pw, s.ph, s.slide, t));
+    let iv = app.inside_view().filter(|_| app.indoor_active());
+    let lit = app.indoor_lit();
+    let ckey = match iv {
+        Some(_) => Cursor::Indoor(lit.hover, lit.walk),
+        None => Cursor::Tile(app.marks().hover),
+    };
+    if last.cursor != Some((ckey, s)) {
+        last.cursor = Some((ckey, s));
+        let sprite = match (ckey, iv) {
+            (Cursor::Tile(hover), _) => hover.and_then(|t| iso::hover_sprite(&app.world, s.player, s.pw, s.ph, s.slide, t)),
+            (Cursor::Indoor(hover, walk), Some(iv)) => {
+                let mut parts = Vec::new();
+                parts.extend(walk.map(|c| (iso::Highlight::Cell(c), iso::LIT_RING)));
+                parts.extend(hover.map(|l| (l, if matches!(l, iso::Highlight::Cell(_)) { iso::LIT_RING } else { iso::LIT_HOVER })));
+                iso::lit_sprite(&app.world, s.player, s.pw, s.ph, s.slide, s.zoom, &iv, &parts)
+            }
+            _ => None,
+        };
         kitty::paint_cursor(sprite.as_ref(), s.ox, s.oy, spans);
     }
+    let focus = iv.and(lit.focus);
+    if last.focus != Some((focus, s)) {
+        // Nothing indoors and nothing up: no escape to send.
+        let was = last.focus.is_some_and(|f| f.0.is_some());
+        last.focus = Some((focus, s));
+        if focus.is_some() || was {
+            let sprite = focus.zip(iv).and_then(|(l, iv)| iso::lit_sprite(&app.world, s.player, s.pw, s.ph, s.slide, s.zoom, &iv, &[(l, iso::LIT_FOCUS)]));
+            kitty::paint_focus(sprite.as_ref(), s.ox, s.oy, spans);
+        }
+    }
+}
+
+/// What the cursor sprite shows.
+#[derive(Clone, Copy, PartialEq)]
+enum Cursor {
+    Tile(Option<(i32, i32)>),
+    Indoor(Option<iso::Highlight>, Option<(i32, i32)>),
+}
+
+/// What the two sprites were last drawn for, through which frame.
+#[derive(Default)]
+struct Painted {
+    cursor: Option<(Cursor, Shown)>,
+    focus: Option<(Option<iso::Highlight>, Shown)>,
+}
+
+/// Re-resolve what a still pointer is over through the frame `s`, which
+/// has moved the world under it.
+fn rehover(app: &mut App, s: Shown, (c, r): (u16, u16)) {
+    if app.menu.is_some() {
+        return;
+    }
+    if app.indoor_active() {
+        match pointer_px(c, r) {
+            Some((px, py, ww, wh)) => {
+                let fr = app::IndoorFrame { player: s.player, slide: s.slide, zoom: s.zoom, w: ww, h: wh };
+                app.indoor_mouse(app::IndoorPress::Move, fr, px, py);
+            }
+            None => {
+                app.clear_indoor_hover();
+            }
+        }
+        return;
+    }
+    let tile = tile_under(app, Some(s), c, r);
+    app.set_hover(tile);
 }
 
 fn run(terminal: &mut ratatui::DefaultTerminal) -> Result<()> {
@@ -562,7 +621,7 @@ fn run(terminal: &mut ratatui::DefaultTerminal) -> Result<()> {
     // camera moves under a still mouse.
     let mut mouse_at: Option<(u16, u16)> = None;
     // What the hover sprite was last drawn for.
-    let mut last_cursor: Option<(Option<(i32, i32)>, Shown)> = None;
+    let mut last_cursor = Painted::default();
     // Whether the world bitmap was actually on screen last frame. A
     // full-screen menu covers it, and animating a surface nobody can see
     // is the one thing a 60Hz redraw must not do.
@@ -586,11 +645,8 @@ fn run(terminal: &mut ratatui::DefaultTerminal) -> Result<()> {
                 continue;
             }
             let s = done.shown;
-            if let Some((c, r)) = mouse_at {
-                if app.menu.is_none() {
-                    let tile = tile_under(&app, Some(s), c, r);
-                    app.set_hover(tile);
-                }
+            if let Some(at) = mouse_at {
+                rehover(&mut app, s, at);
             }
             // The next frame is asked for before this one is put up, so
             // the renderer is drawing again while the terminal is told
@@ -635,7 +691,7 @@ fn run(terminal: &mut ratatui::DefaultTerminal) -> Result<()> {
                 spike::hidden();
                 kitty::clear();
                 last_scene = u64::MAX;
-                last_cursor = None;
+                last_cursor = Painted::default();
                 shown = None;
             } else {
                 request_frame(&app, &job_tx, &mut last_scene, &mut in_flight, clock.anim_frame, last_tick);

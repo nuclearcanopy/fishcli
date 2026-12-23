@@ -709,6 +709,8 @@ pub struct App {
     fade: Option<indoors::Fade>,
     /// The household at home, where the hour has them.
     indoor_folk: Vec<crate::iso::Indoor>,
+    /// What the pointer is over indoors, for the highlight.
+    indoor_hover: Option<indoors::Hit>,
     last_step_tick: u64,
     /// Vein cooldown / charge tracking. Keyed by (dim, x, y).
     pub veins: crate::mining::VeinMap,
@@ -979,6 +981,7 @@ impl App {
             indoors: None,
             fade: None,
             indoor_folk: Vec::new(),
+            indoor_hover: None,
             last_step_tick: 0,
             veins: crate::mining::VeinMap::new(),
             bait_pending: None,

@@ -1244,3 +1244,253 @@ where
         }
     }
 }
+
+// ---- indoor highlight -------------------------------------------------
+//
+// What the pointer is over, what `x` and `f` would act on, and where a
+// click walks to. Drawn as a sprite over the frame (`kitty::paint_cursor`)
+// rather than into it, so it follows the mouse without the house being
+// rendered again. A piece is outlined round its whole silhouette, rebuilt
+// the way `draw` builds it; a cell gets a ring on the floor.
+
+/// Something indoors to light up.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Highlight {
+    Item(usize),
+    /// Index into `InsideView::folk`.
+    Person(usize),
+    Cell((i32, i32)),
+}
+
+/// The overworld's hover outline grey, its focus yellow and its hover
+/// ring's shadow, as sprite pixels.
+pub const LIT_HOVER: [u8; 4] = [179, 184, 194, 255];
+pub const LIT_FOCUS: [u8; 4] = [255, 214, 66, 255];
+pub const LIT_RING: [u8; 4] = [5, 8, 13, 160];
+/// The light ring inside a cell's dark one, and the dark rim round an
+/// outline.
+const LIT_INNER: [u8; 4] = [226, 230, 236, 210];
+const LIT_RIM: [u8; 4] = [5, 8, 13, 120];
+
+/// The opaque triangles of one lit piece or person, in rendered pixels.
+fn lit_mesh(cam: &Cam, plan: &Plan, iv: &InsideView, floor: f32, o: (f32, f32), lit: Highlight) -> Option<Mesh> {
+    let shade = |_: V3, c: [f32; 3], _: f32| c;
+    let flat = move |_: f32, _: f32| floor;
+    let throw = Throw { dx: 0.0, dz: 1.0, reach: 1.0, stretch: 1.0, soft: 0.0 };
+    let base = site(cam, &shade, &flat, o.0, o.1, floor, (iv.build.x0, iv.build.y0), 0.0, throw, SOUTH);
+    let sh = shell(&iv.build, plan.stilt);
+    let lk = Look::new(plan.key, plan.origin.0, plan.origin.1, sh.brick, sh.wall, wall_top(plan, &sh), 0.0, 0.0);
+    let mut t = Mesh::default();
+    match lit {
+        Highlight::Item(k) => {
+            // As `draw` places it.
+            let it = plan.items.get(k)?;
+            let (cx, cz) = it.centre();
+            let (lift, push) = if it.lift < 0.0 { (sill(plan) + 0.01, 0.10) } else { (it.lift, 0.0) };
+            let (fx, fz) = it.face.dir();
+            let ps = Site {
+                cx: o.0 + cx - fx * push,
+                cz: o.1 + cz - fz * push,
+                gy: floor + lift,
+                wx: plan.origin.0 * SUB + it.x,
+                wy: plan.origin.1 * SUB + it.y,
+                turn: (fx, fz),
+                ..base
+            };
+            let mut it2 = *it;
+            if it.lift != 0.0 {
+                it2.solid = false;
+            }
+            ps.furnish(&mut t, &it2, &lk);
+        }
+        Highlight::Person(k) => {
+            // As `draw` dresses them.
+            let f = (*iv.folk.get(k)?)?;
+            let (lx, lz) = (f.at.0 - plan.origin.0 as f32, f.at.1 - plan.origin.1 as f32);
+            let mut w = f.w;
+            w.pos = (0.5, 0.5);
+            w.face = f.face;
+            w.moving = false;
+            let mut fo = if f.w.fig == CLERIC_FIG { cleric(&w) } else { walker_folk(&w, 0, 0) };
+            fo.hat = Hat::None;
+            fo.back = Back::None;
+            fo.face = f.face;
+            if f.act == Act::Sleep {
+                sleeper(&base, &mut t, (lx, lz), f.face, fo.hair, fo.skin, &lk, f.w.who);
+            } else {
+                let drop = if f.act == Act::Sit { 0.25 * fo.tall / FOLK_H } else { 0.0 };
+                let low = move |_: f32, _: f32| floor - drop;
+                let ps = site(cam, &shade, &low, o.0 + lx, o.1 + lz, floor, (f.w.who as i32, (f.w.who >> 32) as i32), 0.0, throw, SOUTH);
+                ps.person(&mut t, &mut Mesh::default(), &fo);
+            }
+        }
+        Highlight::Cell(_) => return None,
+    }
+    Some(t)
+}
+
+/// The highlight as one sprite: each part painted over the ones before
+/// it. None with nothing on screen to show.
+#[allow(clippy::too_many_arguments)]
+pub fn lit_sprite(world: &World, player: (i32, i32), w: i32, h: i32, slide: (f32, f32), zoom: f32, iv: &InsideView, parts: &[(Highlight, [u8; 4])]) -> Option<Sprite> {
+    if parts.is_empty() {
+        return None;
+    }
+    let _sp = crate::spike::scope("indoor highlight", 1.0);
+    let plan = crate::interior::plan_for(world, &iv.build)?;
+    let view = View::zoomed(world, player, w, h, slide, zoom);
+    let cam = view.cam;
+    let floor = floor_of(&iv.build).unwrap_or(cam.origin.y);
+    let o = ((plan.origin.0 - player.0) as f32, (plan.origin.1 - player.1) as f32);
+    // Rendered pixels whose output block lands inside the canvas.
+    let (lo_x, lo_y) = view.to_low(0.0, 0.0);
+    let (hi_x, hi_y) = view.to_low(w as f32, h as f32);
+    let (lo_x, lo_y, hi_x, hi_y) = (lo_x.ceil() as i32, lo_y.ceil() as i32, hi_x.floor() as i32, hi_y.floor() as i32);
+    // Each part as triangles in rendered pixels, and whether it is
+    // outlined (a silhouette) or filled (a ring).
+    let band = |c: (i32, i32), lo: f32, hi: f32| -> Vec<[(f32, f32); 3]> {
+        let s = 1.0 / SUB as f32;
+        let q = |i: f32| {
+            [(i, i), (1.0 - i, i), (1.0 - i, 1.0 - i), (i, 1.0 - i)].map(|(u, v)| {
+                let p = cam.project(V3::new(o.0 + (c.0 as f32 + u) * s, floor + 0.035, o.1 + (c.1 as f32 + v) * s));
+                (p.0, p.1)
+            })
+        };
+        let (a, b) = (q(lo), q(hi));
+        (0..4).flat_map(|k| {
+            let n = (k + 1) % 4;
+            [[a[k], a[n], b[n]], [a[k], b[n], b[k]]]
+        })
+        .collect()
+    };
+    // A cell gets a dark ring with a light one inside it, so it reads on
+    // pale boards and dark flags alike.
+    let ring = |c: (i32, i32)| band(c, 0.0, 0.17);
+    let inner = |c: (i32, i32)| band(c, 0.17, 0.30);
+    let mut shapes: Vec<(Vec<[(f32, f32); 3]>, bool, [u8; 4])> = Vec::new();
+    for &(lit, rgba) in parts {
+        let tris: Vec<[(f32, f32); 3]> = match lit {
+            Highlight::Cell(c) => {
+                shapes.push((ring(c), false, rgba));
+                inner(c)
+            }
+            _ => match lit_mesh(&cam, &plan, iv, floor, o, lit) {
+                Some(m) => m.v.iter().filter(|p| p.alpha < 0.0).map(|p| [(p.a.0, p.a.1), (p.b.0, p.b.1), (p.c.0, p.c.1)]).collect(),
+                None => Vec::new(),
+            },
+        };
+        if tris.is_empty() {
+            // A piece with nothing drawn (hung on a cut wall): ring the
+            // cells it stands on instead.
+            if let Highlight::Item(k) = lit {
+                if let Some(it) = plan.items.get(k) {
+                    shapes.push((it.cells().flat_map(&ring).collect(), false, rgba));
+                }
+            }
+            continue;
+        }
+        let cell = matches!(lit, Highlight::Cell(_));
+        shapes.push((tris, !cell, if cell { LIT_INNER } else { rgba }));
+    }
+    // Two rendered pixels of margin for the outline and its rim.
+    let (mut x0, mut y0, mut x1, mut y1) = (i32::MAX, i32::MAX, i32::MIN, i32::MIN);
+    for (tris, _, _) in &shapes {
+        for p in tris.iter().flatten() {
+            x0 = x0.min(p.0.floor() as i32 - 2);
+            y0 = y0.min(p.1.floor() as i32 - 2);
+            x1 = x1.max(p.0.ceil() as i32 + 2);
+            y1 = y1.max(p.1.ceil() as i32 + 2);
+        }
+    }
+    let (x0, y0, x1, y1) = (x0.max(lo_x), y0.max(lo_y), x1.min(hi_x), y1.min(hi_y));
+    if x0 >= x1 || y0 >= y1 {
+        return None;
+    }
+    let (bw, bh) = (x1 - x0, y1 - y0);
+    let mut low = vec![[0u8; 4]; (bw * bh) as usize];
+    let mut mask = vec![false; (bw * bh) as usize];
+    for (tris, outline, rgba) in &shapes {
+        mask.fill(false);
+        for t in tris {
+            let [a, b, c] = *t;
+            let area = (b.0 - a.0) * (c.1 - a.1) - (b.1 - a.1) * (c.0 - a.0);
+            if area.abs() < 1e-6 {
+                continue;
+            }
+            let inv = 1.0 / area;
+            let mnx = (a.0.min(b.0).min(c.0).floor() as i32).max(x0);
+            let mxx = (a.0.max(b.0).max(c.0).ceil() as i32).min(x1 - 1);
+            let mny = (a.1.min(b.1).min(c.1).floor() as i32).max(y0);
+            let mxy = (a.1.max(b.1).max(c.1).ceil() as i32).min(y1 - 1);
+            for y in mny..=mxy {
+                let py = y as f32 + 0.5;
+                for x in mnx..=mxx {
+                    let px = x as f32 + 0.5;
+                    let w0 = ((b.0 - a.0) * (py - a.1) - (b.1 - a.1) * (px - a.0)) * inv;
+                    let w1 = ((c.0 - b.0) * (py - b.1) - (c.1 - b.1) * (px - b.0)) * inv;
+                    let w2 = ((a.0 - c.0) * (py - c.1) - (a.1 - c.1) * (px - c.0)) * inv;
+                    if w0 >= 0.0 && w1 >= 0.0 && w2 >= 0.0 {
+                        mask[((y - y0) * bw + (x - x0)) as usize] = true;
+                    }
+                }
+            }
+        }
+        if !*outline {
+            for (i, &m) in mask.iter().enumerate() {
+                if m {
+                    low[i] = *rgba;
+                }
+            }
+            continue;
+        }
+        // A line round the outside of the silhouette, and a dark rim
+        // round that so a pale line still reads on pale boards.
+        let near = |m: &[bool], x: i32, y: i32| {
+            let i = (y * bw + x) as usize;
+            (x > 0 && m[i - 1]) || (x + 1 < bw && m[i + 1]) || (y > 0 && m[i - bw as usize]) || (y + 1 < bh && m[i + bw as usize])
+        };
+        let mut line = vec![false; mask.len()];
+        for y in 0..bh {
+            for x in 0..bw {
+                let i = (y * bw + x) as usize;
+                line[i] = !mask[i] && near(&mask, x, y);
+            }
+        }
+        for y in 0..bh {
+            for x in 0..bw {
+                let i = (y * bw + x) as usize;
+                if line[i] {
+                    low[i] = *rgba;
+                } else if !mask[i] && low[i][3] == 0 && near(&line, x, y) {
+                    low[i] = LIT_RIM;
+                }
+            }
+        }
+    }
+    let (sw, sh) = (bw * RES_DIV, bh * RES_DIV);
+    let mut px = vec![0u8; (sw * sh * 4) as usize];
+    for y in 0..sh {
+        for x in 0..sw {
+            let c = low[((y / RES_DIV) * bw + x / RES_DIV) as usize];
+            if c[3] != 0 {
+                let i = ((y * sw + x) * 4) as usize;
+                px[i..i + 4].copy_from_slice(&c);
+            }
+        }
+    }
+    let (ox, oy) = view.to_out(x0 as f32, y0 as f32);
+    Some(Sprite { px, w: sw, h: sh, x: ox as i32, y: oy as i32 })
+}
+
+/// Output pixel of a frame drawn indoors that a world point (absolute
+/// tiles, height over the floor) lands on.
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
+pub fn lit_screen(world: &World, iv: &InsideView, player: (i32, i32), w: i32, h: i32, slide: (f32, f32), zoom: f32, p: (f32, f32, f32)) -> (f32, f32) {
+    let view = View::zoomed(world, player, w, h, slide, zoom);
+    let floor = floor_of(&iv.build).unwrap_or(view.cam.origin.y);
+    let q = view.cam.project(V3::new(p.0 - player.0 as f32, floor + p.2, p.1 - player.1 as f32));
+    // The centre of the rendered pixel the point lands in.
+    view.to_out(q.0.floor() + 0.5, q.1.floor() + 0.5)
+}
+// ---- end indoor highlight ---------------------------------------------
