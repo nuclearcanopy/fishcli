@@ -6,7 +6,7 @@
 //! Notes: docs/context/woodcutting.md.
 
 use super::{facet, h2, hf, jit, r01, sheet, tree_kind, wrapped, Cam, Sink, Target, Tree, V3, PITCH, TAU, TOCAM};
-use crate::chop::{ChipKind, Chopping, Hit, Kind, Phase, TreeLook, CUT_H, FELL};
+use crate::chop::{ChipKind, Chopping, Kind, Phase, TreeLook, CUT_H, FELL};
 use crate::world::{Biome, Dimension, Tile, World};
 
 /// Seconds a game tick advances the scene.
@@ -900,6 +900,7 @@ pub(super) fn stump<S: Sink>(t: &mut S, cam: &Cam, foot: V3, wx: i32, wy: i32, o
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::chop::Hit;
 
     fn felled(level: u32, kind: Kind, cuts: usize) -> Chopping {
         let mut r = 7;

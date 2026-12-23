@@ -662,7 +662,8 @@ mod tests {
         assert_eq!(c.face(), 0.0);
         let mut prev = 0.0;
         for _ in 0..3 {
-            aim(&mut c, c.zone);
+            let z = c.zone;
+            aim(&mut c, z);
             assert_eq!(c.swing(), Some(Hit::Perfect));
             assert!(c.swing().is_none(), "no second swing in flight");
             run(&mut c, 1.0);
@@ -674,7 +675,7 @@ mod tests {
     #[test]
     fn chop_glances_do_not_cut() {
         let mut r = 9;
-        let mut c = Chopping::new(1, &mut r);
+        let mut c = Chopping::new(25, &mut r);
         let off = if c.zone > 0.5 { 0.02 } else { 0.98 };
         aim(&mut c, off);
         assert_eq!(c.swing(), Some(Hit::Glance));
@@ -703,7 +704,8 @@ mod tests {
             if c.phase != Phase::Cutting {
                 break;
             }
-            aim(&mut c, c.zone);
+            let z = c.zone;
+            aim(&mut c, z);
             c.swing();
             for e in run(&mut c, 0.8) {
                 if matches!(e, Event::Felled) {
@@ -738,7 +740,8 @@ mod tests {
     fn chop_axe_swing_anticipates_then_strikes() {
         let mut r = 5;
         let mut c = Chopping::new(1, &mut r);
-        aim(&mut c, c.zone);
+        let z = c.zone;
+            aim(&mut c, z);
         c.swing();
         let mut poses = Vec::new();
         for _ in 0..16 {
