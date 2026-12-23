@@ -1317,6 +1317,7 @@ impl App {
         for name in self.farm_ledger.drop_missing(|t| crate::farms::farm_of_town(t, seed).is_some()) {
             self.narrator.say(format!("{name} is gone from the map; its crop store membership was dropped."));
         }
+        self.roll_up_lost_camp();
         for &(dim, x, y) in &data.curios_searched {
             self.finds.spent.insert(crate::discoveries::pack(dim, x, y));
         }
@@ -1366,6 +1367,9 @@ impl App {
         } else {
             data.rods
         };
+        if self.world.dim == crate::world::Dimension::Surface {
+            self.snap_player_to_open_ground();
+        }
     }
 
     fn current_save(&self) -> SaveData {
@@ -2393,6 +2397,60 @@ impl App {
     /// happen to be wall), sweep outward in expanding rings until a
     /// walkable cell is found and snap them there. Gives up after
     /// radius 80 · past that the dim is broken anyway.
+    /// On load, on the surface: settlements move between versions, so a
+    /// saved spot can be inside a wall, a house or a pocket walled off
+    /// from the country. Moves to the nearest cell from which a walk
+    /// reaches open ground.
+    fn snap_player_to_open_ground(&mut self) {
+        const ENOUGH: usize = 400;
+        let w = &self.world;
+        let ok = |x: i32, y: i32| w.get(x, y).walkable() || w.ice_at(x, y);
+        // Whether a walk from (x, y) reaches ENOUGH cells.
+        let open = |x: i32, y: i32| {
+            if !ok(x, y) {
+                return false;
+            }
+            let mut seen = std::collections::HashSet::from([(x, y)]);
+            let mut q = std::collections::VecDeque::from([(x, y)]);
+            while let Some((cx, cy)) = q.pop_front() {
+                for (dx, dy) in [(0, 1), (1, 0), (0, -1), (-1, 0)] {
+                    let n = (cx + dx, cy + dy);
+                    if seen.len() >= ENOUGH {
+                        return true;
+                    }
+                    if !seen.contains(&n) && ok(n.0, n.1) {
+                        seen.insert(n);
+                        q.push_back(n);
+                    }
+                }
+            }
+            false
+        };
+        let (px, py) = (self.player.x, self.player.y);
+        // A small island stays the player's business; only a spot in or
+        // by a settlement is suspect.
+        let in_town = !crate::world::settlements_near(px, py, 2, w.seed).is_empty();
+        if ok(px, py) && (!in_town || open(px, py)) {
+            return;
+        }
+        for r in 1..120i32 {
+            for dy in -r..=r {
+                for dx in -r..=r {
+                    if dx.abs() != r && dy.abs() != r {
+                        continue;
+                    }
+                    if open(px + dx, py + dy) {
+                        self.player.x = px + dx;
+                        self.player.y = py + dy;
+                        self.narrator.say("The world has shifted since you were last here; you find your feet nearby.");
+                        return;
+                    }
+                }
+            }
+        }
+        self.snap_player_to_walkable();
+    }
+
     fn snap_player_to_walkable(&mut self) {
         let (px, py) = (self.player.x, self.player.y);
         if self.world.get(px, py).walkable() || self.world.ice_at(px, py) {
@@ -13914,5 +13972,33 @@ mod tests {
         eprintln!("ghost |{text}| {:?}", row.iter().map(|c| (c.1, c.2)).collect::<Vec<_>>()[6..34].to_vec());
         // Gains snap the ghost up.
         assert_eq!(ease_stamina_trail(80.0, &mut hold, 90.0, 100.0), 90.0);
+    }
+
+    /// Settlements move between versions. A save standing in a town's
+    /// wall corner loads onto open ground nearby, and a camp pitched
+    /// where a town now stands is rolled up with the set kept.
+    #[test]
+    fn a_save_inside_a_moved_town_loads_outside_it() {
+        let mut app = App::fresh();
+        let seed = app.world.seed;
+        let v = crate::world::villages_in_rect(-600, -900, 600, -60, seed)
+            .into_iter()
+            .find(|v| v.kind == crate::world::VillageKind::Town)
+            .expect("a town");
+        let (hw, hh) = crate::world::town_half_extents(v.hash);
+        let corner = (v.ax + hw, v.ay + hh);
+        assert!(!app.world.get(corner.0, corner.1).walkable(), "corner is open");
+        app.player.x = corner.0;
+        app.player.y = corner.1;
+        app.camp.craft_set();
+        app.camp.pitch = Some(crate::camp::Pitch { x: v.ax, y: v.ay, built: [1.0; 3], doused: false });
+        let data = app.current_save();
+        let mut b = App::fresh();
+        b.apply_save(&data);
+        let (x, y) = (b.player.x, b.player.y);
+        assert!(b.world.get(x, y).walkable(), "({x}, {y}) not walkable");
+        assert!((x - corner.0).abs().max((y - corner.1).abs()) <= 12, "moved far: ({x}, {y})");
+        assert!(b.camp.pitch.is_none(), "camp left standing in a town");
+        assert!(b.camp.owned, "set lost");
     }
 }
