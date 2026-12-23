@@ -49,6 +49,8 @@ mod item;
 mod journal;
 mod kitty;
 mod mastery_challenges;
+mod mine_action;
+mod mine_action_art;
 mod mining;
 mod notes;
 mod npc;

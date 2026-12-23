@@ -535,8 +535,16 @@ mod tests {
     fn mine(app: &mut App) {
         let ore = crate::mining::ore_by_name("copper").unwrap();
         app.scene = Scene::Mining(crate::mining::Mining::new(3, 3, app.world.dim, ore));
-        for ch in ore.name.chars() {
-            app.handle_mining_key(KeyCode::Char(ch));
+        while let Scene::Mining(m) = &mut app.scene {
+            if m.act.done_at.is_some() {
+                app.handle_mining_key(KeyCode::Esc);
+                break;
+            }
+            m.act.aim(0.0);
+            app.handle_mining_key(KeyCode::Char(' '));
+            for _ in 0..crate::mine_action::SWING_TICKS {
+                app.tick_mining();
+            }
         }
         assert!(matches!(app.scene, Scene::Overworld), "mine finished");
     }

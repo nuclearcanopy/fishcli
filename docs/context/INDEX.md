@@ -20,6 +20,7 @@ One line per topic file. Read this, then only the file that matches the task.
 - [river-banks.md](river-banks.md): river banks by curvature: point bars inside bends, low rounded cut banks outside, crisper straights.
 - [road-water.md](road-water.md): roads keep off water: clearance rules, bridge lanes and landings, served bridge ends, checks and the survey.
 - [skill-tree.md](skill-tree.md): fishing school skill tree: tiers and gates, unlock rules, v1 save migration, the kitty-drawn tree picture and its animation.
+- [mining-strike.md](mining-strike.md): ore rock strike minigame, its tuning, rewards, the 3D close-up and its still.
 - [frozen-lakes.md](frozen-lakes.md): which still water freezes (climate, season), walking on ice, boats refused, ice fishing, the ice look.
 - [item-preview.md](item-preview.md): 3D item cards beside shop and pack lists: model builders, the kitty image, frame flow and cost, adding one to a menu.
 - [relief-map.md](relief-map.md): the 3D relief map screen, its sampler cache, render-thread hook and controls.

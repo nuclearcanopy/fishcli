@@ -175,6 +175,10 @@ impl App {
                     return true;
                 }
                 let game = matches!(self.scene, Scene::Mining(_) | Scene::Chopping(_) | Scene::BugCatch(_));
+                if matches!(self.scene, Scene::Mining(_)) && self.on_popup(col, row) {
+                    self.handle_key(key(KeyCode::Char(' ')));
+                    return true;
+                }
                 if !self.on_popup(col, row) && !game {
                     self.handle_key(key(KeyCode::Esc));
                 }
