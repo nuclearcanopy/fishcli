@@ -34,16 +34,19 @@ rule (+4 tiles, hash order) on the new rolls.
 - Wall gap (Chebyshev) min 5 -> 35..41 across the three seeds.
 
 ## Save impact
-- Settlements move between versions; nothing saved is keyed by a
-  settlement except farm memberships (`farms::ledger`, by anchor).
-  `Ledger::drop_missing` runs on load and drops memberships and takes
-  whose town no longer has a farm, with a narrator line.
-- Not migrated: a pitched camp or the saved player position can end up
-  inside a settlement that newly wins its ground.
+- Nothing saved is keyed by a settlement except farm memberships
+  (`farms::ledger`, by anchor). `Ledger::drop_missing` runs on load and
+  drops memberships and takes whose town has no farm, with a line.
+- `App::snap_player_to_open_ground` (end of `apply_save`, surface only):
+  a player on an unwalkable cell, or in a settlement on a pocket that
+  reaches under 400 cells, moves to the nearest cell that does.
+- `App::roll_up_lost_camp`: a pitched camp whose site fails
+  `camp::check_site` is rolled up, set kept, with a line.
+- Test: `app::tests::a_save_inside_a_moved_town_loads_outside_it`.
 
 ## Knock-on (found with the spacing change)
 - Roads: no signpost where a farm track is drawn over the road (the
   farm tile wins in `World::get`).
-- Open: `villagers::about_by_day_and_in_by_night` sees 5-8 villagers in
-  one 3x3 by the well of the city at (-193, -105), seed 0xDEADBEEF (43
-  residents, 4 spots). Fixed sample points used to miss every city.
+- Villagers: a city (43 residents) had 4 spots round one well and a
+  knot of 8 people. Spots are now one per 3x3 plus street spots 4 apart
+  up to one per two residents (`Town::survey`); home square unchanged.
