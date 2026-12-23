@@ -799,6 +799,15 @@ fn fences_for(rp: &[RP], kh: u32) -> Vec<(i32, i32, bool)> {
         for i in i0..i0 + len {
             let (nx, ny) = normal(rp, i);
             let t = ((rp[i].x + nx * side * 2.6).round() as i32, (rp[i].y + ny * side * 2.6).round() as i32);
+            // Rounding the offset line can skip a cell, which split the
+            // run in two with a gap no rail spans. Step in the cells
+            // between so each post has a neighbour to rail to.
+            while let Some(&(lx, ly, _)) = run.last() {
+                if (t.0 - lx).abs().max((t.1 - ly).abs()) <= 1 {
+                    break;
+                }
+                run.push((lx + (t.0 - lx).signum(), ly + (t.1 - ly).signum(), false));
+            }
             if !run.iter().any(|r| (r.0, r.1) == t) {
                 run.push((t.0, t.1, false));
             }
@@ -1270,9 +1279,13 @@ fn build_cell(cx: i32, cy: i32, seed: u32) -> RCell {
             }
         }
     }
-    let free = |tiles: &Vec<RT>, x: i32, y: i32| {
+    // `near`: how close to the centreline, in sixteenths, a prop may
+    // stand. A fence line is laid 2.6 out, and rounding it to cells put
+    // the odd post nearer than a signpost is allowed; dropping it broke
+    // the run in two with a one-cell gap nothing crossed.
+    let free = |tiles: &Vec<RT>, x: i32, y: i32, near: i32| {
         let t = tiles[idx(x, y)];
-        t.prop == 0 && (t.sd as i32).abs() >= 31 && !off_limits(x, y) && world::hydro_at(x, y, seed).bridge == 0
+        t.prop == 0 && (t.sd as i32).abs() >= near && !off_limits(x, y) && world::hydro_at(x, y, seed).bridge == 0
     };
     // Signposts, one to a stretch of road.
     let mut cands: Vec<(i32, i32)> = roads.iter().flat_map(|r| r.signs.iter().copied()).collect();
@@ -1287,7 +1300,7 @@ fn build_cell(cx: i32, cy: i32, seed: u32) -> RCell {
         // The full raster is only known inside the cell; a post just
         // outside it still blocks one inside from being kept.
         if inside(x, y) {
-            if !free(&tiles, x, y) {
+            if !free(&tiles, x, y, 31) {
                 continue;
             }
         } else if !(x0 - CELL_PAD..=x1 + CELL_PAD).contains(&x) || !(y0 - CELL_PAD..=y1 + CELL_PAD).contains(&y) {
@@ -1304,7 +1317,7 @@ fn build_cell(cx: i32, cy: i32, seed: u32) -> RCell {
     }
     for r in &roads {
         for &(x, y, lamp) in &r.fences {
-            if !inside(x, y) || !free(&tiles, x, y) {
+            if !inside(x, y) || !free(&tiles, x, y, 24) {
                 continue;
             }
             if kept.iter().any(|k| (k.0 - x).abs().max((k.1 - y).abs()) <= 2) {

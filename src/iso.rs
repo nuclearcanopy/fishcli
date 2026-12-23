@@ -7278,6 +7278,49 @@ enum Fitting {
     Sign,
 }
 
+/// Which way a road fence post rails, given the tiles around it:
+/// `(x, z, f)` per rail, `f` the fraction of the way to the neighbour.
+fn fence_ends(at: impl Fn(i32, i32) -> Tile) -> Vec<(f32, f32, f32)> {
+    let rail = |dx: i32, dy: i32| matches!(at(dx, dy), Tile::RoadFence | Tile::Lamppost);
+    let mut ends: Vec<(f32, f32, f32)> = Vec::new();
+    for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (1, -1), (-1, 1), (-1, -1)] {
+        if !rail(dx, dy) {
+            continue;
+        }
+        // A diagonal is only railed where no square step already joins
+        // the two, or a stair makes a triangle.
+        if dx != 0 && dy != 0 && (rail(dx, 0) || rail(0, dy)) {
+            continue;
+        }
+        // Halfway to a fence post, all the way to a lamp's.
+        let k = if at(dx, dy) == Tile::Lamppost { 0.94 } else { 0.5 };
+        ends.push((dx as f32 * k, dy as f32 * k, k));
+    }
+    ends
+}
+
+/// Heights of a road fence's two rails at the post, above its foot.
+const RAIL_YS: [f32; 2] = [0.24, 0.46];
+
+/// Where a road fence post's rails end on their way toward `end`
+/// (`x, z` in model space, `f` the fraction of the way to the neighbour
+/// it reaches), as heights above this post's foot, and the joint the
+/// rail is keyed on. `g` is ground height relative to this post's foot.
+///
+/// Toward another fence post the rail stops half way and its partner
+/// comes the other half, so both have to land on the same point: the
+/// mean of the two posts' rail heights, with one sag shared through
+/// the joint. Each half used to take its own sag and half the ground
+/// step to the midpoint from its own foot, and on any slope the two
+/// halves missed each other.
+fn rail_end(wx: i32, wy: i32, (x, z, f): (f32, f32, f32), g: impl Fn(f32, f32) -> f32) -> ([f32; 2], (i32, i32)) {
+    let (dx, dz) = ((x / f).round(), (z / f).round());
+    let joint = (2 * wx + dx as i32, 2 * wy + dz as i32);
+    let sag = (r01(joint.0, joint.1, 0x4A52) - 0.5) * 0.05;
+    let step = f * g(dx, dz);
+    (RAIL_YS.map(|y| y + sag + step), joint)
+}
+
 fn fitting_at(t: Tile) -> Option<Fitting> {
     match t {
         Tile::Well => Some(Fitting::Well),
@@ -7358,22 +7401,7 @@ where
     fn road_prop(&self, t: &mut Mesh, sh: &mut Mesh, f: Fitting, world: &World) -> bool {
         match f {
             Fitting::Fence => {
-                let at = |dx: i32, dy: i32| world.get_cached(self.wx + dx, self.wy + dy);
-                let rail = |dx: i32, dy: i32| matches!(at(dx, dy), Tile::RoadFence | Tile::Lamppost);
-                let mut ends: Vec<(f32, f32, f32)> = Vec::new();
-                for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (1, -1), (-1, 1), (-1, -1)] {
-                    if !rail(dx, dy) {
-                        continue;
-                    }
-                    // A diagonal is only railed where no square step
-                    // already joins the two, or a stair makes a triangle.
-                    if dx != 0 && dy != 0 && (rail(dx, 0) || rail(0, dy)) {
-                        continue;
-                    }
-                    // Halfway to a fence post, all the way to a lamp's.
-                    let k = if at(dx, dy) == Tile::Lamppost { 0.94 } else { 0.5 };
-                    ends.push((dx as f32 * k, dy as f32 * k, k));
-                }
+                let ends = fence_ends(|dx, dy| world.get_cached(self.wx + dx, self.wy + dy));
                 self.road_fence(t, sh, &ends);
                 true
             }
@@ -7404,11 +7432,15 @@ where
         let post = [wood[0] * 0.80, wood[1] * 0.78, wood[2] * 0.78];
         self.bx(t, [-0.065, 0.0, -0.065], [0.065, h, 0.065], post);
         self.bx(t, [-0.075, h, -0.075], [0.075, h + 0.03, 0.075], [post[0] * 1.1, post[1] * 1.1, post[2] * 1.1]);
-        for (k, &(x, z, _)) in ends.iter().enumerate() {
-            let sag = (self.r(0x52 + k as u32) - 0.5) * 0.05;
-            for y in [0.24, 0.46] {
-                let y1 = y + sag + self.g(x, z) * 0.5;
-                self.pole(t, [0.0, y, 0.0], [x, y1, z], 0.040, 0.036, jit(wood, self.wx + k as i32, self.wy, 0xF5A2, 0.08));
+        for &(x, z, f) in ends {
+            // Both halves of a rail are keyed on the joint they meet at,
+            // so they agree on its height and colour.
+            let (y1s, (ex, ez)) = rail_end(self.wx, self.wy, (x, z, f), |a, b| self.g(a, b));
+            let col = jit(wood, ex, ez, 0xF5A2, 0.08);
+            for (y, y1) in RAIL_YS.into_iter().zip(y1s) {
+                // One gauge end to end: a taper pinched every joint, and
+                // a rail much thinner than this breaks up into dots.
+                self.pole(t, [0.0, y, 0.0], [x, y1, z], 0.05, 0.05, col);
             }
             self.lozenge(sh, x * 0.5, z * 0.5, 0.05, 0.46, 0.04, 0.35);
         }
@@ -20343,6 +20375,78 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Roadside fences are one continuous line: every rail a post sends
+    /// toward a neighbour is answered by that neighbour, the two halves
+    /// meet at one point whatever the ground does, and no two pieces of
+    /// fence stop one cell short of each other.
+    #[test]
+    fn road_fences_join_up() {
+        use crate::roads::road_tile;
+        let (x0, y0, x1, y1) = (-1000, -1400, 1000, -10);
+        let fenced = |t: Option<Tile>| matches!(t, Some(Tile::RoadFence | Tile::Lamppost));
+        let (mut posts, mut bad) = (0, Vec::new());
+        for seed in [0xDEAD_BEEF, 7] {
+            let mut cells = std::collections::HashMap::new();
+            for y in y0 - 2..y1 + 2 {
+                for x in x0 - 2..x1 + 2 {
+                    if let Some(t) = road_tile(x, y, seed).filter(|&t| fenced(Some(t))) {
+                        cells.insert((x, y), t);
+                    }
+                }
+            }
+            let at = |x: i32, y: i32| cells.get(&(x, y)).copied().unwrap_or(Tile::Grass);
+            // Rough ground, so a rail that took its height off its own foot
+            // shows up as a step at the joint.
+            let ground = |x: f32, y: f32| (r01(x.round() as i32, y.round() as i32, 0x77) - 0.5) * 0.8;
+            for (&(x, y), &t) in &cells {
+                if t != Tile::RoadFence || !(x0..x1).contains(&x) || !(y0..y1).contains(&y) {
+                    continue;
+                }
+                posts += 1;
+                let foot = ground(x as f32, y as f32);
+                for e in fence_ends(|dx, dy| at(x + dx, y + dy)) {
+                    let (dx, dy) = ((e.0 / e.2).round() as i32, (e.1 / e.2).round() as i32);
+                    let n = (x + dx, y + dy);
+                    if at(n.0, n.1) == Tile::Lamppost {
+                        continue;
+                    }
+                    let (ha, ja) = rail_end(x, y, e, |a, b| ground(x as f32 + a, y as f32 + b) - foot);
+                    let back = fence_ends(|ex, ey| at(n.0 + ex, n.1 + ey));
+                    let Some(&eb) = back.iter().find(|b| ((b.0 / b.2).round() as i32, (b.1 / b.2).round() as i32) == (-dx, -dy)) else {
+                        bad.push(format!("{:?} rails to {n:?}, which does not rail back", (x, y)));
+                        continue;
+                    };
+                    let nfoot = ground(n.0 as f32, n.1 as f32);
+                    let (hb, jb) = rail_end(n.0, n.1, eb, |a, b| ground(n.0 as f32 + a, n.1 as f32 + b) - nfoot);
+                    if ja != jb || (0..2).any(|k| ((foot + ha[k]) - (nfoot + hb[k])).abs() > 1e-4) {
+                        bad.push(format!("{:?} and {n:?}: rails miss, {:?} against {:?}", (x, y), ha.map(|h| h + foot), hb.map(|h| h + nfoot)));
+                    }
+                }
+                // A gap of one cell between two pieces of fence: the run broke
+                // where nothing crosses it.
+                for dy in -2..=2i32 {
+                    for dx in -2..=2i32 {
+                        let n = (x + dx, y + dy);
+                        if dx.abs().max(dy.abs()) != 2 || n < (x, y) || !fenced(cells.get(&n).copied()) {
+                            continue;
+                        }
+                        let joined = (-1..=1).any(|a| {
+                            (-1..=1).any(|b| {
+                                let m = (x + a, y + b);
+                                m != (x, y) && (m.0 - n.0).abs() <= 1 && (m.1 - n.1).abs() <= 1 && cells.contains_key(&m)
+                            })
+                        });
+                        if !joined {
+                            bad.push(format!("seed {seed:#x} {:?} and {n:?}: one cell short of joining", (x, y)));
+                        }
+                    }
+                }
+            }
+        }
+        assert!(posts > 200, "only {posts} fence posts surveyed");
+        assert!(bad.is_empty(), "{} of {posts} posts:\n{}", bad.len(), bad.iter().take(30).cloned().collect::<Vec<_>>().join("\n"));
     }
 
     /// Heavy rain leaves most of the view visible. It used to put a

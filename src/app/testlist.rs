@@ -76,6 +76,7 @@ const ITEMS: &[(&str, &str, &str, &str)] = &[
     ("k-flow", "Cooking", "Steps flow together", "Flip, season, mash, knead, bake at higher tiers. No menus between steps, then a reveal with a grade."),
     ("k-grade", "Cooking", "Grades and meals", "Scorched to Masterwork scale the boost. Meals are now timed boosts, one at a time, not permanent."),
     ("k-book", "Cooking", "The cookbook", "58 recipes by kitchen tier, locked tiers greyed. Crop recipes wait for the farms."),
+    ("w-fence-join", "World", "Fences join up", "Roadside rail fences: one unbroken line post to post, even on slopes and bends? Hamlet palisades by day: no bright window-like patches along the middle of a run."),
     ("m-click", "Other", "Click hints", "Hints should say click, not press f, wherever the thing is clicked."),
     ("m-debug", "Other", "Debug menu", "Type :supersecretdebugmenu to visit the other dimensions."),
     ("m-lag", "Other", "Lag spikes", "Play a while, walk far, quit normally. Then say so: the spike log names what stalled."),
