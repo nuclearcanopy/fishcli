@@ -13,6 +13,7 @@ One line per topic file. Read this, then only the file that matches the task.
 - [trade-interiors.md](trade-interiors.md): smithy, tavern and mill interiors, people at work in them, the round mill wall, which tavern doors open.
 - [test-jumps.md](test-jumps.md): checklist rail jumps (F11), the setup kit and finders, debug commands (tp, time, weather, give, camp, cook, speed, noclip, back).
 - [debug-console.md](debug-console.md): developer console rows (camp build, free cooking, recipe, hour, weather) and the `demo` feature build.
+- [settlements.md](settlements.md): settlement placement, size ranks, the spacing rule and priority, measured spacing, save impact.
 - [farms.md](farms.md): town farms, farmers, crops, crop store memberships.
 - [farms-hooks.md](farms-hooks.md): the farmer's figure, the farm hut interior, crops in camp cooking, every farm hook.
 - [bridge-styles.md](bridge-styles.md): river bridges take their look from the nearest settlement; classes, selection, cost, what gameplay must not change.

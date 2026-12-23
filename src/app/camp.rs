@@ -149,6 +149,24 @@ fn food_item(name: &str, note: &str) -> crate::item::Item {
 }
 
 impl App {
+    /// On load: a camp whose ground the world has since taken (a town
+    /// moved onto it, a tree grew through it) is rolled up and the kit
+    /// kept, with a line saying so.
+    pub(crate) fn roll_up_lost_camp(&mut self) {
+        let Some(p) = self.camp.pitch.as_ref() else { return };
+        let (x, y) = (p.x, p.y);
+        let Err(why) = crate::camp::check_site(&AppGround(self), x, y) else { return };
+        self.camp.pitch = None;
+        let what = match why {
+            crate::camp::Refusal::NearSettlement => "a settlement stands there now",
+            crate::camp::Refusal::Water => "water has come up round it",
+            crate::camp::Refusal::Road => "a road runs through it now",
+            crate::camp::Refusal::Farm => "it is somebody's field now",
+            _ => "the ground is no longer clear",
+        };
+        self.narrator.say(format!("Your camp had to come down: {what}. The set is back in your pack."));
+    }
+
     fn camp_now(&mut self) -> f64 {
         let t0 = *self.camp_rt.t0.get_or_insert_with(std::time::Instant::now);
         t0.elapsed().as_secs_f64()

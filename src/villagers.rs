@@ -210,6 +210,34 @@ impl Town {
                 });
             }
         }
+        // A city has no more wells and stalls than a hamlet but ten
+        // times the people: one stand per 3x3, and street corners a few
+        // tiles apart added until there is one spot per two residents.
+        // The home village's square is spots enough already.
+        if id != (0, 0) {
+            let apart = |a: (i32, i32), b: (i32, i32), d: i32| (a.0 - b.0).abs().max((a.1 - b.1).abs()) >= d;
+            let mut kept: Vec<(i32, i32)> = Vec::new();
+            for &c in &spots {
+                if kept.iter().all(|&k| apart(k, c, 3)) {
+                    kept.push(c);
+                }
+            }
+            let want = residents.len().div_ceil(2);
+            if kept.len() < want {
+                let mut cand: Vec<(u64, (i32, i32))> =
+                    streets.iter().map(|&c| (mix((c.0 as u32 as u64) << 32 ^ c.1 as u32 as u64 ^ (seed as u64) << 13), c)).collect();
+                cand.sort_unstable();
+                for (_, c) in cand {
+                    if kept.len() >= want {
+                        break;
+                    }
+                    if kept.iter().all(|&k| apart(k, c, 4)) {
+                        kept.push(c);
+                    }
+                }
+            }
+            spots = kept;
+        }
         Town { id, bounds, homes, roster, spots, streets, open, residents }
     }
 
@@ -463,19 +491,65 @@ impl Villagers {
                 let at = tick.saturating_sub(lag);
                 let cur = Self::figure(&mut self.routes, town, r, at.saturating_sub(1), hour_at);
                 let next = Self::figure(&mut self.routes, town, r, at, hour_at);
-                let in_way = next.is_some_and(|n| cur.is_none_or(|c| c.tile != n.tile) && blocked(n.tile.0, n.tile.1));
+                let stepping = next.filter(|n| cur.is_none_or(|c| c.tile != n.tile));
+                let in_way = stepping.is_some_and(|n| blocked(n.tile.0, n.tile.1));
+                // A busy street: nobody steps into a 3x3 that already
+                // holds four, they wait their turn.
+                // Standing at `t` would put five in somebody's 3x3, theirs
+                // or the newcomer's own.
+                let busy = |t: (i32, i32), now: &[Walker]| {
+                    let near = |a: (i32, i32), b: (i32, i32)| (a.0 - b.0).abs() <= 1 && (a.1 - b.1).abs() <= 1;
+                    let round: Vec<(i32, i32)> = now.iter().map(|o| o.tile).filter(|&o| near(o, t)).collect();
+                    round.len() >= 4 || round.iter().any(|&o| now.iter().filter(|p| near(p.tile, o)).count() >= 4)
+                };
+                let crowded = next.is_some_and(|n| busy(n.tile, &now));
                 let patience = self.stuck.get(&r.who).copied().unwrap_or(0);
-                if in_way {
+                if in_way || crowded {
                     self.stuck.insert(r.who, patience + 1);
                 } else if patience > 0 {
                     self.stuck.remove(&r.who);
                 }
-                let shown = if held(r.who) || (in_way && patience < 60) {
-                    *self.lag.entry(r.who).or_insert(0) += 1;
-                    cur.map(|mut c| {
+                let still = |w: Option<Walker>| {
+                    w.map(|mut c| {
                         c.moving = false;
                         c
                     })
+                };
+                let shown = if held(r.who) || (in_way && patience < 60) {
+                    *self.lag.entry(r.who).or_insert(0) += 1;
+                    still(cur)
+                } else if crowded && patience < 600 {
+                    if cur.is_none_or(|c| !busy(c.tile, &now)) {
+                        *self.lag.entry(r.who).or_insert(0) += 1;
+                        still(cur)
+                    } else {
+                        // Already in the crowd (the last look was a while
+                        // ago): put them back along their way to where it
+                        // was clear, as if they had waited there.
+                        let back = (20..=600u64).step_by(20).find_map(|k| {
+                            let w = Self::figure(&mut self.routes, town, r, at.saturating_sub(k), hour_at);
+                            w.is_none_or(|w| !busy(w.tile, &now)).then_some((k, w))
+                        });
+                        match back {
+                            Some((k, w)) => {
+                                *self.lag.entry(r.who).or_insert(0) += k;
+                                still(w)
+                            }
+                            // Stood there all along: step aside.
+                            None => next.map(|mut n| {
+                                let aside = (1..=3i32)
+                                    .flat_map(|d| (-d..=d).flat_map(move |dy| (-d..=d).map(move |dx| (dx, dy))))
+                                    .map(|(dx, dy)| (n.tile.0 + dx, n.tile.1 + dy))
+                                    .find(|&c| town.open.contains_key(&c) && !busy(c, &now));
+                                if let Some(c) = aside {
+                                    n.tile = c;
+                                    n.pos = (c.0 as f32 + 0.5, c.1 as f32 + 0.5);
+                                    n.moving = false;
+                                }
+                                n
+                            }),
+                        }
+                    }
                 } else {
                     next
                 };
@@ -569,7 +643,14 @@ mod tests {
     fn towns(world: &World) -> Vec<Arc<Town>> {
         let mut v = Villagers::default();
         let mut out: Vec<Arc<Town>> = Vec::new();
-        for at in [(0, -20), (-200, -250), (150, -300), (-300, -500), (250, -600)] {
+        // Home, then the nearest few settlements: placement moves with
+        // world updates, so fixed points would sample open country.
+        let mut ats = vec![(0, -20)];
+        let mut vs = crate::world::villages_in_rect(-500, -700, 500, -60, SEED);
+        vs.retain(|v| v.kind != crate::world::VillageKind::Floating);
+        vs.sort_by_key(|v| v.ax.abs() + v.ay.abs());
+        ats.extend(vs.iter().take(5).map(|v| (v.ax, v.ay)));
+        for at in ats {
             v.block = None;
             v.gather(world, at);
             for t in v.towns() {

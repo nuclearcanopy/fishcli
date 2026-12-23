@@ -354,7 +354,7 @@ fn rivals(v: &PVillage, seed: u32) -> Vec<Arc<Farm>> {
     for dcy in -2..=2 {
         for dcx in -2..=2 {
             let Some(o) = world::village_in_cell(cx + dcx, cy + dcy, seed) else { continue };
-            if o.kind == VillageKind::Floating || (o.hash, o.ax, o.ay) <= (v.hash, v.ax, v.ay) {
+            if o.kind == VillageKind::Floating || world::settlement_key(&o) <= world::settlement_key(v) {
                 continue;
             }
             if (o.ax - v.ax).abs() > 2 * REACH || (o.ay - v.ay).abs() > 2 * REACH {
@@ -853,6 +853,13 @@ pub fn farm_of(v: &PVillage, seed: u32) -> Option<Arc<Farm>> {
         c.truncate(12);
     });
     f
+}
+
+/// The farm of the settlement anchored at `town`, if it still stands.
+pub fn farm_of_town(town: (i32, i32), seed: u32) -> Option<Arc<Farm>> {
+    let (cx, cy) = (town.0.div_euclid(world::PV_CELL), town.1.div_euclid(world::PV_CELL));
+    let v = world::village_in_cell(cx, cy, seed).filter(|v| (v.ax, v.ay) == town)?;
+    farm_of(&v, seed)
 }
 
 /// Farms whose ground might reach `(x, y)`.

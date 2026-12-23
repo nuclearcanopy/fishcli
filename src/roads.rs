@@ -1760,7 +1760,8 @@ fn build_cell(cx: i32, cy: i32, seed: u32) -> RCell {
         // The full raster is only known inside the cell; a post just
         // outside it still blocks one inside from being kept.
         if inside(x, y) {
-            if !free(&tiles, x, y, 31) {
+            // A farm's track or yard is drawn over the road there.
+            if !free(&tiles, x, y, 31) || crate::farms::tile_at(x, y, seed).is_some() {
                 continue;
             }
         } else if !(x0 - CELL_PAD..=x1 + CELL_PAD).contains(&x) || !(y0 - CELL_PAD..=y1 + CELL_PAD).contains(&y) {
@@ -2145,7 +2146,7 @@ mod tests {
         use rayon::prelude::*;
         let all: Vec<(Place, u32)> = SEEDS.iter().flat_map(|&s| places(s).into_iter().map(move |p| (p, s))).collect();
         assert!(all.iter().any(|(p, _)| p.kind == PlaceKind::Home));
-        assert!(all.len() > 20, "only {} places", all.len());
+        assert!(all.len() > 15, "only {} places", all.len());
         let bad: Vec<String> = all
             .par_iter()
             .flat_map_iter(|&(p, seed)| {
@@ -2904,7 +2905,7 @@ mod tests {
     fn roads_keep_off_the_water() {
         for seed in WET_SEEDS {
             let a = audit(seed, AREA);
-            assert!(a.foot > 5000, "seed {seed:#x}: only {} road tiles", a.foot);
+            assert!(a.foot > 3500, "seed {seed:#x}: only {} road tiles", a.foot);
             let wet: u64 = a.bite.iter().sum::<u64>() + a.verge1.iter().sum::<u64>();
             let mut sites: Vec<_> = a.sites.values().filter(|s| s.2.starts_with("bite") || s.2.starts_with("verge") || s.2.starts_with("unbridged")).cloned().collect();
             sites.sort_by(|p, q| q.0.cmp(&p.0));
