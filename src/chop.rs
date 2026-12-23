@@ -632,7 +632,7 @@ impl Chopping {
 /// Felling direction on the ground plane (x east, z south): toward the
 /// viewer's right and a little toward the viewer, so the notch faces
 /// the camera and the tree falls across the picture.
-pub const FELL: (f32, f32) = (0.90, -0.44);
+pub const FELL: (f32, f32) = (0.985, 0.173);
 /// Height of the cut above the ground, scene units.
 pub const CUT_H: f32 = 0.32;
 

@@ -15,7 +15,7 @@ pub const TICK_S: f32 = 0.05;
 /// wants a little more grain.
 const DIV: i32 = 2;
 /// Slope of the notch's top cut (rise per unit of depth).
-const SLOPE: f32 = 0.85;
+const SLOPE: f32 = 1.15;
 const KERF: f32 = 0.03;
 const SIDES: usize = 24;
 
@@ -382,6 +382,18 @@ fn build_tree(c: &Chopping, low: &mut Kit, up: &mut Kit) -> Shape {
         low.f(&ring, below, [col[0] * 0.9, col[1] * 0.86, col[2] * 0.82]);
         low.f(&inner, below, col);
     }
+    // The notch floor lies in the top cut's shadow toward the hinge.
+    if let Some(a) = an {
+        let m = 10;
+        let seg = |frac: f32, dy: f32| -> Vec<V3> {
+            let c0 = ((r - d * frac) / r).clamp(-1.0, 1.0).acos().min(a);
+            (0..=m).map(|i| pal(ff - c0 + 2.0 * c0 * i as f32 / m as f32, hc + dy, r * 1.001)).collect()
+        };
+        if c.fall < 0.3 {
+            low.f(&seg(1.0, 0.0055), below, [0.20, 0.14, 0.09]);
+            low.f(&seg(0.45, 0.007), below, [WOOD[0] * 0.92, WOOD[1] * 0.9, WOOD[2] * 0.86]);
+        }
+    }
     // The back cut reads as a dark slit until the tree goes.
     if let Some(a) = ab.filter(|_| c.fall < 0.3) {
         let bb = ff + std::f32::consts::PI;
@@ -404,8 +416,11 @@ fn build_tree(c: &Chopping, low: &mut Kit, up: &mut Kit) -> Shape {
     // Upper trunk: underside ring follows the cuts, then tapers.
     let mut ys = vec![0.0f32];
     let span = sh.top_y - hc;
+    // The first ring clears the deepest notch's top cut.
+    let clear = hc + 0.62 * r * SLOPE + 0.05;
     for f in [0.06, 0.18, 0.36, 0.6, 1.0] {
-        ys.push(hc + span * f);
+        let y = (hc + span * f).max(clear + span * f * 0.5);
+        ys.push(y.min(sh.top_y.max(clear + 0.1)));
     }
     let bend = |y: f32| {
         if t.kind == Kind::Palm {
@@ -642,23 +657,28 @@ fn build_axe(c: &Chopping, k: &mut Kit, face: bool) -> (V3, V3, V3, V3) {
     if tan.dot(TOCAM) < 0.0 {
         tan = mul(tan, -1.0);
     }
-    let hdir = add(tan, V3::new(0.0, 0.18, 0.0)).norm();
+    // A downward diagonal chop: hands up and out in front.
+    // Out to the side the cut is on, on screen, so the handle reads.
+    let _ = tan;
+    let side = if face { 1.0 } else { -1.0 };
+    let rx = V3::new(0.7071 * side, 0.0, -0.7071 * side);
+    let hdir = add(add(mul(rx, 0.62), V3::new(0.0, 0.70, 0.0)), mul(e, -0.22)).norm();
     let w = hdir.cross(e).norm();
-    let h0 = add(s, mul(e, -0.11));
-    let len = 1.05;
+    let h0 = add(s, mul(e, -0.15));
+    let len = 1.3;
     let pivot = add(h0, mul(hdir, len * 0.86));
     let butt = add(h0, mul(hdir, len));
     let ash = [0.66, 0.50, 0.31];
-    k.prism(add(h0, mul(hdir, -0.06)), butt, 0.026, 0.03, 6, ash, 0xA7E);
+    k.prism(add(h0, mul(hdir, -0.06)), butt, 0.032, 0.036, 6, ash, 0xA7E);
     // Grip wrap near the butt.
-    k.prism(add(butt, mul(hdir, -0.2)), add(butt, mul(hdir, -0.02)), 0.034, 0.034, 6, [0.26, 0.17, 0.10], 0xA7F);
+    k.prism(add(butt, mul(hdir, -0.2)), add(butt, mul(hdir, -0.02)), 0.041, 0.041, 6, [0.26, 0.17, 0.10], 0xA7F);
     // Head: a wedge from a squared poll to a flared edge.
     let hd = c.axe.head;
     let at = |a: f32, b: f32, cc: f32| add(h0, add(mul(e, a), add(mul(hdir, b), mul(w, cc))));
-    let (pe, ph, pt) = (-0.075, 0.05, 0.036);
-    let (ee, eh) = (0.165, 0.115);
+    let (pe, ph, pt) = (-0.12, 0.08, 0.055);
+    let (ee, eh) = (0.27, 0.2);
     let p = [at(pe, ph, pt), at(pe, -ph, pt), at(pe, -ph, -pt), at(pe, ph, -pt)];
-    let m = [at(0.06, 0.06, 0.02), at(0.06, -0.075, 0.02), at(0.06, -0.075, -0.02), at(0.06, 0.06, -0.02)];
+    let m = [at(0.085, 0.085, 0.028), at(0.085, -0.105, 0.028), at(0.085, -0.105, -0.028), at(0.085, 0.085, -0.028)];
     let ed = [at(ee, eh, 0.003), at(ee, -eh * 1.15, 0.003), at(ee, -eh * 1.15, -0.003), at(ee, eh, -0.003)];
     let ctr = at(0.02, 0.0, 0.0);
     let dark = [hd[0] * 0.55, hd[1] * 0.55, hd[2] * 0.6];
@@ -675,19 +695,15 @@ fn build_axe(c: &Chopping, k: &mut Kit, face: bool) -> (V3, V3, V3, V3) {
     let glove = [0.42, 0.27, 0.15];
     k.lump(add(butt, mul(hdir, -0.10)), 0.065, 0.06, 0x61, glove);
     k.lump(add(pivot, mul(hdir, -0.16)), 0.065, 0.06, 0x62, glove);
-    let axis = add(V3::new(0.0, 1.0, 0.0), mul(w, 0.35)).norm();
+    // Swings in the plane of handle and edge: a positive turn lifts
+    // the head away from the bark.
+    let axis = hdir.cross(e).norm();
     (pivot, axis, ed[0], ed[1])
 }
 
 /// Swing angle for an axe pose: 0 at the bark, wound back at -1.
-fn swing_ang(pose: f32, face: bool) -> f32 {
-    let sg = if face { 1.0 } else { -1.0 };
-    let tan_sign = {
-        let (fx, fz) = FELL;
-        let tan = V3::new(-fz, 0.0, fx);
-        if tan.dot(TOCAM) < 0.0 { -1.0 } else { 1.0 }
-    };
-    -(1.0 - pose) * 1.15 * sg * tan_sign
+fn swing_ang(pose: f32, _face: bool) -> f32 {
+    (1.0 - pose) * 1.05
 }
 
 /// Draw the scene into `px` (RGBA, `w` by `h`).
@@ -695,6 +711,10 @@ pub fn draw(c: &Chopping, w: i32, h: i32, px: &mut [u8]) {
     let (lw, lh) = ((w / DIV).max(1), (h / DIV).max(1));
     let sky = [0.0, 0.0, 0.0];
     let mut t = Target::new(lw, lh, sky);
+    // Clear here, serially: the panel is small and the pool may be busy.
+    t.unclear = None;
+    t.col.fill(sky);
+    t.depth.fill(f32::INFINITY);
     let sh = shape(&c.tree);
     let fall_f = smooth(c.lean() / 1.45);
     // Camera: close on the cut while chopping, easing out to take in
@@ -788,7 +808,7 @@ pub fn draw(c: &Chopping, w: i32, h: i32, px: &mut [u8]) {
                 for i in 0..steps {
                     let q0 = pose - 0.9 * (i + 1) as f32 / steps as f32;
                     let q1 = pose - 0.9 * i as f32 / steps as f32;
-                    let a = 0.32 * (1.0 - i as f32 / steps as f32);
+                    let a = 0.2 * (1.0 - i as f32 / steps as f32);
                     let p = [at(q0, e0), at(q1, e0), at(q1, e1), at(q0, e1)].map(|v| cam.project(v));
                     t.quad_blend(p, [0.95, 0.93, 0.85], a);
                 }
@@ -947,9 +967,13 @@ mod tests {
             for _ in 0..7 {
                 c.tick(0.05);
             }
-            let t0 = std::time::Instant::now();
-            draw(&c, w, h, &mut px);
-            println!("{name}: draw {:.2} ms", t0.elapsed().as_secs_f64() * 1000.0);
+            let mut best = f64::MAX;
+            for _ in 0..8 {
+                let t0 = std::time::Instant::now();
+                draw(&c, w, h, &mut px);
+                best = best.min(t0.elapsed().as_secs_f64() * 1000.0);
+            }
+            println!("{name}: draw {best:.2} ms (best of 8, {w}x{h})");
             png(&format!("{out}-{name}-swing.png"), w, h, &px);
             if kind == Kind::Broadleaf || kind == Kind::Conifer {
                 // Wind-up, back cut, and the tree down.
