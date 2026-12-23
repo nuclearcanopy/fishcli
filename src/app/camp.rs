@@ -302,6 +302,11 @@ impl App {
     /// `try_forage_at`.
     pub(crate) fn camp_forage(&mut self, action: crate::forage::ForageAction, biome: crate::world::Biome) {
         use crate::forage::ForageAction as F;
+        if matches!(action, F::PickBerries) {
+            self.player.items.push(food_item("wild berries", "Foraged. Good in a camp kitchen."));
+            self.narrator.say("You also gather some wild berries.".to_string());
+            return;
+        }
         if crate::fish::next_rand_f32(&mut self.rng_state) > 0.40 {
             return;
         }

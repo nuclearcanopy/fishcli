@@ -67,6 +67,10 @@ impl App {
         let Scene::Mining(m) = &mut self.scene else { return };
         let Some(hit) = m.act.strike() else { return };
         let done = m.act.done_at.is_some();
+        // A good hit is a pick strike in the world too: chips fly there.
+        if hit != Hit::Jar {
+            crate::iso::mine_rock::strike(m.dim, m.x, m.y);
+        }
         if hit == Hit::Jar {
             self.spend_stamina(act::JAR_STAMINA);
         }
@@ -83,6 +87,7 @@ impl App {
         let ore = m.ore;
         let (count, gem, bonus) = (m.act.ore_count(), m.act.gem, m.act.bonus);
         crate::mining::record_mine(&mut self.veins, key);
+        self.show_veins();
         let item = |name: &str| crate::item::Item {
             name: name.to_string(),
             category: crate::item::Category::Mineral,
