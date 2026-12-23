@@ -54,6 +54,7 @@ const ITEMS: &[(&str, &str, &str, &str)] = &[
     ("rd-follow", "Roads", "Road following", "Stand on a road, click far along it: you should keep to the road. Any snap back of the view when re-clicking?"),
     ("rd-speed", "Roads", "Road speed boost", "A small boost on roads (about 15%). Noticeable, too much, too little?"),
     ("rd-lake", "Roads", "Lake villages reachable", "A causeway of planks should lead out to every lake village. Walk one."),
+    ("rd-walk-centre", "Roads", "Walk down the middle", "Click far along a road, straight, diagonal and round a bend, and through a fork: you should walk the crown, not the edge, with no zig-zag on a diagonal, facing along the road. Joining and leaving the road should ease, not jump. Any camera jitter?"),
     ("w-pyramid", "World", "The pyramid", "Even courses all the way up and a gold capstone. Nearest: 1207,-1011."),
     ("w-rare", "World", "Rare mines and portals", "You should walk a long way between them. Are mines now too rare?"),
     ("w-apart", "World", "Structures keep apart", "No two wells (or mines, portals) near each other."),

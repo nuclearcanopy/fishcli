@@ -8857,6 +8857,8 @@ pub struct Marks {
     /// a fraction and the camera and the character both ride it.
     /// `(0.0, 0.0)` is standing still on the tile.
     pub slide: (f32, f32),
+    /// Road glide on a road walk: the pull onto the centre line and facing.
+    pub road: WalkLook,
     /// The building the player is in or has just left: cutaway, zoom
     /// and the blur round it. See `inside`.
     pub inside: Option<InsideView>,
@@ -8873,6 +8875,19 @@ pub struct Walk {
     pub gait: f32,
     /// Unit facing in world plan; zero for none known.
     pub face: (f32, f32),
+}
+
+/// Road glide (`App::road_glide`): on a click-walk down a country road
+/// the figure is drawn on the road's centre line rather than on the
+/// tiles' staircase. Default: nothing added, facing left to the slide.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct WalkLook {
+    /// The part of `Marks::slide` that pulls the figure onto the centre
+    /// line, in tiles. Already in `slide`; the stride is read off what
+    /// is left, so standing pulled onto a road is not walking.
+    pub glide: (f32, f32),
+    /// Unit heading the figure faces while walking, world x and z.
+    pub heading: Option<(f32, f32)>,
 }
 
 /// Screen pixel inside the world canvas to the world tile under it.
@@ -19176,10 +19191,12 @@ pub fn render_into(
                 shadow: 0.0,
                 turn: SOUTH,
             };
-            // Facing: the rod's way while a cast is out, else the way
-            // the app last stepped him, else south at the camera.
+            // Facing: along the road on a road walk (`Marks::road`), else
+            // the rod's way while a cast is out, else the way the app
+            // last stepped him, else south at the camera.
             let wf = marks.walk.face;
             let face = match marks.cast {
+                _ if marks.road.heading.is_some() => marks.road.heading.unwrap(),
                 Some(cv) => {
                     let (fx, fz) = cv.facing;
                     let m = (((fx * fx + fz * fz) as f32).sqrt()).max(1.0);
@@ -20810,6 +20827,7 @@ mod tests {
                     bit_at: 0.0,
                 }),
                 slide: (0.0, 0.0),
+                road: WalkLook::default(),
                 inside: None,
                 walk: Walk::default(),
             },
@@ -22559,6 +22577,7 @@ mod tests {
                         bit_at: flew + 40.0,
                     }),
                     slide: (0.0, 0.0),
+                    road: WalkLook::default(),
                     inside: None,
                     walk: Walk::default(),
                 },
@@ -23338,6 +23357,7 @@ mod tests {
                         bit_at: 0.0,
                     }),
                     slide: (0.0, 0.0),
+                    road: WalkLook::default(),
                     inside: None,
                     walk: Walk::default(),
                 },
@@ -23598,7 +23618,12 @@ mod tests {
             world.camp = std::sync::Arc::new(crate::camp::Show { zoom: z[0], focus: (z[1], z[2]), ..Default::default() });
         }
         let (w, h) = (1500, 1000);
-        let marks = Marks { hover: None, focus: None, hover_obj: None, target: None, cast: None, slide: (0.0, 0.0), inside: None, walk: Walk::default() };
+        // FISHCLI_SLIDE=sx,sz[,hx,hz]: the player caught mid-step, and
+        // the way he faces (road glide's heading).
+        let sl: Vec<f32> = std::env::var("FISHCLI_SLIDE").map(|s| s.split(',').map(|t| t.trim().parse().unwrap()).collect()).unwrap_or_default();
+        let slide = if sl.len() >= 2 { (sl[0], sl[1]) } else { (0.0, 0.0) };
+        let road = WalkLook { glide: (0.0, 0.0), heading: (sl.len() >= 4).then(|| (sl[2], sl[3])) };
+        let marks = Marks { hover: None, focus: None, hover_obj: None, target: None, cast: None, slide, road, inside: None, walk: Walk::default() };
         // FISHCLI_WET=0..1 soaks the ground and rains to match.
         let wet: f32 = std::env::var("FISHCLI_WET").ok().and_then(|s| s.parse().ok()).unwrap_or(0.0);
         let air = Air { wet, rain: wet * 0.6, ..Air::wind(0.3) };
@@ -23838,6 +23863,7 @@ mod tests {
             target: Some((-4, 5)),
             cast: None,
             slide: (0.3, 0.0),
+            road: WalkLook::default(),
             inside: None,
             walk: Walk::default(),
         };
@@ -23924,6 +23950,7 @@ mod tests {
                 bit_at: 0.0,
             }),
             slide: (0.0, 0.0),
+            road: WalkLook::default(),
             inside: None,
             walk: Walk::default(),
         };

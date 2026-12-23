@@ -342,6 +342,11 @@ pub(crate) fn table(id: &str) -> Option<Jump> {
         ]),
         "rd-speed" => j!(&[s("on a straight road, normal speed", &[Go(Road(Bend::Straight)), Hour(12.0), NormalSpeed])]),
         "rd-lake" => j!(&[s("shore end of a lake village causeway", &[Go(LakeVillage), Hour(12.0)])]),
+        "rd-walk-centre" => j!(&[
+            s("a straight road, noon (click far along it)", &[Go(Road(Bend::Straight)), Hour(12.0), NormalSpeed]),
+            s("a road bend, noon (click round it)", &[Go(Road(Bend::Bend)), Hour(12.0), NormalSpeed]),
+            s("a road junction, noon (walk through the fork)", &[Go(Road(Bend::Junction)), Hour(12.0), NormalSpeed]),
+        ]),
         // ---- World ----
         "w-pyramid" => j!(&[s("the nearest pyramid, noon", &[Go(Pyramid), Hour(12.0), Weather(Weather::Clear)])]),
         "w-rare" => j!(&[s("the nearest mine", &[Go(Mine), Hour(12.0)]), s("the nearest portal", &[Go(Portal), Hour(12.0)])]),

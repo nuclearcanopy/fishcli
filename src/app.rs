@@ -598,6 +598,10 @@ pub struct App {
     /// Tile the player stepped off on the last accepted step; the view
     /// slides from it to the current tile.
     pub step_from: Option<(i32, i32)>,
+    /// Road glide (see `road_glide`): how fully the tile stepped off and
+    /// the tile stood on pull the drawn figure onto a road's centre
+    /// line, each 0 to 1. Set on every step of a click-walk.
+    glide_w: (f32, f32),
     /// Overworld tile under the mouse cursor, for the hover outline.
     pub hover_tile: Option<(i32, i32)>,
     /// Tile the player clicked and is walking toward, and the remaining
@@ -976,6 +980,7 @@ impl App {
             walk_clock: crate::iso::WalkClock::default(),
             tick_at: std::time::Instant::now(),
             step_from: None,
+            glide_w: (0.0, 0.0),
             hover_tile: None,
             walk_to: None,
             walk_path: std::collections::VecDeque::new(),
@@ -3173,11 +3178,126 @@ impl App {
     /// occupy. Drives both the camera and the character model, so the
     /// two can never disagree.
     pub fn view_slide(&self) -> (f32, f32) {
+        self.view_walk().0
+    }
+
+    /// `view_slide`, with what of it is road glide and the way the
+    /// figure faces (`road_glide`).
+    fn view_walk(&self) -> ((f32, f32), crate::iso::WalkLook) {
         if let Some(s) = self.indoor_slide() {
-            return s;
+            return (s, Default::default());
         }
         let frac = self.tick_at.elapsed().as_secs_f32() / 0.050;
-        self.slide_at(frac)
+        let s = self.slide_at(frac);
+        let look = self.road_glide(s);
+        ((s.0 + look.glide.0, s.1 + look.glide.1), look)
+    }
+
+    // ---- walking the crown of a road ------------------------------------
+    //
+    // A click-walk on a country road keeps to its centre line twice over:
+    // the route prefers tiles near the line (`road_centre`, weighed in
+    // `path_bfs_any`), and the drawn figure and the camera are pulled the
+    // last fraction of a tile onto it, facing along it (`road_glide`).
+    // A grid route down a diagonal road is a staircase; this is what
+    // makes it read as walking down the middle. The logical tile never
+    // moves, so collision, picking (which goes through the same slide)
+    // and saves are untouched. Separate from the stride and the bob,
+    // which the renderer reads off the step alone (`WalkLook::glide` is
+    // taken back out for that).
+
+    /// Distance of a made road tile from its road's centre line, tiles;
+    /// `None` off a road.
+    fn road_centre(&self, x: i32, y: i32) -> Option<f32> {
+        if !self.on_road(x, y) {
+            return None;
+        }
+        crate::roads::track_at(x, y, self.world.seed).map(|t| t.sd.abs())
+    }
+
+    /// How fully a tile pulls the drawn figure onto its road: 1 on a
+    /// made road, 0 off one or where a track fades out.
+    fn glide_weight(&self, x: i32, y: i32) -> f32 {
+        let made = self.on_road(x, y) && crate::roads::track_at(x, y, self.world.seed).is_some_and(|t| t.s > 0.6);
+        if made { 1.0 } else { 0.0 }
+    }
+
+    /// From `p` (tile coordinates, a tile's middle on its integer point)
+    /// onto the centre line that runs under tile `t`, and that line's
+    /// heading. Capped short of a tile, so a junction's confusion can
+    /// never throw the figure off the paving.
+    fn centre_pull(&self, t: (i32, i32), p: (f32, f32)) -> Option<((f32, f32), (f32, f32))> {
+        let tr = crate::roads::track_at(t.0, t.1, self.world.seed)?;
+        let n = (-tr.dir.1, tr.dir.0);
+        let sd = (tr.sd + (p.0 - t.0 as f32) * n.0 + (p.1 - t.1 as f32) * n.1).clamp(-0.8, 0.8);
+        Some(((-n.0 * sd, -n.1 * sd), tr.dir))
+    }
+
+    /// The pull onto a road's centre line for a drawn slide `s`, and the
+    /// way the figure faces.
+    ///
+    /// The slide runs between the tile stood on and one neighbour (the
+    /// tile being left, or the next on the route), so the pull is the
+    /// two tiles' own pulls blended by how far along the slide is, each
+    /// weighed by `glide_w`. That keeps it continuous across a step: the
+    /// tile being left counts the same just before the step as just
+    /// after it. A walk eases onto the line over its first road step and
+    /// off it over its last, or over the step off the road; standing
+    /// still, nothing is added. The facing is the way the walk goes,
+    /// turned onto the road's tangent as far as the pull is in.
+    fn road_glide(&self, s: (f32, f32)) -> crate::iso::WalkLook {
+        let none = crate::iso::WalkLook::default();
+        if !matches!(self.scene, Scene::Overworld) || self.world.dim != crate::world::Dimension::Surface {
+            return none;
+        }
+        let me = (self.player.x, self.player.y);
+        let t = s.0.abs().max(s.1.abs()).min(1.0);
+        let sg = |v: f32| if v.abs() < 1e-6 { 0 } else { v.signum() as i32 };
+        let other = (t > 1e-6).then(|| (me.0 + sg(s.0), me.1 + sg(s.1)));
+        let w_me = if self.walk_path.is_empty() { 0.0 } else { self.glide_w.1 };
+        let next = self.walk_path.front().copied();
+        let (w_other, fwd) = match other {
+            Some(o) if Some(o) == self.step_from => (self.glide_w.0, Some((me.0 - o.0, me.1 - o.1))),
+            Some(o) if Some(o) == next => {
+                let w = if self.walk_path.len() >= 2 { self.glide_weight(o.0, o.1) } else { 0.0 };
+                (w, Some((o.0 - me.0, o.1 - me.1)))
+            }
+            _ => (0.0, next.map(|n| (n.0 - me.0, n.1 - me.1))),
+        };
+        let p = (me.0 as f32 + s.0, me.1 as f32 + s.1);
+        let mut glide = (0.0, 0.0);
+        // The way the walk goes, as a unit vector.
+        let f = fwd.map(|f| {
+            let l = ((f.0 * f.0 + f.1 * f.1) as f32).sqrt().max(1e-3);
+            (f.0 as f32 / l, f.1 as f32 / l)
+        });
+        let mut tang = (0.0f32, 0.0f32);
+        for (tile, w) in [(Some(me), w_me * (1.0 - t)), (other, w_other * t)] {
+            let Some(tile) = tile.filter(|_| w > 0.0) else {
+                continue;
+            };
+            if let Some((g, d)) = self.centre_pull(tile, p) {
+                glide = (glide.0 + g.0 * w, glide.1 + g.1 * w);
+                // Both tiles' tangents, blended like the pull: one
+                // tile's alone turns in jumps where the line kinks. The
+                // stored heading runs either way along the road.
+                let k = match f {
+                    Some(f) if d.0 * f.0 + d.1 * f.1 < 0.0 => -1.0,
+                    _ => 1.0,
+                };
+                tang = (tang.0 + d.0 * k * w, tang.1 + d.1 * k * w);
+            }
+        }
+        let w = w_me * (1.0 - t) + w_other * t;
+        // Moving, or about to: face the way the walk goes, turned onto
+        // the road as far as the pull is in. Standing, the renderer's
+        // own rule stands.
+        let heading = f.filter(|_| t > 1e-6 || !self.walk_path.is_empty()).map(|f| {
+            let h = (f.0 * (1.0 - w) + tang.0, f.1 * (1.0 - w) + tang.1);
+            let l = h.0.hypot(h.1).max(1e-3);
+            (h.0 / l, h.1 / l)
+        });
+        crate::iso::WalkLook { glide, heading }
     }
 
     /// `view_slide` at `frac` of the way through the current tick.
@@ -3246,13 +3366,15 @@ impl App {
         // a conversation too.
         let inside = self.inside_view();
         if !matches!(self.scene, Scene::Overworld) || inside.is_some() {
-            return crate::iso::Marks { inside, slide: self.view_slide(), walk: self.walk_marks(), ..Default::default() };
+            let (slide, road) = self.view_walk();
+            return crate::iso::Marks { inside, slide, road, walk: self.walk_marks(), ..Default::default() };
         }
         // Any object under the cursor gets a grey outline instead of the
         // ground ring; the one being walked to, or the one a menu is
         // open on, is yellow. The walk's own target ring gives way to it.
         let hover_obj = self.hover_tile.filter(|&(x, y)| self.has_object(x, y));
         let focus = self.interact_at.or(self.menu.as_ref().map(|m| m.tile));
+        let (slide, road) = self.view_walk();
         crate::iso::Marks {
             hover: self.hover_tile.filter(|_| hover_obj.is_none()),
             target: self.walk_to.filter(|_| self.interact_at.is_none()),
@@ -3267,7 +3389,8 @@ impl App {
                 flew_at: c.flew_at as f64,
                 bit_at: c.bit_at as f64,
             }),
-            slide: self.view_slide(),
+            slide,
+            road,
             inside: None,
             walk: self.walk_marks(),
         }
@@ -3411,7 +3534,7 @@ impl App {
             path_window(reach),
             |x, y| self.can_walk(x, y),
             |x, y, dx, dy| self.step_ok(x, y, dx, dy),
-            |x, y| self.on_road(x, y),
+            |x, y| self.road_centre(x, y),
             |x, y| sides.contains(&(x, y)),
         );
         if let Some(path) = path.filter(|p| !p.is_empty()) {
@@ -3637,6 +3760,7 @@ impl App {
     /// the cast here reeled the line in on the tick after every throw.
     pub fn cancel_walk(&mut self) {
         self.walk_path.clear();
+        self.glide_w = (0.0, 0.0);
         self.walk_to = None;
         self.interact_at = None;
         self.walk_stall = 0;
@@ -3667,7 +3791,7 @@ impl App {
             path_window(reach),
             |x, y| self.can_walk(x, y),
             |x, y, dx, dy| self.step_ok(x, y, dx, dy),
-            |x, y| self.on_road(x, y),
+            |x, y| self.road_centre(x, y),
         )
     }
 
@@ -3703,6 +3827,10 @@ impl App {
         if now == next {
             self.walk_path.pop_front();
             self.walk_stall = 0;
+            // Road glide: the tile left keeps the pull it had; the one
+            // arrived on pulls unless the walk ends there.
+            let to = if self.walk_path.is_empty() { 0.0 } else { self.glide_weight(now.0, now.1) };
+            self.glide_w = (self.glide_w.1, to);
             if self.walk_path.is_empty() {
                 self.walk_to = None;
                 if let Some(obj) = self.interact_at.take() {
@@ -10345,18 +10473,19 @@ fn path_bfs(
     r: i32,
     passable: impl Fn(i32, i32) -> bool,
 ) -> Option<Vec<(i32, i32)>> {
-    path_bfs_with(start, goal, r, passable, |_, _, _, _| true, |_, _| false)
+    path_bfs_with(start, goal, r, passable, |_, _, _, _| true, |_, _| None)
 }
 
 /// `path_bfs` that also asks `step(x, y, dx, dy)` of every move, and
-/// counts a step onto a tile `road` accepts as `ROAD_STEP` of one off it.
+/// counts a step onto a tile `road` puts on a road as `ROAD_STEP` of one
+/// off it, plus `centre_cost` of how far it is off the road's crown.
 fn path_bfs_with(
     start: (i32, i32),
     goal: (i32, i32),
     r: i32,
     passable: impl Fn(i32, i32) -> bool,
     step: impl Fn(i32, i32, i32, i32) -> bool,
-    road: impl Fn(i32, i32) -> bool,
+    road: impl Fn(i32, i32) -> Option<f32>,
 ) -> Option<Vec<(i32, i32)>> {
     if goal == start {
         return None;
@@ -10381,12 +10510,25 @@ fn path_bfs_with(
 /// `1 / ROAD_STEP` (about 1.18) times the direct way's length to use one.
 /// Still confined to the same window, so a click on somewhere
 /// unreachable costs what it did.
+/// What a route pays, in the search's twentieths of a tick, for a road
+/// tile `d` tiles off the road's centre line: nothing within half a tile
+/// (every column of a road has a tile that close, whatever its angle),
+/// then a third of a straight step per tile. Enough that a walk which
+/// joins a road at its edge works in to the middle within a couple of
+/// tiles (the sideways step costs a diagonal's extra 17) and keeps to it
+/// through bends and forks, where the nearest centre line is the one
+/// being taken; too little to send a route out of its way to find a road
+/// or keep it on one past where it should turn off.
+fn centre_cost(d: f32) -> u32 {
+    ((d - 0.5).max(0.0) * 20.0).round() as u32
+}
+
 fn path_bfs_any(
     start: (i32, i32),
     r: i32,
     passable: impl Fn(i32, i32) -> bool,
     step: impl Fn(i32, i32, i32, i32) -> bool,
-    road: impl Fn(i32, i32) -> bool,
+    road: impl Fn(i32, i32) -> Option<f32>,
     is_goal: impl Fn(i32, i32) -> bool,
 ) -> Option<Vec<(i32, i32)>> {
     let span = (r * 2 + 1) as usize;
@@ -10415,10 +10557,12 @@ fn path_bfs_any(
     // Step weights in twentieths of a tick: 3 and 4 ticks off a road.
     const STRAIGHT: u32 = 60;
     const DIAG: u32 = 80;
-    let on_road = |w: u32| (w as f32 * ROAD_STEP).round() as u32;
+    // A road tile: the road's discount, less for every tile of it off
+    // the centre line past half a tile (`centre_cost`).
+    let on_road = |w: u32, d: f32| (w as f32 * ROAD_STEP).round() as u32 + centre_cost(d);
     let mut cost = vec![u32::MAX; span * span];
     let mut done = vec![false; span * span];
-    let mut fast: Vec<Option<bool>> = vec![None; span * span];
+    let mut fast: Vec<Option<Option<f32>>> = vec![None; span * span];
     cost[idx(start.0, start.1)] = 0;
     // Ties go to the tile queued first, which keeps the order below
     // meaningful.
@@ -10472,7 +10616,10 @@ fn path_bfs_any(
                 continue;
             }
             let w = if dx != 0 && dy != 0 { DIAG } else { STRAIGHT };
-            let w = if *fast[k].get_or_insert_with(|| road(nx, ny)) { on_road(w) } else { w };
+            let w = match *fast[k].get_or_insert_with(|| road(nx, ny)) {
+                Some(d) => on_road(w, d),
+                None => w,
+            };
             if c + w >= cost[k] || !step(x, y, dx, dy) {
                 continue;
             }
@@ -12896,6 +13043,243 @@ mod tests {
         let (hz, most) = cadence_of(&stride_samples(&mut app, 80));
         assert!((1.6..=2.5).contains(&hz), "{hz:.2} Hz on a road");
         assert!(most < 0.05, "a {most:.3} cycle jump on a road");
+    }
+
+    // ---- walking the crown of a road ----
+
+    /// Distance from `p` to the nearest of `ways`' centre lines.
+    fn way_dist(ways: &[crate::roads::Way], p: (f32, f32)) -> f32 {
+        let mut best = f32::MAX;
+        for w in ways {
+            for s in w.pts.windows(2) {
+                let (a, b) = (s[0], s[1]);
+                let (vx, vy) = (b.0 - a.0, b.1 - a.1);
+                let t = (((p.0 - a.0) * vx + (p.1 - a.1) * vy) / (vx * vx + vy * vy).max(1e-6)).clamp(0.0, 1.0);
+                best = best.min((p.0 - a.0 - vx * t).hypot(p.1 - a.1 - vy * t));
+            }
+        }
+        best
+    }
+
+    /// Road walks near the home village, one of each shape: a straight
+    /// run along an axis, a diagonal, a bend and a fork taken from one
+    /// road onto the other. Each is (shape, start, goal), both ends on a
+    /// centre line, with the ways round them.
+    fn road_walks(app: &App) -> (Vec<(&'static str, (i32, i32), (i32, i32))>, Vec<crate::roads::Way>) {
+        let seed = app.world.seed;
+        let ways = crate::roads::ways_near(-320, -420, 320, -20, seed);
+        let tile = |p: (f32, f32)| (p.0.round() as i32, p.1.round() as i32);
+        let good = |p: (f32, f32)| {
+            let t = tile(p);
+            app.on_road(t.0, t.1) && app.can_walk(t.0, t.1) && crate::roads::track_at(t.0, t.1, seed).is_some_and(|r| r.s > 0.99)
+        };
+        let head = |pts: &[(f32, f32)], i: usize| {
+            let (a, b) = (pts[i.saturating_sub(3)], pts[(i + 3).min(pts.len() - 1)]);
+            let l = (b.0 - a.0).hypot(b.1 - a.1).max(1e-3);
+            ((b.0 - a.0) / l, (b.1 - a.1) / l)
+        };
+        let turn = |a: (f32, f32), b: (f32, f32)| (a.0 * b.0 + a.1 * b.1).clamp(-1.0, 1.0).acos();
+        const L: usize = 26;
+        let mut out: Vec<(&'static str, (i32, i32), (i32, i32))> = Vec::new();
+        let mut want = |k: &'static str, s: (f32, f32), g: (f32, f32), out: &mut Vec<_>| {
+            if !out.iter().any(|o: &(&str, _, _)| o.0 == k) && good(s) && good(g) {
+                out.push((k, tile(s), tile(g)));
+            }
+        };
+        for w in &ways {
+            let n = w.pts.len();
+            let mut i = 4;
+            while i + L + 4 < n {
+                let h: Vec<(f32, f32)> = (i..=i + L).map(|k| head(&w.pts, k)).collect();
+                let bend = h.iter().map(|&d| turn(h[0], d)).fold(0.0f32, f32::max);
+                let (s, g) = (w.pts[i], w.pts[i + L]);
+                // Made road all the way: no fade, no cut at water.
+                if !w.pts[i..=i + L].iter().all(|&p| good(p)) {
+                    i += 3;
+                    continue;
+                }
+                if bend < 0.12 && h.iter().all(|d| d.0.abs() > 0.97 || d.1.abs() > 0.97) {
+                    want("straight", s, g, &mut out);
+                }
+                if bend < 0.15 && h.iter().all(|d| (d.0.abs() - d.1.abs()).abs() < 0.18) {
+                    want("diagonal", s, g, &mut out);
+                }
+                let total = turn(h[0], h[L]);
+                if total > 0.6 && total < 1.6 {
+                    want("bend", s, g, &mut out);
+                }
+                i += 3;
+            }
+        }
+        // A fork. Near home the network forks only at a gate, where two
+        // roads leave on one apron and part a few tiles out: walked from
+        // the gate out along one, a route has to keep to the centre of
+        // the road being taken, not the other's.
+        let ends = |w: &crate::roads::Way| -> [Vec<(f32, f32)>; 2] { [w.pts.clone(), w.pts.iter().rev().copied().collect()] };
+        'fork: for (ai, a) in ways.iter().enumerate() {
+            for (bi, b) in ways.iter().enumerate() {
+                if ai == bi {
+                    continue;
+                }
+                for pa in ends(a) {
+                    for pb in ends(b) {
+                        if pa.len() < 24 || pb.len() < 24 || (pa[0].0 - pb[0].0).hypot(pa[0].1 - pb[0].1) > 1.0 {
+                            continue;
+                        }
+                        // They part: twenty out, well off each other.
+                        if way_dist(std::slice::from_ref(a), pb[20]) < 5.0 {
+                            continue;
+                        }
+                        if pb[..=20].iter().all(|&p| good(p)) {
+                            out.push(("fork", tile(pb[0]), tile(pb[20])));
+                            break 'fork;
+                        }
+                    }
+                }
+            }
+        }
+        (out, ways)
+    }
+
+    /// A click-walk along a road keeps to the middle of it: past the
+    /// first few tiles every tile of the route is within a tile of a
+    /// centre line, on a straight, a diagonal, a bend and through a fork.
+    #[test]
+    fn a_road_walk_keeps_to_the_crown() {
+        let mut app = App::fresh();
+        let (walks, ways) = road_walks(&app);
+        let kinds: Vec<&str> = walks.iter().map(|w| w.0).collect();
+        for k in ["straight", "diagonal", "bend", "fork"] {
+            assert!(kinds.contains(&k), "no {k} road found near home: {kinds:?}");
+        }
+        for &(kind, s, g) in &walks {
+            (app.player.x, app.player.y) = s;
+            let path = app.path_to(g).unwrap_or_else(|| panic!("{kind}: no route {s:?} to {g:?}"));
+            for (i, p) in path.iter().enumerate().skip(3) {
+                let d = way_dist(&ways, (p.0 as f32, p.1 as f32));
+                assert!(d <= 1.0, "{kind} {s:?} to {g:?}: tile {i} {p:?} is {d:.2} off the centre line: {path:?}");
+            }
+        }
+    }
+
+    /// Walking a road, the figure is drawn on its centre line: within a
+    /// quarter tile of it between the first and last road steps, on every
+    /// shape of road. And it faces along the road: on a diagonal, where
+    /// the tile route is a staircase, the facing never swings.
+    #[test]
+    fn a_road_walk_is_drawn_down_the_middle() {
+        let (walks, ways) = road_walks(&App::fresh());
+        for &(kind, s, g) in &walks {
+            let mut app = App::fresh();
+            app.stamina = 100.0;
+            (app.player.x, app.player.y) = s;
+            app.click_tile(g);
+            let mut worst = (0.0f32, (0, 0));
+            let mut faces: Vec<(f32, f32)> = Vec::new();
+            let mut steps = 0;
+            let mut last = s;
+            for _ in 0..400 {
+                app.tick();
+                if (app.player.x, app.player.y) != last {
+                    steps += 1;
+                    last = (app.player.x, app.player.y);
+                }
+                if app.walk_path.is_empty() {
+                    break;
+                }
+                // Well inside the walk: the ease on and off is the ends'.
+                if steps < 2 || app.walk_path.len() < 2 {
+                    continue;
+                }
+                for f in [0.0, 0.25, 0.5, 0.75] {
+                    let sl = app.slide_at(f);
+                    let look = app.road_glide(sl);
+                    let p = (last.0 as f32 + sl.0 + look.glide.0, last.1 as f32 + sl.1 + look.glide.1);
+                    let d = way_dist(&ways, p);
+                    if d > worst.0 {
+                        worst = (d, last);
+                    }
+                    faces.push(look.heading.expect("no facing while walking"));
+                }
+            }
+            assert_eq!((app.player.x, app.player.y), g, "{kind}: did not arrive");
+            assert!(faces.len() > 20, "{kind}: only {} samples", faces.len());
+            if worst.0 > 0.25 {
+                for y in worst.1 .1 - 3..=worst.1 .1 + 3 {
+                    let row: Vec<String> = (worst.1 .0 - 3..=worst.1 .0 + 3)
+                        .map(|x| match crate::roads::track_at(x, y, app.world.seed) {
+                            Some(t) if app.on_road(x, y) => format!("{:+.1}/{:.1},{:.1}/{:.1}", t.sd, t.dir.0, t.dir.1, way_dist(&ways, (x as f32, y as f32))),
+                            _ => "------".into(),
+                        })
+                        .collect();
+                    eprintln!("{y}: {}", row.join(" "));
+                }
+            }
+            assert!(worst.0 <= 0.25, "{kind} {s:?} to {g:?}: drawn {:.2} off the centre line at {:?}", worst.0, worst.1);
+            // Never a swing of more than a few degrees between samples a
+            // quarter tick apart, and on the straight and the diagonal
+            // never far off where it started.
+            for w in faces.windows(2) {
+                let dot = w[0].0 * w[1].0 + w[0].1 * w[1].1;
+                assert!(dot > 0.98, "{kind}: facing swung from {:?} to {:?}", w[0], w[1]);
+            }
+            if kind == "straight" || kind == "diagonal" {
+                for f in &faces {
+                    assert!(f.0 * faces[0].0 + f.1 * faces[0].1 > 0.97, "{kind}: facing {f:?} against {:?}", faces[0]);
+                }
+            }
+        }
+    }
+
+    /// Standing still, nothing is added to the slide: the figure is on
+    /// its tile, so the view stops redrawing and picking is exact.
+    #[test]
+    fn a_road_walk_settles_on_its_tile() {
+        let (walks, _) = road_walks(&App::fresh());
+        let &(_, s, g) = walks.iter().find(|w| w.0 == "diagonal").unwrap();
+        let mut app = App::fresh();
+        app.stamina = 100.0;
+        (app.player.x, app.player.y) = s;
+        app.click_tile(g);
+        for _ in 0..400 {
+            app.tick();
+            if app.walk_path.is_empty() {
+                break;
+            }
+        }
+        for _ in 0..10 {
+            app.tick();
+        }
+        assert_eq!((app.player.x, app.player.y), g);
+        let look = app.road_glide(app.slide_at(0.5));
+        assert_eq!(look, crate::iso::WalkLook::default());
+        assert_eq!(app.view_slide(), (0.0, 0.0));
+    }
+
+    /// A walk to somewhere off the road beside it still leaves the road
+    /// near the goal and goes straight there: the pull to the crown does
+    /// not keep it on the road or send it the long way round.
+    #[test]
+    fn a_road_walk_leaves_by_a_sensible_exit() {
+        let mut app = App::fresh();
+        let (walks, _) = road_walks(&app);
+        let &(_, s, g) = walks.iter().find(|w| w.0 == "straight").unwrap();
+        let (dx, dy) = ((g.0 - s.0).signum(), (g.1 - s.1).signum());
+        // Six to the side of the far end, on open ground.
+        let off = (0..6)
+            .flat_map(|k| [(g.0 + dy * (6 + k), g.1 + dx * (6 + k)), (g.0 - dy * (6 + k), g.1 - dx * (6 + k))])
+            .find(|p| app.can_walk(p.0, p.1) && !app.on_road(p.0, p.1))
+            .expect("open ground beside the road");
+        (app.player.x, app.player.y) = s;
+        let path = app.path_to(off).unwrap();
+        let blind = path_bfs(s, off, path_window(60), |x, y| app.can_walk(x, y)).unwrap();
+        assert!(path.len() <= blind.len() * 6 / 5 + 2, "{} tiles against {}", path.len(), blind.len());
+        // Off once, for good: a ragged verge tile or two aside.
+        let first_off = path.iter().position(|p| !app.on_road(p.0, p.1)).unwrap();
+        let back_on = path[first_off..].iter().filter(|p| app.on_road(p.0, p.1)).count();
+        assert!(back_on <= 2, "wandered off the road and back: {path:?}");
+        let e = path[first_off.saturating_sub(1)];
+        assert!((e.0 - off.0).abs().max((e.1 - off.1).abs()) <= 10, "left the road at {e:?} for {off:?}: {path:?}");
     }
 
     /// Clicking somewhere no route reaches is cheap: the search window
