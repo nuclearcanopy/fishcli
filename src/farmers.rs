@@ -85,3 +85,33 @@ pub fn around(world: &World, me: (i32, i32)) -> Vec<Walker> {
     }
     out
 }
+
+/// The farmers in the hut whose door is `door` at the world's farm
+/// clock, for the hut's interior: whoever `farmer_at` has indoors, and
+/// asleep in the small hours. Dressed as `around` dresses them.
+pub fn at_home(world: &World, door: (i32, i32)) -> Vec<(Walker, bool)> {
+    let Some(f) = farms::farm_at(door.0, door.1, world.seed).filter(|f| f.hut.door == door) else {
+        return Vec::new();
+    };
+    let t = world.farm_clock;
+    let hour = (t.rem_euclid(life::DAY) / 60.0) as f32;
+    let asleep = !(5.5..21.0).contains(&hour);
+    (0..f.farmers)
+        .filter(|&k| life::farmer_at(&f, k, t, world.seed).is_none())
+        .map(|k| {
+            let w = Walker {
+                who: who(&f, k),
+                fig: 0,
+                kind: Kind::Farmer,
+                tile: (door.0, door.1 + 1),
+                pos: (door.0 as f32 + 0.5, door.1 as f32 + 1.5),
+                face: (0.0, 1.0),
+                walked: 0.0,
+                moving: false,
+                home: Some(door),
+                chore: 0,
+            };
+            (w, asleep)
+        })
+        .collect()
+}

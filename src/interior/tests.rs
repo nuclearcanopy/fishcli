@@ -3,6 +3,41 @@ use crate::world::World;
 
 /// Enterable buildings near the origin of the default world, every kind
 /// with a designer represented, nearest first.
+// ---- farm ----
+
+#[test]
+fn farm_huts_are_furnished_walkable_and_slept_in_at_night() {
+    let mut world = World::new(0xDEAD_BEEF);
+    let farms = crate::farms::farms_in(-900, -900, 300, 0, world.seed);
+    assert!(farms.len() >= 4);
+    for f in farms.iter().take(8) {
+        let b = f.hut;
+        assert!(enterable(&b), "farm hut at {:?}", b.door);
+        let inp = input_for(&world, &b);
+        assert_eq!(inp.household, f.farmers as u32);
+        let p = plan(&inp).unwrap();
+        let seen = reach(&p);
+        let ok = |c: (i32, i32)| c.0 >= 0 && c.1 >= 0 && c.0 < p.w && c.1 < p.h && seen[(c.1 * p.w + c.0) as usize];
+        for it in p.items.iter().filter(|it| it.solid && it.lift == 0.0) {
+            assert!(it.cells().all(|c| matches!(p.at(c), Cell::Floor(_))), "{:?} off the floor at {:?}", it.kind, b.door);
+            let by = it.cells().any(|c| [Side::N, Side::E, Side::S, Side::W].iter().any(|s| ok((c.0 + s.step().0, c.1 + s.step().1))));
+            assert!(by, "{:?} at {:?} in the farm hut at {:?} cannot be reached", it.kind, (it.x, it.y), b.door);
+        }
+        let has = |k: Furn| p.items.iter().any(|i| i.kind == k);
+        for k in [Furn::Bed, Furn::Table, Furn::CatBasket, Furn::Tools, Furn::Sacks] {
+            assert!(has(k), "farm hut at {:?} has no {k:?}", b.door);
+        }
+        assert!(has(Furn::Hearth) || has(Furn::Stove), "farm hut at {:?} has no fire", b.door);
+        let beds = p.spots.iter().filter(|s| s.act == Act::Sleep).count();
+        assert!(beds >= f.farmers as usize, "farm hut at {:?}: {beds} beds for {}", b.door, f.farmers);
+        // Two in the morning: every farmer is home and asleep.
+        world.farm_clock = 10.0 * crate::farms::life::DAY + 120.0;
+        let home = crate::farmers::at_home(&world, b.door);
+        assert_eq!(home.len(), f.farmers as usize, "farm hut at {:?}", b.door);
+        assert!(home.iter().all(|(w, asleep)| *asleep && w.kind == crate::wayfarer::Kind::Farmer));
+    }
+}
+
 fn houses() -> (World, Vec<Build>) {
     let world = World::new(0xDEAD_BEEF);
     let mut out: Vec<Build> = Vec::new();

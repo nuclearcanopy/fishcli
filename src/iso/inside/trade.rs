@@ -22,6 +22,7 @@ pub fn staff_folk(plan: &Plan, hour: f32) -> Vec<Indoor> {
                 walked: 0.0,
                 moving: false,
                 home: None,
+                chore: 0,
             };
             Indoor { w, act: s.act, at, face: s.face, trade: Some(tr) }
         })

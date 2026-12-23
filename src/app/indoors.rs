@@ -535,6 +535,10 @@ impl App {
             return;
         }
         let mut home = self.villagers.home_now(door, now, &hour_at);
+        // ---- farm ----
+        if plan.kind == crate::world::BuildKind::FarmHut {
+            home = crate::farmers::at_home(&self.world, door);
+        }
         // ---- civic and roman ----
         if home.is_empty() {
             home = crate::interior::staff_now(&plan, door, hour);

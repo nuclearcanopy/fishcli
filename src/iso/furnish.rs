@@ -239,6 +239,10 @@ where
             Furn::Flour => self.fur_flour(t, lk),
             Furn::Dust => self.fur_dust(t, hx, hz, it.var),
             // ---- end trade ----
+            // ---- farm ----
+            Furn::CatBasket => self.fur_cat_basket(t, lk, it.var),
+            Furn::FarmTools => self.fur_farm_tools(t, hx, hz, lk),
+            Furn::Churn => self.fur_churn(t, lk),
         }
     }
 
@@ -863,6 +867,70 @@ where
             self.front(t, x - 0.10, h * 0.25, x + 0.10, h * 0.32, 0.102, k(c, 0.72));
         }
         let _ = lk;
+    }
+
+    // ---- farm ----
+
+    fn fur_cat_basket(&self, t: &mut Mesh, lk: &Look, var: u32) {
+        self.pole(t, [0.0, 0.0, 0.0], [0.0, 0.09, 0.0], 0.13, 0.15, k(lk.straw, 0.80));
+        self.pole(t, [0.0, 0.07, 0.0], [0.0, 0.10, 0.0], 0.12, 0.12, lk.quilt[0]);
+        let fur = match var % 3 {
+            0 => [0.78, 0.46, 0.20],
+            1 => [0.12, 0.11, 0.12],
+            _ => [0.52, 0.50, 0.46],
+        };
+        // Curled: a round back, the head tucked on it, ears up, the tail round.
+        self.pole(t, [0.0, 0.10, 0.0], [0.0, 0.17, 0.0], 0.085, 0.06, fur);
+        self.bx(t, [0.03, 0.12, 0.02], [0.10, 0.18, 0.09], k(fur, 1.05));
+        for x in [0.04f32, 0.085] {
+            self.bx(t, [x - 0.012, 0.18, 0.045], [x + 0.012, 0.21, 0.06], k(fur, 0.9));
+        }
+        self.bx(t, [-0.10, 0.10, 0.04], [0.02, 0.125, 0.09], k(fur, 0.85));
+    }
+
+    fn fur_farm_tools(&self, t: &mut Mesh, hx: f32, hz: f32, lk: &Look) {
+        let wall = -hz + 0.03;
+        let shaft = k(lk.oak, 0.75);
+        let n = 4;
+        for i in 0..n {
+            let x = -hx + 0.12 + i as f32 * (2.0 * hx - 0.24) / (n - 1) as f32;
+            let (foot, top) = ([x, 0.0, wall + 0.16], [x + 0.03, 0.95, wall]);
+            self.pole(t, foot, top, 0.012, 0.012, shaft);
+            match i {
+                // Hoe: a blade square to the shaft at the floor.
+                0 => self.bx(t, [x - 0.05, 0.0, wall + 0.15], [x + 0.05, 0.06, wall + 0.19], lk.iron),
+                // Rake: a head of tines.
+                1 => {
+                    self.bx(t, [x - 0.08, 0.02, wall + 0.14], [x + 0.08, 0.04, wall + 0.18], lk.dark);
+                    for j in 0..5 {
+                        let tx = x - 0.07 + j as f32 * 0.035;
+                        self.bx(t, [tx - 0.005, 0.0, wall + 0.17], [tx + 0.005, 0.02, wall + 0.20], lk.dark);
+                    }
+                }
+                // Scythe: the blade hung high, curving out along the wall.
+                2 => {
+                    self.bx(t, [x - 0.02, 0.86, wall + 0.01], [x + 0.30, 0.89, wall + 0.04], lk.iron);
+                    self.bx(t, [x + 0.24, 0.82, wall + 0.01], [x + 0.32, 0.86, wall + 0.04], lk.iron);
+                }
+                // Spade, blade down.
+                _ => self.bx(t, [x - 0.045, 0.0, wall + 0.14], [x + 0.045, 0.14, wall + 0.17], lk.iron),
+            }
+        }
+        // The spare straw hat on a peg over them.
+        let (px, py) = (0.0, 1.05);
+        self.pole(t, [px, py, wall - 0.02], [px, py, wall + 0.05], 0.01, 0.01, lk.dark);
+        self.pole(t, [px, py - 0.12, wall + 0.06], [px, py - 0.10, wall + 0.06], 0.16, 0.16, k(lk.straw, 1.05));
+        self.pole(t, [px, py - 0.10, wall + 0.06], [px, py - 0.02, wall + 0.06], 0.08, 0.075, lk.straw);
+        self.pole(t, [px, py - 0.10, wall + 0.06], [px, py - 0.08, wall + 0.06], 0.082, 0.082, [0.62, 0.22, 0.18]);
+    }
+
+    fn fur_churn(&self, t: &mut Mesh, lk: &Look) {
+        self.pole(t, [0.0, 0.0, 0.0], [0.0, 0.42, 0.0], 0.10, 0.075, lk.oak);
+        for y in [0.08f32, 0.30] {
+            self.pole(t, [0.0, y, 0.0], [0.0, y + 0.02, 0.0], 0.10 - y * 0.06 + 0.006, 0.10 - y * 0.06 + 0.006, lk.iron);
+        }
+        self.pole(t, [0.0, 0.42, 0.0], [0.0, 0.44, 0.0], 0.065, 0.065, k(lk.oak, 0.8));
+        self.pole(t, [0.0, 0.40, 0.0], [0.01, 0.70, 0.0], 0.012, 0.012, lk.pine);
     }
 
     fn fur_broom(&self, t: &mut Mesh, hz: f32, lk: &Look) {

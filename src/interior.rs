@@ -30,6 +30,8 @@ mod roman;
 pub mod trade;
 pub use trade::Trade;
 // ---- end trade ----
+// ---- farm ----
+mod farm;
 
 use crate::world::{Build, BuildKind, Tile, World};
 use std::sync::Arc;
@@ -444,6 +446,13 @@ pub enum Furn {
     LampBench,
     /// The keeper's logbook, open.
     Logbook,
+    // ---- farm ------------------------------------------------------------
+    /// A low basket with a cushion and the farm cat curled in it.
+    CatBasket,
+    /// Hoe, rake, scythe and spade leaning on the wall, a spare hat on a peg.
+    FarmTools,
+    /// A butter churn, dasher standing in it.
+    Churn,
 }
 
 /// How tall a piece stands, for the placement rules: anything `Tall`
@@ -540,6 +549,9 @@ impl Furn {
             Vise | Ironwork | Bar | Taps => (3, 1),
             Millstones | Dust => (3, 3),
             // ---- end trade ----
+            // ---- farm ----
+            CatBasket | Churn => (1, 1),
+            FarmTools => (2, 1),
         }
     }
 
@@ -749,6 +761,10 @@ impl Furn {
             Flour => "Sacks of flour, ready to go out.",
             Dust => "Flour, everywhere. It gets into everything.",
             // ---- end trade ----
+            // ---- farm ----
+            CatBasket => pick(&["The farm cat, asleep, one eye not quite shut.", "A basket by the fire and a cat who owns it.", "The mouser, curled nose to tail. Mice beware."]),
+            FarmTools => pick(&["Hoe, rake, scythe and spade, the handles worn dark.", "The good tools, kept indoors. The spare hat hangs over them."]),
+            Churn => pick(&["A butter churn. Somebody's arm aches.", "The churn, still smelling of buttermilk."]),
         }
     }
 }
@@ -984,6 +1000,8 @@ pub fn designer(kind: BuildKind) -> Option<fn(&mut Draft)> {
         Tavern => Some(trade::tavern),
         Mill => Some(trade::mill),
         // ---- end trade ----
+        // ---- farm ----
+        FarmHut => Some(farm::hut),
         _ => None,
     }
 }
@@ -1088,6 +1106,9 @@ pub fn input_for(world: &World, b: &Build) -> Input {
         town: crate::world::settlement_size_at(b.door.0, b.door.1, world.seed),
         household: if crate::villagers::is_home(b.kind) {
             crate::villagers::household_size(world.seed, b.door)
+        } else if b.kind == BuildKind::FarmHut {
+            // ---- farm ----
+            crate::farms::farm_at(b.door.0, b.door.1, world.seed).map_or(1, |f| f.farmers as u32)
         } else {
             // ---- civic and roman ----
             staff(b.kind).map_or(0, |s| s.0)
