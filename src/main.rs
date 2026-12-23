@@ -714,6 +714,7 @@ fn run(terminal: &mut ratatui::DefaultTerminal) -> Result<()> {
             if spans.is_empty() {
                 spike::hidden();
                 kitty::clear();
+                app::preview::forget();
                 last_scene = u64::MAX;
                 last_cursor = Painted::default();
                 shown = None;
@@ -724,6 +725,8 @@ fn run(terminal: &mut ratatui::DefaultTerminal) -> Result<()> {
             }
             // A menu's own picture goes over its popup, after any clear.
             kitty::flush_panel();
+            // The menu's item preview, after any clear above.
+            spike::timed("preview", app::preview::present);
             dirty = false;
         }
 
