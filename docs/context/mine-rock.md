@@ -27,6 +27,12 @@ the coursed wall builder for `CaveWall`.
   interpolate) and fillets/jitter never enter the player's cell, or the
   figure (about 0.6 units tall) vanishes behind a 0.2-high ledge.
 
+- Front walls: a corner with open ground within `BEHIND` (6) cells
+  behind it (-x-z, away from the eye) is capped at the sight line to that
+  floor plus `FRONT` (0.55), so galleries read along their length.
+- Crowns are coloured by their uncut height (`Corner::full`): a cut crown
+  is dark, never pale strata (the "pale spikes" a player inside rock saw).
+
 ## Ores
 - Look per `ORES` name (`ore_look`): metals are nuggets on a seam
   (copper with verdigris, iron with rust runs, silver/gold glints),

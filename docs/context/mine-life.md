@@ -34,10 +34,13 @@ share `mine_light::CAP` with the torches; raise `LIGHTS` with care.
 
 ## Hooks for the other mine branches
 
-- `Env::support(wx, wy)`: a timber set over the tile. Grit sifts while the
-  player walks under one. Wired to `|_, _| false` until props land.
-- Fungi/pool/roost sites come from tiles only; a `mines::feature_at`
-  (Grotto, Pool) can bias them in `Env::plan`.
+- `Env::support(wx, wy)`: a timber set over the tile
+  (`mine_props::Window::timbered`). Grit sifts while the player walks
+  under one.
+- `Env::plan` reads `mines::feature_at`: roosts 7% on faces onto
+  cavern/pool/lake roofs, 4% grotto, 2.5% galleries/crawls; grotto, pool
+  and stream faces and floors count as damp (glow-worms, fungi); lakebed
+  water keeps a quarter of its pool sites.
 
 ## Entrance (surface) and exit (below)
 

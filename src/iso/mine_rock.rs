@@ -16,6 +16,10 @@ use std::time::Instant;
 const FLOOR: f32 = 0.52;
 /// Beyond this many tiles from the player faces drop to half the rows.
 const LOD_FAR: f32 = 20.0;
+/// Height a front wall keeps over the sight line to the floor behind it.
+const FRONT: f32 = 0.55;
+/// How far behind a wall (cells each way) open ground pulls it down.
+const BEHIND: i32 = 6;
 
 pub(super) fn is_rock(t: Tile) -> bool {
     matches!(t, Tile::CaveWall | Tile::OreRock | Tile::Stalactite)
@@ -156,6 +160,8 @@ struct Corner {
     z: f32,
     /// Crown height.
     top: f32,
+    /// Crown height before the cutaway: what the crown is coloured by.
+    full: f32,
     /// Unit plan direction toward open ground; zero inside or at a saddle.
     ox: f32,
     oz: f32,
@@ -227,8 +233,22 @@ fn corner(e: &Env, cx: i32, cz: i32) -> Corner {
         + 0.6 * fbm(fx * 0.19, fz * 0.19, 0x3C03, 2)
         + 0.45 * r01(wx, wz, 0x3C04)
         + if n == 4 { 0.4 * fbm(fx * 0.37, fz * 0.37, 0x3C05, 2) } else { 0.0 };
-    let top = top.min(cap(x, z).max(FLOOR + 0.08));
-    Corner { x, z, top, ox, oz, wx, wz }
+    let full = top;
+    // Front walls: with open ground close behind (away from the eye) rock
+    // stands only so high that the floor there, and a figure or a cart on
+    // it, still shows. Galleries read along their length, not just round
+    // the player.
+    let mut front = f32::MAX;
+    'behind: for d in 0..BEHIND * 2 - 1 {
+        for i in (d - BEHIND + 1).max(0)..=d.min(BEHIND - 1) {
+            if !is_rock((e.tile)(cx - 1 - i, cz - 1 - (d - i))) {
+                front = FLOOR + FRONT + 0.674 * (1 + d) as f32 * std::f32::consts::FRAC_1_SQRT_2;
+                break 'behind;
+            }
+        }
+    }
+    let top = top.min(front).min(cap(x, z).max(FLOOR + 0.08));
+    Corner { x, z, top, full, ox, oz, wx, wz }
 }
 
 /// Rock colour at height `y` and world plan point: strata bands that warp
@@ -238,7 +258,7 @@ fn rock_col(y: f32, fx: f32, fz: f32) -> [f32; 3] {
     let warp = fbm(fx * 0.13, fz * 0.13, 0x3C10, 2) * 2.2 + (fx * 0.05 + fz * 0.03).sin() * 0.4;
     let b = (y * 3.4 + warp).floor() as i32;
     let c = BANDS[b.rem_euclid(4) as usize];
-    let fade = 1.0 - 0.90 * smooth(1.25, 3.3, y);
+    let fade = 1.0 - 0.82 * smooth(1.3, 3.8, y);
     cmul(c, fade)
 }
 
@@ -444,9 +464,13 @@ pub(super) fn wall(e: &Env, t: &mut Mesh, gl: &mut Mesh, lx: i32, lz: i32, tl: T
     );
     let mid = V3::new(mid.x, mid.y.min(cap(mid.x, mid.z).max(FLOOR + 0.08)), mid.z);
     let under = V3::new(mid.x, mid.y - 2.0, mid.z);
+    // Coloured by the uncut height: a cut crown is the dark inside of the
+    // mass, not pale strata sloping down into the notch.
+    let full = [c00.full, c10.full, c11.full, c01.full];
+    let fmid = full.iter().sum::<f32>() * 0.25;
     for i in 0..4 {
         let (a, b) = (ring[i], ring[(i + 1) % 4]);
-        let cy = (a.y + b.y + mid.y) / 3.0;
+        let cy = (full[i] + full[(i + 1) % 4] + fmid) / 3.0;
         let c = jit(rock_col(cy, wx as f32, wz as f32), wx * 4 + i as i32, wz, 0x3C71, 0.18);
         if near {
             facet(t, e.cam, &[a, b, mid], under, c, e.occ, &e.shade);

@@ -60,6 +60,12 @@ Query API (src/mines.rs) for the render/props/life facets:
   crypt doors, every walkable cell and ore face; rails pair; every
   feature occurs; order-independent). ASCII plan: `FISHCLI_AT=x,y cargo
   test --bin fishcli dump_plan -- --ignored --nocapture`.
-- Light/rock facets (mine-lighting.md, mine-rock.md) read tiles only, so
-  they work on this layout unchanged; torches could move to `timber_at`
-  and lanterns to `hubs_near` (not done).
+- Blocking extras for props: `F_SIDING` (a railed gallery's N/W niche
+  middle, walled behind) and `F_KIT` (`CAMP_KIT` offsets in a camp, ring
+  all open camp floor) become floor `Rock`; camps also take 8% random
+  kit under the dripstone ring rule.
+- Facets on the layout: props (track, timber, carts, kit), light (hub
+  lanterns, timber and mouth torches), life (sites by feature). See their
+  notes. `find_spots` (ignored) lists hubs and the nearest walled railed
+  gallery round `FISHCLI_AT`. Stills: camp (13,-17), flooded camp
+  (10,-41), crypt hall (9,8), railed gallery (-19,-43), shaft (47,9).

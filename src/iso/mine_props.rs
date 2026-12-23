@@ -8,6 +8,7 @@
 //! the two the camera sees. See docs/context/mine-props.md.
 
 use super::*;
+use crate::mines::{self, Feature};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
@@ -32,6 +33,8 @@ pub(crate) enum Item {
     Winze,
     Headframe,
     Platform,
+    /// A shaft column cell under the headframe (drawn by it).
+    ShaftFoot,
     // Visual-only, on walkable floor against the `side` wall.
     Ladder,
     Tools,
@@ -69,6 +72,7 @@ impl Item {
                 | Winze
                 | Headframe
                 | Platform
+                | ShaftFoot
         )
     }
 }
@@ -103,34 +107,162 @@ impl Cell {
     }
 }
 
-// ---- tiles ------------------------------------------------------------
+// ---- tiles and layout ---------------------------------------------------
 
 const CH: i32 = 16;
 const MARGIN: i32 = 9;
 
+/// A chunk's window of tiles and of the mine's layout (`crate::mines`):
+/// features, lanes, the track after merging, the timber sets.
 struct Grid {
     x0: i32,
     y0: i32,
     w: i32,
     t: Vec<Tile>,
+    f: Vec<Feature>,
+    lane: Vec<bool>,
+    rail: Vec<u8>,
+    /// Timber sets, each on its north (west) cell.
+    sup: Vec<Option<Support>>,
 }
 
+const DIRS: [(u8, i32, i32, u8); 4] = [(N, 0, -1, S), (E, 1, 0, W), (S, 0, 1, N), (W, -1, 0, E)];
+
 impl Grid {
-    fn new(get: &dyn Fn(i32, i32) -> Tile, x0: i32, y0: i32, w: i32) -> Self {
-        let mut t = Vec::with_capacity((w * w) as usize);
+    fn new(get: &dyn Fn(i32, i32) -> Tile, seed: u32, x0: i32, y0: i32, w: i32) -> Self {
+        let n = (w * w) as usize;
+        let mut g = Grid { x0, y0, w, t: Vec::with_capacity(n), f: Vec::with_capacity(n), lane: Vec::with_capacity(n), rail: vec![0; n], sup: vec![None; n] };
         for y in y0..y0 + w {
             for x in x0..x0 + w {
-                t.push(get(x, y));
+                g.t.push(get(x, y));
+                g.f.push(mines::feature_at(x, y, seed));
+                g.lane.push(mines::lane_at(x, y, seed));
             }
         }
-        Grid { x0, y0, w, t }
+        g.tracks(seed);
+        g.timber(seed);
+        g
+    }
+    fn idx(&self, x: i32, y: i32) -> Option<usize> {
+        let (lx, ly) = (x - self.x0, y - self.y0);
+        (lx >= 0 && ly >= 0 && lx < self.w && ly < self.w).then(|| (ly * self.w + lx) as usize)
+    }
+    fn xy(&self, i: usize) -> (i32, i32) {
+        (self.x0 + i as i32 % self.w, self.y0 + i as i32 / self.w)
     }
     fn at(&self, x: i32, y: i32) -> Tile {
-        let (lx, ly) = (x - self.x0, y - self.y0);
-        if lx < 0 || ly < 0 || lx >= self.w || ly >= self.w {
-            return Tile::CaveWall;
+        self.idx(x, y).map_or(Tile::CaveWall, |i| self.t[i])
+    }
+    fn feat(&self, x: i32, y: i32) -> Feature {
+        self.idx(x, y).map_or(Feature::Rock, |i| self.f[i])
+    }
+    fn lane(&self, x: i32, y: i32) -> bool {
+        self.idx(x, y).is_some_and(|i| self.lane[i])
+    }
+    fn rail(&self, x: i32, y: i32) -> u8 {
+        self.idx(x, y).map_or(0, |i| self.rail[i])
+    }
+    /// May props stand here at all: off the crypts and the exit pockets.
+    fn free(&self, x: i32, y: i32) -> bool {
+        !crypt_near(x, y) && !near_exit(self, x, y, 2)
+    }
+
+    /// Track from `mines::rail_at`, kept off the exit pockets and the
+    /// crypts. Where two runs lie side by side (1..=3 apart) the south
+    /// (east) one is dropped and its ends join the kept one, so a wide
+    /// working carries one track; a cart in a siding gets its spur.
+    fn tracks(&mut self, seed: u32) {
+        let n = self.t.len();
+        let get = |r: &[u8], g: &Grid, x: i32, y: i32| g.idx(x, y).map_or(0, |i| r[i]);
+        let mut r = vec![0u8; n];
+        for (i, v) in r.iter_mut().enumerate() {
+            let (x, y) = self.xy(i);
+            if bed(self.t[i]) && self.free(x, y) {
+                *v = mines::rail_at(x, y, seed).unwrap_or(0);
+            }
         }
-        self.t[(ly * self.w + lx) as usize]
+        // Bits pair up across every cut.
+        let src = r.clone();
+        for (i, v) in r.iter_mut().enumerate() {
+            let (x, y) = self.xy(i);
+            for (bit, dx, dy, back) in DIRS {
+                if *v & bit != 0 && get(&src, self, x + dx, y + dy) & back == 0 {
+                    *v &= !bit;
+                }
+            }
+        }
+        // Side by side: a segment with a twin 1..=3 cells north (west).
+        let mut out = r.clone();
+        let mut lost = vec![(0u8, 0i32); n];
+        for i in 0..n {
+            let (x, y) = self.xy(i);
+            for (bit, back, (dx, dy), (tx, ty)) in [(E, W, (1, 0), (0, -1)), (S, N, (0, 1), (-1, 0))] {
+                if r[i] & bit == 0 {
+                    continue;
+                }
+                let Some(d) = (1..=3).find(|&d| get(&r, self, x + tx * d, y + ty * d) & bit != 0) else { continue };
+                let Some(j) = self.idx(x + dx, y + dy) else { continue };
+                out[i] &= !bit;
+                out[j] &= !back;
+                lost[i] = (lost[i].0 | bit, d);
+                lost[j] = (lost[j].0 | back, d);
+            }
+        }
+        // A run cut short joins the kept line across.
+        for i in 0..n {
+            let (bits, d) = lost[i];
+            if bits == 0 || out[i] == 0 {
+                continue;
+            }
+            let (x, y) = self.xy(i);
+            let (tx, ty, up, down) = if bits & (E | W) != 0 { (0, -1, N, S) } else { (-1, 0, W, E) };
+            let path: Vec<usize> = (0..=d).filter_map(|k| self.idx(x + tx * k, y + ty * k)).collect();
+            if path.len() as i32 != d + 1 || path.iter().any(|&j| !bed(self.t[j])) {
+                continue;
+            }
+            for (k, &j) in path.iter().enumerate() {
+                out[j] |= if k == 0 { up } else if k as i32 == d { down } else { up | down };
+            }
+        }
+        // Siding spurs: a cart on a niche's floor rock, the line two off.
+        for i in 0..n {
+            let (x, y) = self.xy(i);
+            if self.t[i] != Tile::Rock || self.f[i] != Feature::Gallery || !self.free(x, y) {
+                continue;
+            }
+            for (to, from, dx, dy, along) in [(S, N, 0, 1, E | W), (E, W, 1, 0, N | S)] {
+                let (Some(a), Some(b)) = (self.idx(x + dx, y + dy), self.idx(x + 2 * dx, y + 2 * dy)) else { continue };
+                if out[b] & along != 0 && out[a] == 0 && floor(self.t[a]) {
+                    out[i] |= to;
+                    out[a] |= to | from;
+                    out[b] |= from;
+                    break;
+                }
+            }
+        }
+        self.rail = out;
+    }
+
+    /// Timber sets from `mines::timber_at`, across galleries and drifts
+    /// from wall to wall.
+    fn timber(&mut self, seed: u32) {
+        for i in 0..self.t.len() {
+            let (x, y) = self.xy(i);
+            if !matches!(self.f[i], Feature::Gallery | Feature::Drift) || !self.free(x, y) {
+                continue;
+            }
+            let Some(along_x) = mines::timber_at(x, y, seed) else { continue };
+            let (sx, sy) = if along_x { (0, 1) } else { (1, 0) };
+            let reach = |s: i32| (1..=2).take_while(|&k| bed(self.at(x + sx * s * k, y + sy * s * k))).count() as i32;
+            let (a, b) = (reach(-1), reach(1));
+            if !wall(self.at(x - sx * (a + 1), y - sy * (a + 1))) || !wall(self.at(x + sx * (b + 1), y + sy * (b + 1))) {
+                continue;
+            }
+            let (tx, ty) = (x - sx * a, y - sy * a);
+            if let Some(j) = self.idx(tx, ty) {
+                self.sup[j] = Some(Support { ns: along_x, span: (a + b + 1) as u8, sag: roll(tx, ty, seed, 0x5A6) < 0.18 });
+            }
+        }
     }
 }
 
@@ -165,128 +297,31 @@ fn roll(x: i32, y: i32, seed: u32, salt: u32) -> f32 {
     r01(x, y, seed ^ salt.wrapping_mul(0x9E37_79B9))
 }
 
-// ---- layout (the swap point) ------------------------------------------
-
-/// What the mine's layout says about one cell.
-#[derive(Clone, Copy, Default)]
+/// What the layout says about one cell.
+#[derive(Clone, Copy)]
 struct Layout {
-    rail: u8,
+    feat: Feature,
+    /// A hub: cavern, junction, grotto, camp, pool.
     room: bool,
+    /// Floor walled on three sides.
     dead_end: bool,
-    /// Gallery cross-section starting here: (spans north-south, width).
-    gallery: Option<(bool, u8)>,
+    /// A gallery's or drift's niche, or the blind end of a drift.
+    alcove: bool,
 }
 
-/// The one function that reads the layout. Today it derives haulage
-/// lines and galleries from the cave noise; swap the body for
-/// `crate::mines::rail_at` / `feature_at` once the layout lands.
-fn layout(g: &Grid, x: i32, y: i32, seed: u32) -> Layout {
+fn layout(g: &Grid, x: i32, y: i32) -> Layout {
+    let feat = g.feat(x, y);
     let t = g.at(x, y);
-    let mut l = Layout::default();
-    if !bed(t) {
-        return l;
+    let walls4 = [(0, -1), (1, 0), (0, 1), (-1, 0)].iter().filter(|(a, b)| wall(g.at(x + a, y + b))).count();
+    let walls8 = (-1..=1).flat_map(|b| (-1..=1).map(move |a| (a, b))).filter(|&(a, b)| wall(g.at(x + a, y + b))).count();
+    let off_lane = !(-1..=1).any(|b| (-1..=1).any(|a| g.lane(x + a, y + b)));
+    let alcove = matches!(feat, Feature::Gallery | Feature::Drift) && (off_lane || (feat == Feature::Drift && walls8 >= 5));
+    Layout {
+        feat,
+        room: matches!(feat, Feature::Cavern | Feature::Junction | Feature::Grotto | Feature::Camp | Feature::Pool),
+        dead_end: floor(t) && walls4 == 3,
+        alcove,
     }
-    l.rail = rail_mask(g, x, y, seed);
-    let walls = [(0, -1), (1, 0), (0, 1), (-1, 0)].iter().filter(|(a, b)| wall(g.at(x + a, y + b))).count();
-    l.dead_end = floor(t) && walls == 3;
-    let mut open = 0;
-    for dy in -3..=3 {
-        for dx in -3..=3 {
-            open += bed(g.at(x + dx, y + dy)) as i32;
-        }
-    }
-    l.room = open >= 40;
-    // Galleries: a wall on one side, 1..=3 cells of floor, a wall again.
-    let across = |sx: i32, sy: i32| -> Option<u8> {
-        if !wall(g.at(x - sx, y - sy)) {
-            return None;
-        }
-        for k in 1..=3 {
-            let c = g.at(x + sx * k, y + sy * k);
-            if wall(c) {
-                return Some(k as u8);
-            }
-            if !bed(c) {
-                return None;
-            }
-        }
-        None
-    };
-    let ph = (h2(0, 0, seed ^ 0x5EB0) % 4) as i32;
-    if x.rem_euclid(4) == ph {
-        l.gallery = across(0, 1).map(|k| (true, k));
-    }
-    if l.gallery.is_none() && y.rem_euclid(4) == ph {
-        l.gallery = across(1, 0).map(|k| (false, k));
-    }
-    l
-}
-
-/// Track connections at a cell.
-fn rail_mask(g: &Grid, x: i32, y: i32, seed: u32) -> u8 {
-    let mut m = 0;
-    if rail_h(g, x, y, seed) {
-        m |= if rail_h(g, x + 1, y, seed) { E } else { 0 } | if rail_h(g, x - 1, y, seed) { W } else { 0 };
-    }
-    if rail_v(g, x, y, seed) {
-        m |= if rail_v(g, x, y + 1, seed) { S } else { 0 } | if rail_v(g, x, y - 1, seed) { N } else { 0 };
-    }
-    m
-}
-
-const ROW: i32 = 13;
-const COL: i32 = 17;
-const MIN_RUN: i32 = 6;
-
-fn track_ok(g: &Grid, x: i32, y: i32, live: bool) -> bool {
-    live && bed(g.at(x, y)) && !near_exit(g, x, y, 2) && !crypt_near(x, y)
-}
-
-fn row_live(x: i32, y: i32, seed: u32) -> bool {
-    h2(x.div_euclid(24), y, seed ^ 0x7A11) % 10 < 7
-}
-
-fn col_live(x: i32, y: i32, seed: u32) -> bool {
-    h2(x, y.div_euclid(24), seed ^ 0x7A12) % 10 < 6
-}
-
-/// On an east-west haulage line, in a run long enough to lay track on.
-fn rail_h(g: &Grid, x: i32, y: i32, seed: u32) -> bool {
-    if (y - (h2(1, 0, seed) % ROW as u32) as i32).rem_euclid(ROW) != 0 {
-        return false;
-    }
-    let ok = |x: i32| track_ok(g, x, y, row_live(x, y, seed));
-    if !ok(x) {
-        return false;
-    }
-    let mut n = 1;
-    for d in [-1, 1] {
-        let mut k = 1;
-        while k < MIN_RUN && ok(x + d * k) {
-            n += 1;
-            k += 1;
-        }
-    }
-    n >= MIN_RUN
-}
-
-fn rail_v(g: &Grid, x: i32, y: i32, seed: u32) -> bool {
-    if (x - (h2(2, 0, seed) % COL as u32) as i32).rem_euclid(COL) != 0 {
-        return false;
-    }
-    let ok = |y: i32| track_ok(g, x, y, col_live(x, y, seed));
-    if !ok(y) {
-        return false;
-    }
-    let mut n = 1;
-    for d in [-1, 1] {
-        let mut k = 1;
-        while k < MIN_RUN && ok(y + d * k) {
-            n += 1;
-            k += 1;
-        }
-    }
-    n >= MIN_RUN
 }
 
 // ---- placement --------------------------------------------------------
@@ -324,23 +359,27 @@ fn place(g: &Grid, x: i32, y: i32, seed: u32) -> Cell {
         c.item = Some(ExitShaft);
         return c;
     }
-    if !bed(t) || crypt_near(x, y) || near_exit(g, x, y, 2) {
+    if !bed(t) || !g.free(x, y) {
         return c;
     }
-    let l = layout(g, x, y, seed);
-    c.rail = l.rail;
-    let h = l.rail & (E | W);
+    let l = layout(g, x, y);
+    c.rail = g.rail(x, y);
+    let h = c.rail & (E | W);
     if h == E || h == W {
         c.stop |= if h == E { W } else { E };
     }
-    let v = l.rail & (N | S);
+    let v = c.rail & (N | S);
     if v == N || v == S {
         c.stop |= if v == N { S } else { N };
     }
-    c.switch = h != 0 && v != 0;
-    if let Some((ns, span)) = l.gallery {
-        if c.rail == 0 || span >= 2 {
-            c.support = Some(Support { ns, span, sag: roll(x, y, seed, 0x5A6) < 0.18 });
+    // A lone bit each way is a bend; three or four is a set of points.
+    if c.rail.count_ones() == 2 && h != 0 && v != 0 {
+        c.stop = 0;
+    }
+    c.switch = c.rail.count_ones() >= 3;
+    if let Some(s) = g.idx(x, y).and_then(|i| g.sup[i]) {
+        if c.rail == 0 || s.span >= 2 {
+            c.support = Some(s);
         }
     }
     let r = roll(x, y, seed, 0x17E);
@@ -348,60 +387,60 @@ fn place(g: &Grid, x: i32, y: i32, seed: u32) -> Cell {
     let seen = !wall(g.at(x, y + 1)) && !wall(g.at(x + 1, y)) && !wall(g.at(x + 1, y + 1));
     // A dead end whose mouth faces the camera.
     let pocket = wall(g.at(x, y - 1)) && wall(g.at(x - 1, y)) && (wall(g.at(x, y + 1)) != wall(g.at(x + 1, y)));
-    if t == Tile::Rock && !seen && !pocket {
-        return c;
-    }
     if t == Tile::Rock {
         let load = ore_of(x, y, seed) + 1;
+        // The shaft column: one headframe over all four cells, on the
+        // south-east one, the cell the camera sees.
+        if l.feat == Feature::Shaft {
+            let last = g.feat(x + 1, y) != Feature::Shaft && g.feat(x, y + 1) != Feature::Shaft;
+            c.item = Some(if last { Headframe } else { ShaftFoot });
+            return c;
+        }
+        if c.rail != 0 {
+            c.item = pick(r, &[(Cart { load }, 0.5), (Cart { load: 0 }, 0.35), (TippedCart { load }, 0.15)]);
+            return c;
+        }
+        if !seen && !pocket {
+            return c;
+        }
         let backed = bare_wall(g.at(x, y - 1)) || bare_wall(g.at(x - 1, y));
-        c.item = if c.rail != 0 {
-            pick(r, &[(Cart { load }, 0.42), (Cart { load: 0 }, 0.22), (TippedCart { load }, 0.18), (BuriedCart, 0.18)])
-        } else if pocket {
-            pick(r, &[(BuriedCart, 0.55), (Crates, 0.25), (OrePile { ore: load - 1 }, 0.2)])
-        } else if l.room {
-            pick(
-                r,
-                &[
-                    (Table, 0.16),
-                    (Headframe, 0.09),
-                    (Winze, 0.11),
-                    (ToolRack, 0.10),
-                    (Crates, 0.12),
-                    (Barrels, 0.10),
-                    (Wheelbarrow, 0.09),
-                    (OrePile { ore: load - 1 }, 0.10),
-                    (Cart { load }, 0.05),
-                ],
-            )
-        } else if backed {
-            pick(
-                r,
-                &[
-                    (Platform, 0.2),
-                    (OrePile { ore: load - 1 }, 0.16),
-                    (Crates, 0.14),
-                    (Barrels, 0.14),
-                    (ToolRack, 0.12),
-                    (Wheelbarrow, 0.08),
-                ],
-            )
-        } else {
-            pick(r, &[(OrePile { ore: load - 1 }, 0.2), (Wheelbarrow, 0.16), (Crates, 0.16), (Barrels, 0.12), (BuriedCart, 0.08)])
+        c.item = match l.feat {
+            Feature::Camp => {
+                // The kit's set places first, then whatever else by hash.
+                let k = mines::hubs_near(x, y, 4, seed)
+                    .into_iter()
+                    .filter(|h| h.kind == mines::HubKind::Camp)
+                    .find_map(|h| mines::CAMP_KIT.iter().position(|&(dx, dy)| (h.x + dx, h.y + dy) == (x, y)));
+                match k {
+                    Some(0) => Some(Table),
+                    Some(1) => Some(ToolRack),
+                    _ => pick(r, &[(Crates, 0.3), (Barrels, 0.3), (Wheelbarrow, 0.2), (OrePile { ore: load - 1 }, 0.2)]),
+                }
+            }
+            // Mostly rubble; now and then what it fell on.
+            Feature::Collapse => pick(r, &[(BuriedCart, 0.10), (TippedCart { load }, 0.05)]),
+            _ if pocket => pick(r, &[(BuriedCart, 0.30), (Crates, 0.15), (OrePile { ore: load - 1 }, 0.15)]),
+            // Natural caverns keep most of their boulders.
+            _ if l.room => pick(r, &[(Winze, 0.07), (OrePile { ore: load - 1 }, 0.08), (Crates, 0.05), (Barrels, 0.04), (Wheelbarrow, 0.04)]),
+            _ if backed => pick(r, &[(Platform, 0.08), (OrePile { ore: load - 1 }, 0.08), (Crates, 0.06), (ToolRack, 0.05)]),
+            _ => pick(r, &[(OrePile { ore: load - 1 }, 0.08), (Wheelbarrow, 0.05), (Crates, 0.05)]),
         };
         return c;
     }
-    // Walkable floor: wall-side and visual-only, never on the track.
+    // Walkable floor: wall-side and visual-only, never on the track, a
+    // timber cell or a lane.
     if c.rail != 0 || c.support.is_some() {
         return c;
     }
+    let lane = g.lane(x, y);
     let wn = bare_wall(g.at(x, y - 1));
     let ww = bare_wall(g.at(x - 1, y));
-    if l.dead_end && pocket && r < 0.45 {
+    if l.dead_end && pocket && !lane && r < 0.45 {
         c.item = Some(Bones);
         c.side = N;
         return c;
     }
-    if !seen {
+    if !seen || lane {
         return c;
     }
     if wn && ww && r < 0.30 {
@@ -411,31 +450,41 @@ fn place(g: &Grid, x: i32, y: i32, seed: u32) -> Cell {
     }
     if !wn && !ww {
         // Out in the open: only the platelayers' leavings by the track.
-        let by_track = [(0, -1), (1, 0), (0, 1), (-1, 0)].iter().any(|(a, b)| rail_mask(g, x + a, y + b, seed) != 0);
-        if by_track && r < 0.10 {
+        let by_track = [(0, -1), (1, 0), (0, 1), (-1, 0)].iter().any(|(a, b)| g.rail(x + a, y + b) != 0);
+        if by_track && r < 0.06 {
             c.item = pick(roll(x, y, seed, 0x2B8), &[(Sleepers, 0.4), (Rope, 0.2), (Bucket, 0.2), (Sack, 0.2)]);
         }
         return c;
     }
     c.side = if wn && (!ww || roll(x, y, seed, 0x51D) < 0.5) { N } else { W };
-    // Busier near the track's ends and crossings, and in big rooms.
-    let mut busy = 0.10;
+    let r2 = roll(x, y, seed, 0x2B7);
+    // Niches and drift ends: the working face's kit.
+    if l.alcove {
+        if r < 0.55 {
+            c.item = pick(r2, &[(Tools, 0.22), (Sledge, 0.12), (Bucket, 0.12), (Chalk, 0.12), (Barrel, 0.12), (Crate, 0.12), (Ladder, 0.08), (Sack, 0.10)]);
+        }
+        return c;
+    }
+    if l.feat == Feature::Camp {
+        if r < 0.5 {
+            c.item = pick(r2, &[(Sack, 0.22), (Barrel, 0.18), (Crate, 0.18), (Bucket, 0.12), (Rope, 0.10), (Tools, 0.10), (Sign, 0.10)]);
+        }
+        return c;
+    }
+    // Busier near the track's ends and points, and in big rooms.
+    let mut busy = if l.room { 0.10 } else { 0.05 };
     'scan: for dy in -2..=2 {
         for dx in -2..=2 {
-            let o = rail_mask(g, x + dx, y + dy, seed);
-            if (o != 0 && o.count_ones() != 2) || o == (N | E | S | W) {
+            let o = g.rail(x + dx, y + dy);
+            if o.count_ones() == 1 || o.count_ones() >= 3 {
                 busy += 0.12;
                 break 'scan;
             }
         }
     }
-    if l.room {
-        busy += 0.06;
-    }
     if r >= busy {
         return c;
     }
-    let r2 = roll(x, y, seed, 0x2B7);
     c.item = pick(
         r2,
         &[
@@ -459,7 +508,7 @@ fn place(g: &Grid, x: i32, y: i32, seed: u32) -> Cell {
 /// Plan the chunk `(cx, cy)`, cell `(x, y)` at `[(y - cy*CH) * CH + x - cx*CH]`.
 pub(crate) fn plan_chunk(get: &dyn Fn(i32, i32) -> Tile, seed: u32, cx: i32, cy: i32) -> Vec<Cell> {
     let (x0, y0) = (cx * CH, cy * CH);
-    let g = Grid::new(get, x0 - MARGIN, y0 - MARGIN, CH + 2 * MARGIN);
+    let g = Grid::new(get, seed, x0 - MARGIN, y0 - MARGIN, CH + 2 * MARGIN);
     let mut out = Vec::with_capacity((CH * CH) as usize);
     for y in y0..y0 + CH {
         for x in x0..x0 + CH {
@@ -530,6 +579,14 @@ impl Window {
             }
         }
         Window { cx0, cy0, nx, ny, c }
+    }
+
+    /// A timber set stands over (x, y): any cell its cap spans.
+    pub(super) fn timbered(&self, x: i32, y: i32) -> bool {
+        (0..5).any(|k| {
+            let n = self.get(x, y - k).and_then(|c| c.support).is_some_and(|s| s.ns && s.span as i32 > k);
+            n || self.get(x - k, y).and_then(|c| c.support).is_some_and(|s| !s.ns && s.span as i32 > k)
+        })
     }
 
     pub(super) fn get(&self, x: i32, y: i32) -> Option<Cell> {
@@ -1074,34 +1131,54 @@ where
         self.m_ring(t, add(b, [0.0, 0.181, 0.0]), [1.0, 0.0, 0.0], [0.0, 0.0, 1.0], 0.085, 7, DARK);
     }
 
+    /// The headframe over a 2x2 shaft column, drawn from its south-east
+    /// cell: collar round the shaft mouth, four legs to a sheave, a rope
+    /// down into the dark.
     fn m_headframe(&self, t: &mut Mesh, sh: &mut Mesh) {
-        self.m_collar(t, 0.44, 0.20);
-        let y = self.g(0.0, 0.0);
-        let apex = y + 2.05 + 0.15 * self.r(0x7B1);
+        let wood = jit(TIMBER, self.wx, self.wy, 0x7B0, 0.1);
+        let (ox, oz) = (-0.5f32, -0.5f32);
+        let y = self.g(ox, oz);
+        // Collar and the dark mouth.
+        let (w, b, h) = (0.98f32, 0.16f32, 0.24f32);
+        for (a, c) in [([-w, -w], [w, -w + b]), ([-w, w - b], [w, w]), ([-w, -w + b], [-w + b, w - b]), ([w - b, -w + b], [w, w - b])] {
+            let gy = self.g(ox + (a[0] + c[0]) * 0.5, oz + (a[1] + c[1]) * 0.5);
+            self.bx(t, [ox + a[0], gy - 0.04, oz + a[1]], [ox + c[0], gy + h, oz + c[1]], wood);
+        }
+        self.face(t, [[ox - w + b, y + h - 0.03, oz - w + b], [ox + w - b, y + h - 0.03, oz - w + b], [ox + w - b, y + h - 0.03, oz + w - b], [ox - w + b, y + h - 0.03, oz + w - b]], V3::new(0.0, 1.0, 0.0), DARK, false);
+        let apex = y + 3.0 + 0.2 * self.r(0x7B1);
         for sz in [-1.0f32, 1.0] {
             for sx in [-1.0f32, 1.0] {
-                self.m_pole(t, [sx * 0.46, self.g(sx * 0.46, sz * 0.44), sz * 0.44], [sx * 0.10, apex, sz * 0.14], 0.07, TIMBER);
+                let (fx, fz) = (ox + sx * 0.92, oz + sz * 0.90);
+                self.m_pole(t, [fx, self.g(fx, fz), fz], [ox + sx * 0.18, apex, oz + sz * 0.24], 0.09, wood);
             }
-            self.m_pole(t, [-0.32, y + 0.95, sz * 0.32], [0.32, y + 0.95, sz * 0.32], 0.05, OLDWOOD);
+            for yy in [1.0f32, 2.0] {
+                let k = 0.92 - 0.25 * yy;
+                self.m_pole(t, [ox - k, y + yy, oz + sz * (k - 0.02)], [ox + k, y + yy, oz + sz * (k - 0.02)], 0.055, OLDWOOD);
+            }
         }
-        self.bx(t, [-0.16, apex - 0.04, -0.20], [0.16, apex + 0.06, 0.20], TIMBER);
+        self.bx(t, [ox - 0.26, apex - 0.05, oz - 0.32], [ox + 0.26, apex + 0.08, oz + 0.32], wood);
         // The sheave: rim, hub and spokes in the x-y plane.
-        let hub = [0.0, apex + 0.24, 0.0];
+        let hub = [ox, apex + 0.36, oz];
         let (u, v) = ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
-        for k in 0..10 {
-            let a0 = TAU * k as f32 / 10.0;
-            let a1 = TAU * (k + 1) as f32 / 10.0;
-            let pa = add(hub, add(mul(u, a0.cos() * 0.24), mul(v, a0.sin() * 0.24)));
-            let pb = add(hub, add(mul(u, a1.cos() * 0.24), mul(v, a1.sin() * 0.24)));
-            self.m_pole(t, add(pa, [0.0, 0.0, 0.14]), add(pb, [0.0, 0.0, 0.14]), 0.03, IRON);
+        let rad = 0.36;
+        for k in 0..12 {
+            let a0 = TAU * k as f32 / 12.0;
+            let a1 = TAU * (k + 1) as f32 / 12.0;
+            let pa = add(hub, add(mul(u, a0.cos() * rad), mul(v, a0.sin() * rad)));
+            let pb = add(hub, add(mul(u, a1.cos() * rad), mul(v, a1.sin() * rad)));
+            self.m_pole(t, add(pa, [0.0, 0.0, 0.2]), add(pb, [0.0, 0.0, 0.2]), 0.04, IRON);
             if k % 2 == 0 {
-                self.m_pole(t, add(hub, [0.0, 0.0, 0.14]), add(pa, [0.0, 0.0, 0.14]), 0.014, STEEL);
+                self.m_pole(t, add(hub, [0.0, 0.0, 0.2]), add(pa, [0.0, 0.0, 0.2]), 0.018, STEEL);
             }
         }
-        self.m_ring(t, add(hub, [0.0, 0.0, 0.15]), u, v, 0.05, 6, STEEL);
-        self.m_pole(t, add(hub, [0.24, 0.0, 0.14]), [0.24, y + 0.30, 0.14], 0.016, ROPE);
-        self.m_pole(t, add(hub, [-0.24, 0.0, 0.14]), [-0.40, y + 0.02, 0.60], 0.016, ROPE);
-        self.lozenge(sh, 0.0, 0.0, 0.5, 2.0, 0.2, 0.4);
+        self.m_ring(t, add(hub, [0.0, 0.0, 0.21]), u, v, 0.07, 6, STEEL);
+        // Rope down the shaft to the cage, and off to the winding drum.
+        self.m_pole(t, add(hub, [rad, 0.0, 0.2]), [ox + rad, y + 0.9, oz + 0.2], 0.02, ROPE);
+        self.m_pole(t, add(hub, [-rad, 0.0, 0.2]), [ox - 0.9, y + 0.02, oz + 1.2], 0.02, ROPE);
+        let cy = y + 0.9;
+        self.bx(t, [ox + rad - 0.22, cy - 0.5, oz - 0.05], [ox + rad + 0.22, cy, oz + 0.45], IRON);
+        self.bx(t, [ox + rad - 0.24, cy - 0.04, oz - 0.07], [ox + rad + 0.24, cy + 0.03, oz + 0.47], RUST);
+        self.lozenge(sh, ox, oz, 1.0, 3.0, 0.2, 0.4);
     }
 
     fn m_platform(&self, t: &mut Mesh) {
@@ -1394,6 +1471,7 @@ where
         ToolRack => s.m_rack(t, &Fr::up([0.0, y, 0.0])),
         Winze => s.m_winze(t),
         Headframe => s.m_headframe(t, sh),
+        ShaftFoot => {}
         Platform => s.m_platform(t),
         ExitShaft => s.m_exit(t),
         Ladder => {
@@ -1496,6 +1574,39 @@ mod tests {
             }
         }
         assert!(kinds.len() >= 20, "only {} kinds", kinds.len());
+    }
+
+    /// Track is the layout's (`mines::rail_at`), one line per working,
+    /// carts stand on it, camps and shafts are dressed.
+    #[test]
+    fn props_follow_the_layout() {
+        let w = world();
+        let cells: std::collections::HashMap<(i32, i32), Cell> = sweep(&w, -160, -160, 320).into_iter().collect();
+        let rail = |x: i32, y: i32| cells.get(&(x, y)).map_or(0, |c| c.rail);
+        let (mut on, mut laid, mut carts) = (0, 0, 0);
+        for (&(x, y), c) in &cells {
+            if c.rail == 0 || x.abs() > 155 || y.abs() > 155 {
+                continue;
+            }
+            laid += 1;
+            on += crate::mines::rail_at(x, y, w.seed).is_some() as usize;
+            carts += matches!(c.item, Some(Item::Cart { .. } | Item::TippedCart { .. })) as usize;
+            for (bit, dx, dy, back) in DIRS {
+                if c.rail & bit != 0 {
+                    assert!(rail(x + dx, y + dy) & back != 0, "track at {x},{y} runs off at {bit}");
+                }
+            }
+            // Siding spurs (a cart's cell and the two after it) aside.
+            let spur = (-1..=2).any(|k| cells.get(&(x + k, y)).is_some_and(|o| o.item.is_some_and(|i| i.blocks())));
+            if c.rail & E != 0 && rail(x + 1, y) & W != 0 && !spur {
+                assert!((1..=3).all(|d| rail(x, y - d) & E == 0), "twin track over {x},{y}");
+            }
+        }
+        let kinds = |f: fn(&Item) -> bool| cells.values().filter(|c| c.item.as_ref().is_some_and(f)).count();
+        let (tables, heads) = (kinds(|i| *i == Item::Table), kinds(|i| *i == Item::Headframe));
+        println!("{laid} track cells, {on} on layout rails, {carts} carts, {tables} tables, {heads} headframes");
+        assert!(on * 100 >= laid * 95, "track off the layout: {on} of {laid}");
+        assert!(carts >= 5 && tables >= 1 && heads >= 1);
     }
 
     /// Every prop in view, for each kind's nearest example to a fixed point.
