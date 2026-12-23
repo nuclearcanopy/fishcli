@@ -492,19 +492,37 @@ pub fn draw(tree: &Tree, cw: i32, ch: i32, out: &mut [u8]) {
         let n = 24;
         let pts: Vec<(f32, f32)> = (0..=n).map(|i| cubic(p, i as f32 / n as f32)).collect();
         let (core, col, glow, ga): (f32, Rgb, f32, f32) = match e.state {
-            EdgeState::Dark => (1.4, [0.16, 0.18, 0.23], 0.0, 0.0),
+            EdgeState::Dark => (1.6, [0.22, 0.25, 0.31], 0.0, 0.0),
             EdgeState::Primed => (1.8, scale(tint, 0.55), 5.0, 0.18),
             EdgeState::Lit => (2.6, mix(tint, [1.0, 1.0, 1.0], 0.35), 9.0, 0.45),
         };
         let pad = core + glow * 2.0 + 2.0;
         let (minx, maxx) = (ax.min(bx) - pad, ax.max(bx) + pad);
         let (miny, maxy) = (ay.min(by) - pad, ay.max(by) + pad);
-        for py in (miny.floor() as i32).max(0)..=(maxy.ceil() as i32).min(h - 1) {
-            for px in (minx.floor() as i32).max(0)..=(maxx.ceil() as i32).min(w - 1) {
-                let (fx, fy) = (px as f32 + 0.5, py as f32 + 0.5);
-                let mut d = f32::MAX;
-                for s in pts.windows(2) {
-                    d = d.min(seg_dist(fx, fy, s[0], s[1]));
+        // Nearest distance per pixel, each segment only touching its own box.
+        let (bx0, by0) = ((minx.floor() as i32).max(0), (miny.floor() as i32).max(0));
+        let (bx1, by1) = ((maxx.ceil() as i32).min(w - 1), (maxy.ceil() as i32).min(h - 1));
+        if bx1 < bx0 || by1 < by0 {
+            continue;
+        }
+        let bw = (bx1 - bx0 + 1) as usize;
+        let mut near = vec![f32::MAX; bw * (by1 - by0 + 1) as usize];
+        for sg in pts.windows(2) {
+            let (sx0, sx1) = (sg[0].0.min(sg[1].0) - pad, sg[0].0.max(sg[1].0) + pad);
+            let (sy0, sy1) = (sg[0].1.min(sg[1].1) - pad, sg[0].1.max(sg[1].1) + pad);
+            for py in (sy0.floor() as i32).max(by0)..=(sy1.ceil() as i32).min(by1) {
+                for px in (sx0.floor() as i32).max(bx0)..=(sx1.ceil() as i32).min(bx1) {
+                    let d = seg_dist(px as f32 + 0.5, py as f32 + 0.5, sg[0], sg[1]);
+                    let slot = &mut near[(py - by0) as usize * bw + (px - bx0) as usize];
+                    *slot = slot.min(d);
+                }
+            }
+        }
+        for py in by0..=by1 {
+            for px in bx0..=bx1 {
+                let d = near[(py - by0) as usize * bw + (px - bx0) as usize];
+                if d > pad {
+                    continue;
                 }
                 if glow > 0.0 {
                     let g = (-(d * d) / (glow * glow)).exp() * ga;

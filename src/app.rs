@@ -9514,7 +9514,7 @@ fn render_skill_tree(
     let top = (g.height as u32).saturating_sub(rpt * ntiers) / 2;
     let node_rows = if labels { rpt - 1 } else { rpt } as f32;
     let max_of = seats.iter().map(|s| s.of).max().unwrap_or(1) as f32;
-    let radius = (0.92 * node_rows / 2.0).min(0.34 * nw / max_of * cw as f32 / ch as f32).max(0.4);
+    let radius = (0.8 * node_rows / 2.0).min(0.34 * nw / max_of * cw as f32 / ch as f32).max(0.4);
 
     let progress = flash.and_then(|(id, t0)| {
         let p = anim_tick.wrapping_sub(t0) as f32 / SKILL_FLASH_TICKS;

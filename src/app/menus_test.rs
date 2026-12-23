@@ -407,7 +407,9 @@ fn skill_tree_still() {
     let (cw, ch) = crate::kitty::cell_px();
     let (w, h) = (p.cols as i32 * cw, p.rows as i32 * ch);
     let mut px = vec![0u8; (w * h * 4) as usize];
+    let t0 = std::time::Instant::now();
     (p.draw)(&mut px, w, h);
+    println!("draw {:.1} ms", t0.elapsed().as_secs_f64() * 1000.0);
     let f = std::fs::File::create(&out).unwrap();
     let mut e = png::Encoder::new(std::io::BufWriter::new(f), w as u32, h as u32);
     e.set_color(png::ColorType::Rgba);
