@@ -10343,9 +10343,9 @@ pub fn render_into(
                         c
                     };
                     hgt[dx] = tile_h(tl, wx, wy);
-                    // MINE ROCK HOOK: a Mines stalagmite is a built
-                    // column on flat floor, not a terrain mound.
-                    if tl == Tile::Stalagmite && world.dim == Dimension::Mines {
+                    // MINE ROCK HOOK: Mines rock and dripstone are built
+                    // on flat floor, not on a terrain mound.
+                    if world.dim == Dimension::Mines && mine_rock::flat_under(tl) {
                         hgt[dx] = tile_h(Tile::CaveFloor, wx, wy);
                     }
                     occh[dx] = solid_h(tl, wx, wy);
@@ -12591,7 +12591,13 @@ pub fn render_into(
                 seed: world.seed,
                 dim: world.dim,
                 phase,
-                occ,
+                // Rock is shaded at its own height, not at the floor its
+                // cell stands on, which every neighbour shades.
+                occ: if mine_rock::is_rock(tl) {
+                    shadowed(&occh, &at, radius, dx, dy, gy + 2.0, sun_dir, throw.soft)
+                } else {
+                    occ
+                },
             };
             if mine_rock::is_rock(tl) {
                 mine_rock::wall(&env, t, gl, dx, dy, tl);

@@ -164,6 +164,26 @@ struct Corner {
     wz: i32,
 }
 
+/// Highest rock may stand at local plan (x, z) and still leave the player
+/// in view: the line of sight from the camera to the player's feet rises
+/// 0.674 per unit of plan toward the camera. Rock off that line is free,
+/// so this is a cutaway that follows the player.
+fn cap(x: f32, z: f32) -> f32 {
+    let (px, pz) = (x - 0.5, z - 0.5);
+    let s = (px + pz) * std::f32::consts::FRAC_1_SQRT_2;
+    let lat = (px - pz).abs() * std::f32::consts::FRAC_1_SQRT_2;
+    if s < -0.3 {
+        return f32::MAX;
+    }
+    FLOOR + 0.35 + 0.674 * s.max(0.0) + (lat - 0.55).max(0.0) * 1.6
+}
+
+/// Terrain height under a Mines tile that this module builds on: the
+/// floor, so rock and dripstone stand on it instead of on a mound.
+pub(super) fn flat_under(t: Tile) -> bool {
+    is_rock(t) || t == Tile::Stalagmite
+}
+
 /// The shared corner at local integer (cx, cz).
 fn corner(e: &Env, cx: i32, cz: i32) -> Corner {
     let (wx, wz) = (cx + e.org.0, cz + e.org.1);
@@ -204,6 +224,7 @@ fn corner(e: &Env, cx: i32, cz: i32) -> Corner {
         + 0.6 * fbm(fx * 0.19, fz * 0.19, 0x3C03, 2)
         + 0.45 * r01(wx, wz, 0x3C04)
         + if n == 4 { 0.4 * fbm(fx * 0.37, fz * 0.37, 0x3C05, 2) } else { 0.0 };
+    let top = top.min(cap(x, z).max(FLOOR + 0.4));
     Corner { x, z, top, ox, oz, wx, wz }
 }
 
@@ -303,7 +324,8 @@ fn build_face(e: &Env, a: &Corner, b: &Corner, n: (f32, f32), near: bool) -> Fac
                 m = add(m, V3::new(n.0 * bulge, (r01(jk, ek1 + ri as i32, 0x3C32) - 0.5) * 0.18, n.1 * bulge));
             } else if t >= 1.0 {
                 // A broken crown, not a ruled edge.
-                m.y += (r01(jk, ek1, 0x3C33) - 0.35) * 0.6;
+                m.y += (r01(jk, ek1, 0x3C33) - 0.5) * 0.4;
+                m.y = m.y.min(cap(m.x, m.z).max(FLOOR + 0.4));
             } else {
                 let fl = 0.08 + 0.22 * r01(jk, ek1, 0x3C34);
                 m.x += n.0 * fl;
@@ -417,6 +439,7 @@ pub(super) fn wall(e: &Env, t: &mut Mesh, gl: &mut Mesh, lx: i32, lz: i32, tl: T
         (c00.top + c10.top + c01.top + c11.top) * 0.25 + (r01(wx, wz, 0x3C70) - 0.3) * 0.5,
         (c00.z + c10.z + c01.z + c11.z) * 0.25,
     );
+    let mid = V3::new(mid.x, mid.y.min(cap(mid.x, mid.z).max(FLOOR + 0.4)), mid.z);
     let under = V3::new(mid.x, mid.y - 2.0, mid.z);
     for i in 0..4 {
         let (a, b) = (ring[i], ring[(i + 1) % 4]);
@@ -865,6 +888,38 @@ fn spire(e: &Env, t: &mut Mesh, foot: V3, tall: f32, rad: f32, col: [f32; 3], se
 mod tests {
     use crate::world::{Dimension, Tile, World};
 
+    /// A struck copper vein mid-swing and a worked-out silver one, to
+    /// `FISHCLI_DUMP/strike.ppm` and `spent.ppm` (crops round the player).
+    #[test]
+    #[ignore]
+    fn dump_strike() {
+        let mut w = World::new(0xDEAD_BEEF);
+        w.dim = Dimension::Mines;
+        let dir = std::env::var("FISHCLI_DUMP").unwrap_or_else(|_| "/tmp".into());
+        let (cw, ch) = (1500, 1000);
+        let shot = |name: &str, me: (i32, i32)| {
+            let c = crate::iso::render(&w, me, cw, ch, (1.0, 1.0, 1.0), 13.0, 40.0, crate::iso::Air::wind(0.3), Default::default());
+            let (x0, y0, ww, hh) = (cw / 2 - 200, ch / 2 - 170, 400, 260);
+            let mut out = format!("P6\n{ww} {hh}\n255\n").into_bytes();
+            for y in y0..y0 + hh {
+                for x in x0..x0 + ww {
+                    let i = ((y * cw + x) * 4) as usize;
+                    out.extend_from_slice(&c.px[i..i + 3]);
+                }
+            }
+            std::fs::write(format!("{dir}/{name}.ppm"), out).unwrap();
+        };
+        super::set_veins([(Dimension::Mines, 33, 17, 3u8, u64::MAX)].into_iter());
+        shot("spent", (34, 17));
+        super::set_veins(std::iter::empty());
+        shot("full", (34, 17));
+        super::strike(Dimension::Mines, 46, 39);
+        std::thread::sleep(std::time::Duration::from_millis(60));
+        shot("strike", (47, 39));
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        shot("strike2", (47, 39));
+    }
+
     /// Ore veins near `FISHCLI_AT=x,y` in the Mines, for aiming stills.
     #[test]
     #[ignore]
@@ -872,6 +927,10 @@ mod tests {
         let mut w = World::new(0xDEAD_BEEF);
         w.dim = Dimension::Mines;
         let at: Vec<i32> = std::env::var("FISHCLI_AT").unwrap_or_else(|_| "40,30".into()).split(',').map(|t| t.parse().unwrap()).collect();
+        for y in at[1] - 3..=at[1] + 3 {
+            let row: Vec<String> = (at[0] - 3..=at[0] + 3).map(|x| format!("{:?}", w.get(x, y)).chars().take(6).collect()).collect();
+            println!("{y}: {}", row.join(" "));
+        }
         for y in at[1] - 40..=at[1] + 40 {
             for x in at[0] - 40..=at[0] + 40 {
                 if w.get(x, y) == Tile::Stalagmite && (x - at[0]).abs() < 4 && (y - at[1]).abs() < 4 {
