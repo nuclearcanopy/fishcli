@@ -319,12 +319,14 @@ pub(super) fn draw(env: &Env, t: &mut Target) {
     if OFF.with(std::cell::Cell::get) {
         return;
     }
+    #[cfg(test)]
+    let t0 = std::time::Instant::now();
     env.plan();
     #[cfg(test)]
     GLOW_HITS.with(|h| h.set(0));
     SITES.with(|c| {
         let s = c.borrow();
-        let p = Pass { env, ph: env.phase as f32, tops: RefCell::new(HashMap::new()) };
+        let p = Pass { env, ph: env.phase as f32, tops: RefCell::new(HashMap::new()), feet: RefCell::new(HashMap::new()) };
         p.glow_worms(t, &s);
         p.fungi(t, &s);
         p.trickles(t, &s);
@@ -337,6 +339,8 @@ pub(super) fn draw(env: &Env, t: &mut Target) {
         p.faceless(t);
         p.air(t);
     });
+    #[cfg(test)]
+    PASS_US.with(|c| c.set(t0.elapsed().as_secs_f64() * 1e6));
 }
 
 struct Pass<'a> {
@@ -344,6 +348,7 @@ struct Pass<'a> {
     ph: f32,
     /// Face heights read off the frame, see `top`.
     tops: RefCell<HashMap<(i32, i32, bool), f32>>,
+    feet: RefCell<HashMap<(i32, i32, bool), f32>>,
 }
 
 /// A face's height when the frame cannot say: a man's and a half.
@@ -362,11 +367,32 @@ impl Pass<'_> {
             Face::S => (x0 + u, z0 + 1.0 + out),
             Face::E => (x0 + 1.0 + out, z0 + u),
         };
-        let (gx, gz) = match w.face {
-            Face::S => (fx, z0 + 1.4),
-            Face::E => (x0 + 1.4, fz),
+        V3::new(fx, self.foot(w) + y, fz)
+    }
+
+    /// Whether a tile can show on screen at all, by its middle at the
+    /// player's height with a generous margin for walls and wings.
+    fn seen(&self, t: &Target, wx: i32, wy: i32) -> bool {
+        let (x, z) = self.local(wx, wy);
+        let (sx, sy, _) = self.env.cam.project(V3::new(x + 0.5, 0.0, z + 0.5));
+        let m = 3.0 * TPX;
+        sx > -m && sy > -m && sx < t.w as f32 + m && sy < t.h as f32 + m
+    }
+
+    /// Floor height in front of a face, once per face per frame: the
+    /// ground sampler is the expensive call here.
+    fn foot(&self, w: OnWall) -> f32 {
+        let key = (w.wx, w.wy, w.face == Face::E);
+        if let Some(&g) = self.feet.borrow().get(&key) {
+            return g;
+        }
+        let (x0, z0) = self.local(w.wx, w.wy);
+        let g = match w.face {
+            Face::S => (self.env.ground)(x0 + 0.5, z0 + 1.4),
+            Face::E => (self.env.ground)(x0 + 1.4, z0 + 0.5),
         };
-        V3::new(fx, (self.env.ground)(gx, gz) + y, fz)
+        self.feet.borrow_mut().insert(key, g);
+        g
     }
 
     /// How high a face stands above the floor in front of it, read off
@@ -409,6 +435,9 @@ impl Pass<'_> {
     fn glow_worms(&self, t: &mut Target, s: &Sites) {
         let cam = self.env.cam;
         for &(w, damp) in &s.glow {
+            if !self.seen(t, w.wx, w.wy) {
+                continue;
+            }
             let n = (3.0 + 9.0 * damp) as u32;
             for k in 0..n {
                 let hk = |q: u32| Self::hq(w, 0x6100 + k * 7 + q);
@@ -442,6 +471,9 @@ impl Pass<'_> {
         let cam = self.env.cam;
         let l = self.light(0.25);
         for &(wx, wy) in &s.fungi {
+            if !self.seen(t, wx, wy) {
+                continue;
+            }
             let (x0, z0) = self.local(wx, wy);
             let hq = |q: u32| r01(wx, wy, 0x6200 + q);
             // Tucked against the wall the site was chosen beside.
@@ -491,6 +523,9 @@ impl Pass<'_> {
         let cam = self.env.cam;
         let l = self.light(0.35);
         for &w in &s.trickles {
+            if !self.seen(t, w.wx, w.wy) {
+                continue;
+            }
             let u = 0.2 + 0.6 * Self::hq(w, 0x6300);
             let steps = 22;
             for k in 0..steps {
@@ -518,6 +553,9 @@ impl Pass<'_> {
         let cam = self.env.cam;
         let l = self.light(0.3);
         for &(wx, wy) in &s.pools {
+            if !self.seen(t, wx, wy) {
+                continue;
+            }
             let (x0, z0) = self.local(wx, wy);
             let hq = |q: u32| r01(wx, wy, 0x6400 + q);
             if hq(0) < 0.4 {
@@ -565,6 +603,9 @@ impl Pass<'_> {
         let cam = self.env.cam;
         let l = self.light(0.35);
         for &w in &s.drips {
+            if !self.seen(t, w.wx, w.wy) {
+                continue;
+            }
             let per = 50.0 + 110.0 * Self::hq(w, 0x6500);
             let f = (self.ph / per + Self::hq(w, 0x6501)).fract() * per;
             let u = 0.15 + 0.7 * Self::hq(w, 0x6502);
@@ -609,6 +650,9 @@ impl Pass<'_> {
         let cam = self.env.cam;
         let l = self.light(0.3);
         for &(wx, wy) in &s.crickets {
+            if !self.seen(t, wx, wy) {
+                continue;
+            }
             let (x0, z0) = self.local(wx, wy);
             let hq = |q: u32| r01(wx, wy, 0x6600 + q);
             let beetle = hq(0) < 0.4;
@@ -673,6 +717,9 @@ impl Pass<'_> {
         FLUSH.with(|fl| {
             let mut fl = fl.borrow_mut();
             for &w in &s.roosts {
+                if !self.seen(t, w.wx, w.wy) {
+                    continue;
+                }
                 let wall = self.top(t, w);
                 let home = self.on_face(w, 0.5, wall * 0.9, 0.04);
                 let near = self.env.from_eye(home.x, home.z) < NEAR;
@@ -898,6 +945,8 @@ fn air_dir(ph: f32) -> (f32, f32) {
 
 #[cfg(test)]
 thread_local! {
+    /// How long the last pass took, microseconds.
+    pub(super) static PASS_US: std::cell::Cell<f64> = const { std::cell::Cell::new(0.0) };
     /// Glow-worms that found rock to sit on, last frame.
     pub(super) static GLOW_HITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// Leave the pass out, for before-and-after frames.
@@ -1028,23 +1077,39 @@ mod tests {
         assert!(n > 20, "faceless at {spot:?} drew {n} pixels");
     }
 
-    /// Frame cost of the pass: the same view with and without it.
+    /// Cost of the pass: its own time inside a frame (median of 30, the
+    /// tile window warm), and the whole frame with and without it.
     #[test]
     #[ignore]
     fn life_cost() {
         let w = mines();
         let a = first_adit(SEED);
-        let time = |off: bool| {
-            super::OFF.with(|o| o.set(off));
-            let _ = render(&w, a, 1600, 1000, (1.0, 1.0, 1.0), 13.0, 40.0, Air::wind(0.3), Marks::default());
-            let t0 = std::time::Instant::now();
+        let wet = (a.0 + 11, a.1 + 8);
+        for at in [a, wet] {
+            let mut pass = Vec::new();
+            let mut frames = [Vec::new(), Vec::new()];
             for i in 0..30 {
-                let _ = render(&w, a, 1600, 1000, (1.0, 1.0, 1.0), 13.0, 40.0 + i as f64, Air::wind(0.3), Marks::default());
+                for off in [false, true] {
+                    super::OFF.with(|o| o.set(off));
+                    let t0 = std::time::Instant::now();
+                    let _ = render(&w, at, 1600, 1000, (0.64, 0.57, 0.50), 13.0, 40.0 + i as f64, Air::wind(0.3), Marks::default());
+                    frames[off as usize].push(t0.elapsed().as_secs_f64() * 1000.0);
+                    if !off && i > 0 {
+                        pass.push(super::PASS_US.with(|c| c.get()));
+                    }
+                }
             }
-            t0.elapsed().as_secs_f64() * 1000.0 / 30.0
-        };
-        let (off, on, off2, on2) = (time(true), time(false), time(true), time(false));
-        println!("mines frame 1600x1000: without {:.2} ms, with {:.2} ms", (off + off2) / 2.0, (on + on2) / 2.0);
+            let med = |v: &mut Vec<f64>| {
+                v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+                v[v.len() / 2]
+            };
+            println!(
+                "at {at:?} 1600x1000: pass {:.0} us; frame with {:.2} ms, without {:.2} ms",
+                med(&mut pass),
+                med(&mut frames[0]),
+                med(&mut frames[1])
+            );
+        }
         super::OFF.with(|o| o.set(false));
     }
 
