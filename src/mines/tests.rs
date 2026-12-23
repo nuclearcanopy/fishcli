@@ -2,7 +2,7 @@ use super::*;
 use crate::world::{Dimension, World};
 use std::collections::{HashSet, VecDeque};
 
-const SEEDS: [u32; 4] = [0xDEAD_BEEF, 1, 0x5EED_0042, 987_654_321];
+const SEEDS: [u32; 8] = [0xDEAD_BEEF, 1, 0x5EED_0042, 987_654_321, 7, 0xC0FF_EE00, 31337, 20_241_223];
 
 fn mines(seed: u32) -> World {
     let mut w = World::new(seed);
@@ -57,7 +57,28 @@ fn hubs_exits_crypt_and_ore_are_all_reachable() {
                 if lane_at(x, y, seed) && t.walkable() {
                     assert!(reach.contains(&(x, y)), "seed {seed}: lane {x},{y} cut off");
                 }
-                assert!(!t.walkable() || reach.contains(&(x, y)), "seed {seed}: walkable {x},{y} {t:?} unreachable");
+                if t.walkable() && !reach.contains(&(x, y)) {
+                    for yy in y - 6..=y + 6 {
+                        let row: String = (x - 12..=x + 12)
+                            .map(|xx| match (w.get(xx, yy).walkable(), reach.contains(&(xx, yy))) {
+                                (true, true) => 'r',
+                                (true, false) => 'U',
+                                _ => match w.get(xx, yy) {
+                                    Tile::MineExit => 'E',
+                                    Tile::MineralWater => '~',
+                                    Tile::Rock => 'o',
+                                    Tile::Stalagmite => 'i',
+                                    Tile::OreRock => '*',
+                                    Tile::Curio => 'C',
+                                    _ => '#',
+                                },
+                            })
+                            .collect();
+                        let fe: String = (x - 12..=x + 12).map(|xx| format!("{:?}", feature_at(xx, yy, seed)).chars().next().unwrap()).collect();
+                        eprintln!("{row}  {fe}");
+                    }
+                    panic!("seed {seed}: walkable {x},{y} {t:?} unreachable");
+                }
                 let by = [(1, 0), (-1, 0), (0, 1), (0, -1)].iter().any(|(dx, dy)| reach.contains(&(x + dx, y + dy)));
                 if matches!(t, Tile::CaveWall | Tile::OreRock | Tile::Stalactite) && by {
                     margin += 1;

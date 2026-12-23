@@ -1053,7 +1053,7 @@ impl World {
         // blocked cell there can shut a door or a pier for good.
         if base.walkable()
             && !matches!(base, Tile::Path | Tile::Dock)
-            && !(self.dim == Dimension::Mines && crate::mines::lane_at(x, y, self.seed))
+            && (self.dim != Dimension::Mines || crate::mines::curio_room(x, y, self.seed))
             && curio_at(x, y, self.dim, self.seed).is_some()
             && (self.dim != Dimension::Surface || crate::roads::road_clear(x, y, self.seed) >= 2.8)
         {

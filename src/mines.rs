@@ -430,7 +430,7 @@ fn lay(w: &mut Win, p: &[(i32, i32)], f: Feature, wide: bool, rails: Option<(usi
         }
         // Now and then a gallery widens into a niche to one side: room
         // for a cart, a tool rack or a lamp.
-        if wide && i % 11 == 5 && i + 1 < p.len() && i > 0 {
+        if matches!(f, Feature::Gallery | Feature::Drift) && i % 11 == 5 && i + 1 < p.len() && i > 0 {
             let k = h(x, y, seed, 0x41B0_0010);
             if k % 2 == 0 {
                 let (dx, dy) = (p[i + 1].0 - p[i - 1].0, p[i + 1].1 - p[i - 1].1);
@@ -864,6 +864,15 @@ pub fn timber_at(x: i32, y: i32, seed: u32) -> Option<bool> {
 /// A centre line every route keeps clear (nothing may be placed on it).
 pub fn lane_at(x: i32, y: i32, seed: u32) -> bool {
     cell(x, y, seed).flags & F_LANE != 0
+}
+
+/// May a curio stand here? Only off the lanes in open rooms, with all
+/// eight neighbours open floor, so a curio can never seal a niche.
+pub fn curio_room(x: i32, y: i32, seed: u32) -> bool {
+    let c = cell(x, y, seed);
+    c.flags & F_LANE == 0
+        && matches!(c.feat, Feature::Cavern | Feature::Pool | Feature::Grotto | Feature::Camp | Feature::Junction)
+        && (-1..=1).all(|dy| (-1..=1).all(|dx| tile_at(x + dx, y + dy, seed).walkable()))
 }
 
 /// A wall cell facing a crystal grotto: its ore is a gem
