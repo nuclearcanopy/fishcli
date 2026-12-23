@@ -46,6 +46,8 @@ pub(crate) enum Item {
     Crate,
     Bones,
     Sledge,
+    /// Spare sleepers and a rail length, by the track. Free-standing.
+    Sleepers,
     /// The ladder up the shaft the player came down: the exit cell.
     ExitShaft,
 }
@@ -342,12 +344,19 @@ fn place(g: &Grid, x: i32, y: i32, seed: u32) -> Cell {
         }
     }
     let r = roll(x, y, seed, 0x17E);
+    // The camera looks from the south-east: a wall there hides the cell.
+    let seen = !wall(g.at(x, y + 1)) && !wall(g.at(x + 1, y)) && !wall(g.at(x + 1, y + 1));
+    // A dead end whose mouth faces the camera.
+    let pocket = wall(g.at(x, y - 1)) && wall(g.at(x - 1, y)) && (wall(g.at(x, y + 1)) != wall(g.at(x + 1, y)));
+    if t == Tile::Rock && !seen && !pocket {
+        return c;
+    }
     if t == Tile::Rock {
         let load = ore_of(x, y, seed) + 1;
         let backed = bare_wall(g.at(x, y - 1)) || bare_wall(g.at(x - 1, y));
         c.item = if c.rail != 0 {
             pick(r, &[(Cart { load }, 0.42), (Cart { load: 0 }, 0.22), (TippedCart { load }, 0.18), (BuriedCart, 0.18)])
-        } else if l.dead_end || [(0, -1), (1, 0), (0, 1), (-1, 0)].iter().filter(|(a, b)| wall(g.at(x + a, y + b))).count() >= 3 {
+        } else if pocket {
             pick(r, &[(BuriedCart, 0.55), (Crates, 0.25), (OrePile { ore: load - 1 }, 0.2)])
         } else if l.room {
             pick(
@@ -387,9 +396,12 @@ fn place(g: &Grid, x: i32, y: i32, seed: u32) -> Cell {
     }
     let wn = bare_wall(g.at(x, y - 1));
     let ww = bare_wall(g.at(x - 1, y));
-    if l.dead_end && r < 0.45 {
+    if l.dead_end && pocket && r < 0.45 {
         c.item = Some(Bones);
-        c.side = if wn { N } else { W };
+        c.side = N;
+        return c;
+    }
+    if !seen {
         return c;
     }
     if wn && ww && r < 0.30 {
@@ -398,11 +410,16 @@ fn place(g: &Grid, x: i32, y: i32, seed: u32) -> Cell {
         return c;
     }
     if !wn && !ww {
+        // Out in the open: only the platelayers' leavings by the track.
+        let by_track = [(0, -1), (1, 0), (0, 1), (-1, 0)].iter().any(|(a, b)| rail_mask(g, x + a, y + b, seed) != 0);
+        if by_track && r < 0.10 {
+            c.item = pick(roll(x, y, seed, 0x2B8), &[(Sleepers, 0.4), (Rope, 0.2), (Bucket, 0.2), (Sack, 0.2)]);
+        }
         return c;
     }
     c.side = if wn && (!ww || roll(x, y, seed, 0x51D) < 0.5) { N } else { W };
     // Busier near the track's ends and crossings, and in big rooms.
-    let mut busy = 0.07;
+    let mut busy = 0.10;
     'scan: for dy in -2..=2 {
         for dx in -2..=2 {
             let o = rail_mask(g, x + dx, y + dy, seed);
@@ -773,7 +790,7 @@ where
 
     fn m_rails(&self, t: &mut Mesh, c: &Cell) {
         let sleeper = jit(OLDWOOD, self.wx, self.wy, 0x500, 0.12);
-        let rail = [0.44, 0.42, 0.42];
+        let rail = [0.62, 0.60, 0.58];
         for ns in [false, true] {
             let (lo_b, hi_b) = if ns { (N, S) } else { (W, E) };
             if c.rail & (lo_b | hi_b) == 0 {
@@ -793,8 +810,8 @@ where
                     continue;
                 }
                 let y = gy(s, 0.0);
-                let (x0, z0) = m(s - 0.05, -0.27);
-                let (x1, z1) = m(s + 0.05, 0.27);
+                let (x0, z0) = m(s - 0.07, -0.28);
+                let (x1, z1) = m(s + 0.07, 0.28);
                 self.bx(t, [x0, y - 0.02, z0], [x1, y + 0.045, z1], sleeper);
             }
             for off in [-0.16f32, 0.16] {
@@ -803,8 +820,8 @@ where
                         continue;
                     }
                     let y = gy((p + q) * 0.5, off) + 0.045;
-                    let (x0, z0) = m(p, off - 0.028);
-                    let (x1, z1) = m(q, off + 0.028);
+                    let (x0, z0) = m(p, off - 0.035);
+                    let (x1, z1) = m(q, off + 0.035);
                     self.bx(t, [x0, y, z0], [x1, y + 0.05, z1], rail);
                 }
             }
@@ -1253,6 +1270,21 @@ where
         }
     }
 
+    fn m_sleepers(&self, t: &mut Mesh) {
+        let y = self.g(0.0, -0.1);
+        for layer in 0..2 {
+            for k in 0..3 {
+                let o = -0.20 + 0.20 * k as f32;
+                let (a, b) = if layer == 0 { ([o - 0.07, -0.38], [o + 0.07, 0.18]) } else { ([-0.30, o - 0.17], [0.30, o - 0.03]) };
+                let y0 = y + 0.09 * layer as f32;
+                self.bx(t, [a[0], y0, a[1]], [b[0], y0 + 0.09, b[1]], jit(OLDWOOD, self.wx + k, self.wy + layer, 0x8F0, 0.14));
+            }
+        }
+        for z in [-0.20f32, -0.04] {
+            self.bx(t, [-0.42, y + 0.18, z], [0.40, y + 0.24, z + 0.06], [0.48, 0.38, 0.32]);
+        }
+    }
+
     fn m_bones(&self, t: &mut Mesh) {
         let (x, z) = (-0.10 + 0.2 * self.r(0x8C1), -0.18 + 0.12 * self.r(0x8C2));
         let y = self.g(x, z);
@@ -1358,6 +1390,7 @@ where
         Barrel => s.m_barrel(t, &Fr::up([0.0, y, 0.0]), 0.0, -0.28, 0.46, 9),
         Crate => s.m_crate(t, &Fr::up([0.0, y, 0.0]), [0.0, 0.0, -0.26], 0.15, 7),
         Bones => s.m_bones(t),
+        Sleepers => s.m_sleepers(t),
     }
 }
 
@@ -1423,7 +1456,7 @@ mod tests {
                 kinds.insert(std::mem::discriminant(&i));
                 // Anything in the way stands only where the way was shut.
                 assert_eq!(i.blocks(), t == Tile::Rock, "{i:?} on {t:?} at {x},{y}");
-                if !i.blocks() && !matches!(i, Item::Bones | Item::Cobweb) {
+                if !i.blocks() && c.side != 0 && !matches!(i, Item::Bones | Item::Cobweb) {
                     let back = if c.side == N { w.get(x, y - 1) } else { w.get(x - 1, y) };
                     assert!(bare_wall(back), "{i:?} backs on {back:?}");
                 }
@@ -1439,9 +1472,9 @@ mod tests {
     fn mine_props_dump() {
         use std::io::Write;
         let w = world();
-        let cells = sweep(&w, -90, -90, 180);
+        let cells = sweep(&w, -250, -250, 500);
         let mut shots: Vec<(String, (i32, i32))> = Vec::new();
-        let names = ["Cart", "TippedCart", "BuriedCart", "Table", "Headframe", "Winze", "Platform", "ExitShaft", "Cobweb"];
+        let names = ["Cart", "Crates", "OrePile", "ToolRack", "Ladder", "Tools", "Sign", "Bones", "TippedCart", "BuriedCart", "Table", "Headframe", "Winze", "Platform", "ExitShaft", "Cobweb"];
         for name in names {
             if let Some(&(p, _)) = cells
                 .iter()
@@ -1454,9 +1487,11 @@ mod tests {
         if let Some(&(p, _)) = cells.iter().find(|(_, c)| c.switch) {
             shots.push(("switch".into(), p));
         }
-        let (wd, ht) = (480, 300);
+        let (wd, ht) = (720, 450);
         for (name, p) in shots {
             println!("{name} at {p:?}");
+            // Stand off the prop so the player does not cover it.
+            let p = (p.0 + 2, p.1 + 2);
             let c = render(&w, p, wd, ht, (1.0, 1.0, 1.0), 13.0, 40.0, Air::wind(0.0), Marks::default());
             let mut f = std::fs::File::create(format!("/tmp/fishcli-mprops-{name}.ppm")).unwrap();
             write!(f, "P6\n{wd} {ht}\n255\n").unwrap();
