@@ -521,7 +521,8 @@ fn halo(e: &Env, gl: &mut Mesh, c: V3, rad: f32, col: [f32; 3], alpha: f32) {
     }
     let (sx, sy, sd) = e.cam.project(c);
     let s = (e.cam.rx.x * e.cam.rx.x + e.cam.rx.z * e.cam.rx.z).sqrt();
-    let d = sd - 1.2;
+    // Just proud of the vein, so a figure in front still covers it.
+    let d = sd - 0.3;
     for ring in 0..3 {
         let r = rad * s * [1.0, 0.62, 0.32][ring];
         let a = alpha * [0.35, 0.45, 0.6][ring];
