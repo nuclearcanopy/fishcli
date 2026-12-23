@@ -29,6 +29,7 @@ mod keys;
 #[cfg(test)]
 mod menus_test;
 pub(crate) mod popup;
+pub(crate) mod preview;
 pub use indoors::{Frame as IndoorFrame, Press as IndoorPress};
 mod testlist;
 // test-jump hook: checklist jumps and debug commands.
@@ -7942,6 +7943,7 @@ impl App {
         };
         // Menus are popups over the live world: draw the world first.
         popup::reset();
+        preview::reset();
         self.pop.track(&self.scene);
         if self.popup_scene() {
             self.render_world_layer(frame);
@@ -9082,74 +9084,77 @@ fn render_quests(
 
 fn render_rod_shop(frame: &mut Frame, cursor: u32, owned: u32, equipped: u32, valu: u64) {
     use crate::rod::rods;
-    let area = popup::open(frame, 84, popup::tall(rods().len(), 2));
+    use ratatui::text::{Line, Span};
+    let area = popup::open(frame, 112, popup::tall(rods().len(), 3).min(34));
     let block = crate::theme::screen(
-        format!("rod shop  ·  {owned} owned  ·  #{equipped} equipped"),
+        format!("rod shop  ·  {owned} owned  ·  #{equipped} equipped  ·  {valu}$V"),
         "j/k browse  ·  enter buy  ·  e equip  ·  q close",
     );
     let inner = block.inner(area);
     frame.render_widget(block, area);
+    let (list, card) = preview::split(inner);
 
-    let visible = inner.height as usize;
+    let price_label = |tier: u32, p: u64| match tier {
+        201 => "1M$V + THE FISH".to_string(),
+        202 => "THE PANTHEON".to_string(),
+        _ => format!("{p}$V"),
+    };
+    let status = |tier: u32, price: u64| -> (&'static str, Color) {
+        if tier == equipped {
+            ("EQUIPPED", crate::theme::GREEN)
+        } else if tier <= owned {
+            ("OWNED", Color::Green)
+        } else if tier == owned + 1 && valu >= price {
+            ("BUY", crate::theme::GOLD)
+        } else if tier == owned + 1 {
+            ("SHORT", crate::theme::RED)
+        } else {
+            ("LOCKED", crate::theme::MUTE)
+        }
+    };
+    let name_w = (list.width as usize).saturating_sub(9 + 6 + 16).clamp(8, 30);
+    let mut lines: Vec<Line> = vec![Line::from(Span::styled(
+        format!(" {:<8} {:>4}  {:<name_w$} {:>14} ", "", "tier", "rod", "price"),
+        Style::default().fg(crate::theme::DIM).bg(crate::theme::BG_HEAD).add_modifier(Modifier::BOLD),
+    ))];
+    let visible = (list.height as usize).saturating_sub(1);
     let total = rods().len();
-    // center cursor in view
-    let start = (cursor as usize).saturating_sub(visible / 2);
-    let start = start.min(total.saturating_sub(visible));
-    let mut lines: Vec<ratatui::text::Line> = Vec::with_capacity(visible);
+    let start = popup::scroll_for(cursor as usize, total, visible);
     for i in start..(start + visible).min(total) {
         let rod = &rods()[i];
-        let tier = rod.tier;
-        let is_selected = tier == cursor + 1;
-        let is_owned = tier <= owned;
-        let is_equipped = tier == equipped;
-        let is_next = tier == owned + 1;
-        let prefix = if is_selected { "\u{258c} " } else { "  " };
-        let status = if is_equipped {
-            "[E]"
-        } else if is_owned {
-            "[OWN]"
-        } else if is_next {
-            if valu >= rod.price() {
-                "[BUY]"
-            } else {
-                "[$$$]"
-            }
-        } else {
-            "[LCK]"
-        };
-        let color = if is_equipped {
-            Color::LightGreen
-        } else if is_owned {
-            Color::Green
-        } else if is_next && valu >= rod.price() {
-            Color::LightYellow
-        } else if is_next {
-            Color::Red
-        } else {
-            crate::theme::MUTE
-        };
-        let style = if is_selected {
-            Style::default()
-                .fg(color)
-                .add_modifier(Modifier::BOLD)
-                .bg(crate::theme::BG_SEL)
-        } else {
-            Style::default().fg(color)
-        };
-        let price_label = if tier == 201 {
-            "1000000$V + THE FISH".to_string()
-        } else if tier == 202 {
-            "THE PANTHEON (Ish + Fsh + Fih + Fis)".to_string()
-        } else {
-            format!("{}$V", rod.price())
-        };
-        lines.push(ratatui::text::Line::from(vec![
-            ratatui::text::Span::styled(format!("{prefix}{status} "), style),
-            ratatui::text::Span::styled(format!("#{tier:>3} {:<28}", rod.name), style),
-            ratatui::text::Span::styled(price_label, Style::default().fg(Color::Yellow)),
+        let sel = rod.tier == cursor + 1;
+        let (tag, fg) = status(rod.tier, rod.price());
+        let row = crate::theme::row_style(i, sel);
+        let name: String = rod.name.chars().take(name_w).collect();
+        lines.push(Line::from(vec![
+            Span::styled(if sel { "\u{258c}" } else { " " }, row.fg(crate::theme::ACCENT)),
+            Span::styled(format!("{tag:<8} "), row.fg(fg).add_modifier(Modifier::BOLD)),
+            Span::styled(format!("#{:>3}  {name:<name_w$} ", rod.tier), if sel { row.add_modifier(Modifier::BOLD) } else { row }),
+            Span::styled(format!("{:>14} ", price_label(rod.tier, rod.price())), row.fg(crate::theme::GOLD)),
         ]));
     }
-    frame.render_widget(Paragraph::new(lines), inner);
+    frame.render_widget(Paragraph::new(lines), list);
+
+    if let (Some(c), Some(rod)) = (card, rods().get(cursor as usize)) {
+        let speed = |t: u32| 0.99f64.powi(t as i32) * 100.0;
+        let (tag, fg) = status(rod.tier, rod.price());
+        let mut body = vec![
+            preview::stat("status", tag, fg),
+            preview::stat("tier", format!("#{} of {}", rod.tier, total), crate::theme::TEXT),
+            preview::versus("fish pace", (speed(rod.tier) * 10.0).round() / 10.0, (speed(equipped) * 10.0).round() / 10.0, "%", false),
+            preview::versus("tier gap", rod.tier as f64, equipped as f64, "", true),
+            preview::stat("price", price_label(rod.tier, rod.price()), crate::theme::GOLD),
+        ];
+        if rod.tier == owned + 1 && rod.tier <= 200 {
+            let left = valu as i64 - rod.price() as i64;
+            body.push(preview::stat(
+                "after",
+                if left >= 0 { format!("{left}$V left") } else { format!("{}$V short", -left) },
+                if left >= 0 { crate::theme::TEXT } else { crate::theme::RED },
+            ));
+        }
+        preview::card(frame, c, &rod.name, Some(preview::rod(rod.tier)), body);
+    }
 }
 
 /// Render every active banner top-down, centered horizontally. Each
@@ -9561,13 +9566,30 @@ fn render_fishmonger(
         FishmongerStep::PickFish => listing.len().max(1) + 2,
         _ => 8,
     };
-    let area = popup::open(frame, 76, popup::tall(rows, 3));
+    let area = popup::open(frame, 108, popup::tall(rows, 3).max(22));
     let block = crate::theme::screen(
         format!("fishmonger  ·  {} types in the basket  ·  {}$V", listing.len(), valu),
         "q/esc back",
     );
     let inner = block.inner(area);
     frame.render_widget(block, area);
+    let (inner, card) = preview::split(inner);
+    let focus = match step {
+        FishmongerStep::PickFish => listing.get(cursor),
+        FishmongerStep::PickQuantity { picked, .. }
+        | FishmongerStep::EnterQuantity { picked, .. }
+        | FishmongerStep::Confirm { picked, .. } => listing.iter().find(|(n, _, _)| n == picked),
+    };
+    if let (Some(c), Some((name, price, count))) = (card, focus) {
+        let total: u64 = listing.iter().map(|(_, p, n)| p * n).sum();
+        let body = vec![
+            preview::stat("each", format!("{price}$V"), crate::theme::GOLD),
+            preview::stat("in basket", format!("x{count}"), crate::theme::TEXT),
+            preview::stat("lot", format!("{}$V", price * count), crate::theme::GOLD),
+            preview::stat("share", format!("{:.0}% of basket", (price * count) as f64 * 100.0 / total.max(1) as f64), crate::theme::DIM),
+        ];
+        preview::card(frame, c, name, Some(preview::fish(name, *price >= 500)), body);
+    }
     match step {
         FishmongerStep::PickFish => {
             let mut lines: Vec<ratatui::text::Line> = Vec::new();
@@ -9587,15 +9609,13 @@ fn render_fishmonger(
                     } else {
                         Style::default().fg(crate::theme::TEXT)
                     };
+                    let row = crate::theme::row_style(i, i == cursor);
+                    let name_w = (inner.width as usize).saturating_sub(2 + 7 + 12).clamp(8, 32);
+                    let name: String = name.chars().take(name_w).collect();
                     lines.push(ratatui::text::Line::from(vec![
-                        ratatui::text::Span::styled(
-                            format!("{prefix}{name:<32} x{count:<5}"),
-                            style,
-                        ),
-                        ratatui::text::Span::styled(
-                            format!("{}$V each", price),
-                            Style::default().fg(Color::Yellow),
-                        ),
+                        ratatui::text::Span::styled(prefix, row.fg(crate::theme::ACCENT)),
+                        ratatui::text::Span::styled(format!("{name:<name_w$} x{count:<5}"), if i == cursor { style } else { row }),
+                        ratatui::text::Span::styled(format!("{:>11} ", format!("{price}$V")), row.fg(crate::theme::GOLD)),
                     ]));
                 }
                 lines.push(ratatui::text::Line::from(""));
@@ -11359,64 +11379,73 @@ fn render_bait_shop(
     stock: &crate::bait::BaitStock,
     valu: u64,
 ) {
-    use ratatui::widgets::Paragraph;
-    let area = popup::open(frame, 100, popup::tall(rows.len() + 3, 2));
-    let title = format!(
-        " {}  j/k pick  enter buy  e equip  u unequip  q close  |  {} valu ",
-        who.unwrap_or("bait"),
-        valu
+    use crate::theme;
+    use ratatui::text::{Line, Span};
+    let area = popup::open(frame, 112, popup::tall(rows.len() + 1, 3).max(24));
+    let active = stock.active.as_deref().and_then(crate::bait::def_by_id);
+    let block = theme::screen(
+        format!(
+            "{}  ·  active: {}  ·  {valu}$V",
+            who.unwrap_or("bait shop"),
+            active.map(|d| d.name.as_str()).unwrap_or("none")
+        ),
+        "j/k pick  ·  enter buy  ·  e equip  ·  u unequip  ·  q close",
     );
-    let block = crate::theme::panel(title);
     let inner = block.inner(area);
     frame.render_widget(block, area);
-    let mut lines: Vec<ratatui::text::Line> = Vec::new();
-    let active_label = stock
-        .active
-        .as_deref()
-        .and_then(crate::bait::def_by_id)
-        .map(|d| d.name.as_str())
-        .unwrap_or("(none)");
-    lines.push(ratatui::text::Line::from(ratatui::text::Span::styled(
-        format!("  Active: {}", active_label),
-        Style::default().fg(Color::LightGreen),
-    )));
-    lines.push(ratatui::text::Line::from(""));
-    for (i, &(d, price)) in rows.iter().enumerate() {
+    let (list, card) = preview::split(inner);
+    let name_w = (list.width as usize).saturating_sub(2 + 7 + 6 + 10 + 2).clamp(8, 24);
+    let eff_w = (list.width as usize).saturating_sub(2 + 7 + name_w + 6 + 10 + 1);
+    let mut lines: Vec<Line> = vec![Line::from(Span::styled(
+        format!("  {:<7}{:<name_w$} {:>5} {:>9} {:<eff_w$}", "", "bait", "own", "price", " effect"),
+        Style::default().fg(theme::DIM).bg(theme::BG_HEAD).add_modifier(Modifier::BOLD),
+    ))];
+    let visible = (list.height as usize).saturating_sub(1);
+    let start = popup::scroll_for(cursor, rows.len(), visible);
+    for (i, &(d, price)) in rows.iter().enumerate().skip(start).take(visible) {
+        let sel = i == cursor;
+        let row = theme::row_style(i, sel);
         let owned = stock.count(&d.id);
-        let selected = i == cursor;
-        let prefix = if selected { "\u{258c} " } else { "  " };
-        let style = if selected {
-            crate::theme::sel_row()
+        let is_active = stock.active.as_deref() == Some(d.id.as_str());
+        let (tag, fg) = if is_active {
+            ("ACTIVE", theme::GREEN)
+        } else if price.is_some_and(|p| p > valu) {
+            ("SHORT", theme::RED)
+        } else if price.is_none() {
+            ("WILD", theme::MAGENTA)
         } else {
-            Style::default().fg(crate::theme::TEXT)
+            ("", theme::TEXT)
         };
-        let cost_label = match price {
-            None => "wild".to_string(),
-            Some(c) => format!("{c}$V"),
-        };
-        let line = format!(
-            "{prefix}{} - {}  (own {}) +{:.0}% {}",
-            d.name,
-            cost_label,
-            owned,
-            d.magnitude * 100.0,
-            d.effect
-        );
-        lines.push(ratatui::text::Line::from(ratatui::text::Span::styled(
-            line, style,
-        )));
-        if selected {
-            lines.push(ratatui::text::Line::from(ratatui::text::Span::styled(
-                format!("    {}", d.description),
-                Style::default().fg(crate::theme::MUTE),
-            )));
-        }
+        let name: String = d.name.chars().take(name_w).collect();
+        let eff: String = format!(" +{:.0}% {}", d.magnitude * 100.0, d.effect.replace('_', " ")).chars().take(eff_w).collect();
+        lines.push(Line::from(vec![
+            Span::styled(if sel { "\u{258c} " } else { "  " }, row.fg(theme::ACCENT)),
+            Span::styled(format!("{tag:<7}"), row.fg(fg).add_modifier(Modifier::BOLD)),
+            Span::styled(format!("{name:<name_w$} {owned:>5} "), if sel { row.add_modifier(Modifier::BOLD) } else { row }),
+            Span::styled(format!("{:>9}", price.map(|c| format!("{c}$V")).unwrap_or_else(|| "-".into())), row.fg(theme::GOLD)),
+            Span::styled(format!("{eff:<eff_w$}"), row.fg(theme::DIM)),
+        ]));
     }
-    let top = popup::scroll_for(cursor + 2, lines.len(), inner.height as usize) as u16;
-    frame.render_widget(
-        Paragraph::new(lines).wrap(ratatui::widgets::Wrap { trim: false }).scroll((top, 0)),
-        inner,
-    );
+    if rows.is_empty() {
+        lines.push(Line::from(Span::styled("  Nothing for sale.", Style::default().fg(theme::MUTE))));
+    }
+    frame.render_widget(Paragraph::new(lines), list);
+
+    if let (Some(c), Some(&(d, price))) = (card, rows.get(cursor)) {
+        let pct = |m: f32| (m as f64 * 100.0).round();
+        let was = active.filter(|a| a.effect == d.effect).map(|a| pct(a.magnitude)).unwrap_or(0.0);
+        let mut body = vec![
+            preview::versus(&d.effect.replace('_', " "), pct(d.magnitude), was, "%", true),
+            preview::stat("owned", format!("{}", stock.count(&d.id)), theme::TEXT),
+            preview::stat("price", price.map(|p| format!("{p}$V each")).unwrap_or_else(|| "not sold".into()), theme::GOLD),
+        ];
+        if d.bite_speed > 0.0 {
+            body.push(preview::stat("bite", format!("-{:.0}% wait", d.bite_speed * 100.0), theme::GREEN));
+        }
+        body.push(Line::from(""));
+        body.extend(preview::blurb(&d.description, c.width.saturating_sub(2), 3));
+        preview::card(frame, c, &d.name, Some(preview::bait(&d.id)), body);
+    }
 }
 
 fn render_tackle_shop(
@@ -11427,89 +11456,77 @@ fn render_tackle_shop(
     valu: u64,
 ) {
     use crate::tackle::Slot;
-    use ratatui::widgets::Paragraph;
+    use crate::theme;
+    use ratatui::text::{Line, Span};
     let slot = Slot::ALL[slot_idx % Slot::ALL.len()];
-    let area = popup::open(frame, 100, popup::tall(crate::tackle::defs_for_slot(slot).len() + 3, 2));
+    let defs = crate::tackle::defs_for_slot(slot);
+    let area = popup::open(frame, 112, popup::tall(defs.len() + 3, 3).max(24));
     let owned = equipped.tier(slot);
-    let title = format!(
-        " tackle  ({})  h/l slot  j/k pick  enter buy  q close  |  {} valu ",
-        slot.label(),
-        valu
+    let block = theme::screen(
+        format!("tackle  ·  {}  ·  T{owned} worn  ·  {valu}$V", slot.label()),
+        "h/l slot  ·  j/k pick  ·  enter buy  ·  q close",
     );
-    let block = crate::theme::panel(title);
     let inner = block.inner(area);
     frame.render_widget(block, area);
-    let mut lines: Vec<ratatui::text::Line> = Vec::new();
-    // Tab bar
-    let mut tab_spans: Vec<ratatui::text::Span> = Vec::new();
+    let (list, card) = preview::split(inner);
+    let mut tabs: Vec<Span> = vec![Span::raw(" ")];
     for (i, s) in Slot::ALL.iter().enumerate() {
-        let active = i == slot_idx;
-        let style = if active {
-            Style::default()
-                .fg(Color::Yellow)
-                .add_modifier(Modifier::BOLD | Modifier::REVERSED)
-        } else {
-            Style::default().fg(crate::theme::MUTE)
-        };
-        tab_spans.push(ratatui::text::Span::styled(
-            format!(" {} ", s.label()),
-            style,
-        ));
-        tab_spans.push(ratatui::text::Span::raw(" "));
+        let st = if i == slot_idx { theme::tab_active() } else { Style::default().fg(theme::MUTE) };
+        tabs.push(Span::styled(format!(" {} ", s.label()), st));
+        tabs.push(Span::raw(" "));
     }
-    lines.push(ratatui::text::Line::from(tab_spans));
-    lines.push(ratatui::text::Line::from(""));
+    let name_w = (list.width as usize).saturating_sub(2 + 8 + 4 + 11 + 2).clamp(8, 26);
+    let eff_w = (list.width as usize).saturating_sub(2 + 8 + 4 + name_w + 11 + 1);
+    let mut lines: Vec<Line> = vec![
+        Line::from(tabs),
+        Line::from(""),
+        Line::from(Span::styled(
+            format!("  {:<8}{:<4}{:<name_w$} {:>10} {:<eff_w$}", "", "tier", "piece", "price", " effect"),
+            Style::default().fg(theme::DIM).bg(theme::BG_HEAD).add_modifier(Modifier::BOLD),
+        )),
+    ];
+    let visible = (list.height as usize).saturating_sub(3);
+    let start = popup::scroll_for(cursor, defs.len(), visible);
+    for (i, d) in defs.iter().enumerate().skip(start).take(visible) {
+        let sel = i == cursor;
+        let row = theme::row_style(i, sel);
+        let (tag, fg) = if d.tier <= owned {
+            ("OWNED", theme::GREEN)
+        } else if d.tier == owned + 1 && d.cost <= valu {
+            ("BUY", theme::GOLD)
+        } else if d.tier == owned + 1 {
+            ("SHORT", theme::RED)
+        } else {
+            ("LOCKED", theme::MUTE)
+        };
+        let name: String = d.name.chars().take(name_w).collect();
+        let eff: String = format!(" +{:.0}% {}", d.magnitude * 100.0, d.effect.replace('_', " ")).chars().take(eff_w).collect();
+        lines.push(Line::from(vec![
+            Span::styled(if sel { "\u{258c} " } else { "  " }, row.fg(theme::ACCENT)),
+            Span::styled(format!("{tag:<8}"), row.fg(fg).add_modifier(Modifier::BOLD)),
+            Span::styled(format!("T{:<3}{name:<name_w$} ", d.tier), if sel { row.add_modifier(Modifier::BOLD) } else { row }),
+            Span::styled(format!("{:>10}", format!("{}$V", d.cost)), row.fg(theme::GOLD)),
+            Span::styled(format!("{eff:<eff_w$}"), row.fg(theme::DIM)),
+        ]));
+    }
+    frame.render_widget(Paragraph::new(lines), list);
 
-    let defs = crate::tackle::defs_for_slot(slot);
-    for (i, d) in defs.iter().enumerate() {
-        let selected = i == cursor;
-        let prefix = if selected { "\u{258c} " } else { "  " };
-        let status = if d.tier <= owned {
-            "[OWNED]"
-        } else if d.tier == owned + 1 {
-            "[next]"
-        } else {
-            "[locked]"
-        };
-        let color = if d.tier <= owned {
-            Color::Green
-        } else if d.tier == owned + 1 {
-            Color::White
-        } else {
-            crate::theme::MUTE
-        };
-        let style = if selected {
-            Style::default()
-                .fg(color)
-                .bg(crate::theme::BG_SEL)
-                .add_modifier(Modifier::BOLD)
-        } else {
-            Style::default().fg(color)
-        };
-        let line = format!(
-            "{prefix}T{} {} {} - {}$V  (+{:.0}% {})",
-            d.tier,
-            d.name,
-            status,
-            d.cost,
-            d.magnitude * 100.0,
-            d.effect
-        );
-        lines.push(ratatui::text::Line::from(ratatui::text::Span::styled(
-            line, style,
-        )));
-        if selected {
-            lines.push(ratatui::text::Line::from(ratatui::text::Span::styled(
-                format!("    {}", d.description),
-                Style::default().fg(crate::theme::MUTE),
-            )));
+    if let (Some(c), Some(d)) = (card, defs.get(cursor)) {
+        let pct = |m: f32| (m as f64 * 100.0).round();
+        let worn = defs.iter().find(|w| w.tier == owned);
+        let was = worn.filter(|w| w.effect == d.effect).map(|w| pct(w.magnitude)).unwrap_or(0.0);
+        let mut body = vec![
+            preview::versus(&d.effect.replace('_', " "), pct(d.magnitude), was, "%", true),
+            preview::versus("tier", d.tier as f64, owned as f64, "", true),
+            preview::stat("price", format!("{}$V", d.cost), theme::GOLD),
+        ];
+        if !d.set.is_empty() {
+            body.push(preview::stat("set", d.set.clone(), theme::MAGENTA));
         }
+        body.push(Line::from(""));
+        body.extend(preview::blurb(&d.description, c.width.saturating_sub(2), 3));
+        preview::card(frame, c, &d.name, Some(preview::tackle(slot, d.tier)), body);
     }
-    let top = popup::scroll_for(cursor + 2, lines.len(), inner.height as usize) as u16;
-    frame.render_widget(
-        Paragraph::new(lines).wrap(ratatui::widgets::Wrap { trim: false }).scroll((top, 0)),
-        inner,
-    );
 }
 
 fn render_mining(frame: &mut Frame, m: &crate::mining::Mining) {
