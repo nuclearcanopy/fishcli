@@ -24,7 +24,7 @@ fn farm_huts_are_furnished_walkable_and_slept_in_at_night() {
             assert!(by, "{:?} at {:?} in the farm hut at {:?} cannot be reached", it.kind, (it.x, it.y), b.door);
         }
         let has = |k: Furn| p.items.iter().any(|i| i.kind == k);
-        for k in [Furn::Bed, Furn::Table, Furn::CatBasket, Furn::Tools, Furn::Sacks] {
+        for k in [Furn::Bed, Furn::Table, Furn::CatBasket, Furn::FarmTools, Furn::Sacks] {
             assert!(has(k), "farm hut at {:?} has no {k:?}", b.door);
         }
         assert!(has(Furn::Hearth) || has(Furn::Stove), "farm hut at {:?} has no fire", b.door);
