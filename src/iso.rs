@@ -11963,6 +11963,12 @@ pub fn render_into(
         if surfy > 0.05 && foam {
             let s = surf(fx, fz, sd);
             let (w, shoal, strength) = (s.h, s.shoal, s.strength);
+            // Dry side of the waterline (`shore` clamps there to 0): only
+            // a crest near its peak runs up as swash, else crests sweeping
+            // the swell axis drew foam across the sand.
+            let dry = (0.5 - sd).max(0.0);
+            let reach = 0.45 * w * w * w * strength.min(1.0);
+            let swash = if dry > 0.0 { smoothab(reach + 1e-3, reach * 0.4, dry) } else { 1.0 };
             // Only where the wave is actually breaking. `hh` already
             // carries the swell, so these ride up and down on the real
             // crest rather than floating at mean sea level. A vortex arm
@@ -11970,7 +11976,8 @@ pub fn render_into(
             // term rather than adding to it.
             let arm = ((w - 0.52) * 2.4).clamp(0.0, 1.0);
             let amp = (surfy * w * w * smoothab(0.25, 0.75, shoal) * strength.min(1.2))
-                .max(surfy * arm * s.swirl * 0.8);
+                .max(surfy * arm * s.swirl * 0.8)
+                * swash;
             if amp > 0.26 {
                 let rad = sstep * (0.28 + 0.38 * r01(wxk, wyk, 0x1B1));
                 let lift = 0.020 + 0.075 * amp;
