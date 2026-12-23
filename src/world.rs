@@ -1053,6 +1053,7 @@ impl World {
         // blocked cell there can shut a door or a pier for good.
         if base.walkable()
             && !matches!(base, Tile::Path | Tile::Dock)
+            && !(self.dim == Dimension::Mines && crate::mines::lane_at(x, y, self.seed))
             && curio_at(x, y, self.dim, self.seed).is_some()
             && (self.dim != Dimension::Surface || crate::roads::road_clear(x, y, self.seed) >= 2.8)
         {
@@ -1207,8 +1208,7 @@ impl World {
         Tile::Grass
     }
 
-    /// Subterranean cave layer. Carved out by domain-warped noise: open cave
-    /// floor where the noise is above a threshold, solid rock otherwise.
+    /// Subterranean cave layer: the planned mine in `crate::mines`.
     /// Mine exits sit at the same (x, y) as the corresponding surface entrance.
     fn mines_get(&self, x: i32, y: i32) -> Tile {
         // The Crypt occupies a small area around (0, 0) in the mines.
@@ -1220,64 +1220,8 @@ impl World {
         if is_mine_entrance_anchor(x, y, self.seed) || is_lakebed_entrance_anchor(x, y, self.seed) {
             return Tile::MineExit;
         }
-        // Carve a safe 3x3 pocket of CaveFloor around every exit so the
-        // player isn't immediately walled in when they drop down.
-        for dx in -1..=1i32 {
-            for dy in -1..=1i32 {
-                if dx == 0 && dy == 0 {
-                    continue;
-                }
-                let ax = x + dx;
-                let ay = y + dy;
-                if is_mine_entrance_anchor(ax, ay, self.seed)
-                    || is_lakebed_entrance_anchor(ax, ay, self.seed)
-                {
-                    return Tile::CaveFloor;
-                }
-            }
-        }
-        // Lakebed cave zone: mostly mineral water with the very occasional
-        // stone island. No ores in the water · they only live on wall margins.
-        if lakebed_region(x, y, self.seed) {
-            let r = hash2(x, y, self.seed.wrapping_add(0x1A4E_BED0)) % 1000;
-            if r < 20 {
-                return Tile::Stalagmite;
-            }
-            if r < 35 {
-                return Tile::Rock;
-            }
-            return Tile::MineralWater;
-        }
-        let open = cave_open_at(x, y, self.seed);
-        let r = hash2(x, y, self.seed.wrapping_add(0xCAFE_C0DE)) % 1000;
-        if !open {
-            // Ores ONLY on wall cells that touch an open neighbor · i.e.
-            // the very borders of wall masses. Walls deep inside a mass
-            // never produce ore (and render invisible elsewhere).
-            if r < 80 && is_mines_wall_margin(x, y, self.seed) {
-                return Tile::OreRock;
-            }
-            if r < 55 {
-                return Tile::Stalactite;
-            }
-            return Tile::CaveWall;
-        }
-        // Small underground pools · check FIRST so we don't sprinkle
-        // stalagmites and rocks in the water.
-        if mineral_pool_at(x, y, self.seed) {
-            return Tile::MineralWater;
-        }
-        // open floor: scattered decoration (now only on dry cave floor)
-        if r < 10 {
-            return Tile::Stalagmite;
-        }
-        if r < 25 {
-            return Tile::Rock;
-        }
-        if r < 40 {
-            return Tile::Pebble;
-        }
-        Tile::CaveFloor
+        // Tunnels, caverns, pools, the lakebed: the planned mine.
+        crate::mines::tile_at(x, y, self.seed)
     }
 
     /// Atlantis: the wet plane. Open deep water everywhere, with patches of
