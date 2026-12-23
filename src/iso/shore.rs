@@ -1087,7 +1087,10 @@ mod tests {
                 let edge = Pt { sd: -1e-3, ..p };
                 assert!(rise(&edge) > 0.3, "ramp at a river bank: rise {}", rise(&edge));
                 assert!(land_h(&edge, 0.58) - p.lvl > 0.15, "bank face too low");
-                assert!(rise(&Pt { sd: -0.1, ..p }) < 0.97, "bank top is a knife edge");
+                // Masonry, roads and decks keep a sheer drop.
+                if p.lip < 0.9 {
+                    assert!(rise(&Pt { sd: -0.1, ..p }) < 0.97, "bank top is a knife edge");
+                }
                 assert!(rise(&Pt { sd: -1.5, ..p }) > 0.97, "bank never reaches the land");
             }
         }
