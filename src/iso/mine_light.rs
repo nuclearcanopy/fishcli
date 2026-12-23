@@ -596,7 +596,8 @@ mod tests {
     }
 
     /// ASCII plan of the fixtures round `FISHCLI_AT=x,y`: `T` torch, `L`
-    /// lantern, `=` rail, `+` timber set, `#` wall, `~` water.
+    /// lantern, `B`/`b` blocking/visual prop, `=` rail, `+` timber set,
+    /// `#` wall, `~` water.
     #[test]
     #[ignore]
     fn dump_fixtures() {
@@ -610,6 +611,7 @@ mod tests {
                     Some(Fixture::Lantern) => 'L',
                     Some(Fixture::Torch { .. }) => 'T',
                     None if (x, y) == (at[0], at[1]) => '@',
+                    None if let Some(i) = super::super::mine_props::cell_at(&w, x, y).and_then(|c| c.item) => if i.blocks() { 'B' } else { 'b' },
                     None if crate::mines::rail_at(x, y, w.seed).is_some() => '=',
                     None if crate::mines::timber_at(x, y, w.seed).is_some() => '+',
                     None => match w.get(x, y) {

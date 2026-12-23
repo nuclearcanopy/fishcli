@@ -405,7 +405,18 @@ fn place(g: &Grid, x: i32, y: i32, seed: u32) -> Cell {
         }
         let backed = bare_wall(g.at(x, y - 1)) || bare_wall(g.at(x - 1, y));
         c.item = match l.feat {
-            Feature::Camp => pick(r, &[(Table, 0.34), (Crates, 0.18), (Barrels, 0.18), (ToolRack, 0.12), (Wheelbarrow, 0.10), (OrePile { ore: load - 1 }, 0.08)]),
+            Feature::Camp => {
+                // The kit's set places first, then whatever else by hash.
+                let k = mines::hubs_near(x, y, 4, seed)
+                    .into_iter()
+                    .filter(|h| h.kind == mines::HubKind::Camp)
+                    .find_map(|h| mines::CAMP_KIT.iter().position(|&(dx, dy)| (h.x + dx, h.y + dy) == (x, y)));
+                match k {
+                    Some(0) => Some(Table),
+                    Some(1) => Some(ToolRack),
+                    _ => pick(r, &[(Crates, 0.3), (Barrels, 0.3), (Wheelbarrow, 0.2), (OrePile { ore: load - 1 }, 0.2)]),
+                }
+            }
             // Mostly rubble; now and then what it fell on.
             Feature::Collapse => pick(r, &[(BuriedCart, 0.10), (TippedCart { load }, 0.05)]),
             _ if pocket => pick(r, &[(BuriedCart, 0.30), (Crates, 0.15), (OrePile { ore: load - 1 }, 0.15)]),

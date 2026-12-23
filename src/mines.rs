@@ -95,6 +95,12 @@ const F_FACE: u8 = 16;
 /// Middle of a niche on a railed gallery's north or west side: a cart
 /// stands there on a spur (blocking; props lay the spur).
 const F_SIDING: u8 = 32;
+/// A camp's kit stands here (blocking; `CAMP_KIT`).
+const F_KIT: u8 = 64;
+
+/// Where a camp's kit stands, off its hub centre: the table first, then
+/// a tool rack and stores (`mine_props` dresses them).
+pub const CAMP_KIT: [(i32, i32); 3] = [(-2, -2), (2, -2), (2, 1)];
 
 #[derive(Clone, Copy)]
 struct Cell {
@@ -555,6 +561,14 @@ fn build(rx: i32, ry: i32, seed: u32) -> Region {
     for &(ox, oy) in &owners {
         carve_hub(&mut w, &hub(ox, oy, seed), seed);
     }
+    for &(ox, oy) in &owners {
+        let hb = hub(ox, oy, seed);
+        if hb.kind == HubKind::Camp {
+            for (dx, dy) in CAMP_KIT {
+                w.flag(hb.x + dx, hb.y + dy, F_KIT);
+            }
+        }
+    }
     // Drifts before links, so a drift keeps its own feature.
     for &(ox, oy) in &owners {
         let hb = hub(ox, oy, seed);
@@ -654,8 +668,8 @@ fn finish(w: &mut Win, seed: u32) {
         let k = h(x, y, seed, 0x41B0_000D) % 100;
         let chance = match c.feat {
             Feature::Cavern | Feature::Pool => 7,
-            // The camp's kit: table, crates, barrels (`mine_props`).
-            Feature::Camp => 16,
+            // More of the camp's kit: crates, barrels (`mine_props`).
+            Feature::Camp => 8,
             Feature::Grotto => 12,
             Feature::Lake => 3,
             _ => 0,
@@ -691,6 +705,15 @@ fn finish(w: &mut Win, seed: u32) {
         if ok((0, -1)) || ok((-1, 0)) {
             block[i] = true;
         }
+    }
+    // The camp's kit, where its whole ring is open camp floor.
+    for i in 0..n {
+        let (x, y) = xy(i);
+        let c = w.c[i];
+        if c.flags & F_KIT == 0 || c.flags & (F_LANE | F_WATER) != 0 || c.feat != Feature::Camp {
+            continue;
+        }
+        block[i] = (-1..=1).all(|dy| (-1..=1).all(|dx| w.get(x + dx, y + dy).is_some_and(|o| o.feat == Feature::Camp && o.flags & F_WATER == 0)));
     }
     for i in 0..n {
         let (x, y) = xy(i);
