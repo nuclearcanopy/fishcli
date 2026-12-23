@@ -16,9 +16,16 @@
 
 ## Picture (`src/mine_action_art.rs`)
 - Kitty panel (`kitty::request_panel`) over the popup's left part; text side panel on the right.
-- Rock: relief over the face plane, static half cached per (size, seed, gem); per frame adds pits
-  (broken chunk cells), crack strokes, exposed ore, then normals and lighting (lantern, cold rim,
-  impact flash, nugget glow), filmic LUT. Pickaxe, chunks, chips, nugget: z-buffered triangles.
+- Rock: dome smooth-min'd with ~18 fracture planes of varying depth, strata bands, 3 soft
+  fbm-warped seams and grain noise (no voronoi cells). Blows leave noisy crater pits and cracks
+  only where they land.
+- Two layers: the static rock + background (per size, seed, gem; `Base`) and the lit HDR rock
+  layer per vein state (`LayerKey`: landed blow count) are baked on `bake_pool()` (own rayon
+  pool, half the cores) so the frame never queues behind a bake. Until a layer lands the frame
+  shows the last layer of the same rock (or black, first open). `settle()` bakes inline (tests).
+- Per frame: copy the layer (shake offset, lantern flicker), `relight()` approximates flash and
+  nugget glow on the baked colour, then z-buffered triangles (pick, chunks, chips, nugget),
+  sparks, gauge, vignette + filmic LUT. Triangles rasterize per-row clipped spans.
 - Particles are pure functions of the blow list and tick: no state to save.
 
 ## Checks
@@ -26,11 +33,8 @@
 - Still: `FISHCLI_MINE_STILL=/tmp/m.png FISHCLI_MINE_AT=mid|idle|impact|cracked|pop FISHCLI_MINE_ORE=gold cargo test mining_still -- --ignored --nocapture` (prints frame cost).
 
 ## Cost (measured)
-- Method: `mining_still` in a release test build (LTO off, 16 CGUs), 150x49 terminal at 10x21 px
-  cells, panel 750x672 px; best of 20 draws with rayon and best of 5 on a 1-thread pool; phase times
-  in `mine_action_art::PROF`. Host was 8 cores at load average ~30 (parallel agent builds), so
-  these are upper bounds: ~65-160 ms per frame, ~70-150 ms on one thread; the trivial tonemap pass
-  alone read 17-85 ms. Not measured on an idle machine.
-- The static base (relief, steady light) is rebuilt per vein seed: 0.5-1 s on that loaded host.
-- Cheap paths: steady-lit pixels reuse `Base::lit` times flicker; the handle is Gouraud; ghosts
-  are flat. Main per-frame costs: pass 2 (damaged/ore pixels), tonemap, the pick near the camera.
+- Method: `mining_still` in a release test build (LTO off, 16 CGUs), panel 750x672 px; first
+  draw, worker bake time, best of 20 cached frames, best of 5 on a 1-thread pool; phases in
+  `PROF`. Host: 8 cores shared with parallel agent builds; load average logged per run.
+- See the latest numbers in the commit message that last touched this file; they are upper
+  bounds on a loaded host, not idle-machine figures.
