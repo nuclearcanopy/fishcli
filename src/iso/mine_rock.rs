@@ -188,12 +188,22 @@ fn corner(e: &Env, cx: i32, cz: i32) -> Corner {
     let z = cz as f32 + sz * k + (r01(wx, wz, 0x3C02) - 0.5) * jit;
     let l = (sx * sx + sz * sz).sqrt();
     let (ox, oz) = if (1..=3).contains(&n) && l > 1e-3 { (-sx / l, -sz / l) } else { (0.0, 0.0) };
-    // Crown: lower at the cavern edge, rising into the mass.
-    let (fx, fz) = (wx as f32, wz as f32);
-    let mut top = FLOOR + 2.35 + 0.75 * fbm(fx * 0.19, fz * 0.19, 0x3C03, 2) + 0.30 * r01(wx, wz, 0x3C04);
-    if n == 4 {
-        top += 0.45 + 0.5 * fbm(fx * 0.37, fz * 0.37, 0x3C05, 2);
+    // Crown: by how much rock surrounds the corner, so a spur is a low
+    // shoulder, an edge leans back, and the mass rises out of view.
+    let mut solid = 0;
+    for a in -2..2 {
+        for b in -2..2 {
+            solid += is_rock((e.tile)(cx + a, cz + b)) as i32;
+        }
     }
+    let f = solid as f32 / 16.0;
+    let (fx, fz) = (wx as f32, wz as f32);
+    let top = FLOOR
+        + 0.9
+        + 2.5 * smooth(0.25, 0.95, f)
+        + 0.6 * fbm(fx * 0.19, fz * 0.19, 0x3C03, 2)
+        + 0.45 * r01(wx, wz, 0x3C04)
+        + if n == 4 { 0.4 * fbm(fx * 0.37, fz * 0.37, 0x3C05, 2) } else { 0.0 };
     Corner { x, z, top, ox, oz, wx, wz }
 }
 
@@ -223,7 +233,7 @@ fn damp(e: &Env, lx: i32, lz: i32) -> f32 {
 
 /// One exposed face: corner columns at A and B, plan normal `n`.
 struct Face {
-    g: Vec<[V3; 3]>,
+    g: Vec<Vec<V3>>,
     n: (f32, f32),
 }
 
@@ -234,7 +244,8 @@ impl Face {
         let fr = (v.clamp(0.0, 0.999) * rows as f32).min(rows as f32 - 0.001);
         let r = fr as usize;
         let tv = fr - r as f32;
-        let fc = u.clamp(0.0, 0.999) * 2.0;
+        let cols = self.g[0].len() - 1;
+        let fc = u.clamp(0.0, 0.999) * cols as f32;
         let c = fc as usize;
         let tu = fc - c as f32;
         let lo = lerp(self.g[r][c], self.g[r][c + 1], tu);
@@ -252,7 +263,7 @@ fn build_face(e: &Env, a: &Corner, b: &Corner, n: (f32, f32), near: bool) -> Fac
     let offs = |c: &Corner, t: f32| -> f32 {
         let r = r01(c.wx, c.wz, 0x3C20 + (t * 8.0) as u32);
         if t == 0.0 {
-            0.16 + 0.14 * r
+            0.22 + 0.22 * r
         } else if t >= 1.0 {
             0.0
         } else if t < 0.5 {
@@ -281,28 +292,36 @@ fn build_face(e: &Env, a: &Corner, b: &Corner, n: (f32, f32), near: bool) -> Fac
     for (ri, &t) in ts.iter().enumerate() {
         let pa = col(a, t);
         let pb = col(b, t);
-        let mut m = lerp(pa, pb, 0.4 + 0.2 * r01(ek0, ek1, 0x3C30));
-        if t > 0.0 && t < 1.0 {
-            let bulge = -0.05 + 0.20 * r01(ek0 + ri as i32 * 7, ek1, 0x3C31);
-            m = add(m, V3::new(n.0 * bulge, (r01(ek0, ek1 + ri as i32, 0x3C32) - 0.5) * 0.14, n.1 * bulge));
-        } else if t >= 1.0 {
-            // A broken crown, not a ruled edge.
-            m.y += (r01(ek0, ek1, 0x3C33) - 0.35) * 0.45;
-        } else {
-            m.x += n.0 * 0.10;
-            m.z += n.1 * 0.10;
-            m.y = (e.ground)(m.x, m.z) - 0.08;
+        let mut row = vec![pa];
+        let inner = if near { 2 } else { 1 };
+        for j in 0..inner {
+            let jk = ek0 * 3 + j;
+            let at = (j as f32 + 0.6 + 0.8 * r01(jk, ek1, 0x3C30)) / (inner as f32 + 1.0);
+            let mut m = lerp(pa, pb, at.clamp(0.15, 0.85));
+            if t > 0.0 && t < 1.0 {
+                let bulge = -0.08 + 0.30 * r01(jk + ri as i32 * 7, ek1, 0x3C31);
+                m = add(m, V3::new(n.0 * bulge, (r01(jk, ek1 + ri as i32, 0x3C32) - 0.5) * 0.18, n.1 * bulge));
+            } else if t >= 1.0 {
+                // A broken crown, not a ruled edge.
+                m.y += (r01(jk, ek1, 0x3C33) - 0.35) * 0.6;
+            } else {
+                let fl = 0.08 + 0.22 * r01(jk, ek1, 0x3C34);
+                m.x += n.0 * fl;
+                m.z += n.1 * fl;
+                m.y = (e.ground)(m.x, m.z) - 0.08;
+            }
+            row.push(m);
         }
-        g.push([pa, m, pb]);
+        row.push(pb);
+        g.push(row);
     }
     Face { g, n }
 }
 
 /// Draw a face's facets. `wet` 0..1 greens the foot and adds sheen.
 fn draw_face(e: &Env, t: &mut Mesh, f: &Face, wet: f32, ek: (i32, i32)) {
-    let ctr_in = |p: V3| V3::new(p.x - f.n.0, p.y, p.z - f.n.1);
     for r in 0..f.g.len() - 1 {
-        for c in 0..2 {
+        for c in 0..f.g[r].len() - 1 {
             let q = [f.g[r][c], f.g[r][c + 1], f.g[r + 1][c + 1], f.g[r + 1][c]];
             for (k, tri) in [[q[0], q[1], q[2]], [q[0], q[2], q[3]]].into_iter().enumerate() {
                 let cy = (tri[0].y + tri[1].y + tri[2].y) / 3.0;
@@ -328,7 +347,6 @@ fn draw_face(e: &Env, t: &mut Mesh, f: &Face, wet: f32, ek: (i32, i32)) {
                     let s = wet * 0.10 * smooth(0.5, 1.0, nrm.dot(TOCAM).abs()) * (1.0 - smooth(2.0, 3.0, cy));
                     lit = [lit[0] + s * 0.8, lit[1] + s * 0.9, lit[2] + s];
                 }
-                let _ = ctr_in;
                 let p = tri.map(|v| e.cam.project(v));
                 t.tri(p[0], p[1], p[2], lit);
             }
@@ -360,7 +378,6 @@ fn crack(e: &Env, t: &mut Mesh, f: &Face, s: (i32, i32)) {
 /// Stalactites hanging from a face's lip.
 fn drips(e: &Env, t: &mut Mesh, f: &Face, s: (i32, i32), many: bool) {
     let n = if many { 3 + h2(s.0, s.1, 0x3C60) % 3 } else { 1 + h2(s.0, s.1, 0x3C60) % 2 };
-    let top = f.g.len() - 1;
     for k in 0..n as i32 {
         let u = (k as f32 + 0.25 + 0.5 * r01(s.0 + k, s.1, 0x3C61)) / n as f32;
         let lip = lerp(f.at(u, 1.0), f.at(u, 0.82), 0.25);
@@ -379,7 +396,6 @@ fn drips(e: &Env, t: &mut Mesh, f: &Face, s: (i32, i32), many: bool) {
         for i in 0..4 {
             facet(t, e.cam, &[ring[i], ring[(i + 1) % 4], tip], V3::new(base.x, base.y - len * 0.3, base.z), col, e.occ, &e.shade);
         }
-        let _ = top;
     }
 }
 
@@ -525,7 +541,7 @@ fn ore(e: &Env, t: &mut Mesh, gl: &mut Mesh, faces: &[Face], (lx, lz): (i32, i32
         let v0 = 0.22 + 0.30 * r01(s.0, s.1, 0x3CA0);
         let slope = (r01(s.0, s.1, 0x3CA1) - 0.5) * 0.5;
         let seam = |u: f32| (u, v0 + slope * (u - 0.5) + 0.05 * (u * 9.0 + s.0 as f32).sin());
-        let count = if near { 6 } else { 3 };
+        let count = if near { 5 } else { 3 };
         let show = ((count as f32) * (0.35 + 0.65 * full)).round() as i32;
 
         // The seam itself, a darker streak in the rock.
@@ -580,7 +596,7 @@ fn ore(e: &Env, t: &mut Mesh, gl: &mut Mesh, faces: &[Face], (lx, lz): (i32, i32
             let hs = h2(s.0 * 11 + k, s.1, 0x3CC2);
             match look.habit {
                 Habit::Metal => {
-                    let rad = 0.05 + 0.05 * r01(s.0 + k, s.1, 0x3CC3);
+                    let rad = 0.08 + 0.06 * r01(s.0 + k, s.1, 0x3CC3);
                     let c = if def.name == "copper" && hs % 3 == 0 { look.alt } else { look.body };
                     let c = jit(c, s.0 + k, s.1, 0x3CC4, 0.12);
                     let foot = add(p, V3::new(0.0, -rad * 0.6, 0.0));
@@ -600,7 +616,7 @@ fn ore(e: &Env, t: &mut Mesh, gl: &mut Mesh, faces: &[Face], (lx, lz): (i32, i32
                     }
                 }
                 Habit::Nodule => {
-                    let rad = 0.06 + 0.04 * r01(s.0 + k, s.1, 0x3CC3);
+                    let rad = 0.09 + 0.05 * r01(s.0 + k, s.1, 0x3CC3);
                     let c = jit(if hs % 3 == 0 { look.alt } else { look.body }, s.0 + k, s.1, 0x3CC4, 0.10);
                     let foot = add(add(p, V3::new(0.0, -rad * 0.5, 0.0)), mul(*out, rad * 0.3));
                     boulder(t, e.cam, foot, rad, rad * 1.1, 0.15, 5, hs, c, e.occ, &e.shade);
@@ -609,8 +625,8 @@ fn ore(e: &Env, t: &mut Mesh, gl: &mut Mesh, faces: &[Face], (lx, lz): (i32, i32
                     let side = V3::new(-out.z, 0.0, out.x);
                     let fan = (r01(s.0 + k, s.1, 0x3CC5) - 0.5) * 1.1;
                     let axis = add(add(*out, mul(side, fan)), V3::new(0.0, 0.35 + 0.5 * r01(s.0, s.1 + k, 0x3CC6), 0.0)).norm();
-                    let len = 0.16 + 0.22 * r01(s.0 - k, s.1, 0x3CC7);
-                    let rad = 0.035 + 0.025 * r01(s.0, s.1 - k, 0x3CC8);
+                    let len = 0.28 + 0.30 * r01(s.0 - k, s.1, 0x3CC7);
+                    let rad = 0.055 + 0.035 * r01(s.0, s.1 - k, 0x3CC8);
                     prism(e, t, add(p, mul(*out, -0.02)), axis, len, rad, &look, hs);
                 }
             }
@@ -622,7 +638,7 @@ fn ore(e: &Env, t: &mut Mesh, gl: &mut Mesh, faces: &[Face], (lx, lz): (i32, i32
             let (u, v) = seam(0.5);
             let c = add(at(u, v), mul(*out, 0.18));
             let k = full * look.power * pulse;
-            halo(e, gl, c, 0.45 + 0.35 * look.power, look.glow, 0.30 * k);
+            halo(e, gl, c, 0.55 + 0.40 * look.power, look.glow, 0.42 * k);
             let (rgb, reach) = ore_emission(def);
             t.light(Light { p: c, rgb: cmul(rgb, k), reach, out: (0.0, 0.0), flick: 0.0 });
         }
@@ -715,9 +731,10 @@ pub(super) fn floor(e: &Env, t: &mut Mesh, gl: &mut Mesh, lx: i32, lz: i32, tl: 
     // Puddles in the dips of a damp field.
     let damp_f = fbm(fx * 0.21, fz * 0.21, 0x3E01, 2);
     let wall_near = [(1, 0), (-1, 0), (0, 1), (0, -1)].iter().any(|&(a, b)| is_rock((e.tile)(lx + a, lz + b)));
-    if tl == Tile::CaveFloor && (damp_f > 0.64 || (r01(wx, wz, 0x3E02) < 0.05 && !wall_near)) && lx * lx + lz * lz > 1 {
+    let wet_here = damp_f > 0.72 && r01(wx, wz, 0x3E07) < 0.3;
+    if tl == Tile::CaveFloor && (wet_here || r01(wx, wz, 0x3E02) < 0.006) && lx * lx + lz * lz > 1 {
         let (cx, cz) = (x0 + 0.3 + 0.4 * r01(wx, wz, 0x3E03), z0 + 0.3 + 0.4 * r01(wx, wz, 0x3E04));
-        let r = 0.28 + 0.22 * r01(wx, wz, 0x3E05);
+        let r = 0.34 + 0.24 * r01(wx, wz, 0x3E05);
         let y = (e.ground)(cx, cz) + 0.03;
         let n = 8;
         let pts: Vec<V3> = (0..n)
@@ -727,10 +744,16 @@ pub(super) fn floor(e: &Env, t: &mut Mesh, gl: &mut Mesh, lx: i32, lz: i32, tl: 
                 V3::new(cx + a.cos() * rr, y, cz + a.sin() * rr * 0.85)
             })
             .collect();
-        let water = (e.shade)(V3::new(0.0, 1.0, 0.0), [0.07, 0.08, 0.09], e.occ);
+        // A soaked rim of darker ground, then the water, sunk a hair
+        // below so the ground's own rises cut its shore.
+        let rim = (e.shade)(V3::new(0.0, 1.0, 0.0), [0.17, 0.14, 0.11], e.occ);
+        let water = (e.shade)(V3::new(0.0, 1.0, 0.0), [0.15, 0.19, 0.22], e.occ);
         let c = e.cam.project(V3::new(cx, y, cz));
+        let wide: Vec<_> = pts.iter().map(|p| e.cam.project(V3::new(cx + (p.x - cx) * 1.22, y - 0.012, cz + (p.z - cz) * 1.22))).collect();
         let pp: Vec<_> = pts.iter().map(|p| e.cam.project(*p)).collect();
+        let cl = e.cam.project(V3::new(cx, y - 0.012, cz));
         for i in 0..n as usize {
+            t.tri(cl, wide[i], wide[(i + 1) % n as usize], rim);
             t.tri(c, pp[i], pp[(i + 1) % n as usize], water);
         }
         // Sheen: the cave's light caught on the still surface.
@@ -738,8 +761,8 @@ pub(super) fn floor(e: &Env, t: &mut Mesh, gl: &mut Mesh, lx: i32, lz: i32, tl: 
         let (sx, sy, sd) = e.cam.project(sh);
         let s = (e.cam.rx.x * e.cam.rx.x + e.cam.rx.z * e.cam.rx.z).sqrt();
         let (a, b) = (r * s * 0.45, r * s * 0.08);
-        gl.tri_blend((sx - a, sy, sd - 0.02), (sx, sy - b, sd - 0.02), (sx + a, sy, sd - 0.02), [0.75, 0.70, 0.62], 0.22, false);
-        gl.tri_blend((sx - a, sy, sd - 0.02), (sx + a, sy, sd - 0.02), (sx, sy + b, sd - 0.02), [0.75, 0.70, 0.62], 0.22, true);
+        gl.tri_blend((sx - a, sy, sd - 0.02), (sx, sy - b, sd - 0.02), (sx + a, sy, sd - 0.02), [0.80, 0.76, 0.68], 0.35, false);
+        gl.tri_blend((sx - a, sy, sd - 0.02), (sx + a, sy, sd - 0.02), (sx, sy + b, sd - 0.02), [0.80, 0.76, 0.68], 0.35, true);
         return;
     }
 
@@ -747,16 +770,17 @@ pub(super) fn floor(e: &Env, t: &mut Mesh, gl: &mut Mesh, lx: i32, lz: i32, tl: 
         return;
     }
     // Gravel: a scatter of tiny chips, thicker by the walls.
-    let count = if wall_near { 7 } else { 3 } + if tl == Tile::Pebble { 5 } else { 0 };
+    let count = if wall_near { 5 } else { 2 } + if tl == Tile::Pebble { 4 } else { 0 };
     for k in 0..count {
         if r01(wx * 13 + k, wz, 0x3E10) < 0.25 {
             continue;
         }
         let (px, pz) = (x0 + r01(wx, wz * 13 + k, 0x3E11), z0 + r01(wx * 7 + k, wz * 3, 0x3E12));
         let y = (e.ground)(px, pz) + 0.01;
-        let r = 0.025 + 0.035 * r01(wx + k, wz - k, 0x3E13);
+        let r = 0.03 + 0.03 * r01(wx + k, wz - k, 0x3E13);
         let a = r01(wx - k, wz + k, 0x3E14) * TAU;
-        let c = jit([0.40, 0.35, 0.29], wx * 13 + k, wz, 0x3E15, 0.25);
+        let tone = if h2(wx * 13 + k, wz, 0x3E16) % 3 == 0 { [0.50, 0.46, 0.42] } else { [0.78, 0.68, 0.54] };
+        let c = jit(tone, wx * 13 + k, wz, 0x3E15, 0.15);
         let lit = (e.shade)(V3::new(0.2, 0.9, 0.2).norm(), c, e.occ);
         let p = |da: f32, rr: f32, h: f32| e.cam.project(V3::new(px + (a + da).cos() * rr, y + h, pz + (a + da).sin() * rr));
         t.tri(p(0.0, r, 0.0), p(2.1, r * 0.8, 0.0), p(4.2, r * 0.9, r * 0.6), lit);
@@ -777,8 +801,10 @@ pub(super) fn stalagmite(e: &Env, t: &mut Mesh, lx: i32, lz: i32) {
     let cz = lz as f32 + 0.5 + (r01(wx, wz, 0x3F02) - 0.5) * 0.3;
     let gy = (e.ground)(cx, cz);
     let cream = jit([0.56, 0.49, 0.40], wx, wz, 0x3F03, 0.08);
-    // Flowstone: a low, rounded pour around the foot.
-    boulder(t, e.cam, V3::new(cx, gy - 0.02, cz), 0.40, 0.16, 0.05, 7, h2(wx, wz, 0x3F04), cmul(cream, 0.85), e.occ, &e.shade);
+    // Flowstone: a rounded pour over the mound the terrain raises here.
+    let lo = (e.ground)(cx + 0.45, cz + 0.45).min((e.ground)(cx, cz + 0.5)).min((e.ground)(cx + 0.5, cz));
+    boulder(t, e.cam, V3::new(cx, lo, cz), 0.52, gy - lo + 0.12, 0.05, 8, h2(wx, wz, 0x3F04), cmul(cream, 0.85), e.occ, &e.shade);
+    let gy = gy + 0.08;
     let n = 1 + h2(wx, wz, 0x3F05) % 3;
     for k in 0..n as i32 {
         let (ox, oz) = if k == 0 {
@@ -788,7 +814,7 @@ pub(super) fn stalagmite(e: &Env, t: &mut Mesh, lx: i32, lz: i32) {
             (a.cos() * 0.22, a.sin() * 0.22)
         };
         let tall = if k == 0 { 0.9 + 0.7 * r01(wx, wz, 0x3F07) } else { 0.3 + 0.35 * r01(wx, wz + k, 0x3F08) };
-        let rad = if k == 0 { 0.13 + 0.05 * r01(wx, wz, 0x3F09) } else { 0.07 };
+        let rad = if k == 0 { 0.20 + 0.08 * r01(wx, wz, 0x3F09) } else { 0.10 };
         spire(e, t, V3::new(cx + ox, gy, cz + oz), tall, rad, cream, h2(wx + k, wz, 0x3F0A));
     }
 }
