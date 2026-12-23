@@ -41,6 +41,7 @@ mod inside;
 mod pick;
 mod shell;
 mod shore;
+pub mod relief;
 pub use camp::screen_at;
 #[cfg(test)]
 pub(crate) use camp::lens as camp_lens;
