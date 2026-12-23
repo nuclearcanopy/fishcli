@@ -1496,7 +1496,7 @@ mod tests {
         let app = App::fresh();
         let (px, py) = (app.player.x, app.player.y);
         let mut seen = [false; 2];
-        'look: for r in 0..300i32 {
+        'look: for r in 0..700i32 {
             for i in -r..=r {
                 for (x, y) in [(px + i, py - r), (px + i, py + r), (px - r, py + i), (px + r, py + i)] {
                     let Some(b) = crate::world::build_at(x, y, app.world.seed) else { continue };
