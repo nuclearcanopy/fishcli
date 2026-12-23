@@ -694,9 +694,9 @@ fn ore(e: &Env, t: &mut Mesh, gl: &mut Mesh, faces: &[Face], (lx, lz): (i32, i32
         let (tx, tz) = (0.5 - cx, 0.5 - cz);
         let l = (tx * tx + tz * tz).sqrt().max(1e-3);
         let (nx, nz) = (tx / l, tz / l);
-        let o = V3::new(cx + nx * 0.55, FLOOR + 0.85, cz + nz * 0.55);
-        if age < 0.12 {
-            halo(e, gl, o, 0.35, [1.0, 0.9, 0.6], 0.6 * (1.0 - age / 0.12));
+        let o = V3::new(cx + nx * 0.5, FLOOR + 0.45, cz + nz * 0.5);
+        if age < 0.15 {
+            halo(e, gl, o, 0.5, [1.0, 0.92, 0.7], 0.9 * (1.0 - age / 0.15));
         }
         let seed = (wx * 31 + hi as i32, wz * 17 + (age * 0.0) as i32);
         for k in 0..10 {
@@ -708,16 +708,16 @@ fn ore(e: &Env, t: &mut Mesh, gl: &mut Mesh, faces: &[Face], (lx, lz): (i32, i32
             let p = pos(age);
             if k < 6 {
                 // A chip of rock or ore.
-                let r = 0.035;
+                let r = 0.06 + 0.03 * r01(seed.0 + k, seed.1, 0x3CD3);
                 let col = (e.shade)(V3::new(0.0, 1.0, 0.0), if k % 2 == 0 { look.body } else { [0.40, 0.36, 0.32] }, e.occ);
                 let sp_ = [p, add(p, V3::new(r, r * 0.6, 0.0)), add(p, V3::new(0.0, -r * 0.5, r))].map(|v| e.cam.project(v));
                 t.tri(sp_[0], sp_[1], sp_[2], col);
             } else {
                 // A spark: a short streak along its path, fading.
-                let q = pos((age - 0.03).max(0.0));
-                let fade = 1.0 - age / HIT_LIFE;
+                let q = pos((age - 0.06).max(0.0));
+                let fade = (1.0 - age / HIT_LIFE).powf(0.6);
                 let (a, b) = (e.cam.project(q), e.cam.project(p));
-                let w = 0.6;
+                let w = 1.2;
                 gl.tri_blend((a.0 - w, a.1, a.2 - 1.0), (b.0, b.1 - w, b.2 - 1.0), (b.0 + w, b.1 + w, b.2 - 1.0), [1.0, 0.85, 0.45], fade, false);
             }
         }
