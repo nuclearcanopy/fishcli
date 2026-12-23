@@ -17,8 +17,15 @@ the coursed wall builder for `CaveWall`.
   (`rock_col`), so the ceiling is implied. Damp (water within 2 tiles)
   greens the foot with moss and adds sheen; lichen spots, cracks,
   stalactites off the lip (many on `Stalactite` tiles), rubble at feet.
-- The terrain still mounds under wall tiles (`tile_h`); face feet sit on
-  `ground()`, which reads as talus.
+- Terrain under Mines rock and stalagmite tiles is floor height (tile
+  pass hook, `flat_under`); the march still sees `crag_h`, so shadows
+  keep their height. Rock occlusion (`occ`) is sampled 2.0 up, not at
+  the floor, which every neighbour shades.
+- Cutaway: `cap` limits rock height to the camera's sight line to the
+  player's feet (rises 0.674 per plan unit toward +x+z, widening off
+  axis). The cut must be wide (crown triangles span a tile and
+  interpolate) and fillets/jitter never enter the player's cell, or the
+  figure (about 0.6 units tall) vanishes behind a 0.2-high ledge.
 
 ## Ores
 - Look per `ORES` name (`ore_look`): metals are nuggets on a seam
@@ -36,4 +43,7 @@ the coursed wall builder for `CaveWall`.
 ## Checking
 `FISHCLI_DIM=mines FISHCLI_VIEW=40,30,13,7.25 cargo test --release
 --bin fishcli dump_view -- --ignored` (pools and ore nearby); the test
-prints render ms. `FISHCLI_ISO_PROF=1` splits the frame.
+prints render ms; `FISHCLI_REPS=n` keeps the fastest of n.
+`FISHCLI_ISO_PROF=1` splits the frame and counts object/glow tris.
+`mine_rock::tests::find_ores` lists veins near `FISHCLI_AT`;
+`dump_strike` writes spent/full/strike crops.
