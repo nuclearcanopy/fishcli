@@ -25,8 +25,8 @@ additions sit in `// ---- civic and roman ----` blocks.
 - Boathouse open end: `civic::open_end` copies the renderer's water scan;
   `open_gable` cuts that wall to Gap cells.
 - MarketHall has no door tile (open arcade on Path tiles): walkable outdoor
-  space, no designer. RodShop, FishingSchool and Tavern use DoorRod or
-  DoorSchool, so `enterable` is false for them.
+  space, no designer. RodShop, FishingSchool and Tavern walk in through
+  DoorRod or DoorSchool (fishing-interiors.md, trade-interiors.md).
 
 ## Staff
 

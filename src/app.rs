@@ -5946,7 +5946,12 @@ impl App {
             }
             // ---- trade ----
             Scene::RodShop { .. } if self.indoors.is_some() => {
-                self.narrator.say("You step back from the bar.");
+                let bar = self.indoors.as_ref().is_some_and(|i| i.build.kind == crate::world::BuildKind::Tavern);
+                self.narrator.say(if bar { "You step back from the bar." } else { "You step back from the counter." });
+            }
+            // ---- fishing trade ----
+            Scene::FishingSchool { .. } if self.indoors.is_some() => {
+                self.narrator.say("You thank the teacher and step back.");
             }
             // ---- end trade ----
             Scene::RodShop { .. } | Scene::FishingSchool { .. } => {
@@ -6276,8 +6281,9 @@ impl App {
             return;
         }
         // ---- trade ---- a tavern's door is walked through; its rods are
-        // sold over the bar inside.
-        if self.world.get(nx, ny) == Tile::DoorRod && self.world.dim == crate::world::Dimension::Surface {
+        // sold over the bar inside. The rod shop and the school likewise
+        // (fishing trade): their menus open from the counter and the desk.
+        if matches!(self.world.get(nx, ny), Tile::DoorRod | Tile::DoorSchool) && self.world.dim == crate::world::Dimension::Surface {
             if let Some(b) = crate::world::build_at(nx, ny, self.world.seed).filter(crate::interior::enterable) {
                 if self.enter(b) {
                     return;
@@ -6888,7 +6894,19 @@ impl App {
         None
     }
 
+    /// Hand the faceless to the renderer.
+    fn publish_faceless(&mut self) {
+        if self.world.faceless.as_slice() != self.faceless.as_slice() {
+            self.world.faceless = std::sync::Arc::new(self.faceless.clone());
+        }
+    }
+
     fn tick_faceless(&mut self) {
+        self.step_faceless();
+        self.publish_faceless();
+    }
+
+    fn step_faceless(&mut self) {
         if self.world.dim != crate::world::Dimension::Mines {
             self.faceless.clear();
             return;
@@ -6937,6 +6955,7 @@ impl App {
         let Some(idx) = idx else { return false };
         // Remove this faceless on encounter · they only appear once each.
         self.faceless.swap_remove(idx);
+        self.publish_faceless();
         let roll = crate::fish::next_rand_f32(&mut self.rng_state);
         if roll < 0.25 {
             // Blessing: +25% mining xp for 60 seconds. The friendly one

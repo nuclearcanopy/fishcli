@@ -293,6 +293,17 @@ pub(crate) fn table(id: &str) -> Option<Jump> {
             s("tavern, 13:00", &[Go(Build(&[K::Tavern], 0, ANY)), Hour(13.0)]),
             s("inside, walking to the bar (the keeper's rods)", &[Go(Build(&[K::Tavern], 0, ANY)), Hour(19.0), Money(2000), Enter, Use(crate::interior::Furn::Bar)]),
         ]),
+        // ---- fishing trade ----
+        "in-rodshop" => j!(&[
+            s("inside the rod shop, 11:00 (shopkeeper)", &[Go(Build(&[K::RodShop], 0, ANY)), Hour(11.0), Money(2000), Enter]),
+            s("inside, walking to the counter (the rods)", &[Go(Build(&[K::RodShop], 0, ANY)), Hour(11.0), Money(2000), Enter, Use(crate::interior::Furn::ShopCounter)]),
+            s("inside the rod shop, 22:00 (closed, counter serves)", &[Go(Build(&[K::RodShop], 0, ANY)), Hour(22.0), Enter]),
+        ]),
+        "in-school" => j!(&[
+            s("inside the school, 10:00 (class in)", &[Go(Build(&[K::FishingSchool], 0, ANY)), Hour(10.0), Money(2000), Enter]),
+            s("inside, walking to the desk (lessons)", &[Go(Build(&[K::FishingSchool], 0, ANY)), Hour(10.0), Money(2000), Enter, Use(crate::interior::Furn::TeachDesk)]),
+            s("inside the school, 18:00 (teacher alone)", &[Go(Build(&[K::FishingSchool], 0, ANY)), Hour(18.0), Enter]),
+        ]),
         "in-mill" => j!(&[
             s("mill, 10:00 (miller at the stones)", &[Go(Build(&[K::Mill], 0, ANY)), Hour(10.0)]),
             s("inside the mill, 12:00 (miller at his desk)", &[Go(Build(&[K::Mill], 0, ANY)), Hour(12.0), Enter]),

@@ -9,6 +9,7 @@ One line per topic file. Read this, then only the file that matches the task.
 - [camp-zoom.md](camp-zoom.md): the camera lens over building and cooking at camp, its hooks, why pick and screen_at stay exact.
 - [indoor-highlight.md](indoor-highlight.md): hover, walk-target and faced-piece highlight indoors, as kitty sprites; its cost and stills.
 - [civic-interiors.md](civic-interiors.md): Roman, warehouse, boathouse, prison, watchtower and lighthouse interiors, staff, house layout variants and wealth.
+- [fishing-interiors.md](fishing-interiors.md): rod shop and fishing school interiors, which doors walk in, menus from the counter, desk and staff.
 - [trade-interiors.md](trade-interiors.md): smithy, tavern and mill interiors, people at work in them, the round mill wall, which tavern doors open.
 - [test-jumps.md](test-jumps.md): checklist rail jumps (F11), the setup kit and finders, debug commands (tp, time, weather, give, camp, cook, speed, noclip, back).
 - [debug-console.md](debug-console.md): developer console rows (camp build, free cooking, recipe, hour, weather) and the `demo` feature build.
@@ -28,3 +29,4 @@ One line per topic file. Read this, then only the file that matches the task.
 - [vegetation.md](vegetation.md): trees, groves, berry bushes and ground cover per biome; swamp mud, puddles and reeds; the tree model picker.
 - [vegetation-stands.md](vegetation-stands.md): forest stands (oak, birch, taiga, old growth, maple, cherry), savanna and desert species, ferns, logs, flowers.
 - [mine-rock.md](mine-rock.md): Mines cave rock mass, ore veins and glow, vein-state and strike hooks, floor dressing, checking.
+- [mine-life.md](mine-life.md): mines ambient life (bats, glow-worms, drips, mist, faceless figures), the adit yard above and ladderway below, hooks, minecart plan.

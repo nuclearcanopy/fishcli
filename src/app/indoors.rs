@@ -17,6 +17,7 @@ use crate::wayfarer::Walker;
 use crate::world::Build;
 use std::collections::VecDeque;
 use std::sync::Arc;
+use crate::interior::fishing::Shop;
 
 /// Ticks one cell takes: a third of a tile in a tenth of a second.
 const CELL_TICKS: u64 = 2;
@@ -247,19 +248,39 @@ impl App {
             return true;
         }
         // ---- end trade ----
+        // ---- fishing trade ----
+        match crate::interior::fishing::shop(&b) {
+            Some(Shop::Rods) => {
+                self.narrator.say("You step into the rod shop. Talk to the shopkeeper or use the counter to buy.");
+                return true;
+            }
+            Some(Shop::School) => {
+                self.narrator.say("You step into the fishing school. Talk to the teacher or use the desk for lessons.");
+                return true;
+            }
+            None => {}
+        }
         self.narrator.say("You step inside.");
         true
     }
 
     // ---- trade ----
-    /// Open the rod rack over a tavern's bar, if this tavern sells rods
-    /// (its door was the rod shop's). True if it opened.
-    pub(crate) fn tavern_rods(&mut self) -> bool {
+    /// Open the menu this building serves: the rod rack over a tavern's
+    /// bar (if its door was the rod shop's), the rod shop's own, or the
+    /// school's lessons. True if one opened.
+    pub(crate) fn serve_menu(&mut self) -> bool {
         let Some(i) = &self.indoors else { return false };
-        if !crate::interior::trade::sells_rods(&i.build) {
-            return false;
+        // ---- fishing trade ----
+        match crate::interior::fishing::shop(&i.build) {
+            Some(Shop::School) => {
+                self.narrator.say("The teacher opens the register. \"Which lesson today?\"");
+                self.scene = crate::app::Scene::FishingSchool { cursor: 0, tab: 0 };
+                return true;
+            }
+            Some(Shop::Rods) => self.narrator.say("The shopkeeper lifts the rods down for you to try."),
+            None if !crate::interior::trade::sells_rods(&i.build) => return false,
+            None => self.narrator.say("The keeper reaches down the rod rack from behind the bar."),
         }
-        self.narrator.say("The keeper reaches down the rod rack from behind the bar.");
         let last = (crate::rod::rods().len() as u32).saturating_sub(1);
         let cursor = self.player.rods.max_owned.min(last);
         self.scene = crate::app::Scene::RodShop { cursor };
@@ -649,8 +670,15 @@ impl App {
                 let f = &self.indoor_folk[k];
                 // ---- trade ----
                 if let Some(tr) = f.trade {
-                    let rods = tr == crate::interior::Trade::Keeper && crate::interior::trade::sells_rods(&i.build);
-                    self.narrator.say(if rods { format!("{} Talk to him for rods.", tr.words()) } else { tr.words().to_string() });
+                    let rods = tr == crate::interior::Trade::Keeper && crate::interior::trade::sells_rods(&i.build) || tr == crate::interior::Trade::Shopkeeper;
+                    let school = tr == crate::interior::Trade::Teacher;
+                    self.narrator.say(if rods {
+                        format!("{} Talk to him for rods.", tr.words())
+                    } else if school {
+                        format!("{} Talk to him for lessons.", tr.words())
+                    } else {
+                        tr.words().to_string()
+                    });
                     return;
                 }
                 // ---- end trade ----
@@ -667,6 +695,10 @@ impl App {
                 // ---- trade ----
                 if matches!(it.kind, crate::interior::Furn::Bar | crate::interior::Furn::Taps) && crate::interior::trade::sells_rods(&i.build) {
                     format!("{} Rods hang racked behind it: use the bar to buy.", it.kind.words(it.var))
+                // ---- fishing trade ----
+                } else if let Some(sh) = crate::interior::fishing::shop(&i.build).filter(|&sh| crate::interior::fishing::serves(sh, it.kind)) {
+                    let how = if sh == Shop::Rods { "Use it to buy." } else { "Use it for lessons." };
+                    format!("{} {how}", it.kind.words(it.var))
                 } else {
                     it.kind.words(it.var).into()
                 }
@@ -698,13 +730,22 @@ impl App {
         let Some(it) = i.plan.items.get(k).copied() else { return };
         use crate::interior::Furn::*;
         let night = !(6.0..20.0).contains(&crate::gametime::hour_f(self.total_play_secs()));
+        let shop = crate::interior::fishing::shop(&i.build);
         // ---- sacred ----
         if let Some(l) = sacred_use(it, night) {
             self.narrator.say(l);
             return;
         }
         // ---- trade ----
-        if matches!(it.kind, Bar | Taps | Bottles) && self.tavern_rods() {
+        if matches!(it.kind, Bar | Taps | Bottles) && self.serve_menu() {
+            return;
+        }
+        // ---- fishing trade ----
+        if shop.is_some_and(|sh| crate::interior::fishing::serves(sh, it.kind)) && self.serve_menu() {
+            return;
+        }
+        if it.kind == CastTank {
+            self.narrator.say("You flick a practice plug at the nearest ring. Close, but the teacher saw.");
             return;
         }
         // ---- end trade ----
@@ -1049,8 +1090,13 @@ impl App {
             app.talk_line(villager, &name, role, line, act);
         };
         if let Some(tr) = f.and_then(|f| f.trade) {
-            let rods = tr == crate::interior::Trade::Keeper && crate::interior::trade::sells_rods(&i.build);
-            let act = if rods { super::dialogue::LineAct::Rods } else { super::dialogue::LineAct::None };
+            let rods = tr == crate::interior::Trade::Keeper && crate::interior::trade::sells_rods(&i.build) || tr == crate::interior::Trade::Shopkeeper;
+            let act = match tr {
+                _ if rods => super::dialogue::LineAct::Rods,
+                // ---- fishing trade ----
+                crate::interior::Trade::Teacher => super::dialogue::LineAct::School,
+                _ => super::dialogue::LineAct::None,
+            };
             let role = format!("{tr:?}").to_lowercase();
             speak(self, &role, tr.greeting(w.who ^ self.anim_tick / 200).to_string(), act);
             return;
@@ -1383,21 +1429,98 @@ mod tests {
         }
     }
 
+    // ---- fishing trade ----
+    /// The rod shop and the school are walked into; the counter or the
+    /// desk (walked up to and used) and the shopkeeper or the teacher
+    /// (talked to) open the old menus; closing them keeps the player
+    /// inside, and the door lets them out onto the doorstep.
     #[test]
-    fn rod_shop_and_school_doors_still_open_their_menus() {
+    fn rod_shop_and_school_walk_in_and_serve_their_menus() {
+        use crate::interior::{Furn, Trade};
         use crate::world::{BuildKind, Tile};
-        for (kind, tile) in [(BuildKind::RodShop, Tile::DoorRod), (BuildKind::FishingSchool, Tile::DoorSchool)] {
+        for (kind, tile, piece, who) in [
+            (BuildKind::RodShop, Tile::DoorRod, Furn::ShopCounter, Trade::Shopkeeper),
+            (BuildKind::FishingSchool, Tile::DoorSchool, Furn::TeachDesk, Trade::Teacher),
+        ] {
             let rods = tile == Tile::DoorRod;
+            let menu = |app: &App| if rods { matches!(app.scene, Scene::RodShop { .. }) } else { matches!(app.scene, Scene::FishingSchool { .. }) };
             let mut app = App::fresh();
+            app.set_hour(11.0);
             let b = door_of(&app, kind, tile);
             knock(&mut app, &b);
-            assert!(app.indoors.is_none(), "{kind:?} was walked into");
-            if rods {
-                assert!(matches!(app.scene, Scene::RodShop { .. }), "{kind:?} did not open the rod shop");
-            } else {
-                assert!(matches!(app.scene, Scene::FishingSchool { .. }), "{kind:?} did not open the school");
+            assert!(app.indoors.is_some(), "{kind:?} was not walked into");
+            assert!(matches!(app.scene, Scene::Overworld), "{kind:?} opened a menu at the door");
+            for _ in 0..12 {
+                app.tick();
+            }
+            let plan = app.indoors.as_ref().unwrap().plan.clone();
+            let k = plan.items.iter().position(|i| i.kind == piece).unwrap_or_else(|| panic!("{kind:?} without a {piece:?}"));
+            app.indoor_click(Hit::Item(k));
+            for _ in 0..300 {
+                app.tick();
+                if menu(&app) {
+                    break;
+                }
+            }
+            let c = cell(&app);
+            assert!(plan.items[k].cells().any(|t| (t.0 - c.0).abs() + (t.1 - c.1).abs() == 1), "{kind:?}: stopped at {c:?}, not at the {piece:?}");
+            assert!(menu(&app), "{kind:?}: the {piece:?} did not open the menu");
+            app.exit_subscene();
+            assert!(app.indoors.is_some() && matches!(app.scene, Scene::Overworld), "{kind:?}: closing the menu left the building");
+            let f = app.indoor_folk.iter().find(|f| f.trade == Some(who)).copied().unwrap_or_else(|| panic!("{kind:?}: no {who:?} at 11:00"));
+            app.talk_indoor(f.w);
+            assert!(matches!(app.scene, Scene::Dialogue { .. }), "{kind:?}: the {who:?} did not talk");
+            assert_eq!(app.talk_opts()[0].1, if rods { "See the rods" } else { "Take a lesson" });
+            app.talk_choose(0);
+            assert!(menu(&app), "{kind:?}: the {who:?} did not open the menu");
+            app.exit_subscene();
+            assert!(app.indoors.is_some(), "{kind:?}: talking left the building");
+            // Out by a click on the doorstep: the walk goes round the furniture.
+            app.indoor_click(Hit::Out(plan.doorstep()));
+            for _ in 0..400 {
+                if app.indoors.is_none() {
+                    break;
+                }
+                app.tick();
+            }
+            assert!(app.indoors.is_none(), "{kind:?}: could not walk out, at {:?}", app.indoors.as_ref().map(|i| i.cell));
+            assert_eq!((app.player.x, app.player.y), (b.door.0, b.door.1 + 1));
+        }
+    }
+
+    /// Cottages and lake huts whose door is the rod shop's or the
+    /// school's still open the menu at the door.
+    #[test]
+    fn other_rod_and_school_doors_still_open_their_menus() {
+        use crate::world::Tile;
+        let app = App::fresh();
+        let (px, py) = (app.player.x, app.player.y);
+        let mut seen = [false; 2];
+        'look: for r in 0..300i32 {
+            for i in -r..=r {
+                for (x, y) in [(px + i, py - r), (px + i, py + r), (px - r, py + i), (px + r, py + i)] {
+                    let Some(b) = crate::world::build_at(x, y, app.world.seed) else { continue };
+                    let n = match b.door_tile {
+                        Tile::DoorRod => 0,
+                        Tile::DoorSchool => 1,
+                        _ => continue,
+                    };
+                    if seen[n] || b.door != (x, y) || crate::interior::enterable(&b) || !app.world.get_cached(x, y + 1).walkable() {
+                        continue;
+                    }
+                    seen[n] = true;
+                    let mut app = App::fresh();
+                    knock(&mut app, &b);
+                    assert!(app.indoors.is_none(), "{:?} at {:?} was walked into", b.kind, b.door);
+                    let ok = if n == 0 { matches!(app.scene, Scene::RodShop { .. }) } else { matches!(app.scene, Scene::FishingSchool { .. }) };
+                    assert!(ok, "{:?} at {:?} did not open its menu", b.kind, b.door);
+                    if seen == [true; 2] {
+                        break 'look;
+                    }
+                }
             }
         }
+        assert!(seen.iter().any(|&s| s), "no rod-shop or school cottage near the start");
     }
     // ---- end trade ----
 

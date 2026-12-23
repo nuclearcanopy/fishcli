@@ -21,6 +21,8 @@ use crate::interior::{Furn, Item, BED_TOP, SEAT, STAND_TOP, SUB, TABLE_TOP};
 // ---- trade ----
 mod trade;
 // ---- end trade ----
+// ---- fishing trade ----
+mod fishing;
 
 /// A house's colours for its furniture, rolled once per house.
 #[derive(Clone, Copy)]
@@ -243,6 +245,15 @@ where
             Furn::CatBasket => self.fur_cat_basket(t, lk, it.var),
             Furn::FarmTools => self.fur_farm_tools(t, hx, hz, lk),
             Furn::Churn => self.fur_churn(t, lk),
+            // ---- fishing trade ----
+            Furn::ShopCounter => self.fur_shop_counter(t, hx, hz, lk, it.var),
+            Furn::RodRack => self.fur_rod_rack(t, hx, hz, lk, it.var),
+            Furn::TackleShelf => self.fur_tackle_shelf(t, hx, hz, lk, it.var),
+            Furn::LureCase => self.fur_lure_case(t, hx, hz, lk, it.var),
+            Furn::Chalkboard => self.fur_chalkboard(t, hx, hz, lk, it.var),
+            Furn::KnotBoard => self.fur_knot_board(t, hx, hz, lk),
+            Furn::CastTank => self.fur_cast_tank(t, hx, hz, lk, it.var),
+            Furn::TeachDesk => self.fur_teach_desk(t, hx, hz, lk),
         }
     }
 
