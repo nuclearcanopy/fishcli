@@ -12,7 +12,7 @@ use std::sync::Arc;
 /// Sky (void) colour underground.
 pub(super) const VOID: [f32; 3] = [0.004, 0.004, 0.006];
 /// Ambient from above and bounced from below: cool and low.
-pub(super) const AMB: [f32; 3] = [0.085, 0.098, 0.140];
+pub(super) const AMB: [f32; 3] = [0.135, 0.148, 0.190];
 pub(super) const AMB_DN: [f32; 3] = [0.060, 0.056, 0.054];
 /// The most lights `Relight` keeps, nearest the player first.
 pub(super) const CAP: usize = 40;
@@ -65,7 +65,7 @@ pub(super) enum Fixture {
     Lantern,
 }
 
-const TORCH_CELL: i32 = 7;
+const TORCH_CELL: i32 = 5;
 const LANTERN_CELL: i32 = 12;
 
 fn wall(t: Tile) -> bool {
@@ -332,10 +332,10 @@ pub(super) struct Murk {
 
 const BAND: usize = 8;
 /// Ambient falloff, in tiles from the player.
-const NEAR: f32 = 3.0;
-const FAR: f32 = 12.0;
+const NEAR: f32 = 4.5;
+const FAR: f32 = 17.0;
 /// What the ambient keeps at `FAR`.
-const FLOOR: f32 = 0.16;
+const FLOOR: f32 = 0.32;
 const FOG: [f32; 3] = [0.010, 0.013, 0.020];
 const MOTES: u32 = 7;
 /// How much ambient a rock top loses against the floor.
