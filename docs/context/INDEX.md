@@ -19,3 +19,4 @@ One line per topic file. Read this, then only the file that matches the task.
 - [shores.md](shores.md): where ground meets water: the smoothed waterline field, cut river banks vs graded beaches, the facet cut, checks.
 - [road-water.md](road-water.md): roads keep off water: clearance rules, bridge lanes and landings, served bridge ends, checks and the survey.
 - [vegetation.md](vegetation.md): trees, groves, berry bushes and ground cover per biome; swamp mud, puddles and reeds; the tree model picker.
+- [vegetation-stands.md](vegetation-stands.md): forest stands (oak, birch, taiga, old growth, maple, cherry), savanna and desert species, ferns, logs, flowers.
