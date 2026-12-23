@@ -8730,6 +8730,60 @@ fn footprint_box<G: Fn(f32, f32) -> f32>(
     }
 }
 
+/// Shadow of a round tower tapering from `foot_r` to `top_r`: the strip
+/// between its two flanks swept along the sun, capped by a disc. Square
+/// box copies left a stair with gaps on towers this tall.
+#[allow(clippy::too_many_arguments)]
+fn footprint_round<G: Fn(f32, f32) -> f32>(
+    m: &mut Mesh,
+    cam: &Cam,
+    ground: &G,
+    throw: Throw,
+    foot: (f32, f32),
+    foot_r: f32,
+    top_y: f32,
+    top_r: f32,
+    strength: f32,
+) {
+    if strength < 0.02 || top_y < 0.02 {
+        return;
+    }
+    const PAD: f32 = 0.07;
+    let len = top_y * throw.reach;
+    let (ux, uz, vx, vz) = (throw.dx, throw.dz, -throw.dz, throw.dx);
+    let g0 = ground(foot.0, foot.1);
+    let lay = |x: f32, z: f32, yc: f32| (x, ground(x, z).clamp(yc - 0.45, yc + 0.45) + SHADOW_LIFT, z);
+    let ring = |t: f32| {
+        let (cx, cz) = (foot.0 + ux * len * t, foot.1 + uz * len * t);
+        (cx, cz, g0 + (ground(cx, cz) - g0).clamp(-1.2, 1.2), foot_r + (top_r - foot_r) * t + PAD)
+    };
+    let pr = |p: (f32, f32, f32)| cam.project(V3::new(p.0, p.1, p.2));
+    let steps = ((len / 0.9).ceil() as i32).clamp(1, 10);
+    let (mut cx, mut cz, mut yc, mut r) = ring(0.0);
+    let (mut l0, mut r0) = (lay(cx - vx * r, cz - vz * r, yc), lay(cx + vx * r, cz + vz * r, yc));
+    for s in 1..=steps {
+        let t = s as f32 / steps as f32;
+        (cx, cz, yc, r) = ring(t);
+        let (l1, r1) = (lay(cx - vx * r, cz - vz * r, yc), lay(cx + vx * r, cz + vz * r, yc));
+        m.quad_shadow([pr(l0), pr(l1), pr(r1), pr(r0)], shadow_alpha(strength, t), box_pen(cam, throw, len * t));
+        (l0, r0) = (l1, r1);
+    }
+    // The tip: a disc as a fan of degenerate quads.
+    const N: usize = 12;
+    let c = pr((cx, yc + SHADOW_LIFT, cz));
+    let rim = |i: usize| {
+        let (sa, ca) = (std::f32::consts::TAU * i as f32 / N as f32).sin_cos();
+        pr(lay(cx + r * ca, cz + r * sa, yc))
+    };
+    let (alpha, pen) = (shadow_alpha(strength, 1.0), box_pen(cam, throw, len));
+    let mut a = rim(0);
+    for i in 1..=N {
+        let b = rim(i % N);
+        m.quad_shadow([c, a, b, b], alpha, pen);
+        a = b;
+    }
+}
+
 /// Shadow of a pitched roof: the same sweep as `footprint_box`, with
 /// the far edge following the roof's own outline instead of a box's.
 ///
@@ -15427,15 +15481,7 @@ pub fn render_into(
                     cone(t, cx, cz, ly + 0.74, ly + 1.3, r1 * 1.1, 8, lead);
                     if shadow > 0.02 {
                         let g = ground(cx, cz).0;
-                        footprint_box(
-                            sh,
-                            &cam,
-                            &floor_at,
-                            throw,
-                            (cx - r0, cz - r0, cx + r0, cz + r0),
-                            top - g,
-                            shadow,
-                        );
+                        footprint_round(sh, &cam, &floor_at, throw, (cx, cz), r0, top + 0.44 - g, gr, shadow);
                     }
                 }
                 BuildKind::Watchtower => {
@@ -15622,15 +15668,7 @@ pub fn render_into(
                     }
                     if shadow > 0.02 {
                         let g = ground(cx, cz).0;
-                        footprint_box(
-                            sh,
-                            &cam,
-                            &floor_at,
-                            throw,
-                            (cx - r0, cz - r0, cx + r0, cz + r0),
-                            top - g,
-                            shadow,
-                        );
+                        footprint_round(sh, &cam, &floor_at, throw, (cx, cz), r0 * 1.1, top + 0.6 - g, rt * 1.25, shadow);
                     }
                 }
                 BuildKind::MarketHall => {
