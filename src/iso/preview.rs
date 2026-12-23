@@ -168,6 +168,16 @@ impl<S: Sink> Rig<'_, S> {
         }
     }
 
+    /// A capped cylinder centred on `c`, along y, or z if `along_z`.
+    fn drum(&mut self, c: [f32; 3], half: f32, r: f32, along_z: bool, col: [f32; 3]) {
+        let rings = [(-half, 0.0, 0.0, col), (-half, r, r, col), (half, r, r, col), (half, 0.0, 0.0, col)];
+        if along_z {
+            self.loft(&rings, 12, |u, x, y| [c[0] + x, c[1] + y, c[2] + u]);
+        } else {
+            self.loft(&rings, 12, |u, x, z| [c[0] + x, c[1] + u, c[2] + z]);
+        }
+    }
+
     fn ball(&mut self, c: [f32; 3], r: f32, col: [f32; 3]) {
         let rings: Vec<(f32, f32, f32, [f32; 3])> = (0..=6)
             .map(|i| {
@@ -201,15 +211,15 @@ fn rod_look(tier: u32) -> ([f32; 3], [f32; 3], f32) {
 fn rod<S: Sink>(r: &mut Rig<S>, tier: u32) {
     let t = (tier.min(200) as f32) / 200.0;
     let (blank, wrap, glow) = rod_look(tier);
-    let len = 0.85 + 0.15 * t;
+    let len = 1.08 + 0.10 * t;
     let (bx, by) = (-0.55 * len, -0.80 * len);
     let (tx, ty) = (0.55 * len, 0.85 * len);
     let at = |f: f32| [bx + (tx - bx) * f, by + (ty - by) * f, 0.0];
     // Handle: cork low tiers, EVA black above.
     let grip = if tier <= 60 { hx(0xc9a26b) } else { hx(0x1c1c20) };
-    r.limb(at(0.0), at(0.24), 0.060, 0.052, 7, grip);
-    r.limb(at(0.24), at(0.27), 0.050, 0.046, 7, wrap);
-    r.limb_glow(at(0.27), at(1.0), 0.034, 0.010, 6, blank, glow);
+    r.limb(at(0.0), at(0.24), 0.075, 0.065, 7, grip);
+    r.limb(at(0.24), at(0.27), 0.064, 0.058, 7, wrap);
+    r.limb_glow(at(0.27), at(1.0), 0.045, 0.013, 6, blank, glow);
     // Guides: wraps along the blank, more on a better rod.
     let guides = 4 + (t * 4.0) as usize;
     for g in 0..guides {
@@ -223,8 +233,8 @@ fn rod<S: Sink>(r: &mut Rig<S>, tier: u32) {
     let c = at(0.30);
     let c = [c[0] + 0.07, c[1] - 0.06, 0.0];
     let body = if tier <= 20 { hx(0x707070) } else { scale(wrap, 0.9) };
-    r.limb([c[0], c[1], c[2] - 0.06], [c[0], c[1], c[2] + 0.06], rr, rr, 9, body);
-    r.limb([c[0], c[1], c[2] + 0.06], [c[0], c[1], c[2] + 0.11], rr * 0.35, rr * 0.35, 6, hx(0x303034));
+    r.drum(c, 0.06, rr, true, body);
+    r.drum([c[0], c[1], c[2] + 0.085], 0.025, rr * 0.35, true, hx(0x303034));
     r.cuboid([c[0] + rr * 0.6, c[1], c[2] + 0.14], [0.03, 0.03, 0.03], 1.0, hx(0xe0e0e0));
 }
 
@@ -316,7 +326,7 @@ fn bait<S: Sink>(r: &mut Rig<S>, look: BaitLook, rgb: [u8; 3]) {
                 10,
                 |u, x, z| [x, u, z],
             );
-            r.limb([0.0, 0.42, 0.0], [0.0, 0.6, 0.0], 0.36, 0.36, 10, hx(0x8a5a30));
+            r.drum([0.0, 0.51, 0.0], 0.09, 0.36, false, hx(0x8a5a30));
         }
         BaitLook::Roe => {
             for i in 0..14 {
@@ -356,13 +366,13 @@ fn tackle<S: Sink>(r: &mut Rig<S>, look: TackleLook, tier: u32) {
     match look {
         TackleLook::Hat => {
             let straw = if tier <= 2 { hx(0xd8c080) } else { scale(m, 0.85) };
-            r.limb([0.0, -0.2, 0.0], [0.0, -0.14, 0.0], 0.9, 0.9, 14, straw);
+            r.drum([0.0, -0.17, 0.0], 0.03, 0.9, false, straw);
             r.loft(
                 &[(-0.14, 0.48, 0.48, straw), (0.30, 0.44, 0.44, straw), (0.45, 0.30, 0.30, straw), (0.48, 0.0, 0.0, straw)],
                 12,
                 |u, x, z| [x, u, z],
             );
-            r.limb([0.0, -0.12, 0.0], [0.0, 0.02, 0.0], 0.49, 0.47, 12, hx(0x8a3030));
+            r.drum([0.0, -0.05, 0.0], 0.07, 0.49, false, hx(0x8a3030));
         }
         TackleLook::Vest => {
             let cloth = scale(m, 0.6);
@@ -373,13 +383,13 @@ fn tackle<S: Sink>(r: &mut Rig<S>, look: TackleLook, tier: u32) {
             r.cuboid([0.0, 0.0, 0.26], [0.03, 0.7, 0.03], 1.0, hx(0x303030));
         }
         TackleLook::Line => {
-            r.limb([0.0, -0.45, 0.0], [0.0, -0.37, 0.0], 0.7, 0.7, 14, m);
-            r.limb([0.0, -0.37, 0.0], [0.0, 0.37, 0.0], 0.45, 0.45, 14, hx(0x5fb0d0));
-            r.limb([0.0, 0.37, 0.0], [0.0, 0.45, 0.0], 0.7, 0.7, 14, m);
+            r.drum([0.0, -0.41, 0.0], 0.04, 0.7, false, m);
+            r.drum([0.0, 0.0, 0.0], 0.37, 0.45, false, hx(0x5fb0d0));
+            r.drum([0.0, 0.41, 0.0], 0.04, 0.7, false, m);
         }
         TackleLook::Reel => {
-            r.limb([0.0, 0.0, -0.3], [0.0, 0.0, 0.3], 0.6, 0.6, 14, m);
-            r.limb([0.0, 0.0, 0.3], [0.0, 0.0, 0.45], 0.2, 0.2, 8, hx(0x303034));
+            r.drum([0.0, 0.0, 0.0], 0.3, 0.6, true, m);
+            r.drum([0.0, 0.0, 0.375], 0.075, 0.2, true, hx(0x303034));
             r.limb([0.0, 0.0, 0.45], [0.45, 0.25, 0.5], 0.05, 0.05, 5, hx(0x303034));
             r.ball([0.45, 0.25, 0.55], 0.1, hx(0xe8e0d0));
             r.cuboid([0.0, -0.75, 0.0], [0.12, 0.15, 0.4], 1.0, scale(m, 0.7));
@@ -618,6 +628,23 @@ mod tests {
             assert!(corner.iter().zip(EDGE).all(|(&a, b)| (a as f32 - b).abs() <= 2.0), "{it:?} corner {corner:?}");
             let differs = px.chunks(3).filter(|p| p.iter().zip(EDGE).any(|(&a, b)| (a as f32 - b).abs() > 30.0)).count();
             assert!(differs > 20, "{it:?} drew only {differs} pixels");
+        }
+    }
+
+    /// Stills of every model, for eyeballing: `cargo test --release dump_previews -- --ignored`.
+    #[test]
+    #[ignore]
+    fn dump_previews() {
+        let dir = std::path::Path::new("/tmp/fishcli-previews");
+        std::fs::create_dir_all(dir).unwrap();
+        for (i, it) in all().iter().enumerate() {
+            let t = std::time::Instant::now();
+            let (w, h) = (240, 216);
+            let px = render_item(it, w, h, 0.6);
+            eprintln!("{i:02} {it:?}: {:.2} ms", t.elapsed().as_secs_f64() * 1000.0);
+            let mut f = format!("P6 {w} {h} 255\n").into_bytes();
+            f.extend(px);
+            std::fs::write(dir.join(format!("{i:02}.ppm")), f).unwrap();
         }
     }
 }
