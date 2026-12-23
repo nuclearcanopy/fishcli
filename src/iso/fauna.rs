@@ -12,7 +12,7 @@
 //! built as triangles: a sparrow is six pixels and a lily pad a dozen,
 //! and the setup of a triangle that small costs more than its fill.
 
-use super::{h2, r01, smoothab, tree_kind, Cam, Target, Tree, TAU, V3};
+use super::{h2, r01, smoothab, tree_kind, Cam, Target, Tree, TreeSite, TAU, V3};
 use crate::hydro::HTile;
 use crate::world::{Biome, Tile};
 use std::cell::{Cell, RefCell};
@@ -35,6 +35,8 @@ pub(super) struct Env<'a> {
     pub flow: &'a [HTile],
     /// Distance to dry land per tile, as `render_into` keeps it.
     pub dist: &'a [f32],
+    /// Frozen water per tile: nothing swims or floats on it.
+    pub ice: &'a [bool],
     pub at: &'a dyn Fn(i32, i32) -> usize,
     /// The tile window was rebuilt this frame.
     pub fresh: bool,
@@ -280,7 +282,7 @@ fn build(env: &Env, s: &mut Sites) {
             let tl = env.tiles[k];
             let (wx, wy) = (px + dx, py + dy);
             match tl {
-                Tile::Water => {
+                Tile::Water if !env.ice[k] => {
                     let f = &env.flow[k];
                     let d = env.dist[k];
                     if f.river() {
@@ -409,7 +411,7 @@ fn build(env: &Env, s: &mut Sites) {
     // Shoals and ducks on still water with room to circle.
     let open = |wx: i32, wy: i32, need: f32| -> Option<f32> {
         let k = (env.at)(wx - px, wy - py);
-        (still_water(env.tiles[k], &env.flow[k], wy) && env.dist[k] >= need).then_some(env.dist[k])
+        (still_water(env.tiles[k], &env.flow[k], wy) && !env.ice[k] && env.dist[k] >= need).then_some(env.dist[k])
     };
     cells(7, &mut |cx, cy| {
         let (wx, wy) = pick(cx, cy, 7, 0x5A01);
@@ -568,18 +570,21 @@ fn perch_at(env: &Env, wx: i32, wy: i32, h: u32) -> Option<Flock> {
         Tile::TreeTrunk => {
             // The same reading of the neighbourhood the tree itself
             // makes, so crows pick the snags.
-            let (mut sandy, mut cold) = (false, false);
+            let mut site = TreeSite::default();
             for (a, b) in [(-2i32, 0i32), (2, 0), (0, -2), (0, 2), (-1, -1), (1, 1)] {
                 match env.tile(dx + a, dy + b) {
-                    Tile::Sand | Tile::Seabed => sandy = true,
-                    Tile::Mountain | Tile::MountainSnow => cold = true,
+                    Tile::Sand | Tile::Seabed => site.sandy = true,
+                    Tile::Mountain | Tile::MountainSnow => site.cold = true,
+                    Tile::Water => site.wet = true,
                     _ => {}
                 }
             }
             let bm = biome();
-            let kind = tree_kind(wx, wy, sandy, cold, bm == Biome::Tundra);
+            let r = TreeSite::read(wx, wy, env.seed, bm, true);
+            (site.biome, site.berry, site.stand) = (r.biome, r.berry, r.stand);
+            let kind = tree_kind(wx, wy, site);
             match kind {
-                Tree::Bush => None,
+                Tree::Bush | Tree::Berry => None,
                 Tree::Dead => flock(Bird::Crow, Perch::Tree, few(1, 3)),
                 Tree::Palm => flock(Bird::Gull, Perch::Tree, few(1, 2)),
                 _ if matches!(bm, Biome::Desert | Biome::Scrub | Biome::Rocky) || roll < 18 => {
@@ -621,7 +626,7 @@ fn perch_at(env: &Env, wx: i32, wy: i32, h: u32) -> Option<Flock> {
                 None
             }
         }
-        Tile::Water if roll < 30 && env.dist[k] <= 1.0 && wy < 5 => {
+        Tile::Water if roll < 30 && env.dist[k] <= 1.0 && wy < 5 && !env.ice[k] => {
             // Wading depth: right at the bank, where the shallows are.
             let bm = biome();
             if matches!(bm, Biome::Desert | Biome::Tundra) {

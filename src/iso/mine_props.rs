@@ -1015,6 +1015,9 @@ where
         self.pole(t, add(lp, mul(up, 0.04)), add(lp, mul(up, 0.15)), 0.045, 0.040, [1.0, 0.86, 0.52]);
         self.pole(t, add(lp, mul(up, 0.15)), add(lp, mul(up, 0.20)), 0.05, 0.02, IRON);
         self.m_pole(t, add(lp, [-0.04, 0.20, 0.0]), add(lp, [0.04, 0.24, 0.0]), 0.008, IRON);
+        // A small steady pool on the map (`mine_light` API).
+        let g = add(lp, mul(up, 0.10));
+        self.emit(t, g[0], g[1], g[2], [1.0, 0.72, 0.38], 1.8, 0.04);
         // A mug and a stool.
         let mg = f.at([0.12, top + 0.03, 0.14]);
         self.pole(t, mg, add(mg, mul(up, 0.07)), 0.03, 0.03, [0.70, 0.66, 0.60]);
@@ -1144,6 +1147,8 @@ where
         }
         let y = self.g(0.0, -0.30);
         self.m_ladder(t, [0.0, y, -0.30], [0.0, top + 0.9, -0.40], 0.16, 9);
+        // Grey daylight down the shaft.
+        self.emit(t, 0.0, top + 0.6, 0.0, [0.55, 0.62, 0.72], 2.6, 0.0);
         // The hoist rope hanging in the shaft.
         self.m_pole(t, [0.30, top + 0.4, 0.20], [0.30, 0.35, 0.20], 0.014, ROPE);
     }
@@ -1322,14 +1327,20 @@ where
 
 /// Draw one cell's props. `far` drops the clutter smaller than a pixel
 /// or two at that distance.
-pub(super) fn draw<SH, G>(s: &Site<'_, SH, G>, t: &mut Mesh, sh: &mut Mesh, c: &Cell, far: bool)
+/// `lit`: a torch or lantern (`mine_light`) has this cell, so the
+/// wall-side clutter makes way for it.
+pub(super) fn draw<SH, G>(s: &Site<'_, SH, G>, t: &mut Mesh, sh: &mut Mesh, c: &Cell, far: bool, lit: bool)
 where
     SH: Fn(V3, [f32; 3], f32) -> [f32; 3],
     G: Fn(f32, f32) -> f32,
 {
     #[cfg(test)]
     let (n0, t0) = (t.v.len(), std::time::Instant::now());
-    draw_cell(s, t, sh, c, far);
+    let mut c = *c;
+    if lit && c.item.is_some_and(|i| !i.blocks()) {
+        c.item = None;
+    }
+    draw_cell(s, t, sh, &c, far);
     #[cfg(test)]
     {
         use std::sync::atomic::Ordering::Relaxed;
