@@ -12321,6 +12321,20 @@ pub fn render_into(
     // would paint over the glow.
     // FARM HOOK: the farms in the window and their clock (`crops`).
     let yard = crops::Yard::new(world, player, radius + 2, wind);
+    // Mines: torches and lanterns in the window (`mine_light`).
+    let fixtures = mines.then(|| {
+        let (x0, y0) = (player.0 - radius + 1, player.1 - radius + 1);
+        let (x1, y1) = (player.0 + radius - 1, player.1 + radius - 1);
+        let tile = |x: i32, y: i32| {
+            let (dx, dy) = (x - player.0, y - player.1);
+            if dx.abs() <= radius && dy.abs() <= radius {
+                tiles[at(dx, dy)]
+            } else {
+                world.get_cached(x, y)
+            }
+        };
+        mine_light::planned(fresh, &tile, (x0, y0, x1, y1))
+    });
     let object = |mut t: &mut Mesh, sh: &mut Mesh, gl: &mut Mesh, dx: i32, dy: i32| {
         let i = at(dx, dy);
         let wx = player.0 + dx;
@@ -12391,11 +12405,7 @@ pub fn render_into(
         // FARM HOOK: crops, props and beasts stand on open ground too.
         let farm = if matches!(tl, Tile::Field | Tile::FarmProp) { yard.at(wx, wy) } else { None };
         // Mines: a torch or lantern on this floor cell (`mine_light`).
-        let fixture = if mines {
-            mine_light::fixture_at(&|x: i32, y: i32| tiles[at(x - player.0, y - player.1)], wx, wy)
-        } else {
-            None
-        };
+        let fixture = fixtures.as_ref().and_then(|f| f.get(&(wx, wy)).copied());
         if !is_struct
             && fixture.is_none()
             && !is_rock

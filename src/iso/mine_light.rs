@@ -3,7 +3,9 @@
 
 use super::{r01, h2, smoothab, Cam, Light, Mesh, Site, PX, V3, WRIGHT};
 use crate::world::Tile;
+use std::collections::HashMap;
 use std::f32::consts::TAU;
+use std::sync::Arc;
 
 // ---- the dark ---------------------------------------------------------
 
@@ -104,36 +106,71 @@ fn open_hub<F: Fn(i32, i32) -> Tile>(tile: &F, x: i32, y: i32) -> bool {
     n >= 21
 }
 
-/// The winner of a lattice cell: the candidate with the lowest hash.
-fn wins<F: Fn(i32, i32) -> Tile, C: Fn(&F, i32, i32) -> bool>(tile: &F, x: i32, y: i32, cell: i32, salt: u32, cand: C) -> bool {
-    let (gx, gy) = (x.div_euclid(cell) * cell, y.div_euclid(cell) * cell);
-    let me = h2(x, y, salt);
-    for j in gy..gy + cell {
-        for i in gx..gx + cell {
-            if (i, j) != (x, y) && h2(i, j, salt) < me && cand(tile, i, j) {
-                return false;
+/// The lowest-hash candidate of each lattice cell over `[x0, x1] x [y0, y1]`.
+fn winners<F: Fn(i32, i32) -> Tile, C: Fn(&F, i32, i32) -> bool>(
+    tile: &F,
+    (x0, y0, x1, y1): (i32, i32, i32, i32),
+    cell: i32,
+    salt: u32,
+    keep: impl Fn(i32, i32) -> bool,
+    cand: C,
+    mut put: impl FnMut(i32, i32),
+) {
+    for cy in y0.div_euclid(cell)..=y1.div_euclid(cell) {
+        for cx in x0.div_euclid(cell)..=x1.div_euclid(cell) {
+            if !keep(cx, cy) {
+                continue;
+            }
+            let mut best: Option<(u32, i32, i32)> = None;
+            for y in cy * cell..(cy + 1) * cell {
+                for x in cx * cell..(cx + 1) * cell {
+                    let h = h2(x, y, salt);
+                    if best.is_none_or(|b| h < b.0) && cand(tile, x, y) {
+                        best = Some((h, x, y));
+                    }
+                }
+            }
+            if let Some((_, x, y)) = best {
+                put(x, y);
             }
         }
     }
-    true
 }
 
-/// The fixture on world cell `(x, y)`, if any. Pure in the tiles, so a
-/// torch stays put between frames and runs. `tile` reads world cells.
-// TODO(mines layout): switch to `mines::feature_at` once it lands.
-pub(super) fn fixture_at<F: Fn(i32, i32) -> Tile>(tile: &F, x: i32, y: i32) -> Option<Fixture> {
-    if let Some(west) = mount(tile, x, y) {
-        if wins(tile, x, y, TORCH_CELL, 0x70C4, |t, i, j| mount(t, i, j).is_some()) {
-            return Some(Fixture::Torch { west });
+/// Every fixture in a window, keyed on world cell. Pure in the tiles:
+/// one torch per `TORCH_CELL` square that has a wall face to mount on,
+/// a lantern in some `LANTERN_CELL` squares that open out.
+// TODO(mines layout): take these from `mines::feature_at` once it lands.
+pub(super) fn plan<F: Fn(i32, i32) -> Tile>(tile: &F, win: (i32, i32, i32, i32)) -> HashMap<(i32, i32), Fixture> {
+    let mut m = HashMap::new();
+    winners(tile, win, LANTERN_CELL, 0x1A48, |cx, cy| r01(cx, cy, 0x1A47) < 0.55, |t, x, y| open_hub(t, x, y), |x, y| {
+        m.insert((x, y), Fixture::Lantern);
+    });
+    winners(tile, win, TORCH_CELL, 0x70C4, |_, _| true, |t, x, y| mount(t, x, y).is_some(), |x, y| {
+        if let Some(west) = mount(tile, x, y) {
+            m.insert((x, y), Fixture::Torch { west });
         }
-    }
-    if r01(x.div_euclid(LANTERN_CELL), y.div_euclid(LANTERN_CELL), 0x1A47) < 0.55
-        && open_hub(tile, x, y)
-        && wins(tile, x, y, LANTERN_CELL, 0x1A48, |t, i, j| open_hub(t, i, j))
-    {
-        return Some(Fixture::Lantern);
-    }
-    None
+    });
+    m
+}
+
+thread_local! {
+    static PLAN: std::cell::RefCell<Option<Arc<HashMap<(i32, i32), Fixture>>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// `plan`, kept per thread until the tile window is rebuilt (`fresh`).
+pub(super) fn planned<F: Fn(i32, i32) -> Tile>(fresh: bool, tile: &F, win: (i32, i32, i32, i32)) -> Arc<HashMap<(i32, i32), Fixture>> {
+    PLAN.with(|c| {
+        let mut c = c.borrow_mut();
+        match c.as_ref() {
+            Some(p) if !fresh => p.clone(),
+            _ => {
+                let p = Arc::new(plan(tile, win));
+                *c = Some(p.clone());
+                p
+            }
+        }
+    })
 }
 
 // ---- models -----------------------------------------------------------
@@ -429,7 +466,7 @@ mod tests {
     fn bench_mine_light() {
         let w = mines();
         let (sw, sh) = (2560, 1600);
-        let me = spot(&w, (40, 30));
+        let me = (34, 18);
         let mut px = vec![0u8; (sw * sh * 4) as usize];
         let mut total = 0.0;
         let n = 40;
