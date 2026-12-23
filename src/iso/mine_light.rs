@@ -470,6 +470,7 @@ pub(super) struct MurkRow {
 #[cfg(test)]
 mod tests {
     use super::super::*;
+    use super::plan;
     use crate::world::{Dimension, Tile, World};
 
     fn mines() -> World {
@@ -536,5 +537,20 @@ mod tests {
             }
         }
         println!("mines {sw}x{sh}: {:.2} ms/frame over {n}", total / n as f64);
+        // Walking east, a tile every four frames: the plan is redone on
+        // every step.
+        let mut total = 0.0;
+        for i in 0..n {
+            let slide = (-((i % 4) as f32) / 4.0 + 1.0, 0.0);
+            let marks = Marks { slide, ..Marks::default() };
+            let t0 = std::time::Instant::now();
+            render_into(&mut px, &w, (me.0 + i / 4, me.1), sw, sh, (1.0, 1.0, 1.0), 13.0, i as f64 * 0.37, Air::wind(0.2), marks);
+            total += t0.elapsed().as_secs_f64() * 1000.0;
+        }
+        println!("mines {sw}x{sh} walking: {:.2} ms/frame over {n}", total / n as f64);
+        let t0 = std::time::Instant::now();
+        let tile = |x, y| w.get_cached(x, y);
+        let p = plan(&tile, (me.0 - 60, me.1 - 60, me.0 + 60, me.1 + 60));
+        println!("plan 121x121: {:.2} ms, {} fixtures", t0.elapsed().as_secs_f64() * 1000.0, p.len());
     }
 }
