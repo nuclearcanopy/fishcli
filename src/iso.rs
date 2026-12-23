@@ -2164,12 +2164,13 @@ fn tundra_scrap<S: Sink>(
 }
 
 /// Ground detail by `kind`: 6 fern, 7 mushrooms, 8 fallen log, 9 stump,
-/// 10 savanna tall grass.
+/// 10 savanna tall grass, 11 termite mound, 12 thorn bush, 13 kopje stone.
 #[allow(clippy::too_many_arguments)]
 fn floor_bits<S: Sink>(
     t: &mut S,
     cam: &Cam,
     foot: V3,
+    world_xz: (f32, f32),
     kind: u8,
     seed: u32,
     side: V3,
@@ -2227,9 +2228,43 @@ fn floor_bits<S: Sink>(
             limb(t, cam, V3::new(foot.x, foot.y - 0.01, foot.z), V3::new(foot.x, foot.y + ht, foot.z), r * 1.25, r, 5, bark, occ, shade);
             blob(t, cam, V3::new(foot.x, foot.y + ht, foot.z), r * 0.95, 0.008, 5, seed, [0.66, 0.54, 0.36], occ, shade);
         }
+        11 => {
+            // Termite mound: a lumpy clay spire with a shorter twin.
+            let clay = jit([0.60, 0.38, 0.24], 1, 5, seed, 0.08);
+            let ht = 0.40 + 0.35 * h(0);
+            let r = 0.15 + 0.05 * h(1);
+            let b = V3::new(foot.x, foot.y - 0.02, foot.z);
+            limb(t, cam, b, V3::new(b.x + 0.02, b.y + ht * 0.55, b.z), r, r * 0.62, 6, clay, occ, shade);
+            limb(t, cam, V3::new(b.x + 0.02, b.y + ht * 0.55, b.z), V3::new(b.x + 0.03, b.y + ht, b.z + 0.01), r * 0.62, 0.025, 5, clay, occ, shade);
+            let (ox, oz) = ((h(2) - 0.5) * 0.22, (h(3) - 0.5) * 0.22);
+            let tw = [clay[0] * 0.92, clay[1] * 0.92, clay[2] * 0.92];
+            limb(t, cam, V3::new(b.x + ox, b.y, b.z + oz), V3::new(b.x + ox, b.y + ht * 0.55, b.z + oz), r * 0.6, 0.02, 5, tw, occ, shade);
+        }
+        12 => {
+            // Thorn bush: dead-looking wiry frame under a flat grey-green top.
+            let rad = 0.20 + 0.10 * h(0);
+            dead_bush(t, cam, foot, rad, seed, occ, shade);
+            let top = V3::new(foot.x, foot.y + rad * 0.95, foot.z);
+            blob(t, cam, top, rad * 1.05, rad * 0.22, 6, seed ^ 0x5A5, jit([0.36, 0.40, 0.24], 2, 5, seed, 0.10), occ, shade);
+        }
+        13 => {
+            // Kopje: a granite boulder, rounded and pale.
+            let rad = 0.16 + 0.22 * h(0);
+            let c = jit([0.58, 0.52, 0.46], 3, 5, seed, 0.08);
+            boulder(t, cam, V3::new(foot.x, foot.y - 0.02, foot.z), rad, rad * (0.7 + 0.5 * h(1)), 0.10, 7, seed, c, occ, shade);
+        }
         _ => {
-            // Savanna grass: tall, straw-gold, leaning with the wind.
-            let straw = jit([0.62, 0.54, 0.30], 1, 2, seed, 0.12);
+            // Savanna grass: tall, leaning with the wind, in gold, straw
+            // or pale green by a slow field so whole drifts share a tone.
+            let tone = vnoise(world_xz.0 * 0.15, world_xz.1 * 0.15, 0x5A6);
+            let base = if tone < 0.36 {
+                [0.66, 0.54, 0.24]
+            } else if tone < 0.66 {
+                [0.62, 0.56, 0.36]
+            } else {
+                [0.48, 0.54, 0.30]
+            };
+            let straw = jit(base, 1, 2, seed, 0.10);
             let n = 4 + (seed % 3) as i32;
             for k in 0..n {
                 let a = h(k) * TAU;
@@ -11902,11 +11937,11 @@ pub fn render_into(
         };
         // The tundra brings its own bare ground and its own snow, and a
         // patch of brown earth on top of either reads as a desert.
-        let (cold, fen) = if dry > 0.004 {
+        let (cold, fen, sav) = if dry > 0.004 {
             let b = bfx(mx, mz);
-            (b.cold, b.fen)
+            (b.cold, b.fen, b.savanna)
         } else {
-            (0.0, 0.0)
+            (0.0, 0.0, 0.0)
         };
         if dry > 0.004 {
             let earthy = smoothab(0.40, 0.62, n1);
@@ -12160,6 +12195,26 @@ pub fn render_into(
         // Swamp: the bare patches are black mud whatever the weather,
         // and the lowest of them hold water. Visual only; the tiles
         // stay walkable grass (docs/context/vegetation.md).
+        // Savanna: drifts of gold grass over the tan, and now and then a
+        // dry pan of pale cracked clay with a damp dark heart.
+        if sav > 0.01 {
+            let drift = smoothab(0.42, 0.70, fbm(mx * 0.12, mz * 0.12, 0x5A1, 2)) * sav * dry;
+            let gold = [0.60, 0.50, 0.26];
+            let pan = smoothab(0.26, 0.16, fbm(mx * 0.045, mz * 0.045, 0x5A2, 2)) * sav * dry;
+            let clay = [0.66, 0.58, 0.46];
+            let heart = smoothab(0.55, 0.9, pan);
+            let damp = [0.30, 0.26, 0.20];
+            for k in 0..3 {
+                cc[k] += (gold[k] - cc[k]) * drift * 0.45;
+                cc[k] += (clay[k] - cc[k]) * pan * 0.80;
+                cc[k] += (damp[k] - cc[k]) * heart * 0.85;
+            }
+            // Cracks: a fine fbm ridge darkens hairlines across the pan.
+            let crack = smoothab(0.04, 0.0, (fbm(mx * 1.6, mz * 1.6, 0x5A3, 1) - 0.5).abs());
+            for c in cc.iter_mut() {
+                *c *= 1.0 - 0.35 * crack * pan * (1.0 - heart);
+            }
+        }
         if fen > 0.01 {
             let mud = smoothab(0.60, 0.42, n1) * fen * dry;
             let muck = [0.15, 0.12, 0.09];
@@ -12414,9 +12469,31 @@ pub fn render_into(
                 }
             }
             let sav = bio.savanna * gra;
-            if sav > 0.3 && sb.tk == 0 && !sb.stone && (sb.tuft || roll < 0.10 * sav) {
-                sb.tk = 10;
-                sb.tuft = false;
+            if sav > 0.3 && sb.tk == 0 && !sb.stone {
+                // Tussocks in drifts, thorn scrub, termite mounds, and
+                // kopjes: granite piles only where a slow noise peaks.
+                let r3 = r01(wxk, wyk, 0x1C5);
+                let drift = smoothab(0.40, 0.72, fbm(wxf * 0.12, wzf * 0.12, 0x5A1, 2));
+                let pan = smoothab(0.26, 0.16, fbm(wxf * 0.045, wzf * 0.045, 0x5A2, 2));
+                let kop = smoothab(0.74, 0.86, vnoise(wxf * 0.05, wzf * 0.05, 0x5A4));
+                let p_kop = sav * kop * 0.20;
+                let p_mound = p_kop + sav * 0.0016 * (1.0 - pan);
+                let p_thorn = p_mound + sav * 0.010 * (1.0 - pan);
+                let p_grass = p_thorn + sav * (0.06 + 0.55 * drift) * (1.0 - pan);
+                sb.tk = if r3 < p_kop {
+                    13
+                } else if r3 < p_mound {
+                    11
+                } else if r3 < p_thorn {
+                    12
+                } else if r3 < p_grass || sb.tuft {
+                    10
+                } else {
+                    0
+                };
+                if sb.tk != 0 {
+                    sb.tuft = false;
+                }
             }
             sb.bloom = bio.bloom * smoothab(0.50, 0.68, vnoise(wxf * 0.07, wzf * 0.07, 0x1C3));
             if sb.bloom > 0.2 && !sb.tuft && sb.tk == 0 && !sb.stone && roll < 0.10 * sb.bloom {
@@ -12569,7 +12646,7 @@ pub fn render_into(
                 &shade,
             );
         } else if tk >= 6 {
-            floor_bits(t, &cam, V3::new(fx, hh, fz), tk, h2(wxk, wyk, 0x1C4), wr2, occ, &shade);
+            floor_bits(t, &cam, V3::new(fx, hh, fz), (player.0 as f32 + fx, player.1 as f32 + fz), tk, h2(wxk, wyk, 0x1C4), wr2, occ, &shade);
         } else if tk >= 4 {
             fen_reeds(t, &cam, V3::new(fx, hh, fz), tk == 5, h2(wxk, wyk, 0x7D60), wr2, occ, &shade);
         } else if tk != 0 {
