@@ -40,3 +40,10 @@ rule (+4 tiles, hash order) on the new rolls.
   whose town no longer has a farm, with a narrator line.
 - Not migrated: a pitched camp or the saved player position can end up
   inside a settlement that newly wins its ground.
+
+## Knock-on (found with the spacing change)
+- Roads: no signpost where a farm track is drawn over the road (the
+  farm tile wins in `World::get`).
+- Open: `villagers::about_by_day_and_in_by_night` sees 5-8 villagers in
+  one 3x3 by the well of the city at (-193, -105), seed 0xDEADBEEF (43
+  residents, 4 spots). Fixed sample points used to miss every city.
