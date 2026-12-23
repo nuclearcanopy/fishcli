@@ -21,7 +21,7 @@ pub(crate) fn menus() -> Vec<(&'static str, fn(&mut App))> {
         ("stats", |a| a.scene = Scene::Stats),
         ("settings", |a| a.scene = Scene::Settings),
         ("quests", |a| a.scene = Scene::Quests { cursor: 0 }),
-        ("map", |a| a.scene = Scene::Map { offset: (0, 0) }),
+        ("map", |a| a.scene = Scene::Map { cam: crate::iso::relief::MapCam::at((a.player.x, a.player.y)) }),
         ("debug", |a| a.scene = Scene::Debug { cursor: 0 }),
         ("loot pool", |a| a.scene = Scene::LootPool { cursor: 0 }),
         ("fishmonger", |a| a.scene = Scene::Fishmonger { cursor: 0, step: FishmongerStep::PickFish }),
