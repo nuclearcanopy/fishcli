@@ -1022,4 +1022,39 @@ mod tests {
         }
         println!("wrote {out}-*.png");
     }
+
+    /// A felled tree shows a stump on the map, and only while chopped.
+    /// Writes `FISHCLI_CHOP_STILL-stump.png` (before and after) too.
+    #[test]
+    fn chop_stump_on_the_map() {
+        let mut world = World::new(0xDEAD_BEEF);
+        let mut found = None;
+        'out: for y in -40..40 {
+            for x in -40..40 {
+                if world.get(x, y) == Tile::TreeTrunk {
+                    if let Some(a) = crate::world::find_tree_anchor_pub(x, y, world.seed) {
+                        if a == (x, y) {
+                            found = Some(a);
+                            break 'out;
+                        }
+                    }
+                }
+            }
+        }
+        let (ax, ay) = found.expect("a tree near the origin");
+        assert!(!world.stump_at(ax, ay));
+        let (w, h) = (360, 240);
+        let player = (ax - 1, ay + 1);
+        let before = super::super::render(&world, player, w, h, (1.0, 1.0, 1.0), 13.0, 40.0, super::super::Air::default(), super::super::Marks::default());
+        world.chop_tree(ax, ay, 600);
+        assert!(world.stump_at(ax, ay));
+        assert!(!world.stump_at(ax, ay - 1) || world.get(ax, ay - 1) == Tile::TreeTrunk);
+        let after = super::super::render(&world, player, w, h, (1.0, 1.0, 1.0), 13.0, 40.0, super::super::Air::default(), super::super::Marks::default());
+        assert_ne!(before.px, after.px);
+        if let Ok(out) = std::env::var("FISHCLI_CHOP_STILL") {
+            let mut both = before.px.clone();
+            both.extend_from_slice(&after.px);
+            png(&format!("{out}-stump.png"), w, h * 2, &both);
+        }
+    }
 }
