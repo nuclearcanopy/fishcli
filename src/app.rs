@@ -7588,7 +7588,11 @@ impl App {
         let dim = self.world.dim;
         let tile = self.world.get(nx, ny);
         let biome = self.world.biome(nx, ny);
-        let Some((action, table)) = crate::forage::forage_at(tile, biome, dim) else {
+        let berry = matches!(dim, crate::world::Dimension::Surface)
+            && tile == crate::world::Tile::TreeTrunk
+            && crate::world::berry_bush_at(nx, ny, self.world.seed);
+        let found = if berry { Some(crate::forage::berries(biome)) } else { crate::forage::forage_at(tile, biome, dim) };
+        let Some((action, table)) = found else {
             return false;
         };
         let key = (dim, nx, ny);
