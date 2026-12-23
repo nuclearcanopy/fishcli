@@ -18010,6 +18010,11 @@ pub fn render_into(
                 occ: shadowed(&occh, &at, radius, dx, dy, bridge::WATER + DECK_RISE, sun_dir, throw.soft) * 0.6,
                 lamp,
                 wave,
+                // Its look comes off the nearest settlement; see `bridge::style`.
+                style: {
+                    let (cx, cy) = bridge::centre(&span, wx, wy);
+                    bridge::style(cx, cy, world.seed)
+                },
             };
             sp.build(t, gl);
             if is_deck && shadow > 0.02 {

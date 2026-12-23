@@ -3828,7 +3828,7 @@ impl WallCell {
 
 /// Perimeter wall tier for a town, off the same bucket as its extents
 /// so a huge town is never ringed by a garden fence.
-fn town_wall_tier(vhash: u32) -> WallTier {
+pub(crate) fn town_wall_tier(vhash: u32) -> WallTier {
     match (vhash >> 18) % 5 {
         0 | 1 => WallTier::Palisade,
         2 | 3 => WallTier::Stone,

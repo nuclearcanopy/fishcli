@@ -61,6 +61,7 @@ const ITEMS: &[(&str, &str, &str, &str)] = &[
     ("w-roofs", "World", "Roofs one colour", "No two-toned roofs at the bend. Domes may now look like bell-curved hips: acceptable?"),
     ("w-tundra", "World", "The tundra", "Snowy stands of trees, cairns, ice, reindeer and foxes. Still empty or ugly anywhere?"),
     ("w-mill", "World", "Windmill pop-in", "Buildings and their shadows should slide on screen without a flicker. Sails may still shimmer a little."),
+    ("w-bridge-style", "World", "Bridges look like their village", "Hamlet: log planks on poles. Palisade town: braced, railed timber (truss if long). Stone town: rubble arch. Castle town: arches, lamps, statues, toll booth. Lake village: plank walk on piles. Far from anyone: plain timber. Desert: stone slabs. Each by day and night."),
     ("an-shadow", "Animals", "Animal shadows", "Every animal casts one by day, flying birds a displaced one, none at night."),
     ("an-birds", "Animals", "High birds", "The V of birds should cross the world at a steady speed whichever way you walk."),
     ("an-pop", "Animals", "No popping in or out", "Rabbits bolt down holes, deer and foxes run off and walk back, flocks fly away and return. Anything still blinking?"),
