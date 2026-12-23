@@ -14,7 +14,7 @@
 ## Screen (`render_skill_tree` in `src/app.rs`)
 - Popup: branch tabs and point purse on top, drawn tree left, detail panel right (tier, rank pips, description, cost, parents, status), key hints at the bottom.
 - The tree is a picture: `src/skill_art.rs` draws an RGBA buffer (gradient backdrop, tier bands hatched when closed, cubic edges dark/primed/lit with glow, bevelled domed nodes with procedural icons, rank pips round the rim, nameplates, gold cursor ring). Labels and tier numerals are ratatui text over it.
-- `kitty::request_panel` during render, `kitty::flush_panel` after `terminal.draw` in main.rs; image id 7797 at z=-1 over the popup cells. Redrawn only when `Tree::key` changes; a frame that requests nothing deletes it.
+- `kitty::request_panel` during render, `kitty::flush_panel` after `terminal.draw` in main.rs; image id 7797 at z=-1 over the popup cells. Redrawn only when `Tree::key` changes; a frame that requests nothing deletes it; a resize forgets the shown key (`forget_panel`) so the next frame repaints.
 - Learning a rank sets `App::skill_flash`; for 24 ticks the node bursts and a light runs down the edge into it, then out along edges it opened.
 - Layout: `layout(branch)` seats nodes per tier by parent barycentre; `step_cursor` moves within a tier (h/l) and to the nearest slot in the next tier (j/k). Tab, [ ] or 1-5 switch branch.
 

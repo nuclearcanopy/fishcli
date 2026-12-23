@@ -518,6 +518,12 @@ pub fn request_panel(p: Panel) {
     }
 }
 
+/// The terminal dropped its images (resize clears the screen): show the
+/// next panel again even if its key is unchanged.
+pub fn forget_panel() {
+    PANEL_SHOWN.store(0, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// Put up (or take down) the panel the last composed frame asked for.
 /// Redraws only when its key changed. Called after `terminal.draw`.
 pub fn flush_panel() {

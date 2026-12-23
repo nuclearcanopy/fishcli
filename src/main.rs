@@ -808,7 +808,10 @@ fn run(terminal: &mut ratatui::DefaultTerminal) -> Result<()> {
                         dirty |= spike::timed("mouse", || handle_mouse(&mut app, shown, m));
                     }
                 }
-                Wake::Input(Event::Resize(..)) => dirty = true,
+                Wake::Input(Event::Resize(..)) => {
+                    kitty::forget_panel();
+                    dirty = true;
+                }
                 Wake::Input(_) => {}
                 Wake::Frame(done) => landed.push(done),
                 Wake::Lost(e) => return Err(e.into()),
