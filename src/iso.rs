@@ -19409,6 +19409,10 @@ pub fn render_into(
     }
 
     lap("objects");
+    if prof {
+        let n = |ms: &[Mesh]| ms.iter().map(|m| m.v.len()).sum::<usize>();
+        eprintln!("  object tris: {}, glow tris: {}", n(&omeshes), n(&glmeshes));
+    }
     // Indoors the animals would walk through the room: the outside they
     // belong to is a blur anyway.
     if surface && inside_plan.is_none() {
