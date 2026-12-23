@@ -26,6 +26,8 @@ mod finds;
 mod indoors;
 pub use indoors::{Frame as IndoorFrame, Press as IndoorPress};
 mod testlist;
+// test-jump hook: checklist jumps and debug commands.
+mod testjump;
 // ---- sacred ----
 #[cfg(test)]
 pub(crate) use indoors::sacred_folk;
@@ -791,6 +793,8 @@ pub struct App {
     pub wf_dealt: std::collections::BTreeSet<u64>,
     /// The playtest checklist rail: see `testlist`.
     pub testlist: testlist::TestList,
+    /// test-jump hook: debug session state, never saved (`testjump`).
+    pub(crate) jump: testjump::State,
     /// The camp set, saved (`camp`), and its live menu and minigames.
     pub(crate) camp: crate::camp::Camp,
     pub(crate) camp_rt: camp::Rt,
@@ -1011,6 +1015,7 @@ impl App {
             wf_offer: None,
             wf_dealt: Default::default(),
             testlist: Default::default(),
+            jump: Default::default(),
             camp: Default::default(),
             camp_rt: Default::default(),
         }
@@ -2706,6 +2711,7 @@ impl App {
             self.tick_cast();
         }
         self.tick_stamina();
+        self.tick_jump(); // test-jump hook
         self.tick_camp();
         let max = self.stamina_max();
         self.stamina_trail = ease_stamina_trail(
@@ -2844,6 +2850,10 @@ impl App {
     }
 
     pub fn handle_key(&mut self, key: KeyEvent) {
+        // test-jump hook: F11 runs the checklist entry's jump, Shift+F11 back.
+        if key.kind == KeyEventKind::Press && matches!(self.scene, Scene::Overworld) && self.jump_key(key) {
+            return;
+        }
         if key.kind == KeyEventKind::Press && matches!(self.scene, Scene::Overworld) && self.testlist.key(key.code) {
             return;
         }
@@ -3048,7 +3058,7 @@ impl App {
         // where the last step's time ran out, not from this tick.
         let lead = if self.step_from.is_some() && over < 1.0 { over } else { 0.0 };
         let (before, to) = ((self.player.x, self.player.y), (self.player.x + dx, self.player.y + dy));
-        let dur = self.step_time(dx, dy, to);
+        let dur = self.step_time(dx, dy, to) / self.jump.speed(); // test-jump hook: `speed`
         match &self.scene {
             Scene::Overworld => self.step(dx, dy),
             _ => return,
@@ -3608,7 +3618,7 @@ impl App {
     /// Whether the player can stand on a tile, for route planning.
     fn can_walk(&self, x: i32, y: i32) -> bool {
         let t = self.world.get_cached(x, y);
-        (t.walkable() || (self.player.on_boat && is_boatable(t)))
+        (self.jump.noclip || t.walkable() || (self.player.on_boat && is_boatable(t))) // test-jump hook: `noclip`
             && !self.faceless.iter().any(|&(fx, fy)| fx == x && fy == y)
             && npc::npc_at_dim(x, y, self.world.dim, self.world.seed).is_none()
             && !self.camp_blocks(x, y)
@@ -4811,9 +4821,17 @@ impl App {
             self.scene = Scene::Debug { cursor: 0 };
             self.mode = Mode::Insert;
             self.narrator.say("*** developer console opened ***");
+            self.jump.unlocked = true; // test-jump hook: :dhelp lists the commands
             return;
         }
         match trimmed {
+            // ---- test-jump debug commands (see `testjump`) ----
+            // tp, time, weather, day, give, money, camp <s> <k> <p>,
+            // cook <recipe>, speed, noclip, where, back, jump, dhelp.
+            // Only once the secret command has opened the console this
+            // session; `back` also undoes a checklist jump.
+            cmd if testjump::is_cmd(cmd) && (self.jump.unlocked || cmd == "back") => self.debug_cmd(cmd),
+            // ---- end test-jump debug commands ----
             "w" => {
                 self.do_save();
             }
@@ -5811,7 +5829,8 @@ impl App {
             return; // blocked by NPC; press f to interact
         }
         let t = self.world.get(nx, ny);
-        let open = |t: Tile| t.walkable() || (self.player.on_boat && is_boatable(t));
+        let noclip = self.jump.noclip; // test-jump hook: `noclip`
+        let open = |t: Tile| noclip || t.walkable() || (self.player.on_boat && is_boatable(t));
         if !open(t) {
             return;
         }

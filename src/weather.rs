@@ -317,6 +317,8 @@ const SURFACE: [Weather; 11] = [
 /// rained; that is not a loop anyone can work in, and a renderer whose
 /// rain cannot be summoned is a renderer whose rain nobody checks.
 ///
+/// The debug tools' `pin` wins over this (see `app/testjump.rs`).
+///
 /// Matched against `value()` with the case and the spaces taken out, so
 /// the name in the HUD is the name to type ("heatwave" for Heat Wave).
 /// An unknown name is ignored rather than fatal: this is a debugging
@@ -328,6 +330,44 @@ pub fn forced() -> Option<Weather> {
         .into_iter()
         .find(|w| w.value().to_ascii_lowercase().replace(' ', "") == want)
 }
+
+// ---- test-jump pin (see `app/testjump.rs`) ----
+
+#[cfg(not(test))]
+static PIN: std::sync::Mutex<Option<Weather>> = std::sync::Mutex::new(None);
+#[cfg(test)]
+thread_local! {
+    static PIN: std::cell::Cell<Option<Weather>> = const { std::cell::Cell::new(None) };
+}
+
+/// Pin the surface weather from the debug tools; `None` lets the day's
+/// own weather back. Per thread under test, so one test cannot leak it
+/// into another.
+pub fn pin(w: Option<Weather>) {
+    #[cfg(not(test))]
+    {
+        *PIN.lock().unwrap_or_else(|e| e.into_inner()) = w;
+    }
+    #[cfg(test)]
+    PIN.with(|p| p.set(w));
+}
+
+pub fn pinned() -> Option<Weather> {
+    #[cfg(not(test))]
+    {
+        *PIN.lock().unwrap_or_else(|e| e.into_inner())
+    }
+    #[cfg(test)]
+    PIN.with(|p| p.get())
+}
+
+/// A surface weather by its HUD name, case, spaces and dashes ignored.
+pub fn by_name(name: &str) -> Option<Weather> {
+    let want = name.trim().to_ascii_lowercase().replace([' ', '-', '_'], "");
+    SURFACE.into_iter().find(|w| w.value().to_ascii_lowercase().replace(' ', "") == want)
+}
+
+// ---- end test-jump pin ----
 
 /// Stable hash of (day, dim, biome, seed) for daily-deterministic weather.
 fn hash_day(day: u64, salt: u32, seed: u32) -> u32 {
@@ -460,7 +500,7 @@ fn surface_weather_with_season(day: u64, biome: Biome, seed: u32, season: Season
     // Only the surface honours the pin. The other dimensions measure
     // something that is not weather - tectonics, sulphur, how loud it is
     // - and "FISHCLI_WEATHER=rain" has no reading there at all.
-    if let Some(w) = forced() {
+    if let Some(w) = pinned().or_else(forced) {
         return w;
     }
     // Two-stage roll. Per-season Clear chance: Summer 40%, Spring/Autumn 25%,

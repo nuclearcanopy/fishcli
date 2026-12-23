@@ -5637,7 +5637,7 @@ pub(crate) fn hash2(x: i32, y: i32, seed: u32) -> u32 {
 /// that survive stand where they always did), only
 /// outside the village zone and never inside water. The anchor cell becomes
 /// the interactable MineEntrance; the 5 surrounding cells render as MineFrame.
-fn is_mine_entrance_anchor(x: i32, y: i32, seed: u32) -> bool {
+pub(crate) fn is_mine_entrance_anchor(x: i32, y: i32, seed: u32) -> bool {
     // Hash test FIRST · only ~1/48000 cells pass it. The expensive water
     // / village / neighbor checks below run for a vanishingly small slice
     // of cells instead of all of them.

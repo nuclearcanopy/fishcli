@@ -2,7 +2,9 @@
 //! what was added and not yet tried, with what to look for. Ticks are
 //! kept beside the save, not in it.
 //!
-//! F9 hides or shows it, F7/F8 or the wheel move, F10 or a click ticks.
+//! F9 hides or shows it, F7/F8 or the wheel move, F10 or a click on an
+//! entry's own line ticks. F11 or a click on the `[go]` line runs the
+//! entry's test jump (`testjump`); Shift+F11 goes back.
 
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
@@ -83,9 +85,24 @@ pub struct TestList {
     done: std::collections::BTreeSet<String>,
     hidden: bool,
     cur: usize,
-    /// Where the panel and each item's rows were last drawn, for clicks.
+    /// Where the panel and each item's rows were last drawn, for clicks:
+    /// (row, item, what the row is).
     rect: Rect,
-    rows: Vec<(u16, usize)>,
+    rows: Vec<(u16, usize, Row)>,
+    /// Which of the selected entry's jump variants runs next.
+    variant: usize,
+    /// The `[go]` line was clicked: the app runs the jump next tick.
+    go: bool,
+}
+
+/// What a drawn row of an entry is, for clicks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Row {
+    /// The checkbox and name: a click ticks.
+    Title,
+    Detail,
+    /// The jump line: a click runs it.
+    Go,
 }
 
 fn path() -> Option<std::path::PathBuf> {
@@ -97,7 +114,7 @@ fn path() -> Option<std::path::PathBuf> {
 
 impl Default for TestList {
     fn default() -> Self {
-        let mut t = TestList { done: Default::default(), hidden: false, cur: 0, rect: Rect::default(), rows: Vec::new() };
+        let mut t = TestList { done: Default::default(), hidden: false, cur: 0, rect: Rect::default(), rows: Vec::new(), variant: 0, go: false };
         if let Some(s) = path().and_then(|p| std::fs::read_to_string(p).ok()) {
             for l in s.lines().map(str::trim).filter(|l| !l.is_empty()) {
                 match l {
@@ -135,12 +152,59 @@ impl TestList {
         if !self.done.remove(id) {
             self.done.insert(id.to_string());
         }
-        self.cur = i;
+        self.set_cur(i);
         self.store();
     }
 
     fn step(&mut self, by: i32) {
-        self.cur = (self.cur as i32 + by).clamp(0, ITEMS.len() as i32 - 1) as usize;
+        self.set_cur((self.cur as i32 + by).clamp(0, ITEMS.len() as i32 - 1) as usize);
+    }
+
+    fn set_cur(&mut self, i: usize) {
+        if i != self.cur {
+            self.variant = 0;
+        }
+        self.cur = i;
+    }
+
+    // ---- test-jump hooks (see `testjump`) ----
+
+    /// The rail is up.
+    pub(super) fn shown(&self) -> bool {
+        !self.hidden
+    }
+
+    /// The selected entry's id and section, and its next jump variant.
+    pub(super) fn selected(&self) -> (&'static str, &'static str, usize) {
+        let it = ITEMS[self.cur.min(ITEMS.len() - 1)];
+        (it.0, it.1, self.variant)
+    }
+
+    /// After a jump ran: the next press runs the next of `n` variants.
+    pub(super) fn next_variant(&mut self, n: usize) {
+        self.variant = (self.variant + 1) % n.max(1);
+    }
+
+    /// Select an entry by id. False when there is none.
+    pub(super) fn select(&mut self, id: &str) -> bool {
+        match ITEMS.iter().position(|i| i.0 == id) {
+            Some(i) => {
+                self.set_cur(i);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Every entry: (id, section, what to try, what to look for).
+    #[cfg(test)]
+    pub(super) fn all() -> &'static [(&'static str, &'static str, &'static str, &'static str)] {
+        ITEMS
+    }
+
+    /// A click on the `[go]` line since the last call.
+    pub(super) fn take_go(&mut self) -> bool {
+        std::mem::take(&mut self.go)
     }
 
     /// True when the key was the list's.
@@ -176,11 +240,11 @@ impl TestList {
         if !self.over(col, row) {
             return false;
         }
-        if let Some(&(_, i)) = self.rows.iter().find(|r| r.0 == row) {
-            if i == self.cur || self.done.contains(ITEMS[i].0) {
-                self.tick(i);
-            } else {
-                self.cur = i;
+        if let Some(&(_, i, what)) = self.rows.iter().find(|r| r.0 == row) {
+            match what {
+                Row::Go if i == self.cur => self.go = true,
+                Row::Title if i == self.cur || self.done.contains(ITEMS[i].0) => self.tick(i),
+                _ => self.set_cur(i),
             }
         }
         true
@@ -215,7 +279,7 @@ impl TestList {
 
         // Every line with the item it belongs to, then a window round
         // the cursor's own lines.
-        let mut lines: Vec<(Line, Option<usize>)> = Vec::new();
+        let mut lines: Vec<(Line, Option<(usize, Row)>)> = Vec::new();
         let mut at = (0usize, 0usize);
         let mut sect = "";
         for (i, it) in ITEMS.iter().enumerate() {
@@ -232,12 +296,12 @@ impl TestList {
             let mark = if done { "[x] " } else { "[ ] " };
             let name: String = it.2.chars().take(iw.saturating_sub(4)).collect();
             let start = lines.len();
-            lines.push((Line::from(vec![Span::styled(mark, if done { dim } else { Style::default().fg(theme::GOLD) }), Span::styled(name, st)]), Some(i)));
+            lines.push((Line::from(vec![Span::styled(mark, if done { dim } else { Style::default().fg(theme::GOLD) }), Span::styled(name, st)]), Some((i, Row::Title))));
             if here {
                 let mut row = String::new();
                 for word in it.3.split(' ') {
                     if !row.is_empty() && row.chars().count() + 1 + word.chars().count() > iw.saturating_sub(4) {
-                        lines.push((Line::from(Span::styled(format!("    {row}"), dim)), Some(i)));
+                        lines.push((Line::from(Span::styled(format!("    {row}"), dim)), Some((i, Row::Detail))));
                         row.clear();
                     }
                     if !row.is_empty() {
@@ -245,11 +309,14 @@ impl TestList {
                     }
                     row.push_str(word);
                 }
-                lines.push((Line::from(Span::styled(format!("    {row}"), dim)), Some(i)));
+                lines.push((Line::from(Span::styled(format!("    {row}"), dim)), Some((i, Row::Detail))));
+                // test-jump hook: the entry's jump, one clickable line.
+                let go: String = super::testjump::hint(it.0, it.1, self.variant).chars().take(iw.saturating_sub(2)).collect();
+                lines.push((Line::from(Span::styled(format!("  {go}"), Style::default().fg(theme::ACCENT))), Some((i, Row::Go))));
                 at = (start, lines.len());
             }
         }
-        let room = (inner.height as usize).saturating_sub(1);
+        let room = (inner.height as usize).saturating_sub(2);
         let mut first = at.0.saturating_sub(room / 3);
         if first + room > lines.len() {
             first = lines.len().saturating_sub(room);
@@ -261,14 +328,17 @@ impl TestList {
         frame.render_widget(block, rect);
         let mut out = Vec::new();
         for (k, (line, item)) in lines.into_iter().skip(first).take(room).enumerate() {
-            if let Some(i) = item {
-                self.rows.push((inner.y + k as u16, i));
+            if let Some((i, what)) = item {
+                self.rows.push((inner.y + k as u16, i, what));
             }
             out.push(line);
         }
         frame.render_widget(Paragraph::new(out), Rect { height: room as u16, ..inner });
-        let keys = Line::from(Span::styled("F7/F8 move  F10 or click: tick  F9 hide", dim));
-        frame.render_widget(Paragraph::new(keys), Rect { y: inner.y + room as u16, height: 1, ..inner });
+        let keys = vec![
+            Line::from(Span::styled("F7/F8 move  F10/click name: tick", dim)),
+            Line::from(Span::styled("F11/[go]: set up  S-F11 back  F9 hide", dim)),
+        ];
+        frame.render_widget(Paragraph::new(keys), Rect { y: inner.y + room as u16, height: 2, ..inner });
         self.rect = rect;
     }
 }
@@ -287,5 +357,27 @@ mod tests {
         t.tick(0);
         assert!(!t.done.contains(ITEMS[0].0));
         assert!(t.key(crossterm::event::KeyCode::F(9)) && !t.key(crossterm::event::KeyCode::F(8)));
+    }
+
+    /// The `[go]` line and the entry's own line are different targets:
+    /// one runs the jump, the other ticks, and F11 is not a tick key.
+    #[test]
+    fn go_and_tick_are_distinct_targets() {
+        let mut t = TestList::default();
+        t.hidden = false;
+        t.cur = 0;
+        let backend = ratatui::backend::TestBackend::new(120, 50);
+        let mut term = ratatui::Terminal::new(backend).unwrap();
+        term.draw(|f| t.render(f, f.area(), 2)).unwrap();
+        let row_of = |t: &TestList, what: Row| t.rows.iter().find(|r| r.1 == t.cur && r.2 == what).map(|r| r.0).unwrap();
+        let (go, title) = (row_of(&t, Row::Go), row_of(&t, Row::Title));
+        assert_ne!(go, title);
+        let col = t.rect.x + 3;
+        assert!(t.press(col, go));
+        assert!(t.take_go() && !t.done.contains(ITEMS[0].0), "the go line ticked");
+        assert!(!t.take_go());
+        assert!(t.press(col, title));
+        assert!(t.done.contains(ITEMS[0].0) && !t.take_go(), "the title did not tick");
+        assert!(!t.key(crossterm::event::KeyCode::F(11)), "F11 is the app's, not a tick");
     }
 }

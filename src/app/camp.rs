@@ -1474,6 +1474,57 @@ fn part_name(p: Part, t: u8) -> &'static str {
 }
 
 /// The world as a camp placement check sees it.
+// ---- test-jump hooks (see `testjump`) ---------------------------------
+
+impl App {
+    /// A build, a cooking run, the menu or a walk back to camp is live.
+    #[cfg(test)]
+    pub(super) fn camp_busy(&self) -> bool {
+        self.camp_rt.job.is_some() || self.camp_rt.run.is_some() || self.camp_rt.panel.is_some() || self.camp_rt.pending.is_some()
+    }
+
+    /// Drop every live camp minigame and the menu. Half-built pieces stay
+    /// as far up as they got; a cooking run is abandoned uncooked.
+    pub(super) fn camp_halt(&mut self) {
+        self.camp_rt.job = None;
+        self.camp_rt.run = None;
+        self.camp_rt.panel = None;
+        self.camp_rt.pending = None;
+    }
+
+    /// Whether a camp could be pitched centred here.
+    pub(super) fn camp_site_ok(&self, x: i32, y: i32) -> bool {
+        crate::camp::check_site(&AppGround(self), x, y).is_ok()
+    }
+
+    /// The cookbook tab open with recipe `i` selected.
+    pub(super) fn camp_cookbook_at(&mut self, i: usize) {
+        self.open_camp_menu(true, false);
+        let mut order: Vec<usize> = (0..cooking::RECIPES.len()).collect();
+        order.sort_by_key(|&k| (cooking::RECIPES[k].tier, k));
+        if let (Some(p), Some(sel)) = (self.camp_rt.panel.as_mut(), order.iter().position(|&k| k == i)) {
+            p.sel = sel;
+        }
+    }
+
+    /// The selected cookbook recipe, if the cookbook tab is open.
+    #[cfg(test)]
+    pub(super) fn camp_cookbook_sel(&self) -> Option<usize> {
+        let p = self.camp_rt.panel.as_ref().filter(|p| p.tab == Tab::Cook)?;
+        let mut order: Vec<usize> = (0..cooking::RECIPES.len()).collect();
+        order.sort_by_key(|&k| (cooking::RECIPES[k].tier, k));
+        order.get(p.sel).copied()
+    }
+
+    /// Start a build job on the first unfinished piece (test use).
+    #[cfg(test)]
+    pub(super) fn camp_start_build(&mut self) {
+        if let Some(p) = self.next_piece(false) {
+            self.begin_work(p, false);
+        }
+    }
+}
+
 struct AppGround<'a>(&'a App);
 
 impl crate::camp::Ground for AppGround<'_> {
