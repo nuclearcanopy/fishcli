@@ -226,7 +226,8 @@ fn find_spots() {
                     par[d] += rail_at(x, y - d as i32, seed).is_some_and(|o| o & 10 == 10) as usize;
                 }
             }
-            if r == 10 && timber_at(x, y, seed).is_some() && (1..=6).all(|k| rail_at(x - k, y, seed) == Some(10)) {
+            let walled = |x: i32| !tile_at(x, y - 2, seed).walkable() && !tile_at(x, y + 2, seed).walkable();
+            if r == 10 && timber_at(x, y, seed).is_some() && (1..=6).all(|k| rail_at(x - k, y, seed) == Some(10) && walled(x - k)) {
                 let d = (x - at[0]).abs() + (y - at[1]).abs();
                 if best.is_none_or(|(b, _, _)| d < b) {
                     best = Some((d, x, y));
