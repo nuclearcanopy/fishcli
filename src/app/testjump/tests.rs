@@ -34,7 +34,16 @@ fn every_setup_is_well_formed() {
                     assert!(crate::cooking::recipe(r).is_some(), "{id}: no recipe {r}");
                 }
                 if matches!(st, Enter) {
-                    assert!(s.steps.iter().any(|x| matches!(x, Go(Build(..)) | Go(Layout(..)))), "{id}: Enter without a building");
+                    assert!(s.steps.iter().any(|x| matches!(x, Go(Build(..)) | Go(Layout(..)) | Go(Farm(FarmSpot::Hut, _)))), "{id}: Enter without a building");
+                }
+                if matches!(st, Use(_)) {
+                    assert!(s.steps.contains(&Enter), "{id}: Use without Enter");
+                }
+                if matches!(st, Members(_) | JoinHere | Unjoin | Overdue(_) | Open(Menu::Store)) {
+                    assert!(s.steps.iter().any(|x| matches!(x, Go(Farm(..)))), "{id}: a farm step without a farm");
+                }
+                if matches!(st, Go(Farm(_, Some(_)))) {
+                    assert!(!s.steps.iter().any(|x| matches!(x, Hour(_) | Days(_))), "{id}: an hour step undoes the farm moment");
                 }
             }
         }
@@ -68,6 +77,7 @@ fn check(seed: u32, things: &[(Thing, i32)], must: bool) {
                     Kitchen => assert!(ring((-10, -28), 1, 1).contains(&f.stand)),
                     Shore | River => assert_eq!(w.get_cached(f.at.0, f.at.1), Tile::Water),
                     CampSite => assert!(crate::camp::check_site(&WildGround(&w), f.stand.0, f.stand.1).is_ok()),
+                    Farm(spot, when) => check_farm(&w, &f, spot, when),
                     _ => {}
                 }
             }
@@ -178,7 +188,8 @@ fn a_cooking_setup_stands_at_the_fire_with_the_recipe_ready() {
     for (id, n) in crate::cooking::RECIPES[i].ings {
         let ing = crate::cooking::ing_by(id).unwrap();
         let have = a.player.inventory.iter().filter(|f| crate::cooking::fish_fits(ing, f)).count()
-            + a.player.items.iter().filter(|it| it.name.eq_ignore_ascii_case(ing.id)).count();
+            + a.player.items.iter().filter(|it| it.name.eq_ignore_ascii_case(ing.id)).count()
+            + a.player.bait.count(&crate::crops::bait_id(ing.id)) as usize;
         assert!(have as u32 >= *n, "short of {id}");
     }
     assert!(crate::cooking::RECIPES[i].tier <= a.camp.tier(Part::Kitchen));
@@ -259,4 +270,132 @@ fn commands_wait_for_the_secret_and_then_work() {
     assert_eq!(a.jump.speed(), 2.0);
     // The game's own `camp` and `cook` still open the menu.
     assert!(!is_cmd("camp") && !is_cmd("cook") && is_cmd("cook carp stew") && is_cmd("where"));
+}
+
+// ---- farms ----
+
+const FARMS: &[(Thing, i32)] = &[
+    (Farm(FarmSpot::Gate, None), 2),
+    (Farm(FarmSpot::Hut, None), 1),
+    (Farm(FarmSpot::Store, None), 2),
+    (Farm(FarmSpot::Field(Grow::Ripe), None), 3),
+    (Farm(FarmSpot::Field(Grow::Ploughed), None), 3),
+    (Farm(FarmSpot::Gate, Some(FarmWhen::Acts(&[Act::Plough], 5.0, 20.0))), 4),
+    (Farm(FarmSpot::Gate, Some(FarmWhen::Acts(&[Act::Feed], 4.5, 8.5))), 4),
+    (Farm(FarmSpot::Gate, Some(FarmWhen::Acts(&[Act::Rest], 11.0, 15.0))), 4),
+    (Farm(FarmSpot::Store, Some(FarmWhen::Stocked)), 2),
+    (Farm(FarmSpot::Hut, Some(FarmWhen::Rain)), 1),
+];
+
+/// What a farm finder promised holds at the minute it chose.
+fn check_farm(w: &World, f: &Found, spot: FarmSpot, when: Option<FarmWhen>) {
+    let seed = w.seed;
+    let farm = farm_by_town(f.town.expect("a farm town"), seed).expect("the farm");
+    let t = f.minute.unwrap_or(0.0);
+    match spot {
+        FarmSpot::Hut => assert_eq!(f.build.map(|b| b.kind), Some(K::FarmHut)),
+        FarmSpot::Store if when.is_none() => assert_eq!(f.at, farm.store.door),
+        FarmSpot::Gate if when.is_none() => assert_eq!(f.at, farm.gate),
+        FarmSpot::Field(g) => {
+            let (fi, field) = farm.field_at(f.at.0, f.at.1).expect("beside a field tile");
+            let i = field.index_of(f.at.0, f.at.1).unwrap();
+            assert!(grow_is(g, crate::farms::life::look(&farm, fi, i, t, seed).stage), "{g:?} at {:?}", f.at);
+        }
+        _ => {}
+    }
+    match when {
+        Some(FarmWhen::Acts(acts, ..)) => {
+            let ok = (0..farm.farmers).any(|k| crate::farms::life::farmer_at(&farm, k, t, seed).is_some_and(|p| acts.contains(&p.act) && p.tile == f.at));
+            assert!(ok, "no farmer at {acts:?} on {:?} at minute {t}", f.at);
+        }
+        Some(FarmWhen::Rain) => {
+            let p = crate::farms::life::day_plan(&farm, (t / FARM_DAY).floor() as i64, seed);
+            assert!(p.rain >= 0.8 || p.storm);
+        }
+        Some(FarmWhen::Stocked) => {
+            assert!(crate::farms::life::deposited(&farm, t, seed).iter().map(|e| e.1).sum::<u32>() >= 15);
+        }
+        None => {}
+    }
+}
+
+#[test]
+fn finders_farms() {
+    check(SEED_A, FARMS, true);
+    check(seed_b(), FARMS, false);
+}
+
+/// The farm the player stands at or beside.
+fn farm_here(a: &App) -> FarmRef {
+    crate::farms::farms_near(a.player.x, a.player.y, a.world.seed)
+        .min_by_key(|f| cheb(f.gate, (a.player.x, a.player.y)))
+        .expect("not at a farm")
+}
+
+#[test]
+fn a_farm_moment_moves_the_clock_to_it() {
+    let mut a = app();
+    let before = a.farm_clock();
+    a.run_steps(vec![Go(Farm(FarmSpot::Gate, Some(FarmWhen::Acts(&[Act::Plough], 5.0, 20.0))))], "plough".into());
+    let t = a.farm_clock();
+    assert!(t > before);
+    let farm = farm_here(&a);
+    let ploughing = (0..farm.farmers).any(|k| crate::farms::life::farmer_at(&farm, k, t, a.world.seed).is_some_and(|p| p.act == Act::Plough));
+    assert!(ploughing, "nobody ploughing at the minute jumped to");
+    assert!(standable(&a.world, a.player.x, a.player.y));
+}
+
+#[test]
+fn memberships_cap_and_lapse() {
+    let mut a = app();
+    let Jump::Go(v) = jump_for("fm-cap", "Farms") else { panic!() };
+    a.run_steps(v[0].steps.to_vec(), "cap".into());
+    assert_eq!(a.farm_ledger.members.len(), 4, "{:?}", a.farm_ledger.members);
+    let Scene::CropStore { town, .. } = a.scene else { panic!("the store did not open") };
+    assert!(a.farm_ledger.member(town).is_none(), "joined the store being tested");
+    let Jump::Go(v) = jump_for("fm-lapse", "Farms") else { panic!() };
+    a.run_steps(v[0].steps.to_vec(), "owed".into());
+    let week = crate::farms::ledger::week_of(a.farm_clock());
+    assert_eq!(a.farm_ledger.due(week).len(), 1);
+    a.run_steps(v[1].steps.to_vec(), "lapse".into());
+    let n = a.farm_ledger.members.len();
+    a.tick_farm_ledger();
+    assert_eq!(a.farm_ledger.members.len(), n - 1, "the overdue membership did not lapse");
+}
+
+#[test]
+fn farm_cooking_and_the_tavern_bar() {
+    let mut a = app();
+    let Jump::Go(v) = jump_for("fm-cook", "Farms") else { panic!() };
+    a.run_steps(v[0].steps.to_vec(), "cook".into());
+    assert_eq!(a.camp_cookbook_sel(), crate::cooking::index_of("oat-porridge"));
+    assert!(a.player.bait.count(&crate::crops::bait_id("oats")) >= 2);
+    assert!(a.player.bait.count(&crate::crops::bait_id("milk")) >= 1);
+    crate::weather::pin(None);
+    let Jump::Go(v) = jump_for("in-tavern", "Interiors") else { panic!() };
+    a.run_steps(v[2].steps.to_vec(), "bar".into());
+    assert!(a.indoors.is_some(), "not inside the tavern");
+    let plan = a.indoors.as_ref().unwrap().plan.clone();
+    let bar = plan.items.iter().find(|i| i.kind == crate::interior::Furn::Bar).expect("a bar");
+    // Walk up to the bar: within reach of it, or its rod rack opened.
+    for _ in 0..400 {
+        if !matches!(a.scene, Scene::Overworld) {
+            break;
+        }
+        a.tick();
+    }
+    let near = a.indoors.as_ref().is_some_and(|i| (bar.x - 1..=bar.x + bar.w).contains(&i.cell.0) && (bar.y - 1..=bar.y + bar.h).contains(&i.cell.1));
+    assert!(near || matches!(a.scene, Scene::RodShop { .. }), "did not get to the bar");
+}
+
+#[test]
+fn farm_commands() {
+    let mut a = app();
+    a.jump.unlocked = true;
+    a.execute_command("farmday feed");
+    farm_here(&a);
+    a.execute_command("member 2");
+    assert_eq!(a.farm_ledger.members.len(), 2);
+    assert!(matches!(a.scene, Scene::CropStore { .. }));
+    assert!(is_cmd("farmday rain") && !is_cmd("farmday") && !is_cmd("member"));
 }

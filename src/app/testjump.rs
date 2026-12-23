@@ -45,7 +45,86 @@ pub(crate) enum Thing {
     Kitchen,
     /// A merchant on a road.
     Merchant,
+    /// A spot of the nearest farm, at the next time `FarmWhen` holds
+    /// (the farm clock is moved forward to it).
+    Farm(FarmSpot, Option<FarmWhen>),
 }
+
+/// Where at a farm.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum FarmSpot {
+    /// On the track just outside the farm gate, facing in.
+    Gate,
+    /// The hut's door step.
+    Hut,
+    /// The crop store's step, facing the counter.
+    Store,
+    /// Beside a field in this state.
+    Field(Grow),
+}
+
+/// What a field looks like.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Grow {
+    Ripe,
+    Growing,
+    Fallow,
+    Ploughed,
+    Sown,
+    Stubble,
+}
+
+/// A moment on the farm clock to move forward to.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum FarmWhen {
+    /// A farmer at one of these acts between these hours; the player
+    /// lands beside him.
+    Acts(&'static [Act], f32, f32),
+    /// Heavy rain or a storm over the farm, at 10:00.
+    Rain,
+    /// The store holds a good stock, at 18:00.
+    Stocked,
+}
+
+use crate::farms::life::Act;
+
+/// `farmday <name>`: the acts each name looks for.
+const FARM_ACTS: &[(&str, &[Act])] = &[
+    ("feed", &[Act::Feed]),
+    ("plough", &[Act::Plough]),
+    ("harrow", &[Act::Harrow]),
+    ("manure", &[Act::Manure]),
+    ("poles", &[Act::Poles]),
+    ("sow", &[Act::Broadcast, Act::Plant]),
+    ("water", &[Act::Water]),
+    ("fill", &[Act::Fill]),
+    ("hoe", &[Act::Hoe]),
+    ("harvest", &[Act::Scythe, Act::Dig, Act::Pick, Act::Cut, Act::Pull]),
+    ("cart", &[Act::Stook, Act::Cart, Act::Deposit]),
+    ("thresh", &[Act::Thresh]),
+    ("rest", &[Act::Rest]),
+    ("mend", &[Act::Mend]),
+    ("shoo", &[Act::Shoo]),
+    ("work", FIELD_WORK),
+];
+
+/// Every act a farmer does out on the fields.
+const FIELD_WORK: &[Act] = &[
+    Act::Manure,
+    Act::Plough,
+    Act::Harrow,
+    Act::Poles,
+    Act::Broadcast,
+    Act::Plant,
+    Act::Water,
+    Act::Hoe,
+    Act::Scythe,
+    Act::Dig,
+    Act::Pick,
+    Act::Cut,
+    Act::Pull,
+    Act::Stook,
+];
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Bend {
@@ -59,6 +138,8 @@ pub(crate) enum Menu {
     Camp,
     Pds,
     Debug,
+    /// The crop store menu of the farm `Go` found.
+    Store,
 }
 
 /// One step of a setup.
@@ -90,6 +171,18 @@ pub(crate) enum Step {
     Open(Menu),
     /// Walking speed back to normal.
     NormalSpeed,
+    /// Indoors: walk up to the first piece of this kind and use it.
+    Use(crate::interior::Furn),
+    /// Exactly this many crop store memberships, none of them at the
+    /// farm `Go` found (cancelling or joining the nearest others).
+    Members(u8),
+    /// A member of the farm `Go` found, paid for this week.
+    JoinHere,
+    /// Not a member of the farm `Go` found.
+    Unjoin,
+    /// A member of the farm `Go` found, paid only up to this many weeks
+    /// ago: 1 owes this week, 2 lapses at the next tick.
+    Overdue(i64),
 }
 
 /// A named list of steps: one variant of an entry's jump.
@@ -198,8 +291,13 @@ pub(crate) fn table(id: &str) -> Option<Jump> {
         "in-tavern" => j!(&[
             s("tavern, 20:00 (full house)", &[Go(Build(&[K::Tavern], 0, ANY)), Hour(20.0)]),
             s("tavern, 13:00", &[Go(Build(&[K::Tavern], 0, ANY)), Hour(13.0)]),
+            s("inside, walking to the bar (the keeper's rods)", &[Go(Build(&[K::Tavern], 0, ANY)), Hour(19.0), Money(2000), Enter, Use(crate::interior::Furn::Bar)]),
         ]),
-        "in-mill" => j!(&[s("mill, 10:00 (miller at the stones)", &[Go(Build(&[K::Mill], 0, ANY)), Hour(10.0)])]),
+        "in-mill" => j!(&[
+            s("mill, 10:00 (miller at the stones)", &[Go(Build(&[K::Mill], 0, ANY)), Hour(10.0)]),
+            s("inside the mill, 12:00 (miller at his desk)", &[Go(Build(&[K::Mill], 0, ANY)), Hour(12.0), Enter]),
+            s("inside the mill, 22:00", &[Go(Build(&[K::Mill], 0, ANY)), Hour(22.0), Enter]),
+        ]),
         "in-sense" => j!(&[
             s("inside a cottage, noon", &[Go(Build(&[K::Cottage], 0, ANY)), Hour(12.0), Enter]),
             s("inside an L-house, noon", &[Go(Build(&[K::LHouse], 0, ANY)), Hour(12.0), Enter]),
@@ -368,9 +466,72 @@ pub(crate) fn table(id: &str) -> Option<Jump> {
         // ---- Other ----
         "m-click" => j!(&[s("a town of 6+ at noon", &[Go(Village(6)), Hour(12.0)])]),
         "m-debug" => j!(&[s("open the debug console", &[Open(Menu::Debug)])]),
-        "fm-find" | "fm-rows" | "fm-day" | "fm-plough" | "fm-water" | "fm-rain" | "fm-hut" | "fm-store" | "fm-join" | "fm-cap" | "fm-lapse" | "fm-cook" | "fm-rough" => {
-            Some(Jump::Nothing("no jump yet: walk out of a town gate to find its farm"))
-        }
+        // ---- Farms ----
+        // A farm moment (`FarmWhen`) moves the clock forward to it, so
+        // these setups add no `Hour` after it.
+        "fm-find" => j!(&[
+            s("the nearest farm gate, noon", &[Go(Farm(FarmSpot::Gate, None)), Hour(12.0)]),
+            s("the nearest farm hut door, noon", &[Go(Farm(FarmSpot::Hut, None)), Hour(12.0)]),
+        ]),
+        "fm-rows" => j!(&[
+            s("beside a ripe field (now or a later noon)", &[Go(Farm(FarmSpot::Field(Grow::Ripe), None))]),
+            s("beside a growing field", &[Go(Farm(FarmSpot::Field(Grow::Growing), None))]),
+            s("beside a sown field", &[Go(Farm(FarmSpot::Field(Grow::Sown), None))]),
+            s("beside a ploughed field", &[Go(Farm(FarmSpot::Field(Grow::Ploughed), None))]),
+            s("beside stubble", &[Go(Farm(FarmSpot::Field(Grow::Stubble), None))]),
+            s("beside a fallow field", &[Go(Farm(FarmSpot::Field(Grow::Fallow), None))]),
+        ]),
+        "fm-day" => j!(&[
+            s("dawn: the farmer feeding the beasts", &[Go(Farm(FarmSpot::Gate, Some(FarmWhen::Acts(&[Act::Feed], 4.5, 8.5))))]),
+            s("mid-morning: the farmer at field work", &[Go(Farm(FarmSpot::Gate, Some(FarmWhen::Acts(FIELD_WORK, 8.5, 11.5))))]),
+            s("midday: the farmer resting on the bench", &[Go(Farm(FarmSpot::Gate, Some(FarmWhen::Acts(&[Act::Rest], 11.0, 15.0))))]),
+            s("evening: feed and the bench", &[Go(Farm(FarmSpot::Gate, Some(FarmWhen::Acts(&[Act::Feed, Act::Rest], 16.5, 21.0))))]),
+        ]),
+        "fm-plough" => j!(&[
+            s("a ploughing day, beside the ox", &[Go(Farm(FarmSpot::Gate, Some(FarmWhen::Acts(&[Act::Plough], 5.0, 20.0))))]),
+            s("a harrowing day", &[Go(Farm(FarmSpot::Gate, Some(FarmWhen::Acts(&[Act::Harrow], 5.0, 20.0))))]),
+        ]),
+        "fm-water" => j!(&[
+            s("sowing broadcast or planting out", &[Go(Farm(FarmSpot::Gate, Some(FarmWhen::Acts(&[Act::Broadcast, Act::Plant], 5.0, 20.0))))]),
+            s("watering", &[Go(Farm(FarmSpot::Gate, Some(FarmWhen::Acts(&[Act::Water], 5.0, 20.0))))]),
+            s("refilling the can at the butt", &[Go(Farm(FarmSpot::Gate, Some(FarmWhen::Acts(&[Act::Fill], 5.0, 20.0))))]),
+        ]),
+        "fm-rain" => j!(&[
+            s("next heavy-rain day, at the gate, 10:00", &[Go(Farm(FarmSpot::Gate, Some(FarmWhen::Rain)))]),
+            s("next heavy-rain day, inside the hut", &[Go(Farm(FarmSpot::Hut, Some(FarmWhen::Rain))), Enter]),
+        ]),
+        "fm-hut" => j!(&[
+            s("inside the farm hut at 23:00 (asleep)", &[Go(Farm(FarmSpot::Hut, None)), Hour(23.0), Enter]),
+            s("inside the farm hut at 13:00", &[Go(Farm(FarmSpot::Hut, None)), Hour(13.0), Enter]),
+            s("inside on a heavy-rain day", &[Go(Farm(FarmSpot::Hut, Some(FarmWhen::Rain))), Enter]),
+        ]),
+        "fm-store" => j!(&[
+            s("a stocked crop store, menu open", &[Go(Farm(FarmSpot::Store, Some(FarmWhen::Stocked))), Open(Menu::Store)]),
+            s("the harvest coming in (cart, unload)", &[Go(Farm(FarmSpot::Store, Some(FarmWhen::Acts(&[Act::Cart, Act::Deposit], 5.0, 21.0))))]),
+            s("the crop store as it is now", &[Go(Farm(FarmSpot::Store, None)), Open(Menu::Store)]),
+        ]),
+        "fm-join" => j!(&[
+            s("a store, not a member, 1000$V", &[Go(Farm(FarmSpot::Store, Some(FarmWhen::Stocked))), Unjoin, Money(1000), Open(Menu::Store)]),
+            s("a stocked store, paid-up member", &[Go(Farm(FarmSpot::Store, Some(FarmWhen::Stocked))), JoinHere, Open(Menu::Store)]),
+        ]),
+        "fm-cap" => j!(&[
+            s("4 other stores joined: this is the 5th", &[Go(Farm(FarmSpot::Store, None)), Money(5000), Members(4), Open(Menu::Store)]),
+            s("5 other stores joined: a 6th is refused", &[Go(Farm(FarmSpot::Store, None)), Money(5000), Members(5), Open(Menu::Store)]),
+        ]),
+        "fm-lapse" => j!(&[
+            s("a member owing this week (notice next tick)", &[Go(Farm(FarmSpot::Store, None)), Overdue(1)]),
+            s("a member two weeks unpaid (lapses next tick)", &[Go(Farm(FarmSpot::Store, None)), Overdue(2)]),
+        ]),
+        "fm-cook" => j!(&[
+            s("pot camp, oats and milk, cookbook on Farmhouse Porridge", &[Go(CampSite), Hour(12.0), Weather(Weather::Clear), Camp([1, 2, 1]), Cook("oat-porridge")]),
+            s("a stocked store as a member (take crops)", &[Go(Farm(FarmSpot::Store, Some(FarmWhen::Stocked))), JoinHere, Open(Menu::Store)]),
+            s("on a farm field with the kit (pitch refused)", &[Go(Farm(FarmSpot::Field(Grow::Growing), None)), Kit([1, 1, 1]), Open(Menu::Camp)]),
+        ]),
+        "fm-rough" => j!(&[
+            s("the farm gate, noon", &[Go(Farm(FarmSpot::Gate, None)), Hour(12.0)]),
+            s("harrowing (no ox drawn)", &[Go(Farm(FarmSpot::Gate, Some(FarmWhen::Acts(&[Act::Harrow], 5.0, 20.0))))]),
+            s("the farmer shooing birds", &[Go(Farm(FarmSpot::Gate, Some(FarmWhen::Acts(&[Act::Shoo], 5.0, 20.0))))]),
+        ]),
         "m-lag" => Some(Jump::Nothing("nothing to set up: play, walk far, quit normally")),
         // ---- Menus ----
         "mn-popup" | "mn-mouse" => j!(&[
@@ -448,15 +609,19 @@ impl State {
 }
 
 /// What a finder found: where to stand, which way to face, a name.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct Found {
     pub stand: (i32, i32),
     pub face: (i32, i32),
     /// The thing itself, for the adjacency check.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub at: (i32, i32),
     pub what: String,
     pub build: Option<crate::world::Build>,
+    /// A farm: its town, the farm-clock minute to move to, and the
+    /// towns of the nearest other farms (for `Members`).
+    pub town: Option<(i32, i32)>,
+    pub minute: Option<f64>,
+    pub others: Vec<(i32, i32)>,
 }
 
 // ---- finders ------------------------------------------------------------
@@ -503,7 +668,7 @@ fn stand_near(w: &World, p: (i32, i32), r: i32) -> Option<(i32, i32)> {
 
 fn found(w: &World, at: (i32, i32), near: (i32, i32), what: String) -> Result<Found, String> {
     let stand = stand_near(w, near, 6).ok_or_else(|| format!("{what}: no ground to stand on beside it"))?;
-    Ok(Found { stand, face: toward(stand, at), at, what, build: None })
+    Ok(Found { stand, face: toward(stand, at), at, what, build: None, ..Default::default() })
 }
 
 /// A settlement to search: the home village or a procedural one.
@@ -597,6 +762,8 @@ fn kind_name(k: K) -> String {
         K::RodShop => "rod shop".into(),
         K::FishingSchool => "fishing school".into(),
         K::Roman => "Roman house".into(),
+        K::FarmHut => "farm hut".into(),
+        K::CropStore => "crop store".into(),
         k => format!("{k:?}").to_lowercase(),
     }
 }
@@ -619,12 +786,19 @@ fn at_build(w: &World, b: crate::world::Build, site: &Site, size: u32) -> Option
         at: b.door,
         what: format!("{} in {} ({size} buildings)", kind_name(b.kind), site.name()),
         build: Some(b),
+        ..Default::default()
     })
 }
 
 /// Find the nearest `t` to `from`. Pure over the world and its seed, so
 /// it can run on another thread.
 pub(crate) fn find(w: &World, from: (i32, i32), t: Thing, tick: u64) -> Result<Found, String> {
+    find_at(w, from, t, tick, 0.0, 0)
+}
+
+/// `find`, for a farm also given the farm clock now (minutes) and how
+/// many other farms to list for `Members`.
+pub(crate) fn find_at(w: &World, from: (i32, i32), t: Thing, tick: u64, now: f64, others: usize) -> Result<Found, String> {
     let _sp = crate::spike::scope("testjump find", 50.0).what(|| format!("{t:?}"));
     let seed = w.seed;
     match t {
@@ -719,6 +893,7 @@ pub(crate) fn find(w: &World, from: (i32, i32), t: Thing, tick: u64) -> Result<F
                 at: land,
                 what: format!("the causeway to {}", site.name()),
                 build: None,
+                ..Default::default()
             })
         })
         .ok_or_else(|| "No lake village with a causeway nearby.".into()),
@@ -753,6 +928,7 @@ pub(crate) fn find(w: &World, from: (i32, i32), t: Thing, tick: u64) -> Result<F
                             at: at(k),
                             what: format!("outside the {} of {}", if t == Hamlet { "palisade" } else { "stone wall" }, site.name()),
                             build: None,
+                            ..Default::default()
                         });
                     }
                 }
@@ -763,7 +939,7 @@ pub(crate) fn find(w: &World, from: (i32, i32), t: Thing, tick: u64) -> Result<F
         Kitchen => {
             let pot = (-10, -28);
             let stand = ring(pot, 1, 1).into_iter().find(|&(x, y)| standable(w, x, y)).ok_or("The village kitchen has no free side.")?;
-            Ok(Found { stand, face: toward(stand, pot), at: pot, what: "the village kitchen".into(), build: None })
+            Ok(Found { stand, face: toward(stand, pot), at: pot, what: "the village kitchen".into(), build: None, ..Default::default() })
         }
         Pyramid | Mine | Portal => {
             let hit = |x: i32, y: i32| match t {
@@ -794,7 +970,7 @@ pub(crate) fn find(w: &World, from: (i32, i32), t: Thing, tick: u64) -> Result<F
                 for b in bs {
                     let end = if b.ew { (b.x - b.hl - 1, b.y) } else { (b.x, b.y - b.hl - 1) };
                     if let Some(stand) = stand_near(w, end, 3) {
-                        return Ok(Found { stand, face: toward(stand, (b.x, b.y)), at: (b.x, b.y), what: "a bridge".into(), build: None });
+                        return Ok(Found { stand, face: toward(stand, (b.x, b.y)), at: (b.x, b.y), what: "a bridge".into(), build: None, ..Default::default() });
                     }
                 }
             }
@@ -814,7 +990,7 @@ pub(crate) fn find(w: &World, from: (i32, i32), t: Thing, tick: u64) -> Result<F
                             wet = Some((x, y));
                         } else if let Some(at) = wet {
                             if standable(w, x, y) && !crate::world::hydro_at(at.0, at.1, seed).river() {
-                                return Ok(Found { stand: (x, y), face: (-dx, -dy), at, what: "a lake shore".into(), build: None });
+                                return Ok(Found { stand: (x, y), face: (-dx, -dy), at, what: "a lake shore".into(), build: None, ..Default::default() });
                             }
                         }
                     }
@@ -835,7 +1011,7 @@ pub(crate) fn find(w: &World, from: (i32, i32), t: Thing, tick: u64) -> Result<F
                             }
                             let wet = ring(p, 1, 1).into_iter().find(|&(qx, qy)| w.get_cached(qx, qy) == Tile::Water && crate::world::hydro_at(qx, qy, seed).river());
                             if let Some(at) = wet {
-                                return Ok(Found { stand: p, face: toward(p, at), at, what: "a river bank".into(), build: None });
+                                return Ok(Found { stand: p, face: toward(p, at), at, what: "a river bank".into(), build: None, ..Default::default() });
                             }
                         }
                     }
@@ -856,7 +1032,7 @@ pub(crate) fn find(w: &World, from: (i32, i32), t: Thing, tick: u64) -> Result<F
                     }
                     let stand = (0..=8).flat_map(|k| ring((x, y), k, 1)).find(|&(a, b)| standable(w, a, b) && tundra(a, b));
                     if let Some(stand) = stand {
-                        return Ok(Found { stand, face: (0, 1), at: stand, what: "the tundra".into(), build: None });
+                        return Ok(Found { stand, face: (0, 1), at: stand, what: "the tundra".into(), build: None, ..Default::default() });
                     }
                 }
             }
@@ -867,14 +1043,216 @@ pub(crate) fn find(w: &World, from: (i32, i32), t: Thing, tick: u64) -> Result<F
             for r in (0..600).step_by(3) {
                 for (x, y) in ring(from, r, 3) {
                     if crate::camp::check_site(&g, x, y).is_ok() {
-                        return Ok(Found { stand: (x, y), face: (0, -1), at: (x, y), what: "open ground in the wild".into(), build: None });
+                        return Ok(Found { stand: (x, y), face: (0, -1), at: (x, y), what: "open ground in the wild".into(), build: None, ..Default::default() });
                     }
                 }
             }
             Err("No camp site within 600 tiles.".into())
         }
         Merchant => find_merchant(w, from, tick),
+        Farm(spot, when) => find_farm(w, from, spot, when, now, others),
     }
+}
+
+// ---- farms ----------------------------------------------------------------
+
+type FarmRef = std::sync::Arc<crate::farms::Farm>;
+
+/// The farm of a settlement, by its anchor.
+pub(crate) fn farm_by_town(town: (i32, i32), seed: u32) -> Option<FarmRef> {
+    crate::world::villages_in_rect(town.0, town.1, town.0, town.1, seed)
+        .iter()
+        .find(|v| (v.ax, v.ay) == town)
+        .and_then(|v| crate::farms::farm_of(v, seed))
+}
+
+const FARM_DAY: f64 = crate::farms::life::DAY;
+/// Days ahead a farm moment is looked for.
+const FARM_DAYS: i64 = 42;
+
+fn grow_is(g: Grow, s: crate::farms::life::Stage) -> bool {
+    use crate::farms::life::Stage as S;
+    match g {
+        Grow::Ripe => matches!(s, S::Ripe),
+        Grow::Growing => matches!(s, S::Growing(_)),
+        Grow::Fallow => matches!(s, S::Fallow(_)),
+        Grow::Ploughed => matches!(s, S::Ploughed | S::Harrowed | S::Manured),
+        Grow::Sown => matches!(s, S::Sown),
+        Grow::Stubble => matches!(s, S::Stubble | S::Cut { .. }),
+    }
+}
+
+/// A standable tile near `p` off the crops: a headland, the yard or
+/// outside the fence, nearest first; any standable tile failing that.
+fn beside_farm(w: &World, farm: &crate::farms::Farm, p: (i32, i32), r: i32) -> Option<(i32, i32)> {
+    use crate::farms::Cell;
+    let tiles: Vec<(i32, i32)> = (1..=r).flat_map(|k| ring(p, k, 1)).collect();
+    let open = |q: &(i32, i32)| standable(w, q.0, q.1);
+    tiles
+        .iter()
+        .copied()
+        .find(|q| open(q) && matches!(farm.cell(q.0, q.1), Some(Cell::Grass | Cell::Walk) | None))
+        .or_else(|| tiles.iter().copied().find(open))
+}
+
+fn spot_name(s: FarmSpot) -> &'static str {
+    match s {
+        FarmSpot::Gate => "gate",
+        FarmSpot::Hut => "hut",
+        FarmSpot::Store => "crop store",
+        FarmSpot::Field(Grow::Ripe) => "ripe field",
+        FarmSpot::Field(Grow::Growing) => "growing field",
+        FarmSpot::Field(Grow::Fallow) => "fallow field",
+        FarmSpot::Field(Grow::Ploughed) => "ploughed field",
+        FarmSpot::Field(Grow::Sown) => "sown field",
+        FarmSpot::Field(Grow::Stubble) => "stubble field",
+    }
+}
+
+/// Where to stand for a spot of a farm, and the minute it holds from
+/// (`None`: now).
+fn farm_spot(w: &World, farm: &crate::farms::Farm, spot: FarmSpot, now: f64) -> Option<(Found, Option<f64>)> {
+    let seed = w.seed;
+    let mk = |stand: (i32, i32), at: (i32, i32)| Found { stand, face: toward(stand, at), at, ..Default::default() };
+    match spot {
+        FarmSpot::Gate => {
+            let stand = farm.track_path.iter().skip(1).copied().find(|p| standable(w, p.0, p.1)).or_else(|| stand_near(w, farm.gate, 3))?;
+            Some((mk(stand, farm.gate), None))
+        }
+        FarmSpot::Hut => {
+            let stand = door_step(w, &farm.hut)?;
+            Some((Found { build: Some(farm.hut), ..mk(stand, farm.hut.door) }, None))
+        }
+        FarmSpot::Store => {
+            let s = farm.store_step;
+            let stand = if standable(w, s.0, s.1) { s } else { stand_near(w, s, 2)? };
+            Some((mk(stand, farm.store.door), None))
+        }
+        FarmSpot::Field(g) => {
+            let day0 = (now / FARM_DAY).floor() as i64;
+            let times = std::iter::once(now).chain((day0 + 1..day0 + FARM_DAYS).map(|d| d as f64 * FARM_DAY + 12.0 * 60.0));
+            for t in times {
+                for (fi, f) in farm.fields.iter().enumerate() {
+                    if f.order.is_empty() {
+                        continue;
+                    }
+                    let i = f.order.len() / 2;
+                    if !grow_is(g, crate::farms::life::look(farm, fi, i, t, seed).stage) {
+                        continue;
+                    }
+                    let tile = f.order[i];
+                    // The headland nearest the middle of the field.
+                    let edge = f.order.iter().copied().min_by_key(|p| beside_farm(w, farm, *p, 1).map_or(i32::MAX, |_| cheb(*p, tile)))?;
+                    let Some(stand) = beside_farm(w, farm, edge, 3) else { continue };
+                    return Some((mk(stand, edge), (t > now).then_some(t)));
+                }
+            }
+            None
+        }
+    }
+}
+
+/// The next moment `when` holds on a farm: the minute, and for a
+/// farmer's act where to stand beside him and what he is at.
+fn farm_when(w: &World, farm: &crate::farms::Farm, when: FarmWhen, now: f64) -> Option<(f64, Option<((i32, i32), (i32, i32), &'static str)>)> {
+    let seed = w.seed;
+    let day0 = (now / FARM_DAY).floor() as i64;
+    for d in day0..day0 + FARM_DAYS {
+        let base = d as f64 * FARM_DAY;
+        match when {
+            FarmWhen::Acts(acts, lo, hi) => {
+                let plan = crate::farms::life::day_plan(farm, d, seed);
+                for (k, segs) in plan.farmers.iter().enumerate() {
+                    for s in segs {
+                        if !acts.contains(&s.act) || s.t0 < lo as f64 * 60.0 || s.t0 > hi as f64 * 60.0 {
+                            continue;
+                        }
+                        let m = base + s.t0 + ((s.t1 - s.t0) * 0.25).min(10.0);
+                        if m <= now {
+                            continue;
+                        }
+                        let Some(pose) = crate::farms::life::farmer_at(farm, k as u8, m, seed) else { continue };
+                        if let Some(stand) = beside_farm(w, farm, pose.tile, 4) {
+                            return Some((m, Some((stand, pose.tile, s.act.words()))));
+                        }
+                    }
+                }
+            }
+            FarmWhen::Rain => {
+                let plan = crate::farms::life::day_plan(farm, d, seed);
+                let m = (base + 10.0 * 60.0).max(now);
+                if (plan.rain >= 0.8 || plan.storm) && m < base + 20.0 * 60.0 {
+                    return Some((m, None));
+                }
+            }
+            FarmWhen::Stocked => {
+                let m = (base + 18.0 * 60.0).max(now);
+                let n: u32 = crate::farms::life::deposited(farm, m, seed).iter().map(|e| e.1).sum();
+                if n >= 15 {
+                    return Some((m, None));
+                }
+            }
+        }
+    }
+    None
+}
+
+fn find_farm(w: &World, from: (i32, i32), spot: FarmSpot, when: Option<FarmWhen>, now: f64, others: usize) -> Result<Found, String> {
+    let seed = w.seed;
+    let mut tried = 0;
+    let hit = nearest_site(from, seed, |site| {
+        let v = site.v?;
+        if tried >= 6 {
+            return Some(None);
+        }
+        let farm = crate::farms::farm_of(&v, seed)?;
+        tried += 1;
+        let (mut f, mut minute) = farm_spot(w, &farm, spot, now)?;
+        let mut doing = String::new();
+        if let Some(when) = when {
+            let (m, act) = farm_when(w, &farm, when, minute.unwrap_or(now))?;
+            minute = (m > now).then_some(m);
+            if let Some((stand, at, words)) = act {
+                f = Found { stand, face: toward(stand, at), at, build: f.build, ..Default::default() };
+                doing = format!(", the farmer {words}");
+            }
+        }
+        let when_s = match minute {
+            Some(m) => format!(" on farm day {} at {}", (m / FARM_DAY).floor() as i64, hhmm(((m % FARM_DAY) / 60.0) as f32)),
+            None => String::new(),
+        };
+        f.what = format!("the {} of {}'s farm{doing}{when_s}", spot_name(spot), farm.name());
+        f.town = Some(farm.town);
+        f.minute = minute;
+        Some(Some(f))
+    });
+    let mut f = match hit.flatten() {
+        Some(f) => f,
+        None => {
+            let w = match when {
+                Some(FarmWhen::Acts(a, ..)) => format!(" with a farmer {} in the next {FARM_DAYS} days", a.first().map_or("at work", |a| a.words())),
+                Some(FarmWhen::Rain) => format!(" with heavy rain in the next {FARM_DAYS} days"),
+                Some(FarmWhen::Stocked) => format!(" with a stocked store in the next {FARM_DAYS} days"),
+                None => String::new(),
+            };
+            return Err(format!("No farm {} nearby{w}.", spot_name(spot)));
+        }
+    };
+    if others > 0 {
+        let town = f.town.unwrap_or(from);
+        let mut list = Vec::new();
+        nearest_site(town, seed, |site| {
+            let v = site.v?;
+            if (v.ax, v.ay) == town {
+                return None;
+            }
+            crate::farms::farm_of(&v, seed)?;
+            list.push((v.ax, v.ay));
+            (list.len() >= others).then_some(())
+        });
+        f.others = list;
+    }
+    Ok(f)
 }
 
 /// `camp::Ground` over a world alone, for the search thread. The app's
@@ -893,6 +1271,9 @@ impl crate::camp::Ground for WildGround<'_> {
     }
     fn occupied(&self, x: i32, y: i32) -> bool {
         self.0.person_on(x, y).is_some() || crate::npc::npc_at_dim(x, y, Dimension::Surface, self.0.seed).is_some()
+    }
+    fn farm(&self, x: i32, y: i32) -> bool {
+        crate::farms::farms_near(x, y, self.0.seed).any(|f| f.claims(x, y, 0))
     }
 }
 
@@ -948,7 +1329,7 @@ fn find_road(w: &World, from: (i32, i32), bend: Bend) -> Result<Found, String> {
                 Bend::Bend => "a bend in the road",
                 Bend::Junction => "a road junction",
             };
-            return Ok(Found { stand: tile, face: if face == (0, 0) { (0, 1) } else { face }, at: tile, what: what.into(), build: None });
+            return Ok(Found { stand: tile, face: if face == (0, 0) { (0, 1) } else { face }, at: tile, what: what.into(), build: None, ..Default::default() });
         }
     }
     Err("No such road within 900 tiles.".into())
@@ -982,7 +1363,7 @@ fn find_merchant(w: &World, from: (i32, i32), tick: u64) -> Result<Found, String
     }
     let at = hit.ok_or("No merchant on the roads nearby.")?;
     let stand = (1..=4).flat_map(|k| ring(at, k, 1)).find(|&(x, y)| standable(w, x, y)).ok_or("No ground beside the merchant.")?;
-    Ok(Found { stand, face: toward(stand, at), at, what: "a merchant on the road".into(), build: None })
+    Ok(Found { stand, face: toward(stand, at), at, what: "a merchant on the road".into(), build: None, ..Default::default() })
 }
 
 // ---- the app side -------------------------------------------------------
@@ -1034,6 +1415,9 @@ const THINGS: &[(&str, Thing)] = &[
     ("wild", CampSite),
     ("kitchen", Kitchen),
     ("merchant", Merchant),
+    ("farm", Farm(FarmSpot::Gate, None)),
+    ("farmhut", Farm(FarmSpot::Hut, None)),
+    ("cropstore", Farm(FarmSpot::Store, None)),
 ];
 
 fn parse_hour(s: &str) -> Option<f32> {
@@ -1059,7 +1443,7 @@ fn hhmm(h: f32) -> String {
 }
 
 /// The free-form commands, by first word.
-const CMDS: &[&str] = &["tp", "time", "weather", "day", "give", "money", "camp", "cook", "speed", "noclip", "where", "back", "jump", "dhelp"];
+const CMDS: &[&str] = &["tp", "time", "weather", "day", "give", "money", "camp", "cook", "speed", "noclip", "where", "back", "jump", "dhelp", "farmday", "member"];
 
 /// Whether a command line is one of ours. `camp` and `cook` alone are
 /// the game's own menus, so they only count with arguments.
@@ -1067,7 +1451,7 @@ pub(crate) fn is_cmd(cmd: &str) -> bool {
     let mut w = cmd.split_whitespace();
     let Some(first) = w.next() else { return false };
     let args = w.next().is_some();
-    CMDS.contains(&first) && (args || !matches!(first, "camp" | "cook" | "tp" | "give" | "money" | "jump"))
+    CMDS.contains(&first) && (args || !matches!(first, "camp" | "cook" | "tp" | "give" | "money" | "jump" | "farmday" | "member"))
 }
 
 impl App {
@@ -1150,9 +1534,11 @@ impl App {
         let from = if self.world.dim == Dimension::Surface { (self.player.x, self.player.y) } else { (0, 2) };
         let world = self.world.snapshot();
         let tick = self.anim_tick;
+        let now = self.farm_clock();
+        let others = steps.iter().map(|s| if let Members(n) = s { *n as usize } else { 0 }).max().unwrap_or(0);
         let (tx, rx) = std::sync::mpsc::channel();
         let work = move || {
-            let _ = tx.send(find(&world, from, t, tick));
+            let _ = tx.send(find_at(&world, from, t, tick, now, others));
         };
         if cfg!(test) {
             work();
@@ -1216,7 +1602,28 @@ impl App {
                         }
                     }
                     self.jump_to(stand, f.face);
+                    if let Some(m) = f.minute {
+                        self.set_farm_minute(m);
+                    }
                     did.push(format!("{} at {},{}", f.what, stand.0, stand.1));
+                }
+                Use(kind) => {
+                    let k = self.indoors.as_ref().and_then(|i| i.plan.items.iter().position(|it| it.kind == kind));
+                    match k {
+                        Some(k) => {
+                            self.indoor_click(super::indoors::Hit::Item(k));
+                            did.push(format!("walking up to the {kind:?} to use it").to_lowercase());
+                        }
+                        None => did.push(format!("(no {kind:?} here)").to_lowercase()),
+                    }
+                }
+                Members(n) => {
+                    let line = self.set_members(n as usize, found.as_ref());
+                    got.push(line);
+                }
+                JoinHere | Unjoin | Overdue(_) => {
+                    let line = self.farm_membership(*st, found.as_ref());
+                    did.push(line);
                 }
                 Enter => {
                     let b = found.as_ref().and_then(|f| f.build).filter(crate::interior::enterable);
@@ -1310,6 +1717,10 @@ impl App {
                         self.mode = Mode::Insert;
                         did.push("debug console open, commands unlocked".into());
                     }
+                    Menu::Store => match found.as_ref().filter(|f| f.town.is_some()) {
+                        Some(f) => self.open_crop_store(f.at.0, f.at.1),
+                        None => did.push("(no crop store to open)".into()),
+                    },
                 },
                 NormalSpeed => {
                     self.jump.speed = None;
@@ -1379,6 +1790,12 @@ impl App {
                         got.push(format!("{n} {}", f.name));
                     }
                 }
+                // Farm produce goes where a crop store puts it: the
+                // `crop:<id>` stack.
+                Src::Crop { .. } if crate::crops::item_ids().any(|c| c == i.id) => {
+                    self.player.bait.add(&crate::crops::bait_id(i.id), *n);
+                    got.push(format!("{n} {}", i.name));
+                }
                 Src::Forage | Src::Staple(_) | Src::Crop { .. } => {
                     self.give_item(i.id, *n);
                     got.push(format!("{n} {}", i.name));
@@ -1406,6 +1823,89 @@ impl App {
         self.camp.pitch = Some(crate::camp::Pitch { x, y, built, doused: false });
         self.player.x = x;
         self.player.y = y;
+    }
+
+    // ---- farms ----------------------------------------------------------
+
+    /// Forward until the farm clock reads minute `m`. The game clock
+    /// moves with it: they are the same play time.
+    pub(crate) fn set_farm_minute(&mut self, m: f64) {
+        let now = self.farm_clock();
+        if m > now {
+            self.saved_play_secs += ((m - now) * 6.0).ceil() as u64;
+        }
+    }
+
+    fn found_farm(&self, f: Option<&Found>) -> Option<FarmRef> {
+        farm_by_town(f?.town?, self.world.seed)
+    }
+
+    /// Exactly `n` memberships, none at the farm found: cancel that one
+    /// and any beyond `n`, then join the nearest others, paying as usual.
+    fn set_members(&mut self, n: usize, f: Option<&Found>) -> String {
+        let seed = self.world.seed;
+        let week = crate::farms::ledger::week_of(self.farm_clock());
+        if let Some(t) = f.and_then(|f| f.town) {
+            self.farm_ledger.cancel(t);
+        }
+        while self.farm_ledger.members.len() > n {
+            self.farm_ledger.members.pop();
+        }
+        let mut joined = Vec::new();
+        for town in f.map(|f| f.others.clone()).unwrap_or_default() {
+            if self.farm_ledger.members.len() >= n {
+                break;
+            }
+            let Some(farm) = farm_by_town(town, seed) else { continue };
+            let mut valu = self.player.valu;
+            if self.farm_ledger.join(&farm, week, &mut valu).is_ok() {
+                self.player.valu = valu;
+                joined.push(farm.name());
+            }
+        }
+        format!(
+            "{} memberships{}",
+            self.farm_ledger.members.len(),
+            if joined.is_empty() { String::new() } else { format!(" (joined {})", joined.join(", ")) }
+        )
+    }
+
+    fn farm_membership(&mut self, st: Step, f: Option<&Found>) -> String {
+        let Some(farm) = self.found_farm(f) else { return "(no farm)".into() };
+        let week = crate::farms::ledger::week_of(self.farm_clock());
+        let name = farm.name();
+        match st {
+            Unjoin => {
+                self.farm_ledger.cancel(farm.town);
+                format!("not a member at {name}")
+            }
+            JoinHere => {
+                if self.farm_ledger.member(farm.town).is_none() && self.farm_ledger.members.len() >= crate::farms::ledger::MAX_MEMBERSHIPS {
+                    self.farm_ledger.members.pop();
+                }
+                let mut free = u64::MAX / 2;
+                let _ = self.farm_ledger.join(&farm, week, &mut free);
+                format!("a paid-up member at {name} (fee waived)")
+            }
+            Overdue(k) => {
+                if self.farm_ledger.member(farm.town).is_none() {
+                    if self.farm_ledger.members.len() >= crate::farms::ledger::MAX_MEMBERSHIPS {
+                        self.farm_ledger.members.pop();
+                    }
+                    self.farm_ledger.members.push(crate::farms::ledger::Membership { town: farm.town, name: name.clone(), paid_through: week, taken_week: week, taken: 0 });
+                }
+                if let Some(m) = self.farm_ledger.members.iter_mut().find(|m| m.town == farm.town) {
+                    m.paid_through = week - k;
+                }
+                // The week's notices go out again on the next tick.
+                self.farm_ledger.noticed_week = week - 1;
+                match k {
+                    1 => format!("this week's fee at {name} owed (notice next tick)"),
+                    _ => format!("{name} unpaid for {k} weeks (lapses next tick)"),
+                }
+            }
+            _ => String::new(),
+        }
     }
 
     // ---- back -----------------------------------------------------------
@@ -1437,7 +1937,7 @@ impl App {
         match words[0] {
             "dhelp" => {
                 say(self, "Debug: tp <x> <y> | tp <thing> | where | back | time <h[:mm]|noon|dusk|night> | weather <name|auto> | day [n]".into());
-                say(self, "Debug: give <wood|pebble|fish|bait|iron|<ingredient>> [n] | money <n> | camp <shelter> <kitchen> <pds> | cook <recipe> | speed <x> | noclip | jump <checklist id>".into());
+                say(self, "Debug: give <wood|pebble|fish|bait|iron|<ingredient>> [n] | money <n> | camp <shelter> <kitchen> <pds> | cook <recipe> | speed <x> | noclip | jump <checklist id> | farmday <act|rain|stocked> | member <n>".into());
                 let names: Vec<&str> = THINGS.iter().map(|t| t.0).collect();
                 say(self, format!("tp things: {}", names.join(" ")));
             }
@@ -1589,6 +2089,27 @@ impl App {
                 self.jump.noclip = !self.jump.noclip;
                 say(self, format!("Noclip {}.", if self.jump.noclip { "on: walk through anything" } else { "off" }));
             }
+            "farmday" => {
+                let want = arg(1).to_lowercase();
+                let when = match want.as_str() {
+                    "rain" => Some(FarmWhen::Rain),
+                    "stocked" | "store" => Some(FarmWhen::Stocked),
+                    w => FARM_ACTS.iter().find(|(n, _)| *n == w).map(|(_, a)| FarmWhen::Acts(a, 0.0, 24.0)),
+                };
+                match when {
+                    Some(when) => self.run_steps(vec![Go(Farm(FarmSpot::Gate, Some(when)))], format!("farmday {want}")),
+                    None => {
+                        let names: Vec<&str> = FARM_ACTS.iter().map(|a| a.0).collect();
+                        say(self, format!("farmday: one of {}, rain, stocked.", names.join(" ")));
+                    }
+                }
+            }
+            "member" => match arg(1).parse::<u8>() {
+                Ok(n) if n as usize <= crate::farms::ledger::MAX_MEMBERSHIPS => {
+                    self.run_steps(vec![Go(Farm(FarmSpot::Store, None)), Money(5000), Members(n), Open(Menu::Store)], format!("member {n}"))
+                }
+                _ => say(self, format!("member: 0 to {} other memberships.", crate::farms::ledger::MAX_MEMBERSHIPS)),
+            },
             "jump" => {
                 let id = arg(1);
                 match self.testlist.select(id) {
