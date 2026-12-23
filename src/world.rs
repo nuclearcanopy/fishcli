@@ -322,7 +322,7 @@ fn biome_params(b: Biome) -> BiomeParams {
             puddle_bonus: 0.0,
         },
         Biome::Scrub => BiomeParams {
-            tree: 0.016,
+            tree: 0.020,
             big_rock: 0.0,
             medium_rock: 0.0,
             rock: 0.0010,
@@ -1894,7 +1894,9 @@ fn grove(x: i32, y: i32, seed: u32, b: Biome) -> f32 {
         Biome::Forest => (0.65, 1.00, -0.35),
         Biome::Swamp => (0.50, 1.30, -0.30),
         Biome::Meadow => (0.30, 3.00, 0.0),
-        Biome::Rocky | Biome::Scrub => (0.35, 3.00, 0.0),
+        Biome::Rocky => (0.35, 3.00, 0.0),
+        // Savanna: acacia clumps on open grass, never quite bare.
+        Biome::Scrub => (0.45, 2.60, 0.0),
         Biome::Desert => (0.0, 5.00, 0.18),
         Biome::Tundra => (1.0, 0.0, 0.0),
     };
