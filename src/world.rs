@@ -996,6 +996,19 @@ impl World {
         }
     }
 
+    /// A felled tree's stump stands here: a trunk cell of a tree that is
+    /// chopped and not yet grown back.
+    pub fn stump_at(&self, x: i32, y: i32) -> bool {
+        if self.chopped.is_empty() || self.dim != Dimension::Surface || in_village_zone(x, y) {
+            return false;
+        }
+        [(x, y), (x - 1, y)].into_iter().any(|(ax, ay)| {
+            self.chopped.contains_key(&(ax, ay))
+                && self.is_tree_chopped(ax, ay)
+                && matches!(find_tree_anchor(x, y, self.seed), Some((fx, fy, _, TreePart::Trunk)) if (fx, fy) == (ax, ay))
+        })
+    }
+
     /// Mark the tree at anchor (ax, ay) as chopped. Respawns in
     /// `secs` seconds of real wall-clock.
     pub fn chop_tree(&mut self, ax: i32, ay: i32, secs: u64) {

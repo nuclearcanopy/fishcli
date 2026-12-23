@@ -37,7 +37,7 @@ pub(crate) fn menus() -> Vec<(&'static str, fn(&mut App))> {
         ("shipwright", |a| a.scene = Scene::Shipwright { cursor: 0 }),
         ("chopping", |a| {
             let mut r = 7;
-            a.scene = Scene::Chopping(crate::chop::Chopping::new(1, &mut r));
+            a.scene = Scene::Chopping(Box::new(crate::chop::Chopping::new(1, &mut r)));
         }),
         ("achievements", |a| a.scene = Scene::Achievements { cursor: 0 }),
         ("bug catch", |a| {
@@ -129,7 +129,7 @@ fn tiny_terminals_do_not_panic_with_any_menu() {
     }
 }
 
-fn dump(buf: &ratatui::buffer::Buffer) -> String {
+pub(crate) fn dump(buf: &ratatui::buffer::Buffer) -> String {
     let mut s = String::new();
     for y in 0..buf.area.height {
         for x in 0..buf.area.width {

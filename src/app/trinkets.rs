@@ -517,16 +517,27 @@ mod tests {
         app.player.accessories.bag_in(id).unwrap();
     }
 
-    /// Chop through the real minigame path; returns the wood gained.
+    /// Chop through the real minigame path, every swing clean; returns
+    /// the wood gained.
     fn chop(app: &mut App) -> u32 {
         let before = app.player.wood;
-        let mut c = crate::chop::Chopping::new(app.skills.woodcutting_level(), &mut app.rng_state);
-        let keep = (c.sequence.len() as f32 / app.tal_mult(Stat::ChopSpeed)).round() as usize;
-        c.sequence.truncate(keep.max(3));
-        let keys = c.sequence.clone();
-        app.scene = Scene::Chopping(c);
-        for k in keys {
-            app.handle_chop_key(KeyCode::Char(k));
+        let c = crate::chop::Chopping::with(
+            crate::chop::TreeLook::plain(crate::chop::Kind::Broadleaf, 1.0),
+            app.skills.woodcutting_level(),
+            app.tal_mult(Stat::ChopSpeed),
+            &mut app.rng_state,
+        );
+        app.scene = Scene::Chopping(Box::new(c));
+        for _ in 0..2000 {
+            if let Scene::Chopping(c) = &mut app.scene {
+                if c.ready() {
+                    c.needle_force(c.zone);
+                    app.handle_chop_key(KeyCode::Char(' '));
+                }
+            } else {
+                break;
+            }
+            app.tick_chop();
         }
         assert!(matches!(app.scene, Scene::Overworld), "chop finished");
         app.player.wood - before
