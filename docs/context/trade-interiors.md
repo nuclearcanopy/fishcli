@@ -11,10 +11,10 @@ Mill pieces are `SackHoist`, `MillLadder`, `MillDesk` (`Hoist`, `Ladder`,
 - `enterable`: `DoorHouse`, or a Tavern's `DoorRod`. Every tavern walks in.
   `trade::sells_rods(b)` (a tavern whose door is `DoorRod`) sells rods over
   the bar: using the Bar, Taps or Bottles, or talking to the keeper, calls
-  `App::tavern_rods`, which opens `Scene::RodShop`; leaving it keeps you
-  inside. RodShop, FishingSchool and rod-shop cottages are unchanged.
+  `App::serve_menu`, which opens `Scene::RodShop`; leaving it keeps you
+  inside. RodShop and FishingSchool walk in too: see fishing-interiors.md.
   Tests: `a_tavern_door_walks_in_and_the_bar_sells_rods`,
-  `rod_shop_and_school_doors_still_open_their_menus`,
+  `rod_shop_and_school_walk_in_and_serve_their_menus`,
   `every_tavern_has_a_reachable_bar_and_keeper`.
 
 ## People at work (no household)
