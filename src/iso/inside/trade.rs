@@ -88,6 +88,32 @@ pub(super) fn dress(fo: &mut Folk, tr: Trade, who: u64, wave: f32) {
             fo.hair = mix(fo.hair, [0.86, 0.84, 0.78], 0.20);
             fo.skirt = 0;
         }
+        // ---- fishing trade ----
+        Trade::Shopkeeper => {
+            // A green baize apron over a waistcoat, sleeves gartered.
+            fo.apron = Some([0.22, 0.36, 0.26]);
+            fo.hat = Hat::None;
+            fo.kit = Kit::Wares;
+            fo.work = wave * 0.9 + ph;
+            fo.tunic = [0.78, 0.76, 0.68];
+            fo.glasses = who & 2 == 0;
+        }
+        Trade::Teacher => {
+            // Tweed and a cap, the school's blue scarf.
+            fo.hat = Hat::Cap;
+            fo.hat_rgb = [0.36, 0.30, 0.22];
+            fo.tunic = [0.44, 0.38, 0.28];
+            fo.trouser = [0.28, 0.25, 0.22];
+            fo.scarf = Some([0.24, 0.40, 0.62]);
+            fo.glasses = true;
+            fo.apron = None;
+            fo.skirt = 0;
+        }
+        Trade::Pupil => {
+            fo.tall *= 0.86;
+            fo.beard = 0;
+            fo.scarf = Some([0.24, 0.40, 0.62]);
+        }
     }
 }
 

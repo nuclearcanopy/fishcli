@@ -32,6 +32,8 @@ pub use trade::Trade;
 // ---- end trade ----
 // ---- farm ----
 mod farm;
+// ---- fishing trade ----
+pub mod fishing;
 
 use crate::world::{Build, BuildKind, Tile, World};
 use std::sync::Arc;
@@ -141,6 +143,11 @@ pub enum Purpose {
     /// The mill's ground floor, where the meal comes down.
     MealFloor,
     // ---- end trade ----
+    // ---- fishing trade ----
+    /// The rod shop's floor, in front of the counter.
+    Shop,
+    /// The fishing school's hall.
+    Classroom,
 }
 
 /// What a floor is laid with. The renderer picks the colours, from the
@@ -453,6 +460,23 @@ pub enum Furn {
     FarmTools,
     /// A butter churn, dasher standing in it.
     Churn,
+    // ---- fishing trade ---------------------------------------------------
+    /// The rod shop's counter, a till and a reel on it.
+    ShopCounter,
+    /// Rods standing upright in a floor rack against the wall.
+    RodRack,
+    /// Tall shelves of reels, floats, line and lure tins.
+    TackleShelf,
+    /// A glass-topped case of lures and flies.
+    LureCase,
+    /// A blackboard chalked with knots and casts.
+    Chalkboard,
+    /// A board of real knots tied in cord, each labelled.
+    KnotBoard,
+    /// A shallow practice tank with floating target rings.
+    CastTank,
+    /// The teacher's desk.
+    TeachDesk,
 }
 
 /// How tall a piece stands, for the placement rules: anything `Tall`
@@ -552,6 +576,10 @@ impl Furn {
             // ---- farm ----
             CatBasket | Churn => (1, 1),
             FarmTools => (2, 1),
+            // ---- fishing trade ----
+            ShopCounter | RodRack | Chalkboard | TeachDesk => (3, 1),
+            TackleShelf | LureCase | KnotBoard => (2, 1),
+            CastTank => (4, 3),
         }
     }
 
@@ -575,6 +603,9 @@ impl Furn {
             Tools | Ironwork | Apron | Bottles | Dartboard | Trophy => Height::Wall,
             Hatch | Dust => Height::Flat,
             // ---- end trade ----
+            // ---- fishing trade ----
+            RodRack | TackleShelf => Height::Tall,
+            Chalkboard | KnotBoard => Height::Wall,
             _ => Height::Low,
         }
     }
@@ -609,6 +640,11 @@ impl Furn {
             Anvil => 0.40,
             Quench => 0.30,
             // ---- end trade ----
+            // ---- fishing trade ----
+            ShopCounter => fishing::COUNTER_TOP,
+            TeachDesk => TABLE_TOP,
+            LureCase => 0.44,
+            CastTank => 0.24,
             _ => 0.40,
         }
     }
@@ -765,6 +801,15 @@ impl Furn {
             CatBasket => pick(&["The farm cat, asleep, one eye not quite shut.", "A basket by the fire and a cat who owns it.", "The mouser, curled nose to tail. Mice beware."]),
             FarmTools => pick(&["Hoe, rake, scythe and spade, the handles worn dark.", "The good tools, kept indoors. The spare hat hangs over them."]),
             Churn => pick(&["A butter churn. Somebody's arm aches.", "The churn, still smelling of buttermilk."]),
+            // ---- fishing trade ----
+            ShopCounter => pick(&["The shop counter: a brass till, a spring balance and a reel half rewound.", "A counter worn pale where the rods are laid out for buyers."]),
+            RodRack => pick(&["Rods stood in a rack, butts down, tips nearly to the ceiling.", "A rack of rods, cane and greenheart, each with its price on a tag."]),
+            TackleShelf => pick(&["Shelves of reels, floats, spools of line and tins of hooks.", "Tackle to the ceiling: reels in boxes, floats in jars, line on cards."]),
+            LureCase => pick(&["A glass case of lures: spoons, plugs and feathered flies.", "Flies pinned in rows under glass, each one tied by hand."]),
+            Chalkboard => pick(&["The blackboard: a clinch knot drawn step by step.", "The blackboard: an overhead cast in four chalk figures.", "The blackboard: \"Wet your knot before you pull it tight.\""]),
+            KnotBoard => pick(&["A board of knots in real cord: clinch, palomar, blood, bowline.", "Knots tied in cord and tacked to a board, each with its name."]),
+            CastTank => pick(&["The practice tank. Rings float on it to cast at.", "A shallow tank of water, cork rings bobbing on it for targets."]),
+            TeachDesk => pick(&["The teacher's desk: a register, a reel in pieces, a jar of chalk.", "A desk stacked with copybooks and a tin of spare hooks."]),
         }
     }
 }
@@ -1002,6 +1047,9 @@ pub fn designer(kind: BuildKind) -> Option<fn(&mut Draft)> {
         // ---- end trade ----
         // ---- farm ----
         FarmHut => Some(farm::hut),
+        // ---- fishing trade ----
+        RodShop => Some(fishing::rod_shop),
+        FishingSchool => Some(fishing::school),
         _ => None,
     }
 }
@@ -1078,7 +1126,10 @@ pub fn staff_now(plan: &Plan, door: (i32, i32), hour: f32) -> Vec<(crate::wayfar
 pub fn enterable(b: &Build) -> bool {
     // ---- trade ---- a tavern's rod-shop door opens on the taproom;
     // the rods are sold over its bar (`trade::sells_rods`).
-    let door = b.door_tile == Tile::DoorHouse || b.kind == BuildKind::Tavern && b.door_tile == Tile::DoorRod;
+    let door = b.door_tile == Tile::DoorHouse || b.kind == BuildKind::Tavern && b.door_tile == Tile::DoorRod
+        // ---- fishing trade ---- the shop and the school walk in; their
+        // menus open from the counter and the teacher.
+        || fishing::shop(b).is_some();
     door && designer(b.kind).is_some()
 }
 
@@ -1372,7 +1423,7 @@ impl<'a> Draft<'a> {
             }
         }
         // ---- trade ---- where the trades stand to work stays clear.
-        if matches!(self.inp.build.kind, BuildKind::Blacksmith | BuildKind::Tavern | BuildKind::Mill) {
+        if matches!(self.inp.build.kind, BuildKind::Blacksmith | BuildKind::Tavern | BuildKind::Mill | BuildKind::RodShop | BuildKind::FishingSchool) {
             v.extend(self.spots.iter().filter(|s| s.act != Act::Sit).map(|s| s.cell));
         }
         v
