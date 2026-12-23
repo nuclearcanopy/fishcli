@@ -31,7 +31,7 @@ Uniform scatter everywhere but the tundra; swamp ground was plain grass.
 ## Now
 - Bases: Meadow .030, Forest .090, Rocky .016, Scrub .016, Desert .005,
   Tundra .055 (stands), Swamp .065. `grove` noise (freq .075 per grid
-  cell) gives copses in open country, glades in woods, oases in desert.
+  cell, floor 0.30-0.35 so open country is never bare) gives copses in open country, glades in woods, oases in desert.
 - Models per biome: Forest conifer/broadleaf/birch/pine; Meadow
   broadleaf/birch/bush; Rocky pine/conifer; Scrub pine/scrub oak/snags;
   Desert palm/snag/bush; Tundra spruce, snowy pine, dwarf birch, willow,
@@ -42,6 +42,16 @@ Uniform scatter everywhere but the tundra; swamp ground was plain grass.
   Purely visual: the tiles stay walkable grass, nothing to fish in.
   Reeds and cattails ring the mud and the water's edge.
 - Tundra rocks carry lichen crusts under their snow caps.
+
+## Settlements and biome
+- `village_biome_override` forces the anchor's biome only over the
+  settlement (town walls + 2, hamlet ring + 2, lake village 46) plus a
+  noisy 0-5 tile margin. It used to cover the whole tile gate (up to 121
+  square), which painted a straight-edged, treeless desert or scrub
+  square into a forest round a town. Test: `town_biome_stops_at_its_margin`.
+- Still clear of trees by design: the home village zone, road verges
+  (`roads::clears_tree`, about 3.3-4.2 tiles), farms (`farms::clears`)
+  and entrance clearings.
 
 ## Checks
 - `land_and_water_are_unchanged` (iso/shore.rs) pins walkability; tree
