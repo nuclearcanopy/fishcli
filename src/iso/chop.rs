@@ -5,7 +5,7 @@
 //! about the hands. Also the stump the overworld shows afterwards.
 //! Notes: docs/context/woodcutting.md.
 
-use super::{facet, h2, hf, jit, r01, sheet, tree_kind, wrapped, Cam, Sink, Target, Tree, V3, PITCH, TAU, TOCAM};
+use super::{facet, h2, hf, jit, r01, sheet, tree_kind, wrapped, Cam, Sink, Stand, Target, Tree, TreeSite, V3, PITCH, TAU, TOCAM};
 use crate::chop::{ChipKind, Chopping, Kind, Phase, TreeLook, CUT_H, FELL};
 use crate::world::{Biome, Dimension, Tile, World};
 
@@ -36,25 +36,47 @@ fn smooth(t: f32) -> f32 {
 /// The overworld's look for the tree whose trunk is at (x, y): the same
 /// species pick, bark and foliage cast `render_into` uses.
 pub fn tree_look(world: &World, x: i32, y: i32) -> TreeLook {
-    let mut sandy = false;
-    let mut cold = false;
+    let mut site = TreeSite::default();
     for (a, b) in [(-2i32, 0i32), (2, 0), (0, -2), (0, 2), (-1, -1), (1, 1)] {
         match world.get_cached(x + a, y + b) {
-            Tile::Sand | Tile::Seabed => sandy = true,
-            Tile::Mountain | Tile::MountainSnow => cold = true,
+            Tile::Sand | Tile::Seabed => site.sandy = true,
+            Tile::Mountain | Tile::MountainSnow => site.cold = true,
+            Tile::Water => site.wet = true,
             _ => {}
         }
     }
-    let tundra = world.dim == Dimension::Surface && crate::world::cached_biome_at(x, y, world.seed) == Biome::Tundra;
-    let kind = tree_kind(x, y, sandy, cold, tundra);
+    if world.dim == Dimension::Surface {
+        let b = crate::world::cached_biome_at(x, y, world.seed);
+        let r = TreeSite::read(x, y, world.seed, b, true);
+        (site.biome, site.berry, site.stand) = (r.biome, r.berry, r.stand);
+    }
+    let tundra = site.biome == Some(Biome::Tundra);
+    let kind = tree_kind(x, y, site);
     let hue = (r01(x, y, 0x6104) - 0.5) * 0.11;
     let bark = match kind {
         Tree::Birch => jit([0.80, 0.75, 0.63], x, y, 0x6004, 0.07),
         Tree::Dead => jit([0.37, 0.31, 0.25], x, y, 0x6004, 0.14),
         Tree::Palm => jit([0.48, 0.37, 0.24], x, y, 0x6004, 0.14),
+        Tree::Pine => jit([0.40, 0.25, 0.16], x, y, 0x6004, 0.12),
+        Tree::Mangrove => jit([0.36, 0.30, 0.24], x, y, 0x6004, 0.12),
+        Tree::Cypress => jit([0.42, 0.32, 0.24], x, y, 0x6004, 0.12),
+        Tree::Baobab => jit([0.56, 0.48, 0.42], x, y, 0x6004, 0.08),
+        Tree::Acacia => jit([0.30, 0.24, 0.18], x, y, 0x6004, 0.12),
+        Tree::Joshua => jit([0.40, 0.34, 0.24], x, y, 0x6004, 0.12),
+        Tree::Blossom => jit([0.30, 0.20, 0.18], x, y, 0x6004, 0.12),
         _ => jit([0.33, 0.23, 0.15], x, y, 0x6004, 0.18),
     };
-    let cast = if kind == Tree::Conifer {
+    let cast = if site.stand == Stand::Maple && kind == Tree::Broadleaf {
+        match h2(x, y, 0x6105) % 5 {
+            0 => [2.10, 0.80, 0.40],
+            1 => [1.80, 1.14, 0.44],
+            2 => [1.34, 1.06, 0.62],
+            3 => [2.30, 0.62, 0.36],
+            _ => [1.0, 1.0, 1.0],
+        }
+    } else if site.stand == Stand::Elder {
+        [0.80, 0.90, 0.92]
+    } else if matches!(kind, Tree::Conifer | Tree::Pine | Tree::Mangrove | Tree::Cypress | Tree::Blossom | Tree::Joshua) {
         match h2(x, y, 0x6105) % 4 {
             0 => [0.84, 0.96, 1.12],
             1 => [1.10, 1.02, 0.86],
@@ -74,24 +96,50 @@ pub fn tree_look(world: &World, x: i32, y: i32) -> TreeLook {
     };
     let base = match kind {
         Tree::Conifer => [0.11 + hue * 0.3, 0.27 + hue, 0.14 - hue * 0.3],
+        Tree::Pine => [0.13 + hue * 0.3, 0.29 + hue, 0.16 - hue * 0.3],
         Tree::Birch if tundra => [0.56 + hue, 0.44 + hue * 0.5, 0.16],
         Tree::Birch => [0.27 + hue, 0.45 + hue, 0.17 - hue * 0.4],
         Tree::Palm => [0.22 + hue, 0.43 + hue, 0.17 - hue * 0.4],
-        Tree::Bush if tundra => [0.36 + hue, 0.34 + hue, 0.22],
-        Tree::Bush => [0.19 + hue, 0.38 + hue, 0.15 - hue * 0.4],
+        Tree::Bush | Tree::Berry if tundra => [0.36 + hue, 0.34 + hue, 0.22],
+        Tree::Bush | Tree::Berry => [0.19 + hue, 0.38 + hue, 0.15 - hue * 0.4],
         Tree::Dead => [0.37, 0.31, 0.25],
+        Tree::Mangrove => [0.12 + hue * 0.4, 0.30 + hue, 0.14 - hue * 0.3],
+        Tree::Cypress => [0.30 + hue, 0.40 + hue, 0.17 - hue * 0.3],
+        Tree::Blossom if h2(x, y, 0x6125) % 4 == 0 => [0.88, 0.86, 0.84],
+        Tree::Blossom => [0.88 + hue, 0.58 + hue, 0.68],
+        Tree::Baobab => [0.24 + hue, 0.36 + hue, 0.14],
+        Tree::Acacia => [0.30 + hue, 0.40 + hue, 0.15],
+        Tree::Joshua => [0.36 + hue, 0.46 + hue, 0.22],
         Tree::Broadleaf => [0.16 + hue * 0.5, 0.36 + hue, 0.15 - hue * 0.4],
     };
     let leaf = [(base[0] * cast[0]).min(1.0), (base[1] * cast[1]).min(1.0), (base[2] * cast[2]).min(1.0)];
-    let kind = match kind {
-        Tree::Conifer => Kind::Conifer,
-        Tree::Broadleaf => Kind::Broadleaf,
-        Tree::Birch => Kind::Birch,
-        Tree::Dead => Kind::Dead,
-        Tree::Palm => Kind::Palm,
-        Tree::Bush => Kind::Bush,
+    let (kind, label) = match kind {
+        Tree::Conifer => (Kind::Conifer, if site.stand == Stand::Taiga { "Taiga spruce" } else { "" }),
+        Tree::Broadleaf => (
+            Kind::Broadleaf,
+            match site.stand {
+                Stand::Maple => "Maple",
+                Stand::Oak => "Oak",
+                Stand::Elder => "Old-growth oak",
+                _ if site.biome == Some(Biome::Swamp) => "Swamp willow",
+                _ => "",
+            },
+        ),
+        Tree::Birch => (Kind::Birch, if tundra { "Dwarf birch" } else { "" }),
+        Tree::Dead => (Kind::Dead, ""),
+        Tree::Palm => (Kind::Palm, ""),
+        Tree::Bush => (Kind::Bush, if tundra { "Willow scrub" } else { "" }),
+        Tree::Berry => (Kind::Bush, "Berry bush"),
+        Tree::Pine => (Kind::Pine, if tundra { "Snow pine" } else { "Scots pine" }),
+        Tree::Mangrove => (Kind::Mangrove, "Mangrove"),
+        Tree::Cypress => (Kind::Cypress, "Bald cypress"),
+        Tree::Blossom => (Kind::Blossom, if site.stand == Stand::Cherry { "Cherry" } else { "Apple" }),
+        Tree::Baobab => (Kind::Baobab, "Baobab"),
+        Tree::Acacia => (Kind::Acacia, "Acacia"),
+        Tree::Joshua => (Kind::Joshua, "Joshua tree"),
     };
-    TreeLook { kind, bark, leaf, snow: tundra && kind == Kind::Conifer, cold, seed: h2(x, y, 0xC409), size: 1.0 }
+    let snow = tundra && matches!(kind, Kind::Conifer | Kind::Pine);
+    TreeLook { kind, bark, leaf, snow, cold: site.cold, seed: h2(x, y, 0xC409), size: 1.0, label }
 }
 
 /// Changes whenever the picture would.
@@ -271,6 +319,8 @@ struct Shape {
     top_y: f32,
     top_r: f32,
     /// Where the crown sits, for its shadow and the camera.
+    /// Whole tree height.
+    h: f32,
     crown: V3,
     crown_r: f32,
 }
@@ -286,6 +336,13 @@ fn shape(t: &TreeLook) -> Shape {
             Kind::Dead => 2.9,
             Kind::Palm => 3.8,
             Kind::Bush => 1.7,
+            Kind::Pine => 4.4,
+            Kind::Mangrove => 3.0,
+            Kind::Cypress => 4.4,
+            Kind::Blossom => 3.3,
+            Kind::Baobab => 3.2,
+            Kind::Acacia => 3.4,
+            Kind::Joshua => 2.6,
         };
     let w = 1.05 * g.sqrt();
     let (top_y, top_r, cy, cr) = match t.kind {
@@ -295,8 +352,15 @@ fn shape(t: &TreeLook) -> Shape {
         Kind::Dead => (h * 0.70, r * 0.55, h * 0.7, w * 0.4),
         Kind::Palm => (h, r * 0.62, h, w * 1.0),
         Kind::Bush => (h * 0.45, r * 0.5, h * 0.6, w * 0.8),
+        Kind::Pine => (h * 0.86, r * 0.32, h * 0.9, w * 0.85),
+        Kind::Mangrove => (h * 0.5, r * 0.75, h * 0.75, w * 1.15),
+        Kind::Cypress => (h * 0.97, r * 0.15, h * 0.62, w * 0.8),
+        Kind::Blossom => (h * 0.52, r * 0.78, h * 0.8, w * 1.1),
+        Kind::Baobab => (h * 0.72, r * 0.72, h * 0.85, w * 0.9),
+        Kind::Acacia => (h * 0.55, r * 0.6, h * 0.92, w * 1.4),
+        Kind::Joshua => (h * 0.55, r * 0.7, h * 0.75, w * 0.6),
     };
-    Shape { r, top_y, top_r, crown: V3::new(0.0, cy, 0.0), crown_r: cr }
+    Shape { r, h, top_y, top_r, crown: V3::new(0.0, cy, 0.0), crown_r: cr }
 }
 
 /// Unit direction in the ground plane at angle `a`.
@@ -493,22 +557,23 @@ fn crown(t: &TreeLook, sh: &Shape, up: &mut Kit) {
     let top = sh.top_y;
     let r = sh.r;
     match t.kind {
-        Kind::Conifer => {
-            let h = top / 0.97;
+        Kind::Conifer | Kind::Cypress => {
+            let h = sh.h;
+            let narrow = if t.kind == Kind::Cypress { 0.8 } else { 1.0 };
             let nt = 7;
             for k in 0..nt {
                 let f = k as f32 / (nt - 1) as f32;
                 let y = h * (0.40 + 0.56 * f);
-                let rad = w * 1.25 * (1.0 - 0.74 * f) * (0.9 + 0.2 * hf(k, 0, s));
+                let rad = w * 1.25 * narrow * (1.0 - 0.74 * f * narrow) * (0.9 + 0.2 * hf(k, 0, s));
                 let lit = 1.0 + 0.14 * f;
                 let col = [t.leaf[0] * lit, t.leaf[1] * lit, t.leaf[2] * lit];
                 up.skirt(V3::new(0.0, y, 0.0), rad, h * (0.21 - 0.08 * f), s + k as u32, col, t.snow);
             }
         }
-        Kind::Broadleaf | Kind::Bush => {
+        Kind::Broadleaf | Kind::Bush | Kind::Blossom | Kind::Mangrove => {
             let fk = V3::new(0.0, top, 0.0);
             let nb = if t.kind == Kind::Bush { 5 } else { 4 };
-            let h = if t.kind == Kind::Bush { top / 0.45 } else { top / 0.52 };
+            let h = sh.h;
             for k in 0..nb {
                 let a = (k as f32 / nb as f32 + hf(0, 9, s)) * TAU;
                 let (dx, dz) = dir(a);
@@ -518,6 +583,37 @@ fn crown(t: &TreeLook, sh: &Shape, up: &mut Kit) {
                 up.lump(V3::new(tip.x, tip.y + 0.1 * w, tip.z), w * 0.62 * (0.85 + 0.3 * hf(k, 3, s)), w * 0.48, s + 40 + k as u32, jit(t.leaf, k, 3, s, 0.10));
             }
             up.lump(V3::new(0.0, h * 0.93, 0.0), w * 0.66, w * 0.46, s + 60, [t.leaf[0] * 1.12, t.leaf[1] * 1.12, t.leaf[2] * 1.08]);
+        }
+        Kind::Pine | Kind::Acacia => {
+            // Bare trunk, then a flat crown: an umbrella of wide, low masses.
+            let h = sh.h;
+            let flat = if t.kind == Kind::Acacia { 0.24 } else { 0.34 };
+            let nb = if t.kind == Kind::Acacia { 3 } else { 4 };
+            let fk = V3::new(0.0, top, 0.0);
+            for k in 0..nb {
+                let a = (k as f32 / nb as f32 + hf(0, 9, s)) * TAU;
+                let (dx, dz) = dir(a);
+                let out = w * (0.35 + 0.3 * hf(k, 1, s));
+                let tip = V3::new(dx * out, h * (0.86 + 0.06 * hf(k, 2, s)), dz * out);
+                up.prism(fk, tip, sh.top_r, sh.top_r * 0.5, 4, t.bark, s + k as u32);
+                up.lump(tip, w * 0.62, w * flat, s + 30 + k as u32, jit(t.leaf, k, 4, s, 0.1));
+            }
+            up.lump(V3::new(0.0, h * 0.95, 0.0), w * 0.75, w * flat, s + 50, [t.leaf[0] * 1.1, t.leaf[1] * 1.1, t.leaf[2] * 1.06]);
+        }
+        Kind::Baobab | Kind::Joshua => {
+            // Stubby arms, each ending in a small tuft.
+            let h = sh.h;
+            let fk = V3::new(0.0, top, 0.0);
+            let na = if t.kind == Kind::Baobab { 6 } else { 4 };
+            for k in 0..na {
+                let a = (k as f32 / na as f32 + hf(0, 9, s)) * TAU;
+                let (dx, dz) = dir(a);
+                let out = w * (0.5 + 0.3 * hf(k, 1, s));
+                let tip = V3::new(dx * out, h * (0.82 + 0.12 * hf(k, 2, s)), dz * out);
+                up.prism(fk, tip, sh.top_r * 0.55, sh.top_r * 0.3, 5, t.bark, s + k as u32);
+                let (rad, hh) = if t.kind == Kind::Baobab { (w * 0.32, w * 0.22) } else { (w * 0.22, w * 0.3) };
+                up.lump(tip, rad, hh, s + 70 + k as u32, jit(t.leaf, k, 6, s, 0.1));
+            }
         }
         Kind::Birch => {
             let h = top / 0.80;
@@ -975,7 +1071,7 @@ mod tests {
         let out = std::env::var("FISHCLI_CHOP_STILL").unwrap_or("/tmp/fishcli-chop".into());
         let (w, h) = (700, 520);
         let mut px = vec![0u8; (w * h * 4) as usize];
-        for (name, kind) in [("oak", Kind::Broadleaf), ("pine", Kind::Conifer), ("birch", Kind::Birch), ("dead", Kind::Dead), ("palm", Kind::Palm), ("bush", Kind::Bush)] {
+        for (name, kind) in [("oak", Kind::Broadleaf), ("pine", Kind::Conifer), ("birch", Kind::Birch), ("dead", Kind::Dead), ("palm", Kind::Palm), ("bush", Kind::Bush), ("pine2", Kind::Pine), ("mangrove", Kind::Mangrove), ("cypress", Kind::Cypress), ("cherry", Kind::Blossom), ("baobab", Kind::Baobab), ("acacia", Kind::Acacia), ("joshua", Kind::Joshua)] {
             let mut c = felled(20, kind, 0);
             c.cut = c.work * 0.32;
             // Mid-swing, just after a clean bite.

@@ -33,6 +33,15 @@ pub enum Kind {
     Dead,
     Palm,
     Bush,
+    /// Scots-type pine: bare trunk, umbrella crown.
+    Pine,
+    Mangrove,
+    Cypress,
+    /// Cherry or apple in flower.
+    Blossom,
+    Baobab,
+    Acacia,
+    Joshua,
 }
 
 /// The tree being cut, as the overworld shows it.
@@ -49,6 +58,9 @@ pub struct TreeLook {
     /// The world's yield multiplier for this tree, 0.5 (bush) to 2.5
     /// (big oak). Drives girth and work.
     pub size: f32,
+    /// Species name from the overworld stand ("Maple", "Taiga spruce"),
+    /// empty to name it from the kind.
+    pub label: &'static str,
 }
 
 impl TreeLook {
@@ -57,18 +69,25 @@ impl TreeLook {
             Kind::Birch => [0.80, 0.75, 0.63],
             Kind::Dead => [0.37, 0.31, 0.25],
             Kind::Palm => [0.48, 0.37, 0.24],
+            Kind::Baobab => [0.56, 0.48, 0.42],
             _ => [0.33, 0.23, 0.15],
         };
         let leaf = match kind {
             Kind::Conifer => [0.11, 0.27, 0.14],
             Kind::Birch => [0.27, 0.45, 0.17],
             Kind::Palm => [0.22, 0.43, 0.17],
+            Kind::Blossom => [0.88, 0.58, 0.68],
+            Kind::Cypress | Kind::Acacia => [0.30, 0.40, 0.16],
+            Kind::Joshua => [0.36, 0.46, 0.22],
             _ => [0.16, 0.36, 0.15],
         };
-        Self { kind, bark, leaf, snow: false, cold: false, seed: 0x5eed, size }
+        Self { kind, bark, leaf, snow: false, cold: false, seed: 0x5eed, size, label: "" }
     }
 
     pub fn name(&self) -> &'static str {
+        if !self.label.is_empty() {
+            return self.label;
+        }
         match self.kind {
             Kind::Conifer if self.snow => "Snow spruce",
             Kind::Conifer if self.cold => "Mountain fir",
@@ -81,6 +100,13 @@ impl TreeLook {
             Kind::Dead => "Dead snag",
             Kind::Palm => "Palm",
             Kind::Bush => "Hazel",
+            Kind::Pine => "Scots pine",
+            Kind::Mangrove => "Mangrove",
+            Kind::Cypress => "Bald cypress",
+            Kind::Blossom => "Cherry",
+            Kind::Baobab => "Baobab",
+            Kind::Acacia => "Acacia",
+            Kind::Joshua => "Joshua tree",
         }
     }
 
@@ -93,6 +119,13 @@ impl TreeLook {
             Kind::Dead => 0.85,
             Kind::Palm => 0.6,
             Kind::Bush => 0.55,
+            Kind::Pine => 0.7,
+            Kind::Mangrove => 1.1,
+            Kind::Cypress => 0.8,
+            Kind::Blossom => 1.0,
+            Kind::Baobab => 0.45,
+            Kind::Acacia => 1.25,
+            Kind::Joshua => 0.4,
         }
     }
 
@@ -105,9 +138,11 @@ impl TreeLook {
         }
     }
 
-    /// Trunk girth factor, 0.85 for a bush to 1.45 for a great oak.
+    /// Trunk girth factor, 0.85 for a bush to 1.45 for a great oak; a
+    /// baobab half as thick again.
     pub fn girth(&self) -> f32 {
-        0.7 + 0.3 * self.size.clamp(0.5, 2.5)
+        let g = 0.7 + 0.3 * self.size.clamp(0.5, 2.5);
+        if self.kind == Kind::Baobab { g * 1.5 } else { g }
     }
 }
 
