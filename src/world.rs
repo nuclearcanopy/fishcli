@@ -292,7 +292,7 @@ struct BiomeParams {
 fn biome_params(b: Biome) -> BiomeParams {
     match b {
         Biome::Meadow => BiomeParams {
-            tree: 0.025,
+            tree: 0.030,
             big_rock: 0.0,
             medium_rock: 0.0,
             rock: 0.0015,
@@ -312,7 +312,7 @@ fn biome_params(b: Biome) -> BiomeParams {
             puddle_bonus: 0.0,
         },
         Biome::Rocky => BiomeParams {
-            tree: 0.008,
+            tree: 0.016,
             big_rock: 0.0,
             medium_rock: 0.0,
             rock: 0.022,
@@ -322,7 +322,7 @@ fn biome_params(b: Biome) -> BiomeParams {
             puddle_bonus: 0.0,
         },
         Biome::Scrub => BiomeParams {
-            tree: 0.005,
+            tree: 0.016,
             big_rock: 0.0,
             medium_rock: 0.0,
             rock: 0.0010,
@@ -332,7 +332,7 @@ fn biome_params(b: Biome) -> BiomeParams {
             puddle_bonus: 0.0,
         },
         Biome::Desert => BiomeParams {
-            tree: 0.0,
+            tree: 0.005,
             big_rock: 0.0,
             medium_rock: 0.0,
             rock: 0.0070,
@@ -343,7 +343,7 @@ fn biome_params(b: Biome) -> BiomeParams {
         },
         Biome::Tundra => BiomeParams {
             // Before `tundra_stand`, which bunches them into stands.
-            tree: 0.040,
+            tree: 0.055,
             big_rock: 0.0,
             medium_rock: 0.0,
             rock: 0.0070,
@@ -353,7 +353,7 @@ fn biome_params(b: Biome) -> BiomeParams {
             puddle_bonus: 0.0,
         },
         Biome::Swamp => BiomeParams {
-            tree: 0.050,
+            tree: 0.065,
             big_rock: 0.0,
             medium_rock: 0.0,
             rock: 0.0005,
@@ -1846,8 +1846,43 @@ fn tree_density(x: i32, y: i32, seed: u32) -> f32 {
     if b == Biome::Tundra {
         d * tundra_stand(x, y, seed)
     } else {
-        d
+        d * grove(x, y, seed, b)
     }
+}
+
+/// Groves and clearings: a coarse noise read once per tree grid cell
+/// (so the one-per-cell rule holds) scales the biome's density between
+/// an open floor and a dense stand. Open country gets copses, a wood
+/// gets glades. See docs/context/vegetation.md.
+fn grove(x: i32, y: i32, seed: u32, b: Biome) -> f32 {
+    let (gx, gy) = (x.div_euclid(TREE_GRID_W), y.div_euclid(TREE_GRID_H));
+    let n = value_noise_2d(gx * TREE_GRID_W + 2, gy * TREE_GRID_H + 2, seed ^ 0x6A0F_E5D1, 0.075);
+    // (floor, gain, noise threshold): density is floor + gain * ramp.
+    let (lo, gain, t0) = match b {
+        Biome::Forest => (0.30, 1.50, -0.15),
+        Biome::Swamp => (0.35, 1.70, -0.10),
+        Biome::Meadow => (0.20, 3.20, 0.05),
+        Biome::Rocky | Biome::Scrub => (0.15, 3.40, 0.08),
+        Biome::Desert => (0.0, 5.00, 0.18),
+        Biome::Tundra => (1.0, 0.0, 0.0),
+    };
+    lo + gain * ((n - t0) / 0.40).clamp(0.0, 1.0)
+}
+
+/// Whether a tree trunk tile is a berry bush: lingonberry and crowberry
+/// on the tundra, bramble and blueberry elsewhere. Read by the renderer
+/// for the model and by foraging for the harvest, so the two agree.
+pub fn berry_bush_at(x: i32, y: i32, seed: u32) -> bool {
+    let pct = match cached_biome_at(x, y, seed) {
+        Biome::Meadow => 24,
+        Biome::Forest => 12,
+        Biome::Scrub => 20,
+        Biome::Tundra => 26,
+        Biome::Swamp => 14,
+        Biome::Rocky => 12,
+        Biome::Desert => 0,
+    };
+    hash2(x, y, seed.wrapping_add(0xBE44_7B05)) % 100 < pct
 }
 
 /// Tundra trees grow in loose stands with open ground between. Read once
