@@ -2731,7 +2731,9 @@ impl App {
         if self.biome_popup_ticks > 0 {
             self.biome_popup_ticks -= 1;
         }
-        {
+        // A line in the water holds while a popup is up: the bite cannot
+        // come and go unseen behind a menu (ui-popups.md).
+        if !self.popup_open() {
             let _sp = crate::spike::scope("tick: tick_cast", 4.0);
             self.tick_cast();
         }
@@ -8312,7 +8314,7 @@ impl App {
         if self.stats.catch_streak > 0 {
             render_streak_chip(frame, self.stats.catch_streak, self.stats.max_catch_streak);
         }
-        if matches!(self.scene, Scene::Overworld) && self.menu.is_none() {
+        if matches!(self.scene, Scene::Overworld) && self.menu.is_none() && !self.popup_open() {
             let area = viewport(frame);
             self.testlist.render(frame, area, HUD_RAIL_H + 4);
         }

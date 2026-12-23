@@ -485,12 +485,16 @@ impl App {
         if self.indoors.is_none() {
             return;
         }
-        // Paused under a menu; out at once if the world itself changed.
+        // The player's walk pauses under a menu, the people inside do not;
+        // out at once if the world itself changed.
         if self.world.dim != crate::world::Dimension::Surface {
             self.leave_now();
             return;
         }
         if !matches!(self.scene, Scene::Overworld) {
+            if self.anim_tick % 20 == 0 {
+                self.refresh_folk();
+            }
             return;
         }
         // Moved by something else (a command, a boat): not in here now.
@@ -1207,7 +1211,7 @@ mod tests {
             if app.indoors.is_none() {
                 break;
             }
-            key(&mut app, 'j');
+            key(&mut app, 's');
             app.tick();
             app.tick();
         }
@@ -1291,7 +1295,7 @@ mod tests {
         go_in(&mut app);
         let plan = app.indoors.as_ref().unwrap().plan.clone();
         let at = cell(&app);
-        let (code, to) = [('k', (0, -1)), ('h', (-1, 0)), ('l', (1, 0))]
+        let (code, to) = [('w', (0, -1)), ('a', (-1, 0)), ('d', (1, 0))]
             .into_iter()
             .map(|(k, d)| (k, (at.0 + d.0, at.1 + d.1)))
             .find(|(_, c)| plan.walkable(*c))

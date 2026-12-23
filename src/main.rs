@@ -182,6 +182,24 @@ fn handle_mouse(app: &mut App, shown: Option<Shown>, m: MouseEvent) -> bool {
     } else {
         (m.column, m.row)
     };
+    // A popup owns the mouse: clicks outside it close it rather than
+    // walking, and the wheel scrolls it (`app/popup.rs`).
+    if app.popup_open() {
+        use app::popup::PopMouse;
+        let pm = match m.kind {
+            MouseEventKind::Down(_) => Some(PopMouse::Down),
+            MouseEventKind::Moved | MouseEventKind::Drag(_) => Some(PopMouse::Moved),
+            MouseEventKind::ScrollUp => Some(PopMouse::ScrollUp),
+            MouseEventKind::ScrollDown => Some(PopMouse::ScrollDown),
+            _ => None,
+        };
+        // The pack takes its own clicks, drags and wheel inside itself.
+        let pack_own = app.pack_open() && (app.on_popup(ccol, crow) || !matches!(pm, Some(PopMouse::Down)));
+        if !pack_own {
+            app.set_hover(None);
+            return pm.is_some_and(|pm| app.popup_mouse(pm, ccol, crow));
+        }
+    }
     if !app.pack_open() && app.menu.is_none() {
         let used = match m.kind {
             MouseEventKind::Down(MouseButton::Left) => app.testlist.press(ccol, crow),
@@ -530,11 +548,13 @@ fn paint_hover(app: &App, shown: Option<Shown>, spans: &[kitty::Span], last: &mu
     let Some(s) = shown else {
         return;
     };
-    let iv = app.inside_view().filter(|_| app.indoor_active());
+    // Nothing is lit under a popup, indoors or out.
+    let popup = app.popup_open();
+    let iv = app.inside_view().filter(|_| app.indoor_active() && !popup);
     let lit = app.indoor_lit();
     let ckey = match iv {
         Some(_) => Cursor::Indoor(lit.hover, lit.walk),
-        None => Cursor::Tile(app.marks().hover),
+        None => Cursor::Tile(if popup { None } else { app.marks().hover }),
     };
     if last.cursor != Some((ckey, s)) {
         last.cursor = Some((ckey, s));
@@ -579,7 +599,7 @@ struct Painted {
 /// Re-resolve what a still pointer is over through the frame `s`, which
 /// has moved the world under it.
 fn rehover(app: &mut App, s: Shown, (c, r): (u16, u16)) {
-    if app.menu.is_some() {
+    if app.menu.is_some() || app.popup_open() {
         return;
     }
     if app.indoor_active() {
