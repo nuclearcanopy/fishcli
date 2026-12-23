@@ -156,6 +156,8 @@ struct Corner {
     z: f32,
     /// Crown height.
     top: f32,
+    /// Crown height before the cutaway: what the crown is coloured by.
+    full: f32,
     /// Unit plan direction toward open ground; zero inside or at a saddle.
     ox: f32,
     oz: f32,
@@ -227,8 +229,9 @@ fn corner(e: &Env, cx: i32, cz: i32) -> Corner {
         + 0.6 * fbm(fx * 0.19, fz * 0.19, 0x3C03, 2)
         + 0.45 * r01(wx, wz, 0x3C04)
         + if n == 4 { 0.4 * fbm(fx * 0.37, fz * 0.37, 0x3C05, 2) } else { 0.0 };
+    let full = top;
     let top = top.min(cap(x, z).max(FLOOR + 0.08));
-    Corner { x, z, top, ox, oz, wx, wz }
+    Corner { x, z, top, full, ox, oz, wx, wz }
 }
 
 /// Rock colour at height `y` and world plan point: strata bands that warp
@@ -444,9 +447,13 @@ pub(super) fn wall(e: &Env, t: &mut Mesh, gl: &mut Mesh, lx: i32, lz: i32, tl: T
     );
     let mid = V3::new(mid.x, mid.y.min(cap(mid.x, mid.z).max(FLOOR + 0.08)), mid.z);
     let under = V3::new(mid.x, mid.y - 2.0, mid.z);
+    // Coloured by the uncut height: a cut crown is the dark inside of the
+    // mass, not pale strata sloping down into the notch.
+    let full = [c00.full, c10.full, c11.full, c01.full];
+    let fmid = full.iter().sum::<f32>() * 0.25;
     for i in 0..4 {
         let (a, b) = (ring[i], ring[(i + 1) % 4]);
-        let cy = (a.y + b.y + mid.y) / 3.0;
+        let cy = (full[i] + full[(i + 1) % 4] + fmid) / 3.0;
         let c = jit(rock_col(cy, wx as f32, wz as f32), wx * 4 + i as i32, wz, 0x3C71, 0.18);
         if near {
             facet(t, e.cam, &[a, b, mid], under, c, e.occ, &e.shade);

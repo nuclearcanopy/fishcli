@@ -205,3 +205,34 @@ fn dump_plan() {
         println!("{row}");
     }
 }
+
+/// Hubs round `FISHCLI_AT`, the nearest railed and timbered gallery, and
+/// how often two tracks run side by side (1..=3 apart), for stills.
+#[test]
+#[ignore]
+fn find_spots() {
+    let seed = std::env::var("FISHCLI_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or(0xDEAD_BEEF);
+    let at: Vec<i32> = std::env::var("FISHCLI_AT").unwrap_or_else(|_| "0,0".into()).split(',').map(|t| t.trim().parse().unwrap()).collect();
+    for hb in hubs_near(at[0], at[1], 64, seed) {
+        println!("hub {:?} at {},{} r {}", hb.kind, hb.x, hb.y, hb.r);
+    }
+    let mut best = None;
+    let mut par = [0usize; 4];
+    for y in at[1] - 120..at[1] + 120 {
+        for x in at[0] - 120..at[0] + 120 {
+            let Some(r) = rail_at(x, y, seed) else { continue };
+            if r == 10 {
+                for d in 1..=3 {
+                    par[d] += rail_at(x, y - d as i32, seed).is_some_and(|o| o & 10 == 10) as usize;
+                }
+            }
+            if r == 10 && timber_at(x, y, seed).is_some() && (1..=6).all(|k| rail_at(x - k, y, seed) == Some(10)) {
+                let d = (x - at[0]).abs() + (y - at[1]).abs();
+                if best.is_none_or(|(b, _, _)| d < b) {
+                    best = Some((d, x, y));
+                }
+            }
+        }
+    }
+    println!("railed gallery {best:?}; parallel tracks at 1/2/3 apart: {:?}", &par[1..]);
+}
