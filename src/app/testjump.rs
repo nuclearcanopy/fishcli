@@ -196,6 +196,20 @@ pub(crate) fn table(id: &str) -> Option<Jump> {
             s("tavern, 13:00", &[Go(Build(&[K::Tavern], 0, ANY)), Hour(13.0)]),
         ]),
         "in-mill" => j!(&[s("mill, 10:00 (miller at the stones)", &[Go(Build(&[K::Mill], 0, ANY)), Hour(10.0)])]),
+        "in-sense" => j!(&[
+            s("inside a cottage, noon", &[Go(Build(&[K::Cottage], 0, ANY)), Hour(12.0), Enter]),
+            s("inside an L-house, noon", &[Go(Build(&[K::LHouse], 0, ANY)), Hour(12.0), Enter]),
+            s("inside a two-storey, noon", &[Go(Build(&[K::TwoStorey], 0, ANY)), Hour(12.0), Enter]),
+        ]),
+        "in-floors" => j!(&[
+            s("inside a cottage (boards, flags), noon", &[Go(Build(&[K::Cottage], 0, ANY)), Hour(12.0), Enter]),
+            s("inside a dirt hut (earth), noon", &[Go(Build(&[K::DirtHut], 0, ANY)), Hour(12.0), Enter]),
+        ]),
+        "in-lights" => j!(&[
+            s("inside a cottage, 22:00 (lamps lit)", &[Go(Build(&[K::Cottage], 0, ANY)), Hour(22.0), Enter]),
+            s("inside a cottage, noon (sill plants)", &[Go(Build(&[K::Cottage], 0, ANY)), Hour(12.0), Enter]),
+        ]),
+        "in-highlight" => j!(&[s("inside a two-storey, noon", &[Go(Build(&[K::TwoStorey], 0, ANY)), Hour(12.0), Enter])]),
         "in-house-vary" => j!(&[
             s("cottage, layout 1", &[Go(Layout(K::Cottage, 0)), Hour(12.0), Enter]),
             s("cottage, layout 2", &[Go(Layout(K::Cottage, 1)), Hour(12.0), Enter]),
