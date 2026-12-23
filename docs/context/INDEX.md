@@ -18,3 +18,4 @@ One line per topic file. Read this, then only the file that matches the task.
 - [ui-popups.md](ui-popups.md): menus as centred popups over the live world, what pauses behind them, the bottom dialogue, the key-per-menu table and command palette, adding a menu.
 - [shores.md](shores.md): where ground meets water: the smoothed waterline field, cut river banks vs graded beaches, the facet cut, checks.
 - [road-water.md](road-water.md): roads keep off water: clearance rules, bridge lanes and landings, served bridge ends, checks and the survey.
+- [item-preview.md](item-preview.md): 3D item cards beside shop and pack lists: model builders, the kitty image, frame flow and cost, adding one to a menu.

@@ -278,6 +278,26 @@ pub fn metal(name: &str) -> [u8; 3] {
     }
 }
 
+/// The model for an inventory stack.
+pub fn for_stack(st: &crate::inventory::Stack) -> Item {
+    use crate::equipment::Piece;
+    use crate::inventory::Key;
+    use crate::item::Category;
+    match &st.key {
+        Key::Fish(_) | Key::Item(Category::Fish, _) => fish(&st.name, st.rarity >= 4),
+        Key::Fossil(_) => Item::Ore([205, 195, 170]),
+        Key::Item(Category::Plant, n) => crop(n),
+        Key::Item(Category::Mineral, n) => Item::Ore(metal(n)),
+        Key::Item(..) | Key::Wood => Item::Crate,
+        Key::Ingot(n) => Item::Ingot(metal(n)),
+        Key::Bait(id) => bait(id),
+        Key::Piece(Piece::Rod(t)) => rod(*t),
+        Key::Piece(Piece::Tackle(s, t)) => tackle(*s, *t),
+        Key::Piece(_) => Item::Crate,
+        Key::Talisman(id) => Item::Bait(BaitLook::Gem, hue(&id.to_string())),
+    }
+}
+
 fn seed(s: &str) -> u32 {
     s.bytes().fold(2166136261u32, |h, b| (h ^ b as u32).wrapping_mul(16777619))
 }
