@@ -569,7 +569,14 @@ mod tests {
     fn towns(world: &World) -> Vec<Arc<Town>> {
         let mut v = Villagers::default();
         let mut out: Vec<Arc<Town>> = Vec::new();
-        for at in [(0, -20), (-200, -250), (150, -300), (-300, -500), (250, -600)] {
+        // Home, then the nearest few settlements: placement moves with
+        // world updates, so fixed points would sample open country.
+        let mut ats = vec![(0, -20)];
+        let mut vs = crate::world::villages_in_rect(-500, -700, 500, -60, SEED);
+        vs.retain(|v| v.kind != crate::world::VillageKind::Floating);
+        vs.sort_by_key(|v| v.ax.abs() + v.ay.abs());
+        ats.extend(vs.iter().take(5).map(|v| (v.ax, v.ay)));
+        for at in ats {
             v.block = None;
             v.gather(world, at);
             for t in v.towns() {
