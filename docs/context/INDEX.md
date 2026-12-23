@@ -24,3 +24,5 @@ One line per topic file. Read this, then only the file that matches the task.
 - [item-preview.md](item-preview.md): 3D item cards beside shop and pack lists: model builders, the kitty image, frame flow and cost, adding one to a menu.
 - [relief-map.md](relief-map.md): the 3D relief map screen, its sampler cache, render-thread hook and controls.
 - [mine-lighting.md](mine-lighting.md): mines darkness, torches, lanterns, the player's lamp, flares; the `LightSet::push` API for emissive ores and props; dumps and bench.
+- [vegetation.md](vegetation.md): trees, groves, berry bushes and ground cover per biome; swamp mud, puddles and reeds; the tree model picker.
+- [vegetation-stands.md](vegetation-stands.md): forest stands (oak, birch, taiga, old growth, maple, cherry), savanna and desert species, ferns, logs, flowers.

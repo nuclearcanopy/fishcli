@@ -289,6 +289,8 @@ struct SBase {
     wet: f32,
     sd: f32,
     arid: f32,
+    /// Wildflower odds here, 0 to 1.
+    bloom: f32,
     land: f32,
     col: [f32; 3],
 }
@@ -2158,6 +2160,143 @@ fn tundra_scrap<S: Sink>(
             }
         }
         _ => dead_bush(t, cam, foot, 0.16 + 0.10 * h(0), seed, occ, shade),
+    }
+}
+
+/// Ground detail by `kind`: 6 fern, 7 mushrooms, 8 fallen log, 9 stump,
+/// 10 savanna tall grass.
+#[allow(clippy::too_many_arguments)]
+fn floor_bits<S: Sink>(
+    t: &mut S,
+    cam: &Cam,
+    foot: V3,
+    kind: u8,
+    seed: u32,
+    side: V3,
+    occ: f32,
+    shade: &impl Fn(V3, [f32; 3], f32) -> [f32; 3],
+) {
+    let up = V3::new(0.0, 1.0, 0.0);
+    let h = |k: i32| hf(k, 17, seed);
+    let p = |x: f32, y: f32, z: f32| cam.project(V3::new(x, y, z));
+    match kind {
+        6 => {
+            // Fronds arching out from a crown.
+            let green = jit([0.20, 0.40, 0.16], 1, 2, seed, 0.12);
+            let n = 5;
+            for k in 0..n {
+                let a = (k as f32 / n as f32 + h(0)) * TAU;
+                let (ca, sa) = (a.cos(), a.sin());
+                let l = 0.18 + 0.10 * h(k + 1);
+                let mid = V3::new(foot.x + ca * l * 0.5, foot.y + 0.10, foot.z + sa * l * 0.5);
+                let tip = V3::new(foot.x + ca * l, foot.y + 0.03, foot.z + sa * l);
+                let w = 0.035;
+                let c = jit(green, k, 0, seed ^ 0x71, 0.12);
+                sheet(t, cam, &[foot, V3::new(mid.x - sa * w, mid.y, mid.z + ca * w), tip, V3::new(mid.x + sa * w, mid.y, mid.z - ca * w)], c, occ, shade);
+            }
+        }
+        7 => {
+            // A little cluster of caps: fly agaric red or plain brown.
+            let red = seed % 3 == 0;
+            for k in 0..3 {
+                let (ox, oz) = ((h(k) - 0.5) * 0.14, (h(k + 4) - 0.5) * 0.14);
+                let ht = 0.04 + 0.04 * h(k + 8);
+                let b = V3::new(foot.x + ox, foot.y, foot.z + oz);
+                limb(t, cam, b, V3::new(b.x, b.y + ht, b.z), 0.012, 0.010, 3, [0.80, 0.76, 0.66], occ, shade);
+                let cap = if red { [0.78, 0.14, 0.10] } else { jit([0.52, 0.36, 0.22], k, 1, seed, 0.12) };
+                blob(t, cam, V3::new(b.x, b.y + ht, b.z), 0.035 + 0.02 * h(k + 12), 0.025, 5, seed ^ k as u32, cap, occ, shade);
+            }
+        }
+        8 => {
+            // A fallen trunk with moss along its top.
+            let a = h(0) * TAU;
+            let l = 0.45 + 0.35 * h(1);
+            let (dx, dz) = (a.cos() * l * 0.5, a.sin() * l * 0.5);
+            let r = 0.06 + 0.04 * h(2);
+            let y = foot.y + r * 0.8;
+            let bark = jit([0.34, 0.26, 0.18], 1, 3, seed, 0.12);
+            let (a0, a1) = (V3::new(foot.x - dx, y, foot.z - dz), V3::new(foot.x + dx, y, foot.z + dz));
+            limb(t, cam, a0, a1, r, r * 0.85, 5, bark, occ, shade);
+            let moss = jit([0.26, 0.38, 0.16], 2, 3, seed, 0.10);
+            limb(t, cam, V3::new(a0.x, y + r * 0.6, a0.z), V3::new(a1.x * 0.7 + a0.x * 0.3, y + r * 0.55, a1.z * 0.7 + a0.z * 0.3), r * 0.5, r * 0.4, 3, moss, occ, shade);
+        }
+        9 => {
+            let r = 0.09 + 0.05 * h(0);
+            let ht = 0.08 + 0.08 * h(1);
+            let bark = jit([0.34, 0.26, 0.18], 1, 4, seed, 0.12);
+            limb(t, cam, V3::new(foot.x, foot.y - 0.01, foot.z), V3::new(foot.x, foot.y + ht, foot.z), r * 1.25, r, 5, bark, occ, shade);
+            blob(t, cam, V3::new(foot.x, foot.y + ht, foot.z), r * 0.95, 0.008, 5, seed, [0.66, 0.54, 0.36], occ, shade);
+        }
+        _ => {
+            // Savanna grass: tall, straw-gold, leaning with the wind.
+            let straw = jit([0.62, 0.54, 0.30], 1, 2, seed, 0.12);
+            let n = 4 + (seed % 3) as i32;
+            for k in 0..n {
+                let a = h(k) * TAU;
+                let r = 0.07 * h(k + 10);
+                let (bx, bz) = (foot.x + a.cos() * r, foot.z + a.sin() * r);
+                let tall = 0.22 + 0.22 * h(k + 20);
+                let lean = 0.04 + (h(k + 30) - 0.5) * 0.08;
+                let c = jit(straw, k, 0, seed ^ 0x72, 0.14);
+                t.tri(
+                    p(bx - side.x * PX, foot.y, bz - side.z * PX),
+                    p(bx + side.x * PX, foot.y, bz + side.z * PX),
+                    p(bx + lean, foot.y + tall, bz + lean * 0.5),
+                    shade(up, c, occ),
+                );
+            }
+        }
+    }
+}
+
+/// A clump of swamp reeds, or with `cattail` a stand of bulrush with
+/// brown heads. Billboarded blades like `tundra_scrap`.
+#[allow(clippy::too_many_arguments)]
+fn fen_reeds<S: Sink>(
+    t: &mut S,
+    cam: &Cam,
+    foot: V3,
+    cattail: bool,
+    seed: u32,
+    side: V3,
+    occ: f32,
+    shade: &impl Fn(V3, [f32; 3], f32) -> [f32; 3],
+) {
+    let up = V3::new(0.0, 1.0, 0.0);
+    let h = |k: i32| hf(k, 13, seed);
+    let p = |x: f32, y: f32, z: f32| cam.project(V3::new(x, y, z));
+    let green = jit([0.36, 0.44, 0.20], 1, 2, seed, 0.14);
+    let n = 5 + (seed % 3) as i32;
+    for k in 0..n {
+        let a = h(k) * TAU;
+        let r = 0.08 * h(k + 10);
+        let (bx, bz) = (foot.x + a.cos() * r, foot.z + a.sin() * r);
+        let tall = if cattail { 0.34 + 0.20 * h(k + 20) } else { 0.24 + 0.22 * h(k + 20) };
+        let lean = (h(k + 30) - 0.5) * 0.10;
+        let c = jit(green, k, 0, seed ^ 0x61, 0.16);
+        let (tx, ty, tz) = (bx + lean, foot.y + tall, bz + lean * 0.5);
+        t.tri(
+            p(bx - side.x * PX, foot.y, bz - side.z * PX),
+            p(bx + side.x * PX, foot.y, bz + side.z * PX),
+            p(tx, ty, tz),
+            shade(up, c, occ),
+        );
+        if cattail && k % 2 == 0 {
+            // The head: a short fat brown spindle below the tip.
+            let w = PX * 1.6;
+            let (hy0, hy1) = (ty - 0.10, ty - 0.02);
+            let (hx, hz) = (bx + lean * 0.85, bz + lean * 0.42);
+            let hc = shade(up, jit([0.36, 0.22, 0.12], k, 1, seed ^ 0x62, 0.10), occ);
+            t.quad(
+                [
+                    p(hx - side.x * w, hy1, hz - side.z * w),
+                    p(hx + side.x * w, hy1, hz + side.z * w),
+                    p(hx + side.x * w, hy0, hz + side.z * w),
+                    p(hx - side.x * w, hy0, hz - side.z * w),
+                ],
+                hc,
+            );
+        }
     }
 }
 
@@ -7762,6 +7901,14 @@ struct BiomeFx {
     arid: f32,
     /// How much of the tundra's snow and frost the ground takes.
     cold: f32,
+    /// How much of the swamp's mud and standing water it takes.
+    fen: f32,
+    /// Woodland floor: ferns, fungus, deadfall, stumps.
+    wood: f32,
+    /// Savanna tall grass.
+    savanna: f32,
+    /// Wildflower patches.
+    bloom: f32,
 }
 
 fn biome_fx(b: Biome) -> BiomeFx {
@@ -7782,6 +7929,19 @@ fn biome_fx(b: Biome) -> BiomeFx {
         veg,
         arid,
         cold: if b == Biome::Tundra { 1.0 } else { 0.0 },
+        fen: if b == Biome::Swamp { 1.0 } else { 0.0 },
+        wood: match b {
+            Biome::Forest => 1.0,
+            Biome::Swamp => 0.5,
+            Biome::Meadow => 0.25,
+            _ => 0.0,
+        },
+        savanna: if b == Biome::Scrub { 1.0 } else { 0.0 },
+        bloom: match b {
+            Biome::Meadow => 1.0,
+            Biome::Forest | Biome::Rocky => 0.35,
+            _ => 0.0,
+        },
     }
 }
 
@@ -7835,6 +7995,10 @@ impl BiomeFx {
             veg: l(self.veg, o.veg),
             arid: l(self.arid, o.arid),
             cold: l(self.cold, o.cold),
+            fen: l(self.fen, o.fen),
+            wood: l(self.wood, o.wood),
+            savanna: l(self.savanna, o.savanna),
+            bloom: l(self.bloom, o.bloom),
         }
     }
 }
@@ -8513,33 +8677,201 @@ enum Tree {
     Dead,
     Palm,
     Bush,
+    /// Scots-type pine: bare trunk, flat umbrella crown.
+    Pine,
+    /// Swamp edge tree on arching prop roots, low dense crown.
+    Mangrove,
+    /// Bald cypress: buttressed foot, knees, flat-topped feathery crown.
+    Cypress,
+    /// Low fruiting shrub; `world::berry_bush_at` decides which.
+    Berry,
+    /// Broadleaf in spring pink: cherry and apple blossom.
+    Blossom,
+    /// Savanna bottle tree: fat trunk, stubby crown.
+    Baobab,
+    /// Savanna umbrella thorn: thin forked trunk, flat wide crown.
+    Acacia,
+    /// Desert yucca tree: forked arms ending in spiky tufts.
+    Joshua,
 }
 
-fn tree_kind(wx: i32, wy: i32, sandy: bool, cold: bool, tundra: bool) -> Tree {
+/// Which kind of wood a patch of a biome is, from a slow noise so the
+/// same biome changes as you walk through it.
+#[derive(Clone, Copy, PartialEq, Default, Debug)]
+enum Stand {
+    #[default]
+    Mixed,
+    Oak,
+    Birch,
+    Taiga,
+    /// Old growth: big dark trees, deadfall, fungus.
+    Elder,
+    Maple,
+    Cherry,
+}
+
+fn stand_at(wx: i32, wy: i32, seed: u32, b: Biome) -> Stand {
+    let n = vnoise(wx as f32 * 0.028, wy as f32 * 0.028, seed ^ 0x57A1_D000);
+    let list: &[Stand] = match b {
+        Biome::Forest => &[Stand::Taiga, Stand::Elder, Stand::Oak, Stand::Mixed, Stand::Birch, Stand::Maple, Stand::Cherry],
+        Biome::Meadow => &[Stand::Oak, Stand::Mixed, Stand::Birch, Stand::Maple, Stand::Cherry],
+        _ => &[Stand::Mixed],
+    };
+    list[((n.clamp(0.0, 0.999)) * list.len() as f32) as usize]
+}
+
+/// What surrounds a tree, as `tree_kind` reads it.
+#[derive(Clone, Copy, Default)]
+struct TreeSite {
+    /// Beach sand near: palms.
+    sandy: bool,
+    /// Mountain near: firs and snags only.
+    cold: bool,
+    /// Open water near: mangroves in a swamp.
+    wet: bool,
+    /// Surface biome, `None` in other dimensions.
+    biome: Option<Biome>,
+    berry: bool,
+    stand: Stand,
+}
+
+impl TreeSite {
+    fn read(wx: i32, wy: i32, seed: u32, b: Biome, trunk: bool) -> TreeSite {
+        TreeSite {
+            biome: Some(b),
+            berry: trunk && crate::world::berry_bush_at(wx, wy, seed),
+            stand: stand_at(wx, wy, seed, b),
+            ..TreeSite::default()
+        }
+    }
+}
+
+fn tree_kind(wx: i32, wy: i32, s: TreeSite) -> Tree {
     let roll = h2(wx, wy, 0x6000) % 100;
-    // Tundra: stunted spruce under snow, dwarf birch and willow scrub,
-    // and the snags of whatever the winters killed.
-    if tundra {
+    if s.berry {
+        return Tree::Berry;
+    }
+    // Tundra: spruce under snow, the odd pine, dwarf birch and willow
+    // scrub, and the snags of whatever the winters killed.
+    if s.biome == Some(Biome::Tundra) {
         return match roll {
-            0..=41 => Tree::Conifer,
-            42..=59 => Tree::Birch,
-            60..=75 => Tree::Dead,
+            0..=47 => Tree::Conifer,
+            48..=57 => Tree::Pine,
+            58..=72 => Tree::Birch,
+            73..=80 => Tree::Dead,
             _ => Tree::Bush,
         };
     }
-    if sandy && roll < 62 {
+    // Swamp: mangroves stand where there is water to stand in, cypress
+    // everywhere else, with willowy broadleaf and drowned snags.
+    if s.biome == Some(Biome::Swamp) {
+        if (s.wet || s.sandy) && roll < 65 {
+            return Tree::Mangrove;
+        }
+        return match roll {
+            0..=14 => Tree::Mangrove,
+            15..=59 => Tree::Cypress,
+            60..=74 => Tree::Broadleaf,
+            75..=86 => Tree::Dead,
+            _ => Tree::Bush,
+        };
+    }
+    if s.sandy && roll < 62 {
         return Tree::Palm;
     }
-    if cold {
-        return if roll < 84 { Tree::Conifer } else { Tree::Dead };
+    if s.cold {
+        return match roll {
+            0..=69 => Tree::Conifer,
+            70..=83 => Tree::Pine,
+            _ => Tree::Dead,
+        };
     }
-    match roll {
-        0..=30 => Tree::Conifer,
-        31..=58 => Tree::Broadleaf,
-        59..=75 => Tree::Birch,
-        76..=86 => Tree::Dead,
-        87..=93 => Tree::Bush,
-        _ => Tree::Broadleaf,
+    match (s.biome, s.stand) {
+        (Some(Biome::Desert), _) => match roll {
+            0..=44 => Tree::Joshua,
+            45..=64 => Tree::Palm,
+            65..=82 => Tree::Dead,
+            _ => Tree::Bush,
+        },
+        // Scrub is the savanna: baobab and umbrella thorn over grass.
+        (Some(Biome::Scrub), _) => match roll {
+            0..=37 => Tree::Acacia,
+            38..=57 => Tree::Baobab,
+            58..=67 => Tree::Pine,
+            68..=79 => Tree::Dead,
+            _ => Tree::Bush,
+        },
+        (Some(Biome::Rocky), _) => match roll {
+            0..=34 => Tree::Pine,
+            35..=69 => Tree::Conifer,
+            70..=82 => Tree::Dead,
+            _ => Tree::Bush,
+        },
+        (Some(Biome::Forest | Biome::Meadow), st) => {
+            let forest = s.biome == Some(Biome::Forest);
+            match st {
+                Stand::Oak => match roll {
+                    0..=71 => Tree::Broadleaf,
+                    72..=81 => Tree::Birch,
+                    82..=86 => Tree::Dead,
+                    _ => Tree::Bush,
+                },
+                Stand::Birch => match roll {
+                    0..=69 => Tree::Birch,
+                    70..=84 => Tree::Broadleaf,
+                    85..=90 => Tree::Conifer,
+                    _ => Tree::Bush,
+                },
+                Stand::Taiga => match roll {
+                    0..=54 => Tree::Conifer,
+                    55..=79 => Tree::Pine,
+                    80..=87 => Tree::Birch,
+                    88..=93 => Tree::Dead,
+                    _ => Tree::Bush,
+                },
+                Stand::Elder => match roll {
+                    0..=47 => Tree::Broadleaf,
+                    48..=74 => Tree::Conifer,
+                    75..=86 => Tree::Dead,
+                    _ => Tree::Bush,
+                },
+                Stand::Maple => match roll {
+                    0..=74 => Tree::Broadleaf,
+                    75..=86 => Tree::Birch,
+                    _ => Tree::Bush,
+                },
+                Stand::Cherry => match roll {
+                    0..=54 => Tree::Blossom,
+                    55..=79 => Tree::Broadleaf,
+                    80..=89 => Tree::Birch,
+                    _ => Tree::Bush,
+                },
+                Stand::Mixed if forest => match roll {
+                    0..=29 => Tree::Conifer,
+                    30..=59 => Tree::Broadleaf,
+                    60..=75 => Tree::Birch,
+                    76..=84 => Tree::Pine,
+                    85..=90 => Tree::Dead,
+                    _ => Tree::Bush,
+                },
+                Stand::Mixed => match roll {
+                    0..=41 => Tree::Broadleaf,
+                    42..=61 => Tree::Birch,
+                    62..=71 => Tree::Conifer,
+                    72..=77 => Tree::Blossom,
+                    78..=81 => Tree::Dead,
+                    _ => Tree::Bush,
+                },
+            }
+        }
+        _ => match roll {
+            0..=30 => Tree::Conifer,
+            31..=58 => Tree::Broadleaf,
+            59..=75 => Tree::Birch,
+            76..=86 => Tree::Dead,
+            87..=93 => Tree::Bush,
+            _ => Tree::Broadleaf,
+        },
     }
 }
 
@@ -11570,7 +11902,12 @@ pub fn render_into(
         };
         // The tundra brings its own bare ground and its own snow, and a
         // patch of brown earth on top of either reads as a desert.
-        let cold = if dry > 0.004 { bfx(mx, mz).cold } else { 0.0 };
+        let (cold, fen) = if dry > 0.004 {
+            let b = bfx(mx, mz);
+            (b.cold, b.fen)
+        } else {
+            (0.0, 0.0)
+        };
         if dry > 0.004 {
             let earthy = smoothab(0.40, 0.62, n1);
             let earth = [0.30, 0.24, 0.16];
@@ -11818,20 +12155,40 @@ pub fn render_into(
         // thoroughly as a cloudburst does, and the cloudburst shows
         // itself in the air and in the splashes rather than in a
         // darker path. So any real rain takes the ground all the way.
-        let soak = smoothab(0.04, 0.40, wetness) * dry;
+        let mut soak = smoothab(0.04, 0.40, wetness) * dry;
         let mut pud = 0.0f32;
+        // Swamp: the bare patches are black mud whatever the weather,
+        // and the lowest of them hold water. Visual only; the tiles
+        // stay walkable grass (docs/context/vegetation.md).
+        if fen > 0.01 {
+            let mud = smoothab(0.60, 0.42, n1) * fen * dry;
+            let muck = [0.15, 0.12, 0.09];
+            for k in 0..3 {
+                cc[k] += (muck[k] - cc[k]) * mud * 0.90;
+            }
+            soak = soak.max(mud * 0.75);
+        }
         if soak > 0.01 {
             // Flat ground only. Water does not stand on a bank, and a
             // bright pool draped down a cliff face was the first thing
             // this got wrong.
             // Pools, not sheets: only the lowest of the bare patches
             // hold water, and the ground shows through it.
-            pud = smoothab(0.40, 0.27, n1) * smoothab(0.86, 0.98, nrm.y);
+            let edge = 0.40 + 0.04 * fen;
+            pud = smoothab(edge, edge - 0.10, n1) * smoothab(0.80, 0.97, nrm.y);
             let l = luma(cc);
             for k in 0..3 {
                 let wet_c = (cc[k] + (cc[k] - l) * 0.55) * 0.62;
                 cc[k] += (wet_c - cc[k]) * soak;
                 cc[k] += (SKY_RIM[k] * 0.30 - cc[k]) * pud * soak * 0.45;
+            }
+            // Swamp pools are open water: peaty brown-green with the sky
+            // in them, not damp earth.
+            if fen > 0.01 {
+                let pool = [0.17 + SKY_RIM[0] * 0.18, 0.22 + SKY_RIM[1] * 0.18, 0.20 + SKY_RIM[2] * 0.22];
+                for k in 0..3 {
+                    cc[k] += (pool[k] - cc[k]) * pud * fen * 0.85;
+                }
             }
         }
         let cc = jit(cc, player.0 * SUB + i, player.1 * SUB + j, 0x4411, 0.05);
@@ -11985,11 +12342,8 @@ pub fn render_into(
             // pass turns the turf to bare earth, and in rain to puddles,
             // where this same noise runs low, and a tuft standing on
             // either is a green speck on a brown or grey patch.
-            let turf = smoothab(
-                0.40,
-                0.62,
-                fbm((player.0 as f32 + fx) * 0.30, (player.1 as f32 + fz) * 0.30, 0x33, 2),
-            );
+            let n1 = fbm((player.0 as f32 + fx) * 0.30, (player.1 as f32 + fz) * 0.30, 0x33, 2);
+            let turf = smoothab(0.40, 0.62, n1);
             sb.tuft = gra > 0.25 && roll < (0.14 + gra * 0.42) * bio.veg * turf * turf;
             (sb.h, sb.wet, sb.arid) = (h, wet, bio.arid);
             // Tundra grows its own: tussocks and heather where the snow
@@ -12018,6 +12372,55 @@ pub fn render_into(
                 } else if roll < p_wil {
                     sb.tk = 3;
                 }
+            }
+            // Swamp: reeds and cattails ring the mud and the water's
+            // edge, thin rushes over the rest. Same `n1` as the ground
+            // pass, so they stand at the rim of the puddles it draws.
+            let fen = bio.fen * gra;
+            if fen > 0.30 && !sb.stone && sb.tk == 0 {
+                let rim = smoothab(0.12, 0.0, (n1 - 0.45).abs());
+                // `sd` is 0 inland and rises through the last half tile.
+                let bank = smoothab(0.0, 0.3, sb.sd);
+                let p = fen * (0.025 + 0.30 * rim.max(bank));
+                if roll < p {
+                    sb.tk = if roll < p * 0.35 { 5 } else { 4 };
+                    sb.tuft = false;
+                }
+            }
+            // Woodland floor, savanna grass and flower meadows, each
+            // patchy by its own slow noise (vegetation.md).
+            let (wxf, wzf) = (player.0 as f32 + fx, player.1 as f32 + fz);
+            let wood = bio.wood * gra;
+            if wood > 0.2 && !sb.stone && sb.tk == 0 {
+                let r2 = r01(wxk, wyk, 0x1C1);
+                let deep = 0.4 + 0.6 * vnoise(wxf * 0.09, wzf * 0.09, 0x1C2);
+                let p_fern = wood * deep * 0.050;
+                let p_mush = p_fern + wood * deep * 0.010;
+                let p_log = p_mush + wood * deep * 0.0030;
+                let p_stump = p_log + wood * 0.0025;
+                sb.tk = if r2 < p_fern {
+                    6
+                } else if r2 < p_mush {
+                    7
+                } else if r2 < p_log {
+                    8
+                } else if r2 < p_stump {
+                    9
+                } else {
+                    0
+                };
+                if sb.tk != 0 {
+                    sb.tuft = false;
+                }
+            }
+            let sav = bio.savanna * gra;
+            if sav > 0.3 && sb.tk == 0 && !sb.stone && (sb.tuft || roll < 0.10 * sav) {
+                sb.tk = 10;
+                sb.tuft = false;
+            }
+            sb.bloom = bio.bloom * smoothab(0.50, 0.68, vnoise(wxf * 0.07, wzf * 0.07, 0x1C3));
+            if sb.bloom > 0.2 && !sb.tuft && sb.tk == 0 && !sb.stone && roll < 0.10 * sb.bloom {
+                sb.tuft = true;
             }
             if sb.stone || sb.bush || sb.tuft || sb.tk != 0 || sb.sd < 5.0 {
                 // Scatter takes the road's wear with it, or the gravel in
@@ -12165,6 +12568,10 @@ pub fn render_into(
                 occ,
                 &shade,
             );
+        } else if tk >= 6 {
+            floor_bits(t, &cam, V3::new(fx, hh, fz), tk, h2(wxk, wyk, 0x1C4), wr2, occ, &shade);
+        } else if tk >= 4 {
+            fen_reeds(t, &cam, V3::new(fx, hh, fz), tk == 5, h2(wxk, wyk, 0x7D60), wr2, occ, &shade);
         } else if tk != 0 {
             tundra_scrap(t, &cam, V3::new(fx, hh, fz), tk, h2(wxk, wyk, 0x7D50), wr2, occ, &shade);
         } else if tuft {
@@ -12203,7 +12610,7 @@ pub fn render_into(
             // Flowers, but not on dry ground: a wildflower head in the
             // middle of a desert is the single loudest wrong pixel the
             // old renderer put on screen.
-            if rh > 0.90 && sb.arid < 0.3 {
+            if rh > 0.90 - 0.45 * sb.bloom && sb.arid < 0.3 {
                 let pal = [
                     [0.90, 0.82, 0.32],
                     [0.82, 0.36, 0.44],
@@ -18650,6 +19057,25 @@ pub fn render_into(
                     occ * 0.7,
                     &shade,
                 );
+                // Lichen crusts on the flank the snow leaves bare: map
+                // lichen orange or pale grey-green, on most stones.
+                for k in 0..3 {
+                    if r01(wx + k, wy, 0x5114) < 0.35 {
+                        continue;
+                    }
+                    let a = (r01(wx, wy + k, 0x5115) - 0.5) * 2.2;
+                    let (ca, sa) = (a.cos(), a.sin());
+                    let (dx0, dz0) = (TOCAM.x * ca - TOCAM.z * sa, TOCAM.x * sa + TOCAM.z * ca);
+                    let n = (dx0 * dx0 + dz0 * dz0).sqrt().max(1e-3);
+                    let at = V3::new(
+                        cx + dx0 / n * rad * 0.78,
+                        gy + tall * (0.18 + 0.26 * r01(wx - k, wy, 0x5116)),
+                        cz + dz0 / n * rad * 0.78,
+                    );
+                    let lc = if h2(wx + k, wy, 0x5117) % 3 == 0 { [0.68, 0.50, 0.18] } else { [0.56, 0.60, 0.42] };
+                    let lr = rad * (0.22 + 0.16 * r01(wx, wy - k, 0x5118));
+                    blob(&mut t, &cam, at, lr, lr * 0.45, 5, h2(wx, wy, 0x5119 + k as u32), jit(lc, wx + k, wy, 0x511C, 0.08), occ, &shade);
+                }
             }
             // A second mass leaning on the first on the bigger stones,
             // so a boulder is a broken lump rather than one tidy cone.
@@ -18727,18 +19153,22 @@ pub fn render_into(
             // Species is chosen from the neighbourhood as well as the
             // hash: palms want a beach behind them and firs want the
             // high ground, and a palm in a pine wood reads as a bug.
-            let mut sandy = false;
-            let mut cold = false;
+            let mut site = TreeSite::default();
             for (a, b) in [(-2i32, 0i32), (2, 0), (0, -2), (0, 2), (-1, -1), (1, 1)] {
                 match tiles[at(dx + a, dy + b)] {
-                    Tile::Sand | Tile::Seabed => sandy = true,
-                    Tile::Mountain | Tile::MountainSnow => cold = true,
+                    Tile::Sand | Tile::Seabed => site.sandy = true,
+                    Tile::Mountain | Tile::MountainSnow => site.cold = true,
+                    Tile::Water => site.wet = true,
                     _ => {}
                 }
             }
-            let tundra = matches!(world.dim, Dimension::Surface)
-                && crate::world::cached_biome_at(wx, wy, world.seed) == Biome::Tundra;
-            let kind = tree_kind(wx, wy, sandy, cold, tundra);
+            if matches!(world.dim, Dimension::Surface) {
+                let b = crate::world::cached_biome_at(wx, wy, world.seed);
+                let r = TreeSite::read(wx, wy, world.seed, b, tl == Tile::TreeTrunk);
+                (site.biome, site.berry, site.stand) = (r.biome, r.berry, r.stand);
+            }
+            let tundra = site.biome == Some(Biome::Tundra);
+            let kind = tree_kind(wx, wy, site);
             // Per-instance variation. Everything below scales off these
             // four, so no two trees of one species share a silhouette.
             let hs = 0.78 + 0.56 * r01(wx, wy, 0x6003);
@@ -18754,7 +19184,9 @@ pub fn render_into(
                 * if tundra {
                     match kind {
                         Tree::Conifer => 0.66,
+                        Tree::Pine => 0.70,
                         Tree::Bush => 0.85,
+                        Tree::Berry => 0.70,
                         _ => 0.5,
                     }
                 } else {
@@ -18767,7 +19199,17 @@ pub fn render_into(
                     Tree::Dead => 1.35,
                     Tree::Palm => 1.90,
                     Tree::Bush => 0.62,
-                };
+                    Tree::Pine => 2.05,
+                    Tree::Mangrove => 1.25,
+                    Tree::Cypress => 2.10,
+                    Tree::Berry => 0.48,
+                    Tree::Blossom => 1.30,
+                    Tree::Baobab => 1.70,
+                    Tree::Acacia => 1.55,
+                    Tree::Joshua => 1.30,
+                }
+                // Old growth stands taller.
+                * if site.stand == Stand::Elder { 1.22 } else { 1.0 };
             // Canopy occlusion has to be sampled at the canopy, not at the
             // roots. Testing the whole tree at ground height put every
             // tree standing near a wall or a bank into full shadow, so the
@@ -18787,6 +19229,14 @@ pub fn render_into(
                 Tree::Dead => (tall * 0.62, 0.34 * rs, 0.50),
                 Tree::Palm => (tall * 0.98, 0.76 * rs, 0.72),
                 Tree::Bush => (tall * 0.68, 0.40 * rs, 1.0),
+                Tree::Pine => (tall * 0.86, 0.48 * rs, 0.85),
+                Tree::Mangrove => (tall * 0.78, 0.74 * rs, 1.0),
+                Tree::Cypress => (tall * 0.84, 0.56 * rs, 0.80),
+                Tree::Berry => (tall * 0.60, 0.34 * rs, 1.0),
+                Tree::Blossom => (tall * 0.80, 0.66 * rs, 1.0),
+                Tree::Baobab => (tall * 0.80, 0.62 * rs, 0.70),
+                Tree::Acacia => (tall * 0.92, 0.80 * rs, 0.75),
+                Tree::Joshua => (tall * 0.70, 0.40 * rs, 0.55),
             };
             let cf = (crown_y / tall) * (crown_y / tall);
             cast_lozenge(
@@ -18802,6 +19252,13 @@ pub fn render_into(
                 Tree::Birch => jit([0.80, 0.75, 0.63], wx, wy, 0x6004, 0.07),
                 Tree::Dead => jit([0.37, 0.31, 0.25], wx, wy, 0x6004, 0.14),
                 Tree::Palm => jit([0.48, 0.37, 0.24], wx, wy, 0x6004, 0.14),
+                Tree::Pine => jit([0.40, 0.25, 0.16], wx, wy, 0x6004, 0.12),
+                Tree::Mangrove => jit([0.36, 0.30, 0.24], wx, wy, 0x6004, 0.12),
+                Tree::Cypress => jit([0.42, 0.32, 0.24], wx, wy, 0x6004, 0.12),
+                Tree::Baobab => jit([0.56, 0.48, 0.42], wx, wy, 0x6004, 0.08),
+                Tree::Acacia => jit([0.30, 0.24, 0.18], wx, wy, 0x6004, 0.12),
+                Tree::Joshua => jit([0.40, 0.34, 0.24], wx, wy, 0x6004, 0.12),
+                Tree::Blossom => jit([0.30, 0.20, 0.18], wx, wy, 0x6004, 0.12),
                 _ => jit([0.33, 0.23, 0.15], wx, wy, 0x6004, 0.18),
             };
             // Foliage cast. One green is what made the old canopy read
@@ -18809,7 +19266,18 @@ pub fn render_into(
             // next to the ordinary one, and the odd tree already
             // turning. Conifers get the cool half only, because a fir in
             // autumn colours reads as a bug rather than as a season.
-            let cast = if kind == Tree::Conifer {
+            let cast = if site.stand == Stand::Maple && kind == Tree::Broadleaf {
+                // A maple wood in its colours: red, orange, gold.
+                match h2(wx, wy, 0x6105) % 5 {
+                    0 => [2.10, 0.80, 0.40],
+                    1 => [1.80, 1.14, 0.44],
+                    2 => [1.34, 1.06, 0.62],
+                    3 => [2.30, 0.62, 0.36],
+                    _ => [1.0, 1.0, 1.0],
+                }
+            } else if site.stand == Stand::Elder {
+                [0.80, 0.90, 0.92]
+            } else if matches!(kind, Tree::Conifer | Tree::Pine | Tree::Mangrove | Tree::Cypress | Tree::Blossom | Tree::Joshua) {
                 match h2(wx, wy, 0x6105) % 4 {
                     0 => [0.84, 0.96, 1.12],
                     1 => [1.10, 1.02, 0.86],
@@ -18909,7 +19377,7 @@ pub fn render_into(
                         );
                     }
                 }
-                Tree::Broadleaf => {
+                Tree::Broadleaf | Tree::Blossom => {
                     let fkf = 0.38 + 0.10 * r01(wx, wy, 0x6009);
                     limb(
                         &mut t,
@@ -18940,7 +19408,11 @@ pub fn render_into(
                     // attached to the tree instead of balanced on it.
                     let fk = ax(fkf);
                     let nb = 3;
-                    let green = [0.16 + hue * 0.5, 0.36 + hue, 0.15 - hue * 0.4];
+                    let green = if kind == Tree::Blossom {
+                        if h2(wx, wy, 0x6125) % 4 == 0 { [0.88, 0.86, 0.84] } else { [0.88 + hue, 0.58 + hue, 0.68] }
+                    } else {
+                        [0.16 + hue * 0.5, 0.36 + hue, 0.15 - hue * 0.4]
+                    };
                     for k in 0..nb {
                         let a = (k as f32 / nb as f32 + r01(wx, wy, 0x600A)) * TAU;
                         let out = 0.36 * rs * (0.65 + 0.70 * hf(wx, wy + k, 0x600B));
@@ -19239,6 +19711,242 @@ pub fn render_into(
                             occ_leaf,
                             &shade,
                         );
+                    }
+                }
+                Tree::Pine => {
+                    // Long clean bole going rusty up high, and a flat
+                    // umbrella of needle pads on short boughs: the
+                    // silhouette that tells a pine from a spruce spire.
+                    let upper = [(bark[0] * 1.45).min(1.0), bark[1] * 1.08, bark[2] * 0.80];
+                    limb(&mut t, &cam, foot, ax(0.10), 0.115 * rs, 0.075 * rs, 4, bark, occ, &shade);
+                    limb(&mut t, &cam, ax(0.10), ax(0.62), 0.075 * rs, 0.055 * rs, 4, bark, occ, &shade);
+                    limb(&mut t, &cam, ax(0.62), ax(0.97), 0.055 * rs, 0.020, 4, upper, occ, &shade);
+                    let dark = [0.13 + hue * 0.3, 0.29 + hue, 0.16 - hue * 0.3];
+                    let np = 4;
+                    for k in 0..np {
+                        let a = (k as f32 / np as f32 + r01(wx, wy, 0x6170)) * TAU;
+                        let base = ax(0.64 + 0.24 * hf(wx + k, wy, 0x6171));
+                        let out = 0.30 * rs * (0.6 + 0.7 * hf(wx, wy + k, 0x6172));
+                        let tip = V3::new(base.x + a.cos() * out, base.y + tall * 0.07, base.z + a.sin() * out);
+                        limb(&mut t, &cam, base, tip, 0.035 * rs, 0.015, 3, upper, occ, &shade);
+                        let pad = V3::new(tip.x, tip.y + 0.03, tip.z);
+                        let pr = 0.30 * rs * (0.8 + 0.4 * hf(wx + k, wy + k, 0x6173));
+                        blob(&mut t, &cam, pad, pr, 0.13 * rs, 6, h2(wx, wy, 0x6174 + k as u32), tint(k, dark), occ_leaf, &shade);
+                        if tundra {
+                            let cap = V3::new(pad.x, pad.y + 0.09 * rs, pad.z);
+                            blob(&mut t, &cam, cap, pr * 0.72, 0.05 * rs, 5, h2(wx, wy, 0x6178 + k as u32), SNOW_LOAD, occ_leaf * 0.6, &shade);
+                        }
+                    }
+                    let top = tint(5, [dark[0] * 1.1, dark[1] * 1.1, dark[2] * 1.1]);
+                    blob(&mut t, &cam, ax(0.98), 0.30 * rs, 0.14 * rs, 6, h2(wx, wy, 0x617C), top, occ_leaf, &shade);
+                }
+                Tree::Mangrove => {
+                    // The trunk starts above the mud on a cage of prop
+                    // roots arching out and down, and carries a low,
+                    // dense, glossy crown wider than the tree is tall.
+                    limb(&mut t, &cam, ax(0.22), ax(0.62), 0.085 * rs, 0.060 * rs, 4, bark, occ, &shade);
+                    let nr = 6;
+                    for k in 0..nr {
+                        let a = (k as f32 / nr as f32 + r01(wx, wy, 0x6180) * 0.5) * TAU;
+                        let reach = 0.44 * rs * (0.75 + 0.5 * hf(wx + k, wy, 0x6181));
+                        let (ca, sa) = (a.cos(), a.sin());
+                        let start = ax(0.16 + 0.18 * hf(wx, wy + k, 0x6182));
+                        let knee = V3::new(cx + ca * reach * 0.55, start.y + tall * 0.05, cz + sa * reach * 0.55);
+                        let (ex, ez) = (cx + ca * reach, cz + sa * reach);
+                        let end = V3::new(ex, ground(ex, ez).0 - 0.02, ez);
+                        limb(&mut t, &cam, start, knee, 0.034 * rs, 0.028 * rs, 3, bark, occ, &shade);
+                        limb(&mut t, &cam, knee, end, 0.028 * rs, 0.022 * rs, 3, bark, occ, &shade);
+                    }
+                    let green = [0.12 + hue * 0.4, 0.30 + hue, 0.14 - hue * 0.3];
+                    let fk = ax(0.62);
+                    let nb = 4;
+                    for k in 0..nb {
+                        let a = (k as f32 / nb as f32 + r01(wx, wy, 0x6183)) * TAU;
+                        let out = 0.42 * rs * (0.7 + 0.5 * hf(wx + k, wy, 0x6184));
+                        let up = tall * (0.72 + 0.10 * hf(wx, wy + k, 0x6185));
+                        let tip = V3::new(fk.x + a.cos() * out, gy + up, fk.z + a.sin() * out);
+                        limb(&mut t, &cam, fk, tip, 0.050 * rs, 0.025 * rs, 3, bark, occ, &shade);
+                        blob(
+                            &mut t,
+                            &cam,
+                            V3::new(tip.x, tip.y + 0.06 * rs, tip.z),
+                            0.46 * rs * (0.85 + 0.3 * hf(wx + k, wy + k, 0x6186)),
+                            0.22 * rs,
+                            6,
+                            h2(wx, wy, 0x6187 + k as u32),
+                            tint(k, green),
+                            occ_leaf,
+                            &shade,
+                        );
+                    }
+                    let cap = tint(6, [green[0] * 1.15, green[1] * 1.12, green[2] * 1.1]);
+                    blob(&mut t, &cam, ax(0.94), 0.44 * rs, 0.20 * rs, 6, h2(wx, wy, 0x618C), cap, occ_leaf * 0.8, &shade);
+                }
+                Tree::Cypress => {
+                    // Fluted buttress swelling into the mud, a straight
+                    // bole, knees standing up round the foot, and a
+                    // flat-topped crown of feathery tiers hung with moss.
+                    let sink = V3::new(cx, gy - 0.03, cz);
+                    limb(&mut t, &cam, sink, ax(0.16), 0.25 * rs, 0.085 * rs, 6, bark, occ, &shade);
+                    limb(&mut t, &cam, ax(0.16), ax(0.82), 0.085 * rs, 0.040 * rs, 4, bark, occ, &shade);
+                    for k in 0..4 {
+                        if hf(wx + k, wy, 0x6190) < 0.30 {
+                            continue;
+                        }
+                        let a = (k as f32 / 4.0 + r01(wx, wy, 0x6191)) * TAU;
+                        let d = 0.34 * rs + 0.22 * hf(wx, wy + k, 0x6192);
+                        let (kx, kz) = (cx + a.cos() * d, cz + a.sin() * d);
+                        let ky = ground(kx, kz).0;
+                        let kh = 0.08 + 0.09 * hf(wx + k, wy + k, 0x6193);
+                        let (k0, k1) = (V3::new(kx, ky - 0.01, kz), V3::new(kx, ky + kh, kz));
+                        limb(&mut t, &cam, k0, k1, 0.045, 0.012, 3, bark, occ, &shade);
+                    }
+                    let green = [0.30 + hue, 0.40 + hue, 0.17 - hue * 0.3];
+                    let nt = 3;
+                    let mut low = foot;
+                    for k in 0..nt {
+                        let c0 = ax(0.58 + 0.15 * k as f32);
+                        let c0 = V3::new(
+                            c0.x + (hf(wx + k, wy, 0x6194) - 0.5) * 0.16,
+                            c0.y,
+                            c0.z + (hf(wx, wy + k, 0x6195) - 0.5) * 0.16,
+                        );
+                        if k == 0 {
+                            low = c0;
+                        }
+                        blob(
+                            &mut t,
+                            &cam,
+                            c0,
+                            (0.44 + 0.08 * k as f32) * rs,
+                            0.16 * rs,
+                            6,
+                            h2(wx, wy, 0x6196 + k as u32),
+                            tint(k, green),
+                            occ_leaf * (1.0 - 0.1 * k as f32),
+                            &shade,
+                        );
+                    }
+                    // Spanish moss under the lowest tier.
+                    let moss = jit([0.50, 0.54, 0.44], wx, wy, 0x619A, 0.08);
+                    for k in 0..3 {
+                        let a = (k as f32 / 3.0 + r01(wx, wy, 0x619B)) * TAU;
+                        let r = 0.26 * rs;
+                        let (px, pz) = (low.x + a.cos() * r, low.z + a.sin() * r);
+                        let len = 0.16 + 0.16 * hf(wx + k, wy, 0x619C);
+                        let (w, y0) = (0.05 * rs, low.y - 0.03);
+                        let strand = [V3::new(px - w, y0, pz + w), V3::new(px + w, y0, pz - w), V3::new(px, y0 - len, pz)];
+                        sheet(&mut t, &cam, &strand, moss, occ_leaf, &shade);
+                    }
+                }
+                Tree::Berry => {
+                    // A low mounded shrub of small dark leaves with its
+                    // fruit dotted over the near side: lingonberry red or
+                    // crowberry black on the tundra, bramble and
+                    // blueberry elsewhere.
+                    let fr = h2(wx, wy, 0x61A0) % 3;
+                    let (leaf, fruit) = if tundra {
+                        ([0.15, 0.26, 0.13], if fr == 0 { [0.10, 0.09, 0.16] } else { [0.80, 0.10, 0.12] })
+                    } else {
+                        ([0.16 + hue, 0.33 + hue, 0.14], if fr == 0 { [0.72, 0.12, 0.18] } else { [0.26, 0.22, 0.58] })
+                    };
+                    let nm = 3;
+                    for k in 0..nm {
+                        let a = (k as f32 / nm as f32 + r01(wx, wy, 0x61A1)) * TAU;
+                        let d = 0.18 * rs;
+                        let y = gy + tall * (0.40 + 0.22 * hf(wx + k, wy, 0x61A2));
+                        blob(
+                            &mut t,
+                            &cam,
+                            V3::new(cx + a.cos() * d, y, cz + a.sin() * d),
+                            0.32 * rs,
+                            tall * 0.45,
+                            6,
+                            h2(wx, wy, 0x61A3 + k as u32),
+                            tint(k, leaf),
+                            occ_leaf,
+                            &shade,
+                        );
+                    }
+                    if tundra {
+                        let cap = V3::new(cx, gy + tall * 0.86, cz);
+                        blob(&mut t, &cam, cap, 0.22 * rs, 0.05, 5, h2(wx, wy, 0x61A7), SNOW_LOAD, occ_leaf * 0.6, &shade);
+                    }
+                    // Fruit: diamonds pushed out to the camera side of
+                    // the mass so the leaves do not swallow them.
+                    let s = PX * 1.3;
+                    for k in 0..9 {
+                        let a = hf(wx + k, wy, 0x61A8) * TAU;
+                        let r = 0.36 * rs * hf(wx, wy + k, 0x61A9).sqrt();
+                        let y = gy + tall * (0.35 + 0.55 * hf(wx + k, wy + k, 0x61AA));
+                        let b = V3::new(
+                            cx + a.cos() * r + TOCAM.x * 0.22 * rs,
+                            y + TOCAM.y * 0.10,
+                            cz + a.sin() * r + TOCAM.z * 0.22 * rs,
+                        );
+                        let c = shade(up, jit(fruit, wx + k, wy, 0x61AB, 0.10), occ * 0.5);
+                        let (l, rr, tp, bt) = (
+                            cam.project(V3::new(b.x - s, b.y, b.z + s)),
+                            cam.project(V3::new(b.x + s, b.y, b.z - s)),
+                            cam.project(V3::new(b.x, b.y + s * 1.4, b.z)),
+                            cam.project(V3::new(b.x, b.y - s * 1.4, b.z)),
+                        );
+                        t.tri(l, rr, tp, c);
+                        t.tri(rr, l, bt, c);
+                    }
+                }
+                Tree::Baobab => {
+                    // A bottle of a trunk, wider than half its height,
+                    // and a stubby crown of short boughs holding small
+                    // flat leaf pads.
+                    limb(&mut t, &cam, V3::new(cx, gy - 0.02, cz), ax(0.40), 0.36 * rs, 0.30 * rs, 6, bark, occ, &shade);
+                    limb(&mut t, &cam, ax(0.40), ax(0.66), 0.30 * rs, 0.13 * rs, 6, bark, occ, &shade);
+                    let top = ax(0.64);
+                    let green = [0.24 + hue, 0.36 + hue, 0.14];
+                    let nb = 5;
+                    for k in 0..nb {
+                        let a = (k as f32 / nb as f32 + r01(wx, wy, 0x61B0)) * TAU;
+                        let out = 0.42 * rs * (0.7 + 0.5 * hf(wx + k, wy, 0x61B1));
+                        let up = tall * (0.20 + 0.16 * hf(wx, wy + k, 0x61B2));
+                        let tip = V3::new(top.x + a.cos() * out, top.y + up, top.z + a.sin() * out);
+                        limb(&mut t, &cam, top, tip, 0.07 * rs, 0.03 * rs, 3, bark, occ, &shade);
+                        let pad = V3::new(tip.x, tip.y + 0.04, tip.z);
+                        blob(&mut t, &cam, pad, 0.24 * rs, 0.09 * rs, 5, h2(wx, wy, 0x61B3 + k as u32), tint(k, green), occ_leaf, &shade);
+                    }
+                }
+                Tree::Acacia => {
+                    // Thin trunk forking low, and one wide, flat, thin
+                    // crown: the savanna's umbrella.
+                    let fk = ax(0.42);
+                    limb(&mut t, &cam, foot, fk, 0.075 * rs, 0.055 * rs, 4, bark, occ, &shade);
+                    let green = [0.30 + hue, 0.40 + hue, 0.15];
+                    let crown_y = gy + tall * 0.90;
+                    let nb = 3;
+                    for k in 0..nb {
+                        let a = (k as f32 / nb as f32 + r01(wx, wy, 0x61C0)) * TAU;
+                        let out = 0.34 * rs * (0.7 + 0.5 * hf(wx + k, wy, 0x61C1));
+                        let tip = V3::new(fk.x + a.cos() * out, crown_y - 0.04, fk.z + a.sin() * out);
+                        limb(&mut t, &cam, fk, tip, 0.045 * rs, 0.022 * rs, 3, bark, occ, &shade);
+                        let pad = V3::new(tip.x, crown_y, tip.z);
+                        blob(&mut t, &cam, pad, 0.50 * rs, 0.07 * rs, 7, h2(wx, wy, 0x61C2 + k as u32), tint(k, green), occ_leaf, &shade);
+                    }
+                }
+                Tree::Joshua => {
+                    // Shaggy trunk splitting into crooked arms, each
+                    // ending in a ball of spikes.
+                    let fk = ax(0.45);
+                    limb(&mut t, &cam, foot, fk, 0.085 * rs, 0.065 * rs, 4, bark, occ, &shade);
+                    let spike = [0.36 + hue, 0.46 + hue, 0.22];
+                    let na = 2 + (h2(wx, wy, 0x61D0) % 3) as i32;
+                    for k in 0..na {
+                        let a = (k as f32 / na as f32 + r01(wx, wy, 0x61D1)) * TAU;
+                        let out = 0.30 * rs * (0.6 + 0.6 * hf(wx + k, wy, 0x61D2));
+                        let elbow = V3::new(fk.x + a.cos() * out * 0.7, fk.y + tall * 0.12, fk.z + a.sin() * out * 0.7);
+                        let tip = V3::new(fk.x + a.cos() * out, gy + tall * (0.78 + 0.22 * hf(wx, wy + k, 0x61D3)), fk.z + a.sin() * out);
+                        limb(&mut t, &cam, fk, elbow, 0.055 * rs, 0.045 * rs, 3, bark, occ, &shade);
+                        limb(&mut t, &cam, elbow, tip, 0.045 * rs, 0.035 * rs, 3, bark, occ, &shade);
+                        let c = V3::new(tip.x, tip.y - 0.06, tip.z);
+                        bough(&mut t, &cam, c, 0.17 * rs, 0.22 * rs, 6, h2(wx, wy, 0x61D4 + k as u32), tint(k, spike), occ_leaf, false, &shade);
                     }
                 }
                 Tree::Bush => {
