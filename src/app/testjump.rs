@@ -187,6 +187,10 @@ pub(crate) fn table(id: &str) -> Option<Jump> {
             s("lighthouse, 12:00 (keeper asleep)", &[Go(Build(&[K::Lighthouse], 0, ANY)), Hour(12.0)]),
             s("lighthouse, 21:00 (keeper up)", &[Go(Build(&[K::Lighthouse], 0, ANY)), Hour(21.0)]),
         ]),
+        "ppl-walk" => j!(&[
+            s("a straight road, noon (walk along it)", &[Go(Road(Bend::Straight)), Hour(12.0), NormalSpeed]),
+            s("a town of 6+, noon (villagers walking)", &[Go(Village(6)), Hour(12.0), NormalSpeed]),
+        ]),
         "in-smithy" => j!(&[
             s("smithy, 10:00 (smith at the anvil)", &[Go(Build(&[K::Blacksmith], 0, ANY)), Hour(10.0)]),
             s("smithy, 22:00 (forge glow)", &[Go(Build(&[K::Blacksmith], 0, ANY)), Hour(22.0)]),
