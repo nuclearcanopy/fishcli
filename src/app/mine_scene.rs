@@ -448,7 +448,11 @@ mod tests {
         let mut px = vec![0u8; (w * h * 4) as usize];
         let t0 = std::time::Instant::now();
         (p.draw)(&mut px, w, h);
-        println!("first draw (with base) {:.1} ms", t0.elapsed().as_secs_f64() * 1000.0);
+        println!("first draw (bake handed to a worker) {:.1} ms", t0.elapsed().as_secs_f64() * 1000.0);
+        while crate::mine_action_art::baking() {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        println!("bake (base and layer, on the worker) {:.1} ms", *crate::mine_action_art::BAKE_MS.lock().unwrap());
         let Scene::Mining(m) = &a.scene else { unreachable!() };
         let _ = m;
         // Frame cost with the base cached: redraw the same panel 20 times.
@@ -460,7 +464,7 @@ mod tests {
             (p.draw)(&mut px, w, h);
             best = best.min(t0.elapsed().as_secs_f64() * 1000.0);
         }
-        println!("frame {best:.1} ms best of 20 at {w}x{h}");
+        println!("frame {best:.1} ms best of 20 at {w}x{h} (layer cached)");
         println!("phases {:?}", crate::mine_action_art::PROF.lock().unwrap());
         // One core, so the figure means something on a busy machine.
         let pool = rayon::ThreadPoolBuilder::new().num_threads(1).build().unwrap();

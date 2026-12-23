@@ -33,6 +33,8 @@ pub struct Blow {
     pub tick: u32,
     /// Face chunks broken loose by the time this blow landed.
     pub chunks: u32,
+    /// Crack depth fraction once this blow landed.
+    pub frac: f32,
 }
 
 pub struct Strike {
@@ -210,7 +212,8 @@ impl Strike {
             }
         }
         let chunks = self.chunks();
-        self.blows.push(Blow { hit, at: self.marker, tick: self.t, chunks });
+        let frac = self.frac();
+        self.blows.push(Blow { hit, at: self.marker, tick: self.t, chunks, frac });
         if self.depth >= self.need {
             self.done_at = Some(self.t);
             self.bonus = u32::from(self.perfects >= BONUS_PERFECTS);
