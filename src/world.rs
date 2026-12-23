@@ -423,10 +423,28 @@ pub fn biome_at(x: i32, y: i32, seed: u32) -> Biome {
 /// Returns None for the origin Home Village (which sits at the seed) and
 /// for cells outside any village footprint.
 fn village_biome_override(x: i32, y: i32, seed: u32) -> Option<Biome> {
-    let v = village_anchor_for(x, y, seed)?;
-    // Sample biome at the village anchor (using the no-recursion variant)
-    // so the whole village footprint shares its anchor's provenance biome.
-    Some(biome_at_noise(v.ax, v.ay, seed))
+    let mut out = [None; 9];
+    let n = village_anchors_for(x, y, seed, &mut out);
+    // The settlement itself plus a ragged margin, not its whole tile
+    // gate: the gate is a square up to 121 wide, and forcing it painted
+    // a straight-edged desert (no trees) into the forest round a town.
+    let wob = (2.5 * (value_noise_2d(x, y, seed ^ 0x7111_0B10, 0.21) + 1.0)) as i32;
+    for v in out[..n].iter().flatten() {
+        let (rx, ry) = match v.kind {
+            VillageKind::Town => {
+                let (hw, hh) = town_half_extents(v.hash);
+                (hw + 2, hh + 2)
+            }
+            VillageKind::Hamlet => (HAMLET_RING + 2, HAMLET_RING + 2),
+            VillageKind::Floating => (46, 46),
+        };
+        if (x - v.ax).abs() <= rx + wob && (y - v.ay).abs() <= ry + wob {
+            // Sample biome at the village anchor (the no-recursion
+            // variant) so the footprint shares its provenance biome.
+            return Some(biome_at_noise(v.ax, v.ay, seed));
+        }
+    }
+    None
 }
 
 /// Same as `biome_at` but does NOT consult the village override. Used by
@@ -1861,8 +1879,8 @@ fn grove(x: i32, y: i32, seed: u32, b: Biome) -> f32 {
     let (lo, gain, t0) = match b {
         Biome::Forest => (0.30, 1.50, -0.15),
         Biome::Swamp => (0.35, 1.70, -0.10),
-        Biome::Meadow => (0.20, 3.20, 0.05),
-        Biome::Rocky | Biome::Scrub => (0.15, 3.40, 0.08),
+        Biome::Meadow => (0.30, 3.00, 0.0),
+        Biome::Rocky | Biome::Scrub => (0.35, 3.00, 0.0),
         Biome::Desert => (0.0, 5.00, 0.18),
         Biome::Tundra => (1.0, 0.0, 0.0),
     };
@@ -7654,6 +7672,50 @@ fn all_blue_get(_x: i32, _y: i32, _seed: u32) -> Tile {
 
 #[cfg(test)]
 mod tests {
+    /// A settlement forces its provenance biome only over itself and a
+    /// ragged margin: past that the land keeps its own biome, so a town
+    /// in a forest is ringed by forest and trees (vegetation.md).
+    #[test]
+    fn town_biome_stops_at_its_margin() {
+        let seed = 0xDEAD_BEEF;
+        let (mut forest, mut trees, mut checked) = (0, 0, 0);
+        let w = World::new(seed);
+        for v in villages_in_rect(-1500, -1500, 1500, 0, seed) {
+            let (rx, ry) = match v.kind {
+                VillageKind::Town => {
+                    let (hw, hh) = town_half_extents(v.hash);
+                    (hw + 2, hh + 2)
+                }
+                VillageKind::Hamlet => (HAMLET_RING + 2, HAMLET_RING + 2),
+                VillageKind::Floating => (46, 46),
+            };
+            for (x, y) in [(v.ax + rx + 6, v.ay), (v.ax - rx - 6, v.ay), (v.ax, v.ay - ry - 6), (v.ax + rx + 8, v.ay - ry - 8)] {
+                if y >= 0 || village_anchors_for(x, y, seed, &mut [None; 9]) > 1 {
+                    continue;
+                }
+                checked += 1;
+                // The settlement's biome must not leak this far out. The
+                // floodplain marsh is its own override, so swamp is moot.
+                let vb = biome_at_noise(v.ax, v.ay, seed);
+                let leak = vb != Biome::Swamp && biome_at(x, y, seed) == vb && biome_at_noise(x, y, seed) != vb;
+                assert!(!leak, "{x},{y} near {:?} {},{} takes its {vb:?}", v.kind, v.ax, v.ay);
+            }
+            // Forest just outside the walls is wooded.
+            for y in v.ay - ry - 14..=v.ay + ry + 14 {
+                for x in v.ax - rx - 14..=v.ax + rx + 14 {
+                    let out = (x - v.ax).abs() > rx + 5 || (y - v.ay).abs() > ry + 5;
+                    if y < 0 && out && biome_at(x, y, seed) == Biome::Forest {
+                        forest += 1;
+                        trees += matches!(w.get(x, y), Tile::TreeTrunk | Tile::TreeCanopy) as i32;
+                    }
+                }
+            }
+        }
+        assert!(checked > 20, "too few settlements checked ({checked})");
+        println!("forest round settlements: {trees}/{forest} tree tiles");
+        assert!(forest < 200 || trees * 6 > forest, "forest round towns is bare: {trees}/{forest}");
+    }
+
     /// Every hut's door is reachable from the plaza over boardwalk by
     /// 4-connected steps only, and no plank hangs on a diagonal alone.
     #[test]
