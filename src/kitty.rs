@@ -43,6 +43,8 @@ const IMAGE_ID: u32 = 7731;
 const CURSOR_ID: u32 = 7799;
 /// The indoor focus outline's, over the world too.
 const FOCUS_ID: u32 = 7798;
+/// A menu's item preview, over its popup's blank cells.
+const PREVIEW_ID: u32 = 7797;
 
 /// Whether the terminal can show the world. Checked once at startup: the
 /// overworld exists only as a bitmap, so without the protocol there is no
@@ -493,6 +495,33 @@ fn sprite_file(id: u32, px: &[u8]) -> Option<String> {
     Some(path)
 }
 
+/// Show an RGB item preview of `w` x `h` pixels scaled into the cell box
+/// at `(col, row)`, or take it down with `None`. Same id every time, so a
+/// new turn replaces the last in one escape and never flickers. At
+/// `z=-1` it sits over the popup's cell background and under its text.
+pub fn paint_preview(img: Option<(&[u8], i32, i32, u16, u16, u16, u16)>) {
+    let mut out = String::new();
+    match img {
+        None => out.push_str(&format!("\x1b_Ga=d,d=I,i={PREVIEW_ID},q=2\x1b\\")),
+        Some((px, w, h, col, row, cols, rows)) => {
+            let Some(path) = sprite_file(PREVIEW_ID, px) else {
+                return;
+            };
+            out.push_str("\x1b7");
+            out.push_str(&format!("\x1b[{};{}H", row + 1, col + 1));
+            out.push_str(&format!(
+                "\x1b_Ga=T,f=24,s={w},v={h},i={PREVIEW_ID},t=f,c={cols},r={rows},z=-1,C=1,q=2{};{}\x1b\\",
+                transient(),
+                b64(path.as_bytes())
+            ));
+            out.push_str("\x1b8");
+        }
+    }
+    let mut stdout = std::io::stdout();
+    let _ = stdout.write_all(out.as_bytes());
+    let _ = stdout.flush();
+}
+
 pub fn clear() {
     let mut out = String::new();
     for k in 0..64u32 {
@@ -500,6 +529,7 @@ pub fn clear() {
     }
     out.push_str(&format!("\x1b_Ga=d,d=I,i={CURSOR_ID},q=2\x1b\\"));
     out.push_str(&format!("\x1b_Ga=d,d=I,i={FOCUS_ID},q=2\x1b\\"));
+    out.push_str(&format!("\x1b_Ga=d,d=I,i={PREVIEW_ID},q=2\x1b\\"));
     let mut stdout = std::io::stdout();
     let _ = stdout.write_all(out.as_bytes());
     let _ = stdout.flush();

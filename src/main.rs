@@ -713,6 +713,7 @@ fn run(terminal: &mut ratatui::DefaultTerminal) -> Result<()> {
             if spans.is_empty() {
                 spike::hidden();
                 kitty::clear();
+                app::preview::forget();
                 last_scene = u64::MAX;
                 last_cursor = Painted::default();
                 shown = None;
@@ -721,6 +722,8 @@ fn run(terminal: &mut ratatui::DefaultTerminal) -> Result<()> {
                 // The cursor follows the mouse at once.
                 paint_hover(&app, shown, &spans, &mut last_cursor);
             }
+            // The menu's item preview, after any clear above.
+            spike::timed("preview", app::preview::present);
             dirty = false;
         }
 
