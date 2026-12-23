@@ -3278,10 +3278,11 @@ fn village_roll_uncached(ccx: i32, ccy: i32, seed: u32) -> Option<PVillage> {
     // numbers that have to be remembered. The pair this replaces was
     // written for a home village ending at y -5 and silently stopped
     // covering it when the village was rebuilt reaching y -62.
-    const CLEAR: i32 = 14;
+    // The home village counts as a town for spacing.
+    let clear = SETTLE_GAP[(rank_of(kind, h) as usize).max(HOME_RANK)];
     let (rx, ry) = village_extent(kind, h);
     let clear_of_home = |ax: i32, ay: i32| {
-        !(ax.abs() <= HOME_HALF_W + rx + CLEAR && ay - ry <= HOME_Y1 + CLEAR && ay + ry >= HOME_Y0 - CLEAR)
+        !(ax.abs() <= HOME_HALF_W + rx + clear && ay - ry <= HOME_Y1 + clear && ay + ry >= HOME_Y0 - clear)
     };
     // Anchors stay in their own cell, or the neighbour sweeps would
     // miss them.
@@ -3364,19 +3365,58 @@ fn village_roll_uncached(ccx: i32, ccy: i32, seed: u32) -> Option<PVillage> {
     None
 }
 
-/// The settlement in anchor cell `(ccx, ccy)`, with overlaps resolved.
+/// Size rank of a settlement: hamlet 0, village 1 (palisade town or lake
+/// village), town 2 (stone walls), city 3 (castle).
+pub(crate) fn settlement_rank(v: &PVillage) -> u8 {
+    rank_of(v.kind, v.hash)
+}
+
+fn rank_of(kind: VillageKind, h: u32) -> u8 {
+    match kind {
+        VillageKind::Hamlet => 0,
+        VillageKind::Floating => 1,
+        VillageKind::Town => match town_wall_tier(h) {
+            WallTier::Palisade => 1,
+            WallTier::Stone => 2,
+            WallTier::Castle => 3,
+        },
+    }
+}
+
+/// Open ground a settlement of each rank keeps between its walls and
+/// any other settlement's, wall to wall. A pair keeps the larger of the
+/// two. Under `PV_CELL` less the widest pair of extents, so the two-cell
+/// sweep in `village_in_cell` sees every rival.
+const SETTLE_GAP: [i32; 4] = [36, 48, 64, 84];
+const HOME_RANK: usize = 2;
+
+/// Who keeps the ground when two settlements are too close: the larger,
+/// then the larger raw hash. A total order on raw rolls, so both sides
+/// agree and nothing recurses.
+pub(crate) fn settlement_key(v: &PVillage) -> (u8, u32, i32, i32) {
+    (settlement_rank(v), v.hash, v.ax, v.ay)
+}
+
+/// Whether two settlements stand closer than either's `SETTLE_GAP`:
+/// Euclidean distance between their wall boxes.
+fn too_close(a: &PVillage, b: &PVillage) -> bool {
+    let (ax, ay) = village_extent(a.kind, a.hash);
+    let (bx, by) = village_extent(b.kind, b.hash);
+    let gx = ((a.ax - b.ax).abs() - ax - bx).max(0) as i64;
+    let gy = ((a.ay - b.ay).abs() - ay - by).max(0) as i64;
+    let g = SETTLE_GAP[settlement_rank(a).max(settlement_rank(b)) as usize] as i64;
+    gx * gx + gy * gy < g * g
+}
+
+/// The settlement in anchor cell `(ccx, ccy)`, with crowding resolved.
 ///
 /// Anchors are placed anywhere inside a 120-cell square, so two in
-/// neighbouring cells can end up a handful of tiles apart, and a huge
-/// town reaches 32 cells. Before the tile query composed every
-/// settlement whose gate covered a cell, the collision was merely
-/// invisible: whichever was found first won and the other simply did
-/// not exist over the shared ground. Composed, it is a castle wall
-/// marching through the middle of another town and cutting it in half.
-///
-/// So when two settlements stand in each other, the one with the larger
-/// hash keeps its ground. The comparison is on the raw roll and never on
-/// the resolved answer, so it cannot recurse and both sides agree.
+/// neighbouring cells can end up a handful of tiles apart. When two
+/// rolls stand closer than `too_close` allows, the one with the larger
+/// `settlement_key` keeps its ground and the other is not built. The
+/// comparison is on the raw rolls and never on the resolved answer, so
+/// it cannot recurse and both sides agree; a roll that lost to a
+/// bigger one still clears its own smaller neighbours.
 pub(crate) fn village_in_cell(ccx: i32, ccy: i32, seed: u32) -> Option<PVillage> {
     let key = pack_xy(ccx, ccy);
     let idx = cache_index(key) & (VCELL_CACHE_SIZE - 1);
@@ -3393,20 +3433,16 @@ pub(crate) fn village_in_cell(ccx: i32, ccy: i32, seed: u32) -> Option<PVillage>
 
 fn village_in_cell_uncached(ccx: i32, ccy: i32, seed: u32) -> Option<PVillage> {
     let v = village_roll(ccx, ccy, seed)?;
-    let (rx, ry) = village_extent(v.kind, v.hash);
-    for dcy in -1..=1 {
-        for dcx in -1..=1 {
+    let k = settlement_key(&v);
+    for dcy in -2..=2 {
+        for dcx in -2..=2 {
             if (dcx, dcy) == (0, 0) {
                 continue;
             }
             let Some(o) = village_roll(ccx + dcx, ccy + dcy, seed) else {
                 continue;
             };
-            if (o.hash, o.ax, o.ay) <= (v.hash, v.ax, v.ay) {
-                continue;
-            }
-            let (ox, oy) = village_extent(o.kind, o.hash);
-            if (o.ax - v.ax).abs() <= rx + ox + 4 && (o.ay - v.ay).abs() <= ry + oy + 4 {
+            if settlement_key(&o) > k && too_close(&v, &o) {
                 return None;
             }
         }
@@ -9236,6 +9272,67 @@ mod settlement_spacing {
         }
     }
 
+    /// The rule before spacing: only overlapping walls (+4) were
+    /// resolved, larger raw hash winning, one cell around.
+    fn old_in_cell(ccx: i32, ccy: i32, seed: u32) -> Option<PVillage> {
+        let v = village_roll(ccx, ccy, seed)?;
+        let (rx, ry) = village_extent(v.kind, v.hash);
+        for dcy in -1..=1 {
+            for dcx in -1..=1 {
+                let Some(o) = village_roll(ccx + dcx, ccy + dcy, seed).filter(|_| (dcx, dcy) != (0, 0)) else {
+                    continue;
+                };
+                let (ox, oy) = village_extent(o.kind, o.hash);
+                if (o.hash, o.ax, o.ay) > (v.hash, v.ax, v.ay)
+                    && (o.ax - v.ax).abs() <= rx + ox + 4
+                    && (o.ay - v.ay).abs() <= ry + oy + 4
+                {
+                    return None;
+                }
+            }
+        }
+        Some(v)
+    }
+
+    fn survey(label: &str, seed: u32, vs: &[PVillage]) {
+        let mut nn: Vec<(f32, i32, usize, usize)> = Vec::new();
+        let mut tiers = [0usize; 4];
+        for (i, a) in vs.iter().enumerate() {
+            tiers[tier(a)] += 1;
+            let (ax, ay) = village_extent(a.kind, a.hash);
+            let mut best = (f32::MAX, i32::MAX, 0);
+            for (j, b) in vs.iter().enumerate() {
+                if i == j {
+                    continue;
+                }
+                let (dx, dy) = ((a.ax - b.ax) as f32, (a.ay - b.ay) as f32);
+                let d = (dx * dx + dy * dy).sqrt();
+                let (bx, by) = village_extent(b.kind, b.hash);
+                let gap = ((a.ax - b.ax).abs() - ax - bx).max((a.ay - b.ay).abs() - ay - by);
+                if d < best.0 {
+                    best = (d, gap, tier(b));
+                }
+            }
+            nn.push((best.0, best.1, tier(a), best.2));
+        }
+        let mut d: Vec<f32> = nn.iter().map(|n| n.0).collect();
+        d.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        let mut g: Vec<i32> = nn.iter().map(|n| n.1).collect();
+        g.sort();
+        let q = |p: usize| d[(d.len() - 1) * p / 100];
+        println!(
+            "{label} seed {seed:#x}: n={} tiers(h/v/t/c)={tiers:?} nn dist min={:.0} p10={:.0} median={:.0}; wall gap min={} p10={} median={}",
+            d.len(), d[0], q(10), q(50), g[0], g[(g.len() - 1) / 10], g[(g.len() - 1) / 2]
+        );
+        for t in 0..4 {
+            let mut dt: Vec<f32> = nn.iter().filter(|n| n.2.max(n.3) == t).map(|n| n.0).collect();
+            dt.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            if !dt.is_empty() {
+                println!("  pairs led by tier {t}: n={} min={:.0} median={:.0}", dt.len(), dt[0], dt[dt.len() / 2]);
+            }
+        }
+    }
+
     /// Nearest-neighbour survey. Method: every settlement anchored in
     /// x -3000..3000, y -3000..-60 (`villages_in_rect`, resolved); for each,
     /// the Euclidean anchor distance to its nearest other settlement and
@@ -9244,47 +9341,19 @@ mod settlement_spacing {
     #[test]
     #[ignore]
     fn spacing_survey() {
+        let inside = |v: &PVillage| (-3000..=3000).contains(&v.ax) && (-3000..=-60).contains(&v.ay);
         for seed in [0xDEAD_BEEFu32, 7, 42] {
-            let vs: Vec<PVillage> = villages_in_rect(-3000, -3000, 3000, -60, seed)
-                .into_iter()
-                .filter(|v| (-3000..=3000).contains(&v.ax) && (-3000..=-60).contains(&v.ay))
-                .collect();
-            let mut nn: Vec<(f32, i32, usize, usize)> = Vec::new();
-            let mut tiers = [0usize; 4];
-            for (i, a) in vs.iter().enumerate() {
-                tiers[tier(a)] += 1;
-                let (ax, ay) = village_extent(a.kind, a.hash);
-                let mut best = (f32::MAX, i32::MAX, 0);
-                for (j, b) in vs.iter().enumerate() {
-                    if i == j {
-                        continue;
-                    }
-                    let (dx, dy) = ((a.ax - b.ax) as f32, (a.ay - b.ay) as f32);
-                    let d = (dx * dx + dy * dy).sqrt();
-                    let (bx, by) = village_extent(b.kind, b.hash);
-                    let gap = ((a.ax - b.ax).abs() - ax - bx).max((a.ay - b.ay).abs() - ay - by);
-                    if d < best.0 {
-                        best = (d, gap, tier(b));
-                    }
-                }
-                nn.push((best.0, best.1, tier(a), best.2));
-            }
-            let mut d: Vec<f32> = nn.iter().map(|n| n.0).collect();
-            d.sort_by(|a, b| a.partial_cmp(b).unwrap());
-            let mut g: Vec<i32> = nn.iter().map(|n| n.1).collect();
-            g.sort();
-            let q = |p: usize| d[(d.len() - 1) * p / 100];
-            println!(
-                "seed {seed:#x}: n={} tiers(h/v/t/c)={tiers:?} nn dist min={:.0} p10={:.0} median={:.0}; wall gap min={} p10={} median={}",
-                d.len(), d[0], q(10), q(50), g[0], g[(g.len() - 1) / 10], g[(g.len() - 1) / 2]
-            );
-            for t in 0..4 {
-                let mut dt: Vec<f32> = nn.iter().filter(|n| n.2.max(n.3) == t).map(|n| n.0).collect();
-                dt.sort_by(|a, b| a.partial_cmp(b).unwrap());
-                if !dt.is_empty() {
-                    println!("  pairs led by tier {t}: n={} min={:.0} median={:.0}", dt.len(), dt[0], dt[dt.len() / 2]);
+            let (c0, c1) = ((-3000i32).div_euclid(PV_CELL), 3000i32.div_euclid(PV_CELL));
+            let (r0, r1) = ((-3000i32).div_euclid(PV_CELL), (-60i32).div_euclid(PV_CELL));
+            let mut old = Vec::new();
+            for cy in r0..=r1 {
+                for cx in c0..=c1 {
+                    old.extend(old_in_cell(cx, cy, seed).filter(|v| inside(v)));
                 }
             }
+            survey("before", seed, &old);
+            let new: Vec<PVillage> = villages_in_rect(-3000, -3000, 3000, -60, seed).into_iter().filter(|v| inside(v)).collect();
+            survey("after", seed, &new);
         }
     }
 }
