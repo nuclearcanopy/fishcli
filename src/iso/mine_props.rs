@@ -488,6 +488,7 @@ fn chunk(world: &World, cx: i32, cy: i32) -> Arc<Vec<Cell>> {
 }
 
 /// The cell's props, or `None` off the Mines or on a bare cell.
+#[cfg(test)]
 pub(crate) fn cell_at(world: &World, x: i32, y: i32) -> Option<Cell> {
     if world.dim != Dimension::Mines {
         return None;
@@ -1326,6 +1327,27 @@ where
     SH: Fn(V3, [f32; 3], f32) -> [f32; 3],
     G: Fn(f32, f32) -> f32,
 {
+    #[cfg(test)]
+    let (n0, t0) = (t.v.len(), std::time::Instant::now());
+    draw_cell(s, t, sh, c, far);
+    #[cfg(test)]
+    {
+        use std::sync::atomic::Ordering::Relaxed;
+        PRIMS.fetch_add(t.v.len() - n0, Relaxed);
+        NANOS.fetch_add(t0.elapsed().as_nanos() as usize, Relaxed);
+    }
+}
+
+#[cfg(test)]
+static PRIMS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+#[cfg(test)]
+static NANOS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+fn draw_cell<SH, G>(s: &Site<'_, SH, G>, t: &mut Mesh, sh: &mut Mesh, c: &Cell, far: bool)
+where
+    SH: Fn(V3, [f32; 3], f32) -> [f32; 3],
+    G: Fn(f32, f32) -> f32,
+{
     use Item::*;
     let s = Site { detail: !far, ..*s };
     if c.rail != 0 {
@@ -1484,6 +1506,17 @@ mod tests {
                 shots.push((name.to_lowercase(), p));
             }
         }
+        // Exits are rare: search by the anchor hash alone.
+        'exit: for r in 0..1500i32 {
+            for x in -r..=r {
+                for y in [-r, r] {
+                    if crate::world::is_mine_entrance_anchor(x, y, w.seed) {
+                        shots.push(("exit".into(), (x, y)));
+                        break 'exit;
+                    }
+                }
+            }
+        }
         if let Some(&(p, _)) = cells.iter().find(|(_, c)| c.switch) {
             shots.push(("switch".into(), p));
         }
@@ -1520,6 +1553,10 @@ mod tests {
         };
         let (a, b, a2, b2) = (time(true), time(false), time(true), time(false));
         OFF.store(false, std::sync::atomic::Ordering::Relaxed);
+        use std::sync::atomic::Ordering::Relaxed;
+        let (p0, n0) = (PRIMS.swap(0, Relaxed), NANOS.swap(0, Relaxed));
+        let _ = render(&w, p, 480, 300, (1.0, 1.0, 1.0), 13.0, 40.0, Air::wind(0.0), Marks::default());
+        println!("one frame: {} prims from props, {:.3} ms building them (summed over threads; {p0} prims / {:.1} ms over the timed runs)", PRIMS.load(Relaxed), NANOS.load(Relaxed) as f64 / 1e6, n0 as f64 / 1e6);
         println!("mine props at {p:?}, {near} prop cells nearby: off {:.2} ms, on {:.2} ms", (a + a2) * 0.5, (b + b2) * 0.5);
     }
 }

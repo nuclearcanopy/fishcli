@@ -26,6 +26,15 @@ the object pass through one hook in `iso.rs` (search `Mines hook`).
 - `MineExit` gets `ExitShaft` (timber frame + ladder up); nothing else within
   2 cells of an exit (the player's landing pocket) or near the crypts.
 - No collision changes: walkability is untouched by construction.
+- Visibility: the camera sits south-east, so blockers and clutter need S, E
+  and SE open; dead-end pieces only where the mouth faces S or E.
+- LOD: past ~15-21 tiles (jittered, no ring) chalk, cobwebs, mushrooms and
+  bones drop and poles/sleepers thin out.
+
+## Cost
+
+Busy crossing view (-79,-78), 480x300: ~4.3k prims, ~0.6 ms CPU to build
+(summed over threads, test build). Wall-clock A/B was noise under load avg 25.
 
 ## Checks
 
