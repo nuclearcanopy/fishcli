@@ -8501,6 +8501,16 @@ fn shadow_alpha(strength: f32, t: f32) -> f32 {
     strength * (1.0 - 0.10 * t)
 }
 
+/// How much of a palisade's fighting deck the stakes shade, 0 to 1.
+/// `inward` is the unit step into the ring across the run, `above` how
+/// far the stake tops stand over the deck. The deck spans 0.17 to 0.70
+/// in from the stakes' centreline, their inner face at 0.155.
+fn palisade_deck_cover(throw: Throw, inward: (f32, f32), above: f32) -> f32 {
+    let across = throw.dx * inward.0 + throw.dz * inward.1;
+    let reach = above.max(0.0) * throw.reach * across.max(0.0);
+    ((reach - 0.015) / 0.53).clamp(0.0, 1.0)
+}
+
 /// Penumbra in pixels for a box or tent shadow `along` tiles from its
 /// caster: the same widening `footprint` gives a prop's, zero by day.
 fn box_pen(cam: &Cam, throw: Throw, along: f32) -> f32 {
@@ -16394,6 +16404,12 @@ pub fn render_into(
             // one of these was built anyway.
             let (dv0, dv1) = (0.5 + into * 0.17, 0.5 + into * 0.70);
             let deck = gy + 0.92;
+            // With the sun outside the ring the stakes shade the deck.
+            // Lit anyway, it was the one bright thing in a backlit run
+            // and read as a row of lit windows.
+            let inward = if rc.along_x { (0.0, into) } else { (into, 0.0) };
+            let stakes = if fat { 1.80 } else { 1.33 };
+            let deck_occ = (occ * 0.5).max(palisade_deck_cover(throw, inward, stakes - 0.92));
             let plank = [0.64, 0.54, 0.39];
             let vq = |t: &mut Mesh, a: f32, b: f32, y0: f32, y1: f32, v: f32, c: [f32; 3]| {
                 let (nx, nz) = if rc.along_x { (0.0, 1.0) } else { (1.0, 0.0) };
@@ -16431,7 +16447,7 @@ pub fn render_into(
                         p(qx1, deck, qz1),
                         p(qx0, deck, qz1),
                     ],
-                    shade(up, [c[0] * 1.18, c[1] * 1.16, c[2] * 1.12], occ * 0.5),
+                    shade(up, [c[0] * 1.18, c[1] * 1.16, c[2] * 1.12], deck_occ),
                 );
             }
             // The deck's own thickness, which is what stops it reading
@@ -20308,6 +20324,27 @@ pub fn render_into(
 
 #[cfg(test)]
 mod tests {
+    /// A palisade run with the sun outside the ring has its fighting
+    /// deck in the stakes' shade. Lit regardless, the deck was the only
+    /// bright thing in a backlit run and read as a row of lit windows
+    /// along the middle of the fence.
+    #[test]
+    fn palisade_deck_is_shaded_by_stakes_against_the_sun() {
+        for h in [9.0f32, 11.0, 13.0, 15.0, 17.0] {
+            let th = Throw::at(sun_arc(h).0, h);
+            for inward in [(1.0f32, 0.0f32), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)] {
+                let across = th.dx * inward.0 + th.dz * inward.1;
+                let cover = palisade_deck_cover(th, inward, 1.33 - 0.92);
+                if across > 0.7 {
+                    assert!(cover > 0.3, "hour {h} inward {inward:?}: deck in the open, cover {cover}");
+                }
+                if across <= 0.0 {
+                    assert_eq!(cover, 0.0, "hour {h} inward {inward:?}: sun inside the ring");
+                }
+            }
+        }
+    }
+
     /// Heavy rain leaves most of the view visible. It used to put a
     /// streak or a ring over about half the screen at once, which read
     /// as a curtain rather than as weather.
