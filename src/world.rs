@@ -9333,6 +9333,23 @@ mod settlement_spacing {
         }
     }
 
+    /// No two resolved settlements stand closer than `too_close`
+    /// allows, and the two-cell sweep reaches every rival.
+    #[test]
+    fn settlements_keep_their_spacing() {
+        let widest = FLOATING_R + 2;
+        assert!(2 * widest + SETTLE_GAP[3] < 2 * PV_CELL, "sweep too short for SETTLE_GAP");
+        for seed in [0xDEAD_BEEFu32, 7, 42] {
+            let vs = villages_in_rect(-1400, -1800, 1400, -60, seed);
+            assert!(vs.len() > 40, "{} settlements", vs.len());
+            for (i, a) in vs.iter().enumerate() {
+                for b in &vs[i + 1..] {
+                    assert!(!too_close(a, b), "seed {seed:#x}: ({}, {}) and ({}, {})", a.ax, a.ay, b.ax, b.ay);
+                }
+            }
+        }
+    }
+
     /// Nearest-neighbour survey. Method: every settlement anchored in
     /// x -3000..3000, y -3000..-60 (`villages_in_rect`, resolved); for each,
     /// the Euclidean anchor distance to its nearest other settlement and
