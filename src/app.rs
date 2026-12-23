@@ -9740,7 +9740,7 @@ fn render_loot_pool(frame: &mut Frame, cursor: usize, current: Option<&str>) {
 /// cannot recover the plaintext, only verify a guess. The guard threshold
 /// `len > 5` keeps short common commands (`:w`, `:q!`, etc.) out of the
 /// hashing path entirely.
-const DEBUG_CMD_HASH: &str = "806a0aa00b8dcdb0e91d9e2a637e3b9322617c1553b8098d473c2deba03feda2c1a612cb09e2a015f1edb8c5e4f3cbb12ef29398acf131fdfa44e1c85cd43374";
+const DEBUG_CMD_HASH: &str = "0d3793fad9237a4782b78a431be27eb8ede517670026151fbf94d6d0bbaadfade41aaf3396b325724d1e2d805616dd77ee9ef213392bccd5910cb09a33760e6b";
 
 fn debug_command_matches(input: &str) -> bool {
     use sha2::{Digest, Sha512};
