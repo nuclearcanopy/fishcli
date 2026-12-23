@@ -129,7 +129,7 @@ fn tiny_terminals_do_not_panic_with_any_menu() {
     }
 }
 
-fn dump(buf: &ratatui::buffer::Buffer) -> String {
+pub(crate) fn dump(buf: &ratatui::buffer::Buffer) -> String {
     let mut s = String::new();
     for y in 0..buf.area.height {
         for x in 0..buf.area.width {

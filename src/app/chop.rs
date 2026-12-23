@@ -181,9 +181,9 @@ impl App {
     }
 
     fn render_chop_side(&self, frame: &mut Frame, r: Rect, c: &Chopping) {
-        let lbl = |s: &str| Span::styled(format!("{s:<10}"), Style::default().fg(crate::theme::DIM));
+        let lbl = |s: &str| Span::styled(format!("{s:<11}"), Style::default().fg(crate::theme::DIM));
         let val = |s: String| Span::styled(s, Style::default().fg(crate::theme::TEXT));
-        let bar_w = r.width.saturating_sub(16).max(6) as usize;
+        let bar_w = r.width.saturating_sub(17).max(6) as usize;
         let bar = |f: f32, col: Color| -> Vec<Span<'static>> {
             let n = (f.clamp(0.0, 1.0) * bar_w as f32).round() as usize;
             vec![
@@ -252,8 +252,8 @@ impl App {
         }
         lines.push(Line::from(vec![
             lbl("swings"),
-            val(format!("{} ", c.swings)),
-            Span::styled(format!("{} clean ", c.perfects), Style::default().fg(crate::theme::GOLD)),
+            val(format!("{} · ", c.swings)),
+            Span::styled(format!("{} clean · ", c.perfects), Style::default().fg(crate::theme::GOLD)),
             Span::styled(format!("{} off", c.glances), Style::default().fg(crate::theme::RED)),
         ]));
         if c.streak >= 2 {
@@ -268,12 +268,12 @@ impl App {
         let mut xpbar = vec![lbl("")];
         xpbar.extend(bar((xp - lo) as f32 / (hi - lo) as f32, crate::theme::ACCENT));
         lines.push(Line::from(xpbar));
-        lines.push(Line::styled(format!("{:>10}{} / {} xp", "", xp - lo, hi - lo), Style::default().fg(crate::theme::MUTE)));
+        lines.push(Line::styled(format!("{:>11}{} / {} xp", "", xp - lo, hi - lo), Style::default().fg(crate::theme::MUTE)));
         if c.granted.is_none() {
             let gain = ((5 + (lvl as u64) / 3) as f32 * self.tal_mult(Stat::XpGain)) as u64;
-            lines.push(Line::styled(format!("{:>10}+{gain} xp on felling", ""), Style::default().fg(crate::theme::DIM)));
+            lines.push(Line::styled(format!("{:>11}+{gain} xp on felling", ""), Style::default().fg(crate::theme::DIM)));
         }
-        lines.push(Line::styled(format!("{:>10}stamina {:.0}", "", self.stamina), Style::default().fg(crate::theme::MUTE)));
+        lines.push(Line::styled(format!("{:>11}stamina {:.0}", "", self.stamina), Style::default().fg(crate::theme::MUTE)));
         frame.render_widget(Paragraph::new(lines), r);
     }
 }
@@ -331,5 +331,94 @@ fn render_meter(frame: &mut Frame, r: Rect, c: &Chopping) {
         };
         let x = r.x + r.width.saturating_sub(hint.chars().count() as u16) / 2;
         buf.set_string(x, r.y + 2, hint, Style::default().fg(crate::theme::DIM));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::menus_test::{app, draw, dump};
+
+    /// Fells a tree through the app: wood and xp land once, the screen
+    /// closes itself.
+    #[test]
+    fn chop_app_fells_and_grants_once() {
+        let mut a = app();
+        let (w0, x0) = (a.player.wood, a.skills.woodcutting_xp);
+        let mut r = 3;
+        a.scene = Scene::Chopping(Box::new(Chopping::new(1, &mut r)));
+        let mut felled_at = None;
+        for i in 0..2000 {
+            let Scene::Chopping(c) = &mut a.scene else { break };
+            if c.granted.is_some() && felled_at.is_none() {
+                felled_at = Some(i);
+                assert!(a_wood(c) > 0);
+            }
+            if c.ready() {
+                let z = c.zone;
+                c.needle_force(z);
+                a.handle_chop_key(KeyCode::Char(' '));
+            }
+            a.tick_chop();
+        }
+        assert!(matches!(a.scene, Scene::Overworld));
+        assert!(a.player.wood > w0);
+        assert_eq!(a.skills.woodcutting_xp, x0 + 5);
+        assert_eq!(a.stats.trees_felled, 1);
+    }
+
+    fn a_wood(c: &Chopping) -> u32 {
+        c.granted.map_or(0, |g| g.0)
+    }
+
+    /// Esc mid-cut gives nothing.
+    #[test]
+    fn chop_leaving_early_gives_nothing() {
+        let mut a = app();
+        let w0 = a.player.wood;
+        let mut r = 3;
+        a.scene = Scene::Chopping(Box::new(Chopping::new(1, &mut r)));
+        a.handle_chop_key(KeyCode::Char(' '));
+        for _ in 0..20 {
+            a.tick_chop();
+        }
+        a.handle_chop_key(KeyCode::Esc);
+        assert!(matches!(a.scene, Scene::Overworld));
+        assert_eq!(a.player.wood, w0);
+    }
+
+    /// The popup as text, and its picture as a PNG, mid-swing.
+    /// `FISHCLI_CHOP_POPUP=/tmp/chop-popup.png cargo test --release chop_popup_still -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn chop_popup_still() {
+        let out = std::env::var("FISHCLI_CHOP_POPUP").unwrap_or("/tmp/fishcli-chop-popup.png".into());
+        let mut a = app();
+        let mut r = 5;
+        let mut c = Chopping::new(12, &mut r);
+        c.cut = c.work * 0.3;
+        let z = c.zone;
+        c.needle_force(z);
+        c.swing();
+        a.scene = Scene::Chopping(Box::new(c));
+        for _ in 0..7 {
+            a.tick_chop();
+        }
+        let _ = crate::kitty::take_panel();
+        let buf = draw(&mut a, 150, 46);
+        println!("{}", dump(&buf));
+        let p = crate::kitty::take_panel().expect("no panel requested");
+        let (cw, ch) = crate::kitty::cell_px();
+        let (w, h) = (p.cols as i32 * cw, p.rows as i32 * ch);
+        let mut px = vec![0u8; (w * h * 4) as usize];
+        let t0 = std::time::Instant::now();
+        (p.draw)(&mut px, w, h);
+        println!("panel {}x{} cells, {w}x{h} px, draw {:.1} ms", p.cols, p.rows, t0.elapsed().as_secs_f64() * 1000.0);
+        let f = std::fs::File::create(&out).unwrap();
+        let mut e = png::Encoder::new(std::io::BufWriter::new(f), w as u32, h as u32);
+        e.set_color(png::ColorType::Rgba);
+        e.set_depth(png::BitDepth::Eight);
+        e.write_header().unwrap().write_image_data(&px).unwrap();
+        println!("wrote {out}");
     }
 }
