@@ -326,7 +326,7 @@ fn build_base(w: i32, h: i32, seed: u32, gem: bool) -> Base {
                     let (wx, wy) = (x * ZB / Z0, y * ZB / Z0);
                     let strata = (wy * 1.3 + 0.8 * fbm(wx * 0.3, wy * 0.3, seed ^ 3, 3)).sin() * 0.5 + 0.5;
                     let g = fbm(wx * 0.9, wy * 0.9, seed ^ 0x45, 4);
-                    p.alb = mul(lerp([0.06, 0.06, 0.06], [0.09, 0.085, 0.08], strata), 0.6 + 0.8 * g);
+                    p.alb = mul(lerp([0.05, 0.055, 0.065], [0.08, 0.08, 0.085], strata), 0.6 + 0.8 * g);
                     p.h = 0.6 * g;
                 }
                 // Rock, with a soft silhouette.
@@ -439,7 +439,7 @@ fn extra(l: &Lights, p: V3, n: V3, m: &Mat) -> V3 {
         c = add(c, point(p, n, v, fp, fc, m, 0.9));
     }
     if let Some((gp, gc)) = l.glow {
-        c = add(c, point(p, n, v, gp, gc, m, 0.5));
+        c = add(c, point(p, n, v, gp, gc, m, 1.2));
     }
     c
 }
@@ -468,7 +468,7 @@ fn shade(l: &Lights, p: V3, n: V3, m: &Mat) -> V3 {
         c = add(c, point(p, n, v, fp, fc, m, 0.9));
     }
     if let Some((gp, gc)) = l.glow {
-        c = add(c, point(p, n, v, gp, gc, m, 0.5));
+        c = add(c, point(p, n, v, gp, gc, m, 1.2));
     }
     let r = dot(n, l.rim_d).max(0.0);
     c = add(c, mul(had(m.alb, l.rim_c), r));
@@ -489,6 +489,8 @@ struct Tgt<'a> {
     cx: f32,
     cy: f32,
     f: f32,
+    /// Light at the corners and blend (big, dull surfaces like the handle).
+    gouraud: bool,
 }
 
 impl Tgt<'_> {
@@ -514,6 +516,17 @@ impl Tgt<'_> {
         let y1 = s.iter().map(|v| v.1).fold(f32::MIN, f32::max).ceil().min(self.h as f32 - 1.0) as i32;
         let iz = [1.0 / p[0][2], 1.0 / p[1][2], 1.0 / p[2][2]];
         // A ghost is a smear: one colour for the whole triangle.
+        let vc = self.gouraud.then(|| {
+            let mut c = [[0.0; 3]; 3];
+            for k in 0..3 {
+                let mut nn = n[k];
+                if dot(nn, p[k]) > 0.0 {
+                    nn = mul(nn, -1.0);
+                }
+                c[k] = shade(l, p[k], nn, m);
+            }
+            c
+        });
         let ghost = (alpha < 1.0).then(|| {
             let cen = mul(add(add(p[0], p[1]), p[2]), 1.0 / 3.0);
             let mut nn = norm(add(add(n[0], n[1]), n[2]));
@@ -545,6 +558,11 @@ impl Tgt<'_> {
                     continue;
                 }
                 let (a, b, c) = (w0 * iz[0] * z, w1 * iz[1] * z, w2 * iz[2] * z);
+                if let Some(vc) = vc {
+                    self.col[i] = add(add(mul(vc[0], a), mul(vc[1], b)), mul(vc[2], c));
+                    self.z[i] = z;
+                    continue;
+                }
                 let pp = add(add(mul(p[0], a), mul(p[1], b)), mul(p[2], c));
                 let mut nn = norm(add(add(mul(n[0], a), mul(n[1], b)), mul(n[2], c)));
                 if flip && dot(nn, pp) > 0.0 {
@@ -769,8 +787,10 @@ fn draw_pick(tg: &mut Tgt, l: &Lights, tgt: V3, ang: f32, tier: u32, alpha: f32)
     let pts: Vec<V3> = stops.iter().map(|k| add(s, mul(u, len * k + 0.12 * (*k > 0.99) as u8 as f32))).collect();
     let rings: Vec<Vec<V3>> = pts.iter().zip(rad).map(|(p, r)| ring(*p, r)).collect();
     let cens: Vec<V3> = pts.iter().map(|p| tf(*p)).collect();
+    tg.gouraud = true;
     tg.loft(&rings[0..2], &cens[0..2], true, &leather, l, alpha);
     tg.loft(&rings[2..], &cens[2..], true, &wood, l, alpha);
+    tg.gouraud = false;
 
     // Head: a curved bar, spike forward, chisel back, diamond section.
     let metal = Mat { alb: head_metal(tier), spec: 1.4, shin: 48.0, metal: true, emit: [0.0; 3] };
@@ -821,11 +841,7 @@ fn draw_lump(tg: &mut Tgt, l: &Lights, at: V3, r: f32, spin: (V3, f32), seed: u3
             add(at, rot(mul(d, k), spin.0, spin.1))
         })
         .collect();
-    const F: [(usize, usize, usize); 20] = [
-        (0, 11, 5), (0, 5, 1), (0, 1, 7), (0, 7, 10), (0, 10, 11), (1, 5, 9), (5, 11, 4), (11, 10, 2), (10, 7, 6), (7, 1, 8),
-        (3, 9, 4), (3, 4, 2), (3, 2, 6), (3, 6, 8), (3, 8, 9), (4, 9, 5), (2, 4, 11), (6, 2, 10), (8, 6, 7), (9, 8, 1),
-    ];
-    for (a, b, c) in F {
+    for (a, b, c) in ICO_F {
         tg.flat([v[a], v[b], v[c]], m, l, 1.0);
     }
 }
@@ -850,26 +866,44 @@ fn draw_nugget(tg: &mut Tgt, l: &Lights, at: V3, r: f32, spin: f32, gem: bool, c
             tg.flat([bot, ring[j], ring[i]], &m, l, 1.0);
         }
     } else {
-        let m = Mat { alb: col, spec: 1.8, shin: 40.0, metal: true, emit: mul(col, 0.08) };
-        let (nu, nv) = (10, 7);
-        let mut rings = Vec::new();
-        let mut cens = Vec::new();
-        for j in 1..nv {
-            let th = j as f32 / nv as f32 * std::f32::consts::PI;
-            let ring: Vec<V3> = (0..nu)
-                .map(|i| {
-                    let ph = i as f32 / nu as f32 * std::f32::consts::TAU;
-                    let lump = 0.8 + 0.4 * hf(i as i32, j as i32, seed);
-                    let d = [th.sin() * ph.cos(), th.cos() * 0.85, th.sin() * ph.sin()];
-                    add(at, rot(mul(d, r * lump), ax, spin))
-                })
-                .collect();
-            rings.push(ring);
-            cens.push(add(at, rot([0.0, th.cos() * r * 0.85 * 0.4, 0.0], ax, spin)));
+        let m = Mat { alb: col, spec: 1.8, shin: 40.0, metal: true, emit: mul(col, 0.06) };
+        let lumpy = |d: V3| {
+            let k = 0.8 + 0.18 * (3.1 * d[0] + 1.7 * d[1] + seed as f32).sin() + 0.12 * (5.3 * d[1] - 2.9 * d[2]).sin();
+            add(at, rot(mul(d, r * k), ax, spin))
+        };
+        for t in icosphere() {
+            let p = [lumpy(t[0]), lumpy(t[1]), lumpy(t[2])];
+            let n = [rot(t[0], ax, spin), rot(t[1], ax, spin), rot(t[2], ax, spin)];
+            tg.tri(p, n, &m, l, 1.0);
         }
-        tg.loft(&rings, &cens, true, &m, l, 1.0);
     }
 }
+
+/// Unit sphere, icosahedron split once: 80 triangles.
+fn icosphere() -> &'static [[V3; 3]] {
+    static S: std::sync::OnceLock<Vec<[V3; 3]>> = std::sync::OnceLock::new();
+    S.get_or_init(|| {
+        let g = 1.618;
+        let v = [
+            [-1.0, g, 0.0], [1.0, g, 0.0], [-1.0, -g, 0.0], [1.0, -g, 0.0],
+            [0.0, -1.0, g], [0.0, 1.0, g], [0.0, -1.0, -g], [0.0, 1.0, -g],
+            [g, 0.0, -1.0], [g, 0.0, 1.0], [-g, 0.0, -1.0], [-g, 0.0, 1.0],
+        ]
+        .map(norm);
+        let mut out = Vec::new();
+        for (a, b, c) in ICO_F {
+            let (a, b, c) = (v[a], v[b], v[c]);
+            let (ab, bc, ca) = (norm(add(a, b)), norm(add(b, c)), norm(add(c, a)));
+            out.extend([[a, ab, ca], [b, bc, ab], [c, ca, bc], [ab, bc, ca]]);
+        }
+        out
+    })
+}
+
+const ICO_F: [(usize, usize, usize); 20] = [
+    (0, 11, 5), (0, 5, 1), (0, 1, 7), (0, 7, 10), (0, 10, 11), (1, 5, 9), (5, 11, 4), (11, 10, 2), (10, 7, 6), (7, 1, 8),
+    (3, 9, 4), (3, 4, 2), (3, 2, 6), (3, 6, 8), (3, 8, 9), (4, 9, 5), (2, 4, 11), (6, 2, 10), (8, 6, 7), (9, 8, 1),
+];
 
 /// Removed chunk cells in order, each with the tick it broke away.
 fn broken(b: &Base, blows: &[Blow]) -> Vec<(u16, f32, f32, u32)> {
@@ -1000,7 +1034,7 @@ pub fn draw(sc: &Scene, w: i32, h: i32, out: &mut [u8]) {
         let bob = 0.06 * (t * 0.3).sin() * k;
         add(lerp(from, hover, k), [0.0, arc + bob, 0.0])
     });
-    let lights = Lights { flash, glow: nug_at.map(|p| (p, mul(add(ore, [0.2; 3]), 2.5))), ..lights_at(flick) };
+    let lights = Lights { flash, glow: nug_at.map(|p| (p, mul(add(ore, [0.2; 3]), 0.8))), ..lights_at(flick) };
 
     // Damage: broken chunks and crack strokes.
     let br = broken(&b, &sc.blows);
@@ -1054,7 +1088,7 @@ pub fn draw(sc: &Scene, w: i32, h: i32, out: &mut [u8]) {
                     if g {
                         // A pit, its walls sloping over the cell's edge.
                         let wall = if g2 { 1.0 } else { smooth(0.0, 0.12, p.edge) };
-                        hh -= 0.55 * wall;
+                        hh -= 0.85 * wall;
                         wv += 0.9 * wall;
                     }
                     let thr = wv * (0.25 + 0.9 * p.nug);
@@ -1125,7 +1159,7 @@ pub fn draw(sc: &Scene, w: i32, h: i32, out: &mut [u8]) {
                         let mut alb = p.alb;
                         if g {
                             // Fresh break: paler, warmer stone.
-                            alb = had(add(alb, [0.05, 0.04, 0.03]), [1.25, 1.15, 1.05]);
+                            alb = had(add(alb, [0.08, 0.065, 0.05]), [1.3, 1.2, 1.1]);
                         }
                         // Quartz matrix round the vein.
                         let mx = smooth(1.9 * wm, 1.2 * wm, p.dv) * (1.0 - k);
@@ -1169,7 +1203,7 @@ pub fn draw(sc: &Scene, w: i32, h: i32, out: &mut [u8]) {
         });
 
     lap(&mut t0, "pass2", &mut prof);
-    let mut tg = Tgt { w, h, col: &mut col, z: &mut zb, cx, cy, f };
+    let mut tg = Tgt { w, h, col: &mut col, z: &mut zb, cx, cy, f, gouraud: false };
 
     // Rubble: chunks breaking away, then lying on the floor.
     let rock = Mat { alb: [0.2, 0.175, 0.15], spec: 0.2, shin: 10.0, metal: false, emit: [0.0; 3] };
@@ -1245,12 +1279,12 @@ pub fn draw(sc: &Scene, w: i32, h: i32, out: &mut [u8]) {
         let spin = t * 0.22;
         let gl = smooth(0.0, 10.0, d);
         let (sx, sy) = tg.proj(p);
-        tg.glow(sx, sy, h as f32 * 0.16 * gl, mul(add(ore, [0.15; 3]), 0.35 * gl));
+        tg.glow(sx, sy, h as f32 * 0.09 * gl, mul(add(ore, [0.15; 3]), 0.3 * gl));
         // Rays turning slowly behind it.
         for r in 0..10 {
             let a = r as f32 / 10.0 * std::f32::consts::TAU + t * 0.03;
-            let len = h as f32 * (0.18 + 0.08 * hf(r, 1, sc.seed)) * gl;
-            tg.line((sx, sy), (sx + a.cos() * len, sy + a.sin() * len), h as f32 * 0.012, mul(add(ore, [0.2; 3]), 0.35 * gl), [0.0; 3]);
+            let len = h as f32 * (0.12 + 0.07 * hf(r, 1, sc.seed)) * gl;
+            tg.line((sx, sy), (sx + a.cos() * len, sy + a.sin() * len), h as f32 * 0.006, mul(add(ore, [0.2; 3]), 0.25 * gl), [0.0; 3]);
         }
         draw_nugget(&mut tg, &lights, p, 0.42, spin, gem, ore, sc.seed);
         if sc.bonus_ore {

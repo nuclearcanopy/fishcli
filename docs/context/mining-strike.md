@@ -24,3 +24,13 @@
 ## Checks
 - `cargo test mine`: rules, payout, resting vein refuses, side panel text, art smoke test.
 - Still: `FISHCLI_MINE_STILL=/tmp/m.png FISHCLI_MINE_AT=mid|idle|impact|cracked|pop FISHCLI_MINE_ORE=gold cargo test mining_still -- --ignored --nocapture` (prints frame cost).
+
+## Cost (measured)
+- Method: `mining_still` in a release test build (LTO off, 16 CGUs), 150x49 terminal at 10x21 px
+  cells, panel 750x672 px; best of 20 draws with rayon and best of 5 on a 1-thread pool; phase times
+  in `mine_action_art::PROF`. Host was 8 cores at load average ~30 (parallel agent builds), so
+  these are upper bounds: ~65-160 ms per frame, ~70-150 ms on one thread; the trivial tonemap pass
+  alone read 17-85 ms. Not measured on an idle machine.
+- The static base (relief, steady light) is rebuilt per vein seed: 0.5-1 s on that loaded host.
+- Cheap paths: steady-lit pixels reuse `Base::lit` times flicker; the handle is Gouraud; ghosts
+  are flat. Main per-frame costs: pass 2 (damaged/ore pixels), tonemap, the pick near the camera.
