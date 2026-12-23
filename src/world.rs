@@ -2223,6 +2223,32 @@ pub(crate) fn lake_in_rect(x0: i32, y0: i32, x1: i32, y1: i32, seed: u32) -> Opt
     best
 }
 
+/// What water stands at a tile, for the road audits: 0 none, 1 river,
+/// 2 lake, 3 small (a puddle, a pond, a marsh pool or an oxbow), 4 a
+/// lake village's own water, 5 the sea.
+#[cfg(test)]
+pub(crate) fn water_kind_at(x: i32, y: i32, seed: u32) -> u8 {
+    if y >= 6 {
+        return 5;
+    }
+    let ht = hydro_at(x, y, seed);
+    if ht.river() {
+        return 1;
+    }
+    if ht.still() {
+        return 3;
+    }
+    let (mut all, mut big) = (CellWaterInfo::default(), CellWaterInfo::default());
+    natural_lake_info(x, y, seed, 0, &mut all);
+    natural_lake_info(x, y, seed, 11, &mut big);
+    match (big.in_water, all.in_water, compute_lake_info(x, y, seed).in_water) {
+        (true, _, _) => 2,
+        (false, true, _) => 3,
+        (false, false, true) => 4,
+        _ => 0,
+    }
+}
+
 /// Standing water of a lake, a pond or a settlement's own, rivers aside.
 pub(crate) fn lake_at(x: i32, y: i32, seed: u32) -> bool {
     compute_lake_info(x, y, seed).in_water
@@ -2352,24 +2378,37 @@ fn natural_lake_info(x: i32, y: i32, seed: u32, min_r: i32, info: &mut CellWater
         for dcx in -3..=3 {
             let ccx = cx + dcx;
             let ccy = cy + dcy;
-            let Some(Lake { ax, ay, rx, ry, kind, h }) = lake_roll(ccx, ccy, seed) else {
+            let Some(l) = lake_roll(ccx, ccy, seed) else {
                 continue;
             };
-            if rx < min_r {
+            if l.rx < min_r {
                 continue;
             }
             // Far cells can't reach this candidate · skip the heavy math.
             // Doubling the radius gives a safe bound that still rules out
             // most non-overlapping candidates.
-            if (x - ax).abs() > rx * 2 || (y - ay).abs() > ry * 2 {
+            if (x - l.ax).abs() > l.rx * 2 || (y - l.ay).abs() > l.ry * 2 {
                 continue;
             }
-            if lake_hits_home(ax, ay, rx, ry) {
+            if !lake_stands(&l, seed) {
                 continue;
             }
-            if kind == LakeKind::Puddle && puddle_settled(&Lake { ax, ay, rx, ry, kind, h }, seed) {
-                continue;
-            }
+            lake_tile(&l, x, y, info);
+        }
+    }
+}
+
+/// Whether a rolled lake is let stand: not on the home village, and no
+/// puddle inside a settlement.
+fn lake_stands(l: &Lake, seed: u32) -> bool {
+    !lake_hits_home(l.ax, l.ay, l.rx, l.ry) && !(l.kind == LakeKind::Puddle && puddle_settled(l, seed))
+}
+
+/// What one lake makes of a tile, for `natural_lake_info`.
+fn lake_tile(l: &Lake, x: i32, y: i32, info: &mut CellWaterInfo) {
+    let Lake { ax, ay, rx, ry, kind, h } = *l;
+    {
+        {
             // Lobed shape: main ellipse plus two satellite ellipses at
             // small offsets so shorelines bulge and indent instead of
             // tracing a clean oval. The Sea variant adds a value-noise
@@ -2449,6 +2488,84 @@ fn natural_lake_info(x: i32, y: i32, seed: u32, min_r: i32, info: &mut CellWater
                 info.in_ring = true;
             }
         }
+    }
+}
+
+/// `cached_water_body_at` over a box, for the road router: the lakes
+/// that can reach the box are rolled once rather than for every tile.
+/// Answers exactly as `cached_water_body_at` does.
+pub(crate) struct WaterProbe {
+    seed: u32,
+    /// The lakes `natural_lake_info` would weigh anywhere in the box, with
+    /// their cells, in its own order.
+    lakes: Vec<(i32, i32, Lake)>,
+    /// Lake villages near: round them the forced water is asked tile by
+    /// tile.
+    floats: Vec<(i32, i32)>,
+}
+
+impl WaterProbe {
+    #[cfg(test)]
+    pub(crate) fn new(x0: i32, y0: i32, x1: i32, y1: i32, seed: u32) -> WaterProbe {
+        Self::with_floats(x0, y0, x1, y1, seed, None)
+    }
+
+    /// `floats`, when the caller already has them, is every lake village
+    /// anchored within `2 * FLOATING_R` of the box (more do no harm).
+    pub(crate) fn with_floats(x0: i32, y0: i32, x1: i32, y1: i32, seed: u32, floats: Option<Vec<(i32, i32)>>) -> WaterProbe {
+        let mut lakes = Vec::new();
+        for ccy in y0.div_euclid(WATER_CELL_H) - 3..=y1.div_euclid(WATER_CELL_H) + 3 {
+            for ccx in x0.div_euclid(WATER_CELL_W) - 3..=x1.div_euclid(WATER_CELL_W) + 3 {
+                if let Some(l) = lake_roll(ccx, ccy, seed) {
+                    if lake_stands(&l, seed) {
+                        lakes.push((ccx, ccy, l));
+                    }
+                }
+            }
+        }
+        // The forced water reaches FLOATING_R and a little noise past it.
+        let r = FLOATING_R * 2;
+        if let Some(floats) = floats {
+            return WaterProbe { seed, lakes, floats };
+        }
+        let mut floats = Vec::new();
+        for ccy in (y0 - r).div_euclid(PV_CELL)..=(y1 + r).div_euclid(PV_CELL) {
+            for ccx in (x0 - r).div_euclid(PV_CELL)..=(x1 + r).div_euclid(PV_CELL) {
+                if let Some(v) = village_in_cell(ccx, ccy, seed) {
+                    if v.kind == VillageKind::Floating && v.ax >= x0 - r && v.ax <= x1 + r && v.ay >= y0 - r && v.ay <= y1 + r {
+                        floats.push((v.ax, v.ay));
+                    }
+                }
+            }
+        }
+        WaterProbe { seed, lakes, floats }
+    }
+
+    pub(crate) fn wet(&self, x: i32, y: i32) -> bool {
+        let r = FLOATING_R * 2;
+        if self.floats.iter().any(|&(ax, ay)| (x - ax).abs() <= r && (y - ay).abs() <= r) {
+            return cached_water_body_at(x, y, self.seed);
+        }
+        let mut info = CellWaterInfo::default();
+        if !in_village_zone(x, y) && y < 5 {
+            let (cx, cy) = (x.div_euclid(WATER_CELL_W), y.div_euclid(WATER_CELL_H));
+            for (ccx, ccy, l) in &self.lakes {
+                if (ccx - cx).abs() > 3 || (ccy - cy).abs() > 3 {
+                    continue;
+                }
+                if (x - l.ax).abs() > l.rx * 2 || (y - l.ay).abs() > l.ry * 2 {
+                    continue;
+                }
+                lake_tile(l, x, y, &mut info);
+            }
+        }
+        info.in_water || hydro_at(x, y, self.seed).water()
+    }
+
+    /// Whether a probe for this box falls back on asking tile by tile.
+    #[cfg(test)]
+    pub(crate) fn is_slow(&self) -> bool {
+        !self.floats.is_empty()
     }
 }
 
