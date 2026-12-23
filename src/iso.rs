@@ -40,6 +40,7 @@ mod furnish;
 mod inside;
 mod pick;
 mod shell;
+mod shore;
 pub use camp::screen_at;
 #[cfg(test)]
 pub(crate) use camp::lens as camp_lens;
@@ -258,6 +259,8 @@ struct TileWin {
     fet: Vec<f32>,
     vbase: Vec<VBase>,
     sbase: Vec<SBase>,
+    /// Where the waterline runs and how the land meets it: see `shore`.
+    shore: shore::Field,
 }
 
 /// The static half of a scatter spot, kept with the tile window and
@@ -296,6 +299,13 @@ struct VBase {
     col: [f32; 3],
     wet: f32,
     land: f32,
+    /// The shore field here, the land's height and the water's bed.
+    sd: f32,
+    hl: f32,
+    hl0: f32,
+    hw: f32,
+    /// How much swell the water here carries.
+    swell: f32,
 }
 
 thread_local! {
@@ -1511,9 +1521,14 @@ impl Prim {
 struct Vert {
     pos: (f32, f32, f32),
     col: [f32; 3],
-    wet: f32,
     /// False when the point cannot land on screen and was never sampled.
     ok: bool,
+    /// Signed distance to the waterline, and the land's and the water's
+    /// height here: a facet the line crosses is cut between the two.
+    sd: f32,
+    hl: f32,
+    hl0: f32,
+    hw: f32,
 }
 
 /// A build buffer with the same surface as `Target`, so the geometry code
@@ -1758,20 +1773,6 @@ fn fbm(x: f32, y: f32, s: u32, oct: u32) -> f32 {
         f *= 2.03;
     }
     sum / n
-}
-
-/// Quantise a height into terraces: flat steps joined by steep risers.
-/// A plain smooth blend from land down to water gives a beach ramp; this
-/// gives a cliff with a lip, which is what makes a coastline read as rock
-/// rather than as a gradient.
-#[inline]
-fn terrace(h: f32, step: f32) -> f32 {
-    if step <= 0.0 {
-        return h;
-    }
-    let v = h / step;
-    let f = v.floor();
-    (f + smoothab(0.45, 0.9, v - f)) * step
 }
 
 #[inline]
@@ -9155,7 +9156,9 @@ pub const DECK_RISE: f32 = 0.62;
 fn walk_h(world: &World, x: i32, y: i32) -> f32 {
     let t = world.get_cached(x, y);
     if !matches!(t, Tile::Dock) {
-        return tile_h(t, x, y);
+        // shore hook: a tile on a graded shore stands lower than its own
+        // height, as the ground mesh draws it.
+        return shore::walk_ground(world, x, y, tile_h(t, x, y));
     }
     let h = if world.dim == Dimension::Surface {
         crate::world::hydro_at(x, y, world.seed)
@@ -10226,6 +10229,7 @@ pub fn render_into(
         fet: ref mut wfet,
         vbase: ref mut wvbase,
         sbase: ref mut wsbase,
+        shore: ref mut wshore,
         ..
     } = win;
     if fresh {
@@ -10384,21 +10388,23 @@ pub fn render_into(
                 dist[k] = d.min(DMAX);
             }
         }
-        // Bilinear read of that field at an arbitrary local point.
         *wdist = dist;
+        // shore hook: the smoothed waterline and the shape of the land
+        // down to it.
+        // A river carried on through a lake is lake water as far as its
+        // banks go.
+        let running = |k: usize| {
+            let (wx, wy) = (player.0 - radius + (k % span) as i32, player.1 - radius + (k / span) as i32);
+            flow[k].river() && !crate::world::lake_at(wx, wy, world.seed)
+        };
+        wshore.build(span, player, hgt, tiles, running, col);
     }
     let dist: &[f32] = wdist;
-    let shore = |fx: f32, fz: f32| -> f32 {
-        let gx = fx - 0.5;
-        let gz = fz - 0.5;
-        let i0 = gx.floor() as i32;
-        let j0 = gz.floor() as i32;
-        let u = gx - i0 as f32;
-        let v = gz - j0 as f32;
-        let g = |di: i32, dj: i32| dist[at(i0 + di, j0 + dj)];
-        let l = |a: f32, b: f32, t: f32| a + (b - a) * t;
-        l(l(g(0, 0), g(1, 0), u), l(g(0, 1), g(1, 1), u), v)
-    };
+    let field: &shore::Field = wshore;
+    // Distance offshore at a local point, measured from the smoothed
+    // waterline. Offset by the half tile the old tile-centre measure
+    // carried, so the surf zone keeps its tuning.
+    let shore = |fx: f32, fz: f32| -> f32 { (field.at(fx, fz).sd + 0.5).clamp(0.0, DMAX) };
 
     // How exposed each tile is to the swell, from the gradient of the
     // distance field: it points away from land, so dotting it with the
@@ -10821,168 +10827,78 @@ pub fn render_into(
     // them crisp while the terrain stays soft.
     let smooth = |x: f32| x * x * (3.0 - 2.0 * x);
 
-    // How much of a point is water, from the four tile corners around it.
-    // The same blend `sample` does inline, split out so the mesh snap can
-    // ask where the shore is without paying for a whole field sample.
-    let wetmix = |fx: f32, fz: f32| -> f32 {
-        let (gx, gz) = (fx - 0.5, fz - 0.5);
-        let (i0, j0) = (gx.floor() as i32, gz.floor() as i32);
-        let (u, v) = (smooth(gx - i0 as f32), smooth(gz - j0 as f32));
-        let g = |di: i32, dj: i32| {
-            if hgt[at(i0 + di, j0 + dj)] < 0.2 {
-                1.0
-            } else {
-                0.0
-            }
-        };
-        let l = |a: f32, b: f32, t: f32| a + (b - a) * t;
-        l(l(g(0, 0), g(1, 0), u), l(g(0, 1), g(1, 1), u), v)
-    };
-
-    /// Value of the shoreline field at the waterline itself.
-    const WLINE: f32 = 0.48;
-
-    // Where the waterline is, as a field: the tile-blended wetness
-    // perturbed by noise so the coast is ragged rather than a diamond
-    // border. Water above `WLINE`, land below it.
-    //
-    // Split out of `sample` because the height field and the lattice snap
-    // in the mesh have to read the *same* line to the last digit. Snap the
-    // lattice onto one waterline and cut the bank at another and the bank
-    // comes out doubled: a step at the lattice and a second one half a
-    // tile away.
-    //
-    // World coordinates, not local ones. `fx`/`fz` are measured from the
-    // player's own tile, so seeding the coastline noise with them anchored
-    // the whole ragged cliff edge to the camera: walk south and the
-    // waterline walked south with you. Anything that decides what the
-    // world *is* has to be keyed on where it is in the world.
-    let edge_at = |fx: f32, fz: f32, wet: f32| -> f32 {
-        let wxf = player.0 as f32 + fx;
-        let wzf = player.1 as f32 + fz;
-        wet + (fbm(wxf * 0.85, wzf * 0.85, 0x9A1, 3) - 0.5) * 0.70
-            + (fbm(wxf * 2.7, wzf * 2.7, 0x9A2, 2) - 0.5) * 0.26
-    };
-
-    // Bilinear sample of the tile field at an arbitrary world point.
+    // Bilinear sample of the tile field at an arbitrary local point.
     // Tile (i,j) is centred at (i+0.5, j+0.5).
-    // Returns height, colour, grassiness, stoniness and wetness. Wetness
-    // is the blended "how much of this point is sea" fraction: 1 offshore,
-    // 0 inland, and the band in between is exactly the surf zone, which is
-    // what the foam rides on.
-    let sample = |fx: f32, fz: f32| -> (f32, [f32; 3], f32, f32, f32) {
+    //
+    // Which side of the water a point is on is the shore field's answer,
+    // not the tiles': the field's waterline curves through tiles where
+    // the tile edges would make a staircase (see `shore`). Colour and
+    // height blend only among the corners on the point's own side, since
+    // averaging across the line washed blue up the bank and sand out into
+    // the water. The land's height is then graded down to the water, or
+    // kept to the line for a cut bank, by the same field.
+    let sample_at = |fx: f32, fz: f32| -> shore::Samp {
         let gx = fx - 0.5;
         let gz = fz - 0.5;
         let i0 = gx.floor() as i32;
         let j0 = gz.floor() as i32;
         let u = smooth(gx - i0 as f32);
         let v = smooth(gz - j0 as f32);
-        let g = |di: i32, dj: i32| -> (f32, [f32; 3], f32, f32) {
+        let p = field.at(fx, fz);
+        let dom = p.sd > 0.0;
+        let (mut c, mut tot) = ([0.0f32; 3], 0.0f32);
+        let (mut hb, mut tb) = (0.0f32, 0.0f32);
+        let (mut hw, mut tw) = (0.0f32, 0.0f32);
+        let (mut gra, mut st) = (0.0f32, 0.0f32);
+        for (di, dj, w) in [(0, 0, (1.0 - u) * (1.0 - v)), (1, 0, u * (1.0 - v)), (0, 1, (1.0 - u) * v), (1, 1, u * v)] {
             let k = at(i0 + di, j0 + dj);
-            let sf = surf[k];
-            (
-                hgt[k],
-                col[k],
-                // grassiness, stoniness: used to drive scatter density
-                if matches!(sf, Surf::Grass) { 1.0 } else { 0.0 },
-                if matches!(sf, Surf::Cobble | Surf::Stone) {
-                    1.0
-                } else {
-                    0.0
-                },
-            )
-        };
-        let (h00, c00, a00, s00) = g(0, 0);
-        let (h10, c10, a10, s10) = g(1, 0);
-        let (h01, c01, a01, s01) = g(0, 1);
-        let (h11, c11, a11, s11) = g(1, 1);
-        let lerp = |a: f32, b: f32, t: f32| a + (b - a) * t;
-        let bl = |a: f32, b: f32, c: f32, d: f32| lerp(lerp(a, b, u), lerp(c, d, u), v);
-        // Colour blends only among corners on the same side of the
-        // waterline. Averaging across it washed blue up the bank and
-        // sand out into the sea; the shore has to be a hard edge.
-        let w00 = (1.0 - u) * (1.0 - v);
-        let w10 = u * (1.0 - v);
-        let w01 = (1.0 - u) * v;
-        let w11 = u * v;
-        let wetf = |h: f32| if h < 0.2 { 1.0f32 } else { 0.0 };
-        let dom = if wetf(h00) * w00 + wetf(h10) * w10 + wetf(h01) * w01 + wetf(h11) * w11 > 0.5 {
-            1.0
-        } else {
-            0.0
-        };
-        let mut c = [0.0f32; 3];
-        let mut tot = 0.0f32;
-        for (cc2, ww, hh2) in [
-            (c00, w00, h00),
-            (c10, w10, h10),
-            (c01, w01, h01),
-            (c11, w11, h11),
-        ] {
-            if wetf(hh2) != dom {
-                continue;
+            let h = hgt[k];
+            let wet = h < 0.2;
+            // grassiness, stoniness: used to drive scatter density
+            gra += w * if matches!(surf[k], Surf::Grass) { 1.0 } else { 0.0 };
+            st += w * if matches!(surf[k], Surf::Cobble | Surf::Stone) { 1.0 } else { 0.0 };
+            if wet {
+                hw += h * w;
+                tw += w;
+            } else {
+                hb += h * w;
+                tb += w;
             }
-            tot += ww;
-            for k in 0..3 {
-                c[k] += cc2[k] * ww;
+            if wet == dom {
+                tot += w;
+                for q in 0..3 {
+                    c[q] += col[k][q] * w;
+                }
             }
         }
         if tot > 1e-4 {
-            for k in 0..3 {
-                c[k] /= tot;
+            for q in 0..3 {
+                c[q] /= tot;
             }
         } else {
-            for k in 0..3 {
-                c[k] = bl(c00[k], c10[k], c01[k], c11[k]);
-            }
+            let (lc, wc) = field.cols(fx, fz);
+            c = if dom { wc } else { lc };
         }
-        // Shoreline. Bilinear blending land into water gives a smooth
-        // beach ramp everywhere; the coast should be rock. The land
-        // fraction is perturbed by noise so the boundary is ragged, then
-        // pushed through a hard step so the drop happens over a fraction
-        // of a tile - a cliff with a lip rather than a gradient.
-        let wet00 = if h00 < 0.2 { 1.0 } else { 0.0 };
-        let wet10 = if h10 < 0.2 { 1.0 } else { 0.0 };
-        let wet01 = if h01 < 0.2 { 1.0 } else { 0.0 };
-        let wet11 = if h11 < 0.2 { 1.0 } else { 0.0 };
-        let wet = bl(wet00, wet10, wet01, wet11);
-        let hh = bl(h00, h10, h01, h11);
-        let hh = if wet > 0.001 && wet < 0.999 {
-            let wxf = player.0 as f32 + fx;
-            let wzf = player.1 as f32 + fz;
-            let edge = edge_at(fx, fz, wet);
-            // What shape the bank takes depends on whether anything ever
-            // breaks on it.
-            //
-            // Surf grades a shore: it works material up and down the slope
-            // until the coast is a ramp of sand or a stepped shelf of
-            // rock, and that profile is what the exposed coast gets.
-            // Sheltered water has no surf to do any of it, so its bank is
-            // still whatever the ground was when the water filled it -
-            // full height right up to the lip, then a clean drop to the
-            // surface. That squared-off basin is what a lake actually
-            // reads as, and the lattice snap in the mesh below is what
-            // lets the mesh draw it instead of a ramp.
-            let open = fetch(fx, fz, 0.0);
-            // Half-width of the drop, in units of `edge`. The field's
-            // gradient runs around two per tile, so the sheltered figure
-            // is a couple of hundredths of a tile across: a wall.
-            let half = 0.025 + 0.115 * open;
-            let k = smoothab(WLINE + half, WLINE - half, edge);
-            let land_h = h00.max(h10).max(h01).max(h11);
-            let sea_h = h00.min(h10).min(h01).min(h11);
-            // Bank height wanders along an exposed shore, so the coast is
-            // not a uniform wall: some stretches are low shelves, others
-            // cliff. A still bank has no such profile, because nothing
-            // cut it down: it is the ground, at its own height, with the
-            // water standing against it. Terracing goes the same way, for
-            // the same reason.
-            let bank = 1.0 - open * (0.45 - 0.75 * fbm(wxf * 0.17, wzf * 0.17, 0x9A3, 2));
-            sea_h + terrace((land_h - sea_h) * k * bank, 0.22 * open)
-        } else {
-            hh
-        };
-        (hh, c, bl(a00, a10, a01, a11), bl(s00, s10, s01, s11), wet)
+        let base = if tb > 1e-4 { hb / tb } else { p.base };
+        let hw = if tw > 1e-4 { hw / tw } else { p.lvl };
+        let hl = shore::land_h(&p, base);
+        shore::Samp {
+            h: if dom { hw } else { hl },
+            hl,
+            hl0: shore::land_h(&shore::Pt { sd: 0.0, ..p }, base),
+            hw,
+            c,
+            gra: gra * (1.0 - shore::beachy(&p)),
+            st,
+            wet: if dom { shore::swell(&p) } else { 0.0 },
+            p,
+        }
+    };
+    // The same, as the tuple most callers want: height, colour,
+    // grassiness, stoniness and how much of the swell the point takes.
+    let sample = |fx: f32, fz: f32| -> (f32, [f32; 3], f32, f32, f32) {
+        let s = sample_at(fx, fz);
+        (s.h, s.c, s.gra, s.st, s.wet)
     };
 
     // ---- the wave ------------------------------------------------------
@@ -11234,13 +11150,15 @@ pub fn render_into(
     // scattered gravel read as heaps.
     // The land's part of `relief` is static, so it is split out for the
     // callers that keep it between frames.
-    let land_at = |lx: f32, lz: f32| -> f32 {
+    let land_raw = |lx: f32, lz: f32| -> f32 {
         let wxf = player.0 as f32 + lx;
         let wzf = player.1 as f32 + lz;
         ((wxf * 0.37).sin() * (wzf * 0.31).cos()) * 0.26
             + ((wxf * 1.10).sin() * (wzf * 0.90).cos()) * 0.075
             + (r01((wxf * 4.0) as i32, (wzf * 4.0) as i32, 0x7731) - 0.5) * 0.05
     };
+    // Smoothed away down a beach, so it reaches the water level.
+    let land_at = |lx: f32, lz: f32| -> f32 { land_raw(lx, lz) * shore::fade(&field.at(lx, lz)) };
     let relief_on = |lx: f32, lz: f32, wet: f32, land: f32| -> f32 {
         let wxf = player.0 as f32 + lx;
         let wzf = player.1 as f32 + lz;
@@ -11375,114 +11293,13 @@ pub fn render_into(
                 let i = ii as i32 - gr * SUB;
                 if vb.state == 0 {
                     let (wi, wj) = (player.0 * SUB + i, player.1 * SUB + j);
-                    let mut jx = (hf(wi, wj, 0x5E1) - 0.5) * gstep * 0.55;
-                    let mut jz = (hf(wi, wj, 0x5E2) - 0.5) * gstep * 0.55;
+                    let jx = (hf(wi, wj, 0x5E1) - 0.5) * gstep * 0.55;
+                    let jz = (hf(wi, wj, 0x5E2) - 0.5) * gstep * 0.55;
                     let (bx, bz) = (i as f32 * gstep, j as f32 * gstep);
 
-                    // Snap the lattice onto the waterline.
-                    //
-                    // The bank the height field describes is a step a few
-                    // hundredths of a tile wide and the lattice is half a tile
-                    // coarse, so left alone the only thing that can carry that
-                    // step is a single facet spanning one vertex on the bank and
-                    // one in the water. That comes out as a 45 degree ramp,
-                    // whatever the field says, and a 45 degree ramp a tile wide is
-                    // exactly the shore "smoothed into the land". The mesh simply
-                    // cannot represent a cliff at its own resolution.
-                    //
-                    // So move the resolution to where the cliff is. Pulling the
-                    // two vertices either side of the waterline onto it leaves
-                    // them a hair apart in plan with the whole bank height between
-                    // them, and the quad they share becomes a vertical ribbon: the
-                    // `|_|` the water actually sits in.
-                    //
-                    // Watertight, because a vertex is shared - moving it moves it
-                    // for every facet that uses it, exactly like the jitter above.
-                    // Fold-proof for the reason spelled out below: a vertex only
-                    // ever walks toward a point that lies on one of its own
-                    // lattice edges, so it cannot reach, let alone pass, the
-                    // neighbour at the far end of that edge.
-                    //
-                    // This is a narrow fix for the waterline only. The same
-                    // mechanism would sharpen any discontinuity the tile field
-                    // has, a wall footing or a boulder as much as a lake bank, but
-                    // those are somebody else's tiles.
-                    let mut sx = 0.0f32;
-                    let mut sz = 0.0f32;
-                    // Within reach of a coast? Asked of the tiles rather than of
-                    // the blended wetness, because the blend is only fractional
-                    // inside the one tile the waterline crosses, and the vertex
-                    // that most needs pulling is the one a lattice step *outside*
-                    // that tile - it is the far end of the ramp. Gating on the
-                    // blend left it where it was and the ramp survived.
-                    let near_shore = {
-                        let (ci, cj) = ((bx - 0.5).round() as i32, (bz - 0.5).round() as i32);
-                        let (mut w, mut d) = (false, false);
-                        for dj in -1..=1 {
-                            for di in -1..=1 {
-                                if hgt[at(ci + di, cj + dj)] < 0.2 {
-                                    w = true;
-                                } else {
-                                    d = true;
-                                }
-                            }
-                        }
-                        w && d
-                    };
-                    if near_shore {
-                        // Where does the waterline cross the lattice edges that
-                        // leave this vertex?
-                        //
-                        // Asked in exactly those terms, and not as "which way is
-                        // the line and how far", because `edge` is a value field
-                        // and not a distance: its slope is whatever the coastline
-                        // noise happens to be doing locally, so a gradient read
-                        // more than a few hundredths of a tile from the line
-                        // points nowhere useful and the distance it implies is
-                        // nonsense. The lattice edge is the thing that matters
-                        // anyway, because the step is drawn by the facet between
-                        // two vertices.
-                        //
-                        // Both ends of a crossed edge solve the same linear
-                        // crossing and both walk to it, so they meet, and the
-                        // facet between them collapses into the wall. They also
-                        // cannot pass each other doing it, however far they walk,
-                        // because the point they are walking to lies between
-                        // them: that is what makes this safe to run at full
-                        // lattice step where a gradient could not be.
-                        let se = edge_at(bx, bz, wetmix(bx, bz)) - WLINE;
-                        let mut best = f32::MAX;
-                        let mut dir = (0.0f32, 0.0f32);
-                        for (ax, az) in [(1.0f32, 0.0f32), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)] {
-                            let (nx, nz) = (bx + ax * gstep, bz + az * gstep);
-                            let ne = edge_at(nx, nz, wetmix(nx, nz)) - WLINE;
-                            if (ne >= 0.0) == (se >= 0.0) {
-                                continue;
-                            }
-                            let t = (se / (se - ne)).clamp(0.0, 1.0) * gstep;
-                            if t < best {
-                                best = t;
-                                dir = (ax, az);
-                            }
-                        }
-                        if best < f32::MAX {
-                            // Stop a hair short of the line rather than on it. A
-                            // vertex sitting exactly on the waterline has an
-                            // ambiguous height, because the field is mid-step
-                            // there, and a pair of them would average the bank
-                            // away instead of standing it up. Two of these back to
-                            // back is the width of the wall.
-                            let travel = (best - 0.035).clamp(0.0, gstep * 0.98);
-                            sx = dir.0 * travel;
-                            sz = dir.1 * travel;
-                            // Jitter off entirely on a snapped vertex rather than
-                            // scaled down: the no-crossing proof above says
-                            // nothing about a random offset on top, and the
-                            // waterline is ragged enough without it.
-                            jx = 0.0;
-                            jz = 0.0;
-                        }
-                    }
+                    // No snapping onto the waterline: the facets it crosses
+                    // are cut along it instead (see `shore::cut`).
+                    let (sx, sz) = (0.0f32, 0.0f32);
                     vb.fx = bx + jx + sx;
                     vb.fz = bz + jz + sz;
                     vb.state = 1;
@@ -11493,17 +11310,35 @@ pub fn render_into(
                     continue;
                 }
                 if vb.state == 1 {
-                    let (h, c, gra, _st, wet) = sample(fx, fz);
-                    let c = tundra_tint(fx, fz, c, gra);
-                    (vb.h, vb.col, vb.wet, vb.land) = (h, c, wet, land_at(fx, fz));
+                    let s = sample_at(fx, fz);
+                    let c = tundra_tint(fx, fz, s.c, s.gra);
+                    // shore hook: the strand above a graded shore and the
+                    // shallows below it.
+                    let c = if s.p.sd > 0.0 {
+                        shore::shallows(c, &s.p)
+                    } else if s.p.sd > -4.5 {
+                        shore::strand(c, &s.p, bfx(player.0 as f32 + fx, player.1 as f32 + fz).cold)
+                    } else {
+                        c
+                    };
+                    let raw = land_raw(fx, fz);
+                    (vb.h, vb.col, vb.wet, vb.land) = (s.h, c, s.wet, raw * shore::fade(&s.p));
+                    (vb.sd, vb.hl, vb.hw, vb.swell) = (s.p.sd, s.hl, s.hw, shore::swell(&s.p));
+                    vb.hl0 = s.hl0 + raw * shore::fade(&shore::Pt { sd: 0.0, ..s.p });
                     vb.state = 2;
                 }
-                let hh = vb.h + relief_on(fx, fz, vb.wet, vb.land);
+                // Land and water heights both, near the line, so a facet it
+                // crosses can be cut between them.
+                let hl = vb.hl + vb.land;
+                let hw = if vb.sd > -1.2 { vb.hw + relief_on(fx, fz, vb.swell, 0.0) } else { hl };
                 *vert = Vert {
-                    pos: (fx, hh, fz),
+                    pos: (fx, if vb.sd > 0.0 { hw } else { hl }, fz),
                     col: vb.col,
-                    wet: vb.wet,
                     ok: true,
+                    sd: vb.sd,
+                    hl,
+                    hl0: vb.hl0,
+                    hw,
                 };
             }
         });
@@ -11548,71 +11383,69 @@ pub fn render_into(
     // order. The order is what the comment above is about and it is
     // preserved exactly: `diagonals` is collected, not reordered.
     let gorder = baked(&GROUND_ORDER, gr, || diagonals(-gr * SUB, gr * SUB).collect());
-    let facet = |t: &mut Mesh, i: i32, j: i32| {
-        // All four corners must have been evaluated; a facet with a
-        // skipped corner is off screen by construction.
-        if !(vtx[vidx(i, j)].ok
-            && vtx[vidx(i + 1, j)].ok
-            && vtx[vidx(i + 1, j + 1)].ok
-            && vtx[vidx(i, j + 1)].ok)
-        {
-            return;
-        }
-        let a = vtx[vidx(i, j)].pos;
-        let b = vtx[vidx(i + 1, j)].pos;
-        let c = vtx[vidx(i + 1, j + 1)].pos;
-        let d = vtx[vidx(i, j + 1)].pos;
-        let (sxp, syp, _) = cam.project(V3::new(a.0, a.1, a.2));
-        if sxp < -tile_px * 2.0
-            || sxp > lw as f32 + tile_px * 2.0
-            || syp < -tile_px * 4.0
-            || syp > lh as f32 + tile_px * 3.0
-        {
-            return;
-        }
+    // One piece of ground, flat shaded: a whole facet, or one side of a
+    // facet the waterline cuts (see `shore::cut`). `water` says which
+    // side of the line it is on, which is what decides whether it is
+    // painted as water.
+    let paint = |t: &mut Mesh, pts: &[(f32, f32, f32)], cols: &[[f32; 3]], water: bool, i: i32, j: i32| {
+        let np = pts.len();
         // Flat shade from the facet's own corners; the mesh is smooth but
         // the shading is faceted, which is the low-poly read.
-        let e1 = V3::new(b.0 - a.0, b.1 - a.1, b.2 - a.2);
-        let e2 = V3::new(d.0 - a.0, d.1 - a.1, d.2 - a.2);
-        let nrm = e2.cross(e1).norm();
+        let nrm = if np == 4 {
+            let (a, b, d) = (pts[0], pts[1], pts[3]);
+            let e1 = V3::new(b.0 - a.0, b.1 - a.1, b.2 - a.2);
+            let e2 = V3::new(d.0 - a.0, d.1 - a.1, d.2 - a.2);
+            e2.cross(e1).norm()
+        } else {
+            // Newell's normal, turned to face up.
+            let mut n = V3::new(0.0, 0.0, 0.0);
+            for k in 0..np {
+                let (p, q) = (pts[k], pts[(k + 1) % np]);
+                n.x += (p.1 - q.1) * (p.2 + q.2);
+                n.y += (p.2 - q.2) * (p.0 + q.0);
+                n.z += (p.0 - q.0) * (p.1 + q.1);
+            }
+            if n.y < 0.0 {
+                n = V3::new(-n.x, -n.y, -n.z);
+            }
+            if n.y.abs() + n.x.abs() + n.z.abs() < 1e-9 { up } else { n.norm() }
+        };
+        // Middle of the piece: the facet's diagonal, as it always was, or
+        // the centroid of a cut piece.
+        let (a, c) = if np == 4 {
+            (pts[0], pts[2])
+        } else {
+            let k = 1.0 / np as f32;
+            let m = pts.iter().fold((0.0, 0.0, 0.0), |m, p| (m.0 + p.0 * k, m.1 + p.1 * k, m.2 + p.2 * k));
+            (m, m)
+        };
         // Flat facets take the mean of their corners. A steep one takes
-        // the colour of its top corners instead.
-        //
-        // That is the bank face, the near-vertical ribbon the waterline
-        // snap leaves behind, and it belongs to the land: it is the cut
-        // edge of the ground, not a piece of the water. Averaging in the
-        // two corners standing in the water put a grey-blue fringe along
-        // every lip, which reads as the shore fading into the lake - the
-        // exact thing the snap exists to remove. The same applies to a
-        // rock face at a cliffed coast, which should be rock.
-        let hlo = a.1.min(b.1).min(c.1).min(d.1);
-        let hhi = a.1.max(b.1).max(c.1).max(d.1);
+        // the colour of its top corners instead, so a slope down to the
+        // water belongs to the land and a rock face to the rock.
+        let hlo = pts.iter().fold(f32::MAX, |m, p| m.min(p.1));
+        let hhi = pts.iter().fold(f32::MIN, |m, p| m.max(p.1));
         let mut cc = [0.0f32; 3];
         if hhi - hlo > 0.22 {
             let mut tot = 0.0f32;
-            for v in [
-                vtx[vidx(i, j)],
-                vtx[vidx(i + 1, j)],
-                vtx[vidx(i + 1, j + 1)],
-                vtx[vidx(i, j + 1)],
-            ] {
-                let t = (v.pos.1 - hlo) / (hhi - hlo);
+            for (p, col) in pts.iter().zip(cols) {
+                let t = (p.1 - hlo) / (hhi - hlo);
                 let w = 0.02 + t * t;
                 tot += w;
                 for k in 0..3 {
-                    cc[k] += v.col[k] * w;
+                    cc[k] += col[k] * w;
                 }
             }
             for k in 0..3 {
                 cc[k] /= tot;
             }
         } else {
+            for col in cols {
+                for k in 0..3 {
+                    cc[k] += col[k];
+                }
+            }
             for k in 0..3 {
-                cc[k] = (vtx[vidx(i, j)].col[k]
-                    + vtx[vidx(i + 1, j)].col[k]
-                    + vtx[vidx(i + 1, j + 1)].col[k]
-                    + vtx[vidx(i, j + 1)].col[k])
-                    * 0.25;
+                cc[k] /= np as f32;
             }
         }
         // Break the blended tile colour with two octaves of noise and a
@@ -11624,7 +11457,7 @@ pub fn render_into(
         // Only land mixes toward bare earth: letting it touch water
         // turned the sea muddy grey. The whole mix is scaled by dryness,
         // so the sea need not pay for the fbm at all.
-        let dry = smoothab(0.18, 0.34, (a.1 + c.1) * 0.5);
+        let dry = if water { 0.0 } else { 1.0 };
         // Hoisted out of the branch below because the wet-ground pass
         // reads it too: see there for why a puddle goes where the bare
         // earth is rather than on a noise field of its own.
@@ -11666,7 +11499,7 @@ pub fn render_into(
         // much there is.
         let (lmx, lmz) = ((a.0 + c.0) * 0.5, (a.2 + c.2) * 0.5);
         let sd = shore(lmx, lmz);
-        let wetgate = smoothab(0.34, 0.16, (a.1 + c.1) * 0.5);
+        let wetgate = if water { 1.0 } else { 0.0 };
         if wetgate > 0.01 {
             // One `surf` for the tint, the foam and the vortices. It is
             // the most expensive call in this loop, and evaluating it
@@ -11714,7 +11547,7 @@ pub fn render_into(
             // without limit, so the shear is run for a few seconds,
             // then reset, with two copies half a cycle apart faded
             // across each other to hide the reset.
-            let ft = flow[at(lmx.floor() as i32, lmz.floor() as i32)];
+            let ft = flow[field.water_tile(lmx, lmz)];
             if ft.river() {
                 let sp = (ft.vx * ft.vx + ft.vz * ft.vz).sqrt().max(1e-3);
                 let (fdx, fdz) = (ft.vx / sp, ft.vz / sp);
@@ -11799,7 +11632,7 @@ pub fn render_into(
                 // bank is a wall now rather than a ramp, so there is no
                 // longer a tile of shallow slope for the wash to lie on
                 // and be seen; all of it has to fit on the water itself.
-                let foam = (wetgate * (spill * 0.95 + breaking * 1.25 + wash * 0.90)).min(1.0);
+                let foam = (wetgate * (spill * 0.95 + breaking * 1.25 + wash * 0.65)).min(1.0);
                 let fc = [0.76, 0.84, 0.88];
                 for k in 0..3 {
                     cc[k] += (fc[k] - cc[k]) * foam;
@@ -11814,7 +11647,7 @@ pub fn render_into(
         // alone.
         if wetgate > 0.01 && mz < 4.0 && world.dim == Dimension::Surface {
             let cold = bfx(mx, mz).cold;
-            if cold > 0.01 && !flow[at(lmx.floor() as i32, lmz.floor() as i32)].river() {
+            if cold > 0.01 && !flow[field.water_tile(lmx, lmz)].river() {
                 let reach = 0.8 + 3.2 * fbm(mx * 0.22, mz * 0.22, 0x7D41, 2);
                 let ice = smoothab(reach + 0.35, reach - 0.35, sd) * cold * wetgate;
                 if ice > 0.01 {
@@ -11915,15 +11748,57 @@ pub fn render_into(
                 lit[k] += (SKY_RIM[k] * (0.22 + 0.38 * sun_up) - lit[k]) * pud * soak * 0.22;
             }
         }
-        t.quad(
-            [
-                cam.project(V3::new(a.0, a.1, a.2)),
-                cam.project(V3::new(b.0, b.1, b.2)),
-                cam.project(V3::new(c.0, c.1, c.2)),
-                cam.project(V3::new(d.0, d.1, d.2)),
-            ],
-            lit,
-        );
+        let pr = |p: (f32, f32, f32)| cam.project(V3::new(p.0, p.1, p.2));
+        if np == 4 {
+            t.quad([pr(pts[0]), pr(pts[1]), pr(pts[2]), pr(pts[3])], lit);
+        } else {
+            for k in 1..np - 1 {
+                t.tri(pr(pts[0]), pr(pts[k]), pr(pts[k + 1]), lit);
+            }
+        }
+    };
+    let facet = |t: &mut Mesh, i: i32, j: i32| {
+        // All four corners must have been evaluated; a facet with a
+        // skipped corner is off screen by construction.
+        let vs = [vtx[vidx(i, j)], vtx[vidx(i + 1, j)], vtx[vidx(i + 1, j + 1)], vtx[vidx(i, j + 1)]];
+        if !vs.iter().all(|v| v.ok) {
+            return;
+        }
+        let (sxp, syp, _) = cam.project(V3::new(vs[0].pos.0, vs[0].pos.1, vs[0].pos.2));
+        if sxp < -tile_px * 2.0
+            || sxp > lw as f32 + tile_px * 2.0
+            || syp < -tile_px * 4.0
+            || syp > lh as f32 + tile_px * 3.0
+        {
+            return;
+        }
+        let wet0 = vs[0].sd > 0.0;
+        if vs.iter().all(|v| (v.sd > 0.0) == wet0) {
+            paint(t, &vs.map(|v| v.pos), &vs.map(|v| v.col), wet0, i, j);
+            return;
+        }
+        // shore hook: the waterline crosses this facet. Cut it along the
+        // line, paint each side as what it is, and stand the bank up
+        // along the cut.
+        let cut = shore::cut(&vs.map(|v| shore::Corner { x: v.pos.0, z: v.pos.2, hl: v.hl, hl0: v.hl0, hw: v.hw, sd: v.sd, col: v.col }));
+        for p in &cut.polys[..cut.np] {
+            paint(t, &p.pts[..p.n], &p.cols[..p.n], p.water, i, j);
+        }
+        if cut.nf > 0 {
+            let (mut land, mut nl) = ([0.0f32; 3], 0.0f32);
+            for v in vs.iter().filter(|v| v.sd <= 0.0) {
+                for k in 0..3 {
+                    land[k] += v.col[k];
+                }
+                nl += 1.0;
+            }
+            let land = land.map(|x| x / nl.max(1.0));
+            for f in &cut.faces[..cut.nf] {
+                let (mx, mz) = ((f.a.0 + f.b.0) * 0.5, (f.a.1 + f.b.1) * 0.5);
+                let (wx, wz) = (player.0 as f32 + mx, player.1 as f32 + mz);
+                shore::bank(t, &cam, f, land, bfx(wx, wz).cold, &shade, occ_at(mx, mz), wx, wz);
+            }
+        }
     };
     let mut pool = MESH_POOL.with(|c| c.take()).unwrap_or_default();
     let mut gmeshes = meshes(std::mem::take(&mut pool.g), gorder.len().div_ceil(BLOCK));
