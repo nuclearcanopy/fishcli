@@ -30,6 +30,16 @@ const PIN: f32 = 0.14;
 /// so it can never carry a tile centre across the line.
 const WANDER: f32 = 0.12;
 
+/// Curvature of the shoreline, in 1/tiles, that counts as a full bend.
+const BEND: f32 = 0.16;
+/// Face share and shoulder width of a cut bank on a straight reach, at
+/// a full bend, and against masonry or rock (a sheer drop).
+const LIP: f32 = 0.6;
+const LIP_BEND: f32 = 0.35;
+const SW: f32 = 0.45;
+const SW_BEND: f32 = 1.2;
+const SW_HARD: f32 = 0.05;
+
 /// The shore field over a tile window.
 #[derive(Default)]
 pub(super) struct Field {
@@ -46,6 +56,10 @@ pub(super) struct Field {
     base: Vec<f32>,
     /// Water level of the nearest water.
     lvl: Vec<f32>,
+    /// Share of a cut bank's height that stands as a face at the line.
+    lip: Vec<f32>,
+    /// Width of the rounded shoulder above a cut bank's face, in tiles.
+    sw: Vec<f32>,
     /// Colour of the nearest land and of the nearest water.
     lcol: Vec<[f32; 3]>,
     wcol: Vec<[f32; 3]>,
@@ -61,6 +75,8 @@ pub(super) struct Pt {
     pub width: f32,
     pub base: f32,
     pub lvl: f32,
+    pub lip: f32,
+    pub sw: f32,
 }
 
 /// Whether a tile wants a cut bank beside it: masonry, a road, a jetty,
@@ -180,6 +196,62 @@ fn maxf(span: usize, v: &mut [f32], r: usize) {
     }
 }
 
+/// Signed curvature of the shoreline near every cell, from the level sets
+/// of a well smoothed `sd` (div of its unit gradient), averaged over the
+/// cells near the line and spread a few tiles either side of it. Also
+/// returns that smoothed `sd`.
+fn curvature(span: usize, sd: &[f32]) -> (Vec<f32>, Vec<f32>) {
+    let n = span * span;
+    let mut s = sd.to_vec();
+    for _ in 0..4 {
+        blur(span, &mut s);
+    }
+    let at = |i: usize, j: usize| s[j * span + i];
+    // Unit gradient per cell, central differences.
+    let mut nx = vec![0.0f32; n];
+    let mut nz = vec![0.0f32; n];
+    for j in 1..span - 1 {
+        for i in 1..span - 1 {
+            let (gx, gz) = (at(i + 1, j) - at(i - 1, j), at(i, j + 1) - at(i, j - 1));
+            let l = (gx * gx + gz * gz).sqrt();
+            if l > 1e-4 {
+                nx[j * span + i] = gx / l;
+                nz[j * span + i] = gz / l;
+            }
+        }
+    }
+    let mut k = vec![0.0f32; n];
+    let mut w = vec![0.0f32; n];
+    for j in 2..span - 2 {
+        for i in 2..span - 2 {
+            let c = j * span + i;
+            // Near the line only, and not on a ridge (the middle of a
+            // channel or a spit) where the gradient flips.
+            let ridge = nx[c - 1] * nx[c + 1] + nz[c - 1] * nz[c + 1] < 0.5
+                || nx[c - span] * nx[c + span] + nz[c - span] * nz[c + span] < 0.5;
+            if s[c].abs() < 0.9 && !ridge {
+                k[c] = 0.5 * (nx[c + 1] - nx[c - 1] + nz[c + span] - nz[c - span]);
+                w[c] = 1.0;
+            }
+        }
+    }
+    // Spread along the line, but not far enough to meet the far bank of
+    // a river, whose curvature has the other sign.
+    rayon::join(
+        || {
+            blur(span, &mut k);
+            blur(span, &mut k);
+        },
+        || {
+            blur(span, &mut w);
+            blur(span, &mut w);
+        },
+    );
+    let mut out: Vec<f32> = (0..n).map(|c| if w[c] > 0.05 { k[c] / w[c] } else { 0.0 }).collect();
+    blur(span, &mut out);
+    (out, s)
+}
+
 /// Refill a buffer in place, keeping its allocation across window builds.
 fn refill<T>(v: &mut Vec<T>, it: impl Iterator<Item = T>) {
     v.clear();
@@ -210,6 +282,8 @@ impl Field {
             refill(&mut self.width, (0..n).map(|_| 0.8));
             refill(&mut self.base, hgt.iter().copied());
             refill(&mut self.lvl, (0..n).map(|_| LEVEL));
+            refill(&mut self.lip, (0..n).map(|_| 1.0));
+            refill(&mut self.sw, (0..n).map(|_| SW_HARD));
             refill(&mut self.lcol, col.iter().copied());
             refill(&mut self.wcol, col.iter().copied());
             refill(&mut self.near_w, (0..n).map(|_| u32::MAX));
@@ -220,7 +294,7 @@ impl Field {
         let dry: Vec<bool> = wet.iter().map(|&w| !w).collect();
         let ((dd, nd), (dw, nw)) = rayon::join(|| chamfer(span, &dry, CAP + 1.0), || chamfer(span, &wet, CAP + 1.0));
         let runs: Vec<bool> = (0..n).map(|k| wet[k] && river(k)).collect();
-        let (sd, (steep, width)) = rayon::join(
+        let ((sd, bend), (steep, width)) = rayon::join(
             || {
                 let mut sd: Vec<f32> =
                     (0..n).map(|k| if wet[k] { (dd[k] - 0.5).min(CAP) } else { -(dw[k] - 0.5).min(CAP) }).collect();
@@ -234,7 +308,18 @@ impl Field {
                 pin(&mut sd);
                 blur(span, &mut sd);
                 pin(&mut sd);
-                sd
+                // How hard the shoreline bends, signed: + where the land
+                // bulges into the water (inside of a river bend), - where
+                // the water bites into the land (outside).
+                let (kap, soft) = curvature(span, &sd);
+                let bend: Vec<f32> = kap.iter().map(|&c| (c / BEND).clamp(-1.0, 1.0)).collect();
+                // Bends are also rounder in plan: the line there is read
+                // off the further smoothed field, pinned again.
+                for k in 0..n {
+                    let v = sd[k] + (soft[k] - sd[k]) * 0.8 * bend[k].abs();
+                    sd[k] = if wet[k] { v.max(PIN) } else { v.min(-PIN) };
+                }
+                (sd, bend)
             },
             || {
                 rayon::join(
@@ -257,7 +342,8 @@ impl Field {
                         let mut hd: Vec<f32> = (0..n).map(|k| if hard(tiles[k], hgt[k]) { 1.0 } else { 0.0 }).collect();
                         maxf(span, &mut hd, 1);
                         blur(span, &mut hd);
-                        (0..n).map(|k| riv[k].max(smoothab(0.15, 0.7, hd[k]))).collect::<Vec<f32>>()
+                        let hd: Vec<f32> = hd.iter().map(|&h| smoothab(0.15, 0.7, h)).collect();
+                        (riv, hd)
                     },
                     || {
                         // How much open water is near: the widest the water
@@ -280,8 +366,20 @@ impl Field {
                 )
             },
         );
-        self.steep = steep;
-        self.width = width;
+        let (riv, hd) = steep;
+        // The inside of a bend is a graded point bar, the outside stays a
+        // cut bank but lower and rounder; a straight reach is the crispest.
+        refill(&mut self.steep, (0..n).map(|k| (riv[k] * (1.0 - 0.85 * smoothab(0.15, 0.7, bend[k]))).max(hd[k])));
+        refill(&mut self.lip, (0..n).map(|k| {
+            let l = LIP - (LIP - LIP_BEND) * bend[k].abs();
+            l + (1.0 - l) * hd[k]
+        }));
+        refill(&mut self.sw, (0..n).map(|k| {
+            let w = SW + (SW_BEND - SW) * bend[k].abs();
+            w + (SW_HARD - w) * hd[k]
+        }));
+        // A point bar is a wider strand than the river alone would give.
+        refill(&mut self.width, (0..n).map(|k| width[k] + 1.2 * smoothab(0.15, 0.8, bend[k])));
         let near = |l: u32, own: usize| if l == u32::MAX { own } else { l as usize };
         refill(&mut self.base, (0..n).map(|k| if !wet[k] { hgt[k] } else if nd[k] == u32::MAX { 0.56 } else { hgt[nd[k] as usize] }));
         refill(&mut self.lvl, (0..n).map(|k| if wet[k] { hgt[k] } else if nw[k] == u32::MAX { LEVEL } else { hgt[nw[k] as usize] }));
@@ -312,7 +410,7 @@ impl Field {
     /// window's centre tile.
     pub(super) fn at(&self, fx: f32, fz: f32) -> Pt {
         if self.sd.is_empty() {
-            return Pt { sd: -CAP, steep: 1.0, width: 1.0, base: 0.56, lvl: LEVEL };
+            return Pt { sd: -CAP, steep: 1.0, width: 1.0, base: 0.56, lvl: LEVEL, lip: 1.0, sw: SW_HARD };
         }
         let (gx, gz) = (fx - 0.5, fz - 0.5);
         let (i0, j0) = (gx.floor() as i32, gz.floor() as i32);
@@ -320,7 +418,15 @@ impl Field {
         let k = [self.idx(i0, j0), self.idx(i0 + 1, j0), self.idx(i0, j0 + 1), self.idx(i0 + 1, j0 + 1)];
         let w = [(1.0 - u) * (1.0 - v), u * (1.0 - v), (1.0 - u) * v, u * v];
         let bl = |a: &[f32]| a[k[0]] * w[0] + a[k[1]] * w[1] + a[k[2]] * w[2] + a[k[3]] * w[3];
-        let mut p = Pt { sd: bl(&self.sd), steep: bl(&self.steep), width: bl(&self.width), base: bl(&self.base), lvl: bl(&self.lvl) };
+        let mut p = Pt {
+            sd: bl(&self.sd),
+            steep: bl(&self.steep),
+            width: bl(&self.width),
+            base: bl(&self.base),
+            lvl: bl(&self.lvl),
+            lip: bl(&self.lip),
+            sw: bl(&self.sw),
+        };
         // Near the line the distance is read through a Catmull-Rom patch
         // rather than bilinearly: it still passes through every tile
         // centre, so the pins hold, but its slope is continuous across
@@ -436,9 +542,13 @@ pub(super) fn walk_ground(world: &crate::world::World, x: i32, y: i32, h: f32) -
 /// into the water, so it can be interpolated across it.
 #[inline]
 pub(super) fn rise(p: &Pt) -> f32 {
-    let t = (-p.sd / p.width.max(0.3)).min(1.0);
-    let g = t * (2.0 - t);
-    p.steep + (1.0 - p.steep) * g
+    let ease = |w: f32| {
+        let t = (-p.sd / w).min(1.0);
+        t * (2.0 - t)
+    };
+    // A cut bank: a face of `lip` of the height, then a rounded shoulder.
+    let cut = p.lip + (1.0 - p.lip) * ease(p.sw.max(0.05));
+    cut * p.steep + (1.0 - p.steep) * ease(p.width.max(0.3))
 }
 
 /// Land height at a point, graded from the height `base` of the land
@@ -961,8 +1071,9 @@ mod tests {
         }
     }
 
-    /// A river's bank is cut: at the waterline the land still stands at
-    /// its full height, so the face from it to the water is vertical.
+    /// A river's bank is cut: a face stands at the waterline, part of the
+    /// land's height, and the rest comes down over a rounded shoulder, so
+    /// the bank top is not a knife edge.
     #[test]
     fn a_river_bank_is_a_cut_face() {
         let world = World::new(0xDEAD_BEEF);
@@ -975,8 +1086,13 @@ mod tests {
                 }
                 n += 1;
                 let edge = Pt { sd: -1e-3, ..p };
-                assert!(rise(&edge) > 0.95, "ramp at a river bank: rise {}", rise(&edge));
-                assert!(land_h(&edge, 0.58) - p.lvl > 0.4, "bank face too low");
+                assert!(rise(&edge) > 0.3, "ramp at a river bank: rise {}", rise(&edge));
+                assert!(land_h(&edge, 0.58) - p.lvl > 0.15, "bank face too low");
+                // Masonry, roads and decks keep a sheer drop.
+                if p.lip < 0.9 {
+                    assert!(rise(&Pt { sd: -0.1, ..p }) < 0.97, "bank top is a knife edge");
+                }
+                assert!(rise(&Pt { sd: -1.5, ..p }) > 0.97, "bank never reaches the land");
             }
         }
         assert!(n > 40, "no river bank found");
@@ -1077,7 +1193,7 @@ mod tests {
         println!("digest {h:#x}");
         assert_eq!(h, GOLDEN);
     }
-    const GOLDEN: u64 = 0x50ba_80fe_e684_d9cd;
+    const GOLDEN: u64 = 0xf862_7fd9_d43e_31bf;
 
     /// Shore stills in one go: `FISHCLI_SHOTS="name:x,y,hour;..."`, each
     /// written to `FISHCLI_DUMP/<name>.ppm` at 1500x1000 with the people
@@ -1132,7 +1248,7 @@ mod tests {
             let mut line = String::new();
             for dx in -6..=6 {
                 let p = f.at(dx as f32 + 0.5, dy as f32 + 0.5);
-                line += &format!("{:5.1}/{:.1}/{:.1} ", p.sd, p.steep, p.width);
+                line += &format!("{:5.1}/{:.1}/{:.1}/{:.2}/{:.1} ", p.sd, p.steep, p.width, p.lip, p.sw);
             }
             println!("{line}");
         }
@@ -1149,6 +1265,7 @@ mod tests {
         let mut straight = 0;
         let mut diag = 0;
         let mut mouth = 0;
+        let mut bend = 0;
         let mut tundra = 0;
         let mut swamp = 0;
         for y in (-900..0).step_by(7) {
@@ -1164,6 +1281,18 @@ mod tests {
                     if (a - 45.0).abs() < 6.0 && diag < 6 {
                         diag += 1;
                         println!("diag {x},{y} hw {:.1} a {a:.0}", h.hw);
+                    }
+                    // Heading change over 6 tiles down the course.
+                    let l = (h.vx * h.vx + h.vz * h.vz).sqrt().max(1e-6);
+                    let (fx, fz) = (x + (h.vx / l * 6.0).round() as i32, y + (h.vz / l * 6.0).round() as i32);
+                    let g = crate::world::hydro_at(fx, fz, seed);
+                    if g.river() && bend < 6 && !crate::world::lake_at(x, y, seed) {
+                        let turn = (g.vz.atan2(g.vx) - h.vz.atan2(h.vx)).to_degrees().rem_euclid(360.0);
+                        let turn = turn.min(360.0 - turn);
+                        if turn > 45.0 {
+                            bend += 1;
+                            println!("bend {x},{y} hw {:.1} turn {turn:.0}", h.hw);
+                        }
                     }
                     if mouth < 6 && crate::world::lake_at(x, y, seed) {
                         mouth += 1;

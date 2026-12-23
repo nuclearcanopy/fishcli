@@ -393,10 +393,24 @@ pub(crate) fn render_crop_store(frame: &mut Frame, app: &App, town: (i32, i32), 
             }
         }
     }
-    let area = super::popup::open(frame, 100, super::popup::tall(lines.len(), 2));
+    let area = super::popup::open(frame, 116, super::popup::tall(lines.len(), 2).max(22));
     let block = crate::theme::panel(title);
     let inner = block.inner(area);
     frame.render_widget(block, area);
+    let (inner, card) = super::preview::split(inner);
+    if let (Some(c), Some(StoreRow::Item(id))) = (card, app.store_rows(&f).get(cursor).copied()) {
+        let have = stock.iter().find(|s| s.0 == id).map(|s| s.1).unwrap_or(0);
+        let own = app.player.bait.count(&crate::crops::bait_id(id));
+        let name = crate::crops::item_name(id);
+        let mut body = vec![
+            super::preview::stat("in store", format!("{have}"), crate::theme::TEXT),
+            super::preview::stat("you carry", format!("{own}"), crate::theme::TEXT),
+            super::preview::stat("sells", format!("{}$V", crate::crops::item_value(id)), crate::theme::GOLD),
+            Line::from(""),
+        ];
+        body.extend(super::preview::blurb(&crate::crops::item_blurb(id), c.width.saturating_sub(2), 3));
+        super::preview::card(frame, c, name, Some(super::preview::crop(name)), body);
+    }
     let top = super::popup::scroll_for(cursor + led.members.len() + 3, lines.len(), inner.height as usize) as u16;
     frame.render_widget(Paragraph::new(lines).wrap(ratatui::widgets::Wrap { trim: false }).scroll((top, 0)), inner);
 }

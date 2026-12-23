@@ -17,6 +17,14 @@ One line per topic file. Read this, then only the file that matches the task.
 - [bridge-styles.md](bridge-styles.md): river bridges take their look from the nearest settlement; classes, selection, cost, what gameplay must not change.
 - [ui-popups.md](ui-popups.md): menus as centred popups over the live world, what pauses behind them, the bottom dialogue, the key-per-menu table and command palette, adding a menu.
 - [shores.md](shores.md): where ground meets water: the smoothed waterline field, cut river banks vs graded beaches, the facet cut, checks.
+- [river-banks.md](river-banks.md): river banks by curvature: point bars inside bends, low rounded cut banks outside, crisper straights.
 - [road-water.md](road-water.md): roads keep off water: clearance rules, bridge lanes and landings, served bridge ends, checks and the survey.
 - [skill-tree.md](skill-tree.md): fishing school skill tree: tiers and gates, unlock rules, v1 save migration, the kitty-drawn tree picture and its animation.
 - [woodcutting.md](woodcutting.md): chopping screen: swing meter rules, axe tiers, rewards contract, the 3D scene (notch, back cut, fall), the overworld stump, stills.
+- [frozen-lakes.md](frozen-lakes.md): which still water freezes (climate, season), walking on ice, boats refused, ice fishing, the ice look.
+- [item-preview.md](item-preview.md): 3D item cards beside shop and pack lists: model builders, the kitty image, frame flow and cost, adding one to a menu.
+- [relief-map.md](relief-map.md): the 3D relief map screen, its sampler cache, render-thread hook and controls.
+- [mine-lighting.md](mine-lighting.md): mines darkness, torches, lanterns, the player's lamp, flares; the `LightSet::push` API for emissive ores and props; dumps and bench.
+- [vegetation.md](vegetation.md): trees, groves, berry bushes and ground cover per biome; swamp mud, puddles and reeds; the tree model picker.
+- [vegetation-stands.md](vegetation-stands.md): forest stands (oak, birch, taiga, old growth, maple, cherry), savanna and desert species, ferns, logs, flowers.
+- [mine-rock.md](mine-rock.md): Mines cave rock mass, ore veins and glow, vein-state and strike hooks, floor dressing, checking.
