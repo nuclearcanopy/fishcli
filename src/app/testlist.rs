@@ -101,7 +101,7 @@ const ITEMS: &[(&str, &str, &str, &str)] = &[
     ("mn-keys", "Menus", "A key per menu", "No modes: i pack, g gear, t talismans, r journal, q quests, p stats, v achievements, e fishdex, b cookbook, c camp, m map, n notes, o or esc settings, ? keys. The same key closes it."),
     ("mn-palette", "Menus", "The command palette", "Press : or / for a one-line prompt in the middle, type a command (w, chop, feed 2), enter runs it, esc closes."),
     ("mn-mouse", "Menus", "Mouse on menus", "A click outside a menu closes it and never walks you; the wheel scrolls lists. Minigame panels ignore stray clicks."),
-    ("mn-talk", "Menus", "Talking at the bottom", "Talk to anyone: their words type out in a box on the bottom edge, your replies to its right. 1-9, j/k and enter, or click. Shopkeepers offer their shop."),
+    ("mn-talk", "Menus", "Talking at the bottom", "Talk to anyone: their words type out in a box on the bottom edge, your replies to its right. 1-9, j/k and enter, or click. Shopkeepers offer their shop, a rod tavern keeper the rods, a farmer talks about the work; staff indoors answer there too."),
     ("mn-small", "Menus", "Small windows", "Shrink the terminal to its minimum: menus fill more of it but still fit, and scroll."),
     ("m-click", "Other", "Click hints", "Hints should say click, not press f, wherever the thing is clicked."),
     ("m-debug", "Other", "Debug menu", "Press : and type supersecretdebugmenu to visit the other dimensions."),

@@ -195,18 +195,27 @@ impl App {
         }
     }
 
-    /// Plain talk with a farmer: what he is at, the weather and the crop.
+    /// Plain talk with a farmer: he stops for a word in the dialogue
+    /// box, and asked about the work says what he is at, the weather and
+    /// the crop.
     pub(crate) fn talk_farmer(&mut self, w: Walker) {
         self.stats.npcs_talked += 1;
-        let Some((f, k)) = crate::farmers::farm_of(&self.world, &w) else {
+        if crate::farmers::farm_of(&self.world, &w).is_none() {
             self.narrator.say("The farmer nods and gets on.");
             return;
-        };
-        let t = self.farm_clock();
-        let line = farmer_line(&f, k, t, self.world.seed);
-        self.narrator.say(line);
+        }
         let npc = crate::wayfarer::Kind::Farmer.npc();
+        let hello = "The farmer stops and leans on his tool.".to_string();
+        self.talk_line(npc, "Farmer", "farmer", hello, super::dialogue::LineAct::Farmer(w));
         self.quest_progress("talk", &npc.id);
+    }
+
+    /// What a farmer says he is at now.
+    pub(crate) fn farmer_says(&self, w: &Walker) -> String {
+        match crate::farmers::farm_of(&self.world, w) {
+            Some((f, k)) => farmer_line(&f, k, self.farm_clock(), self.world.seed),
+            None => "The farmer nods and gets on.".to_string(),
+        }
     }
 }
 

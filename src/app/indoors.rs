@@ -1038,25 +1038,36 @@ impl App {
     pub(crate) fn talk_indoor(&mut self, w: Walker) {
         let Some(i) = &self.indoors else { return };
         let f = self.indoor_folk.iter().find(|f| f.w.who == w.who).copied();
-        // ---- trade ---- the keeper of a rod-selling tavern opens the
-        // rod rack; anyone else at work answers in a line.
-        if let Some(tr) = f.and_then(|f| f.trade) {
-            if tr == crate::interior::Trade::Keeper && self.tavern_rods() {
-                return;
+        // ---- trade ---- everyone here answers in the dialogue box
+        // (app/dialogue.rs); a rod-selling tavern keeper offers the rack.
+        let villager = w.kind.npc();
+        let speak = |app: &mut App, role: &str, line: String, act| {
+            let mut name = role.to_string();
+            if let Some(c) = name.get_mut(0..1) {
+                c.make_ascii_uppercase();
             }
-            self.narrator.say(tr.greeting(w.who ^ self.anim_tick / 200));
+            app.talk_line(villager, &name, role, line, act);
+        };
+        if let Some(tr) = f.and_then(|f| f.trade) {
+            let rods = tr == crate::interior::Trade::Keeper && crate::interior::trade::sells_rods(&i.build);
+            let act = if rods { super::dialogue::LineAct::Rods } else { super::dialogue::LineAct::None };
+            let role = format!("{tr:?}").to_lowercase();
+            speak(self, &role, tr.greeting(w.who ^ self.anim_tick / 200).to_string(), act);
             return;
         }
         // ---- civic and roman ----
         let staff = crate::interior::staff(i.plan.kind).filter(|_| w.home.is_none());
         if let (Some((_, what)), Some(f)) = (staff, f) {
             let line = match (what, f.act) {
-                (_, Act::Sleep) => "Asleep. You let them be.",
+                (_, Act::Sleep) => {
+                    self.narrator.say("Asleep. You let them be.");
+                    return;
+                }
                 ("guard", _) => "The guard looks you over. \"No visitors for the cells. Mind how you go.\"",
                 ("watchman", _) => "The watchman nods. \"Quiet out there today. Quiet is good.\"",
                 _ => "The keeper glances up from his log. \"Mind the oil on the stair.\"",
             };
-            self.narrator.say(line);
+            speak(self, what, line.to_string(), super::dialogue::LineAct::None);
             return;
         }
         // ---- end civic and roman ----
@@ -1079,7 +1090,12 @@ impl App {
         } else {
             pick(&["They are praying. You leave them to it.", "A nod, and a finger to the lips.", "\"For my brother's boat,\" they whisper, and go back to it."])
         };
-        self.narrator.say(line);
+        let role = match (w.fig == crate::iso::CLERIC_FIG, shrine) {
+            (true, true) => "shrine keeper",
+            (true, false) => "priest",
+            _ => "worshipper",
+        };
+        speak(self, role, line.to_string(), super::dialogue::LineAct::None);
     }
 }
 
@@ -1356,9 +1372,12 @@ mod tests {
         assert!(matches!(app.scene, Scene::RodShop { .. }), "the bar did not open the rods");
         app.exit_subscene();
         assert!(app.indoors.is_some(), "leaving the rod rack left the tavern");
-        // The keeper does the same.
+        // The keeper talks, and offers the rods as a reply.
         if let Some(f) = app.indoor_folk.iter().find(|f| f.trade == Some(crate::interior::Trade::Keeper)).copied() {
             app.talk_indoor(f.w);
+            assert!(matches!(app.scene, Scene::Dialogue { .. }), "the keeper did not talk");
+            assert_eq!(app.talk_opts()[0].1, "See the rods");
+            app.talk_choose(0);
             assert!(matches!(app.scene, Scene::RodShop { .. }), "the keeper did not open the rods");
             app.exit_subscene();
         }

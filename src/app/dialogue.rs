@@ -17,12 +17,25 @@ use ratatui::{
 };
 
 /// Who the player is talking to, beyond their template.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub enum Who {
     /// One of the named people in `assets/npcs.json`.
     Roster,
     /// Someone met on the road or in a village.
     Walker(Walker),
+    /// Someone at work or at prayer with a line to say (indoor staff,
+    /// farmers): their name, role tag and what using them does.
+    Line { name: String, role: String, act: LineAct },
+}
+
+/// What a `Who::Line` person does when asked.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum LineAct {
+    None,
+    /// A rod-selling tavern's keeper: the rod rack.
+    Rods,
+    /// A farmer: what he is at, off the farm's schedule.
+    Farmer(Walker),
 }
 
 /// The open conversation.
@@ -68,6 +81,16 @@ impl App {
         self.mode = Mode::Insert;
     }
 
+    /// Talk to someone who has one line for you: the speech box opens on
+    /// `text`, with whatever `act` offers as a reply.
+    pub(crate) fn talk_line(&mut self, carrier: &'static crate::npc::Npc, name: &str, role: &str, text: String, act: LineAct) {
+        self.scene = Scene::Dialogue { npc: carrier, line: 0 };
+        self.begin_talk(Who::Line { name: name.to_string(), role: role.to_string(), act });
+        if let Some(t) = self.pop.talk.as_mut() {
+            t.reply = Some(text);
+        }
+    }
+
     /// The conversation for the scene, made up if something opened a
     /// `Scene::Dialogue` without one.
     fn talk(&mut self) -> Option<&mut Talk> {
@@ -89,13 +112,23 @@ impl App {
         if *line + 1 < npc.dialogue.len() {
             v.push((Opt::More, "Go on".to_string()));
         }
-        let who = self.pop.talk.as_ref().map_or(Who::Roster, |t| t.who);
-        let act = match who {
+        let who = self.pop.talk.as_ref().map_or(Who::Roster, |t| t.who.clone());
+        if let Who::Line { act, .. } = &who {
+            v.clear();
+            match act {
+                LineAct::Rods => v.push((Opt::Act, "See the rods".to_string())),
+                LineAct::Farmer(_) => v.push((Opt::Act, "Ask about the work".to_string())),
+                LineAct::None => {}
+            }
+            v.push((Opt::Bye, "Goodbye".to_string()));
+            return v;
+        }
+        let act = match &who {
             Who::Walker(w) => match w.kind {
                 Kind::Merchant => Some("Show me your wares".to_string()),
                 Kind::Resident => None,
                 _ if self.wf_dealt.contains(&w.who) => None,
-                _ => match super::wayfarers::offer_is_gift(&w) {
+                _ => match super::wayfarers::offer_is_gift(w) {
                     Some(true) => Some("Anything for me?".to_string()),
                     Some(false) if self.wf_offer == Some(w.who) => Some("It's a deal".to_string()),
                     Some(false) => Some("What are you offering?".to_string()),
@@ -103,11 +136,12 @@ impl App {
                 },
             },
             Who::Roster => act_label(&npc.id).map(String::from),
+            Who::Line { .. } => None,
         };
         if let Some(a) = act {
             v.push((Opt::Act, a));
         }
-        if let Who::Walker(Walker { home: Some(_), .. }) = who {
+        if let Who::Walker(Walker { home: Some(_), .. }) = &who {
             v.push((Opt::Home, "Where do you live?".to_string()));
         }
         v.push((Opt::Bye, "Goodbye".to_string()));
@@ -183,8 +217,17 @@ impl App {
             }
             Opt::Act => {
                 let before = self.narrator.said();
-                match self.pop.talk.as_ref().map(|t| t.who) {
+                match self.pop.talk.as_ref().map(|t| t.who.clone()) {
                     Some(Who::Walker(w)) => self.meet_walker(w),
+                    Some(Who::Line { act: LineAct::Rods, .. }) => {
+                        self.tavern_rods();
+                    }
+                    Some(Who::Line { act: LineAct::Farmer(w), .. }) => {
+                        let said = self.farmer_says(&w);
+                        self.restart_line(Some(said));
+                        return;
+                    }
+                    Some(Who::Line { .. }) => {}
                     _ => self.roster_act(npc),
                 }
                 if !matches!(self.scene, Scene::Dialogue { .. }) {
@@ -268,7 +311,7 @@ impl App {
         let Some(t) = self.talk() else { return };
         let shown = if t.full { usize::MAX } else { (now.saturating_sub(t.since) * CPS_TICK) as usize };
         let sel = t.sel.min(opts.len().saturating_sub(1));
-        let who = t.who;
+        let who = t.who.clone();
 
         let v = viewport(frame);
         let (mw, _) = popup::max_size(v);
@@ -285,12 +328,15 @@ impl App {
         popup::seat(frame, reply);
 
         // The speech box: name in the title, a role tag, the line.
-        let block = crate::theme::popup(npc.name.clone()).title_bottom(
-            crate::theme::hint(format!("{}/{}  ·  enter next  ·  esc leave", line + 1, npc.dialogue.len().max(1))).alignment(Alignment::Right),
-        );
+        let (name, count) = match &who {
+            Who::Line { name, .. } => (name.clone(), "enter picks  ·  esc leave".to_string()),
+            _ => (npc.name.clone(), format!("{}/{}  ·  enter next  ·  esc leave", line + 1, npc.dialogue.len().max(1))),
+        };
+        let block = crate::theme::popup(name).title_bottom(crate::theme::hint(count).alignment(Alignment::Right));
         let inner = block.inner(speech);
         frame.render_widget(block, speech);
         let role = match who {
+            Who::Line { role, .. } => role,
             Who::Walker(w) if w.kind == Kind::Resident => "villager".to_string(),
             Who::Walker(w) => w.kind.npc().name.to_lowercase(),
             Who::Roster => npc.id.trim_end_matches("-template").replace('-', " "),

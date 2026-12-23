@@ -16,6 +16,7 @@
 - Layout: speech box docked on the bottom edge (name, role tag, line typed at 3 chars a tick; Enter or a click on it finishes the line), replies panel immediately to its right.
 - Replies: Go on (more lines), the person's existing use (`roster_act` by npc id: fishmonger, smith, shipwright, sailor, miner, old angler, archeologist; `meet_walker` for wayfarers: wares, gift, offer then deal), Where do you live (villagers), Goodbye. Keys 1-9, j/k or arrows, Enter, Esc; click a reply.
 - Shopkeepers: `f` still opens the shop directly; Talk to (right-click menu) offers it in the dialogue.
+- One-liners (`talk_line`, `Who::Line`): indoor trade, civic and sacred staff, farmers. `LineAct` adds a reply: `Rods` (rod tavern keeper, opens the rod shop popup), `Farmer` (says what he is at).
 
 ## Keys (`src/app/keys.rs`)
 - No modes. `Mode::Insert` is the game, `Mode::Command` is the palette popup (`:` or `/`, Enter runs `execute_command`, Esc closes; the debug command still matches by hash).

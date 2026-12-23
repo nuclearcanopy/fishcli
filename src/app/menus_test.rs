@@ -60,6 +60,11 @@ pub(crate) fn menus() -> Vec<(&'static str, fn(&mut App))> {
             a.begin_talk(dialogue::Who::Roster);
             a.pop.talk.as_mut().unwrap().full = true;
         }),
+        ("staff line", |a| {
+            let npc = crate::wayfarer::Kind::Resident.npc();
+            a.talk_line(npc, "Keeper", "keeper", "\"Rods behind the bar, if you want one.\"".into(), dialogue::LineAct::Rods);
+            a.pop.talk.as_mut().unwrap().full = true;
+        }),
         ("crop store", |a| {
             a.saved_play_secs = 60 * 1440 * 6 + 9 * 3600;
             let f = crate::farms::farms_in(-600, -300, -400, -150, a.world.seed).into_iter().next().expect("a farm");
@@ -98,13 +103,14 @@ fn every_menu_is_a_centred_popup_over_the_world() {
         // HUD: almanac, log and purse.)
         let (mx, my) = (v.x + v.width / 2, v.y + v.height / 2);
         for (x, y) in [(v.x + 1, my), (v.right() - 2, my), (mx, v.y + 1), (mx, v.bottom() - 2)] {
-            if name == "dialogue" && y > my {
+            let docked = matches!(name, "dialogue" | "staff line");
+            if docked && y > my {
                 continue; // docked on the bottom edge by design
             }
             assert!(is_world(&buf, x, y), "{name}: corner ({x},{y}) covered, popup {r:?}");
         }
         assert!(r.width < v.width && r.height < v.height, "{name}: fullscreen {r:?}");
-        if name != "dialogue" {
+        if !matches!(name, "dialogue" | "staff line") {
             let (l, rt) = (r.x - v.x, v.right() - r.right());
             let (t, b) = (r.y - v.y, v.bottom() - r.bottom());
             assert!(l.abs_diff(rt) <= 1 && t.abs_diff(b) <= 1, "{name}: off centre {r:?}");
