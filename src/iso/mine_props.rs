@@ -570,6 +570,14 @@ impl Window {
         Window { cx0, cy0, nx, ny, c }
     }
 
+    /// A timber set stands over (x, y): any cell its cap spans.
+    pub(super) fn timbered(&self, x: i32, y: i32) -> bool {
+        (0..5).any(|k| {
+            let n = self.get(x, y - k).and_then(|c| c.support).is_some_and(|s| s.ns && s.span as i32 > k);
+            n || self.get(x - k, y).and_then(|c| c.support).is_some_and(|s| !s.ns && s.span as i32 > k)
+        })
+    }
+
     pub(super) fn get(&self, x: i32, y: i32) -> Option<Cell> {
         let (i, j) = (x.div_euclid(CH) - self.cx0, y.div_euclid(CH) - self.cy0);
         if i < 0 || j < 0 || i >= self.nx || j >= self.ny {

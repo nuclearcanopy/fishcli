@@ -13,6 +13,7 @@
 //! whatever the rock pass built rather than to a guess at its shape.
 
 use super::{h2, r01, Cam, Target, TAU, V3};
+use crate::mines::{self, Feature};
 use crate::world::Tile;
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -43,8 +44,7 @@ pub(super) struct Env<'a> {
     /// Faceless figures, world tiles.
     pub faceless: &'a [(i32, i32)],
     /// A timber set stands over this world tile: grit sifts off it when
-    /// the player walks under. The props branch answers this; nothing
-    /// does until then.
+    /// the player walks under (`mine_props::Window::timbered`).
     pub support: &'a dyn Fn(i32, i32) -> bool,
 }
 
@@ -162,10 +162,19 @@ impl Env<'_> {
                     let damp = 1.0 - (wet[idx(dx, dy)] as f32 / 5.0).min(1.0);
                     let hq = |s: u32| r01(wx, wy, s);
                     if tl == Tile::MineralWater {
-                        n.pools.push((wx, wy));
+                        // Pools and streams all have life; the flooded
+                        // lakebed only here and there.
+                        if mines::feature_at(wx, wy, self.seed) != Feature::Lake || hq(0x3F03) < 0.25 {
+                            n.pools.push((wx, wy));
+                        }
                         continue;
                     }
                     if floor(tl) {
+                        // Grottos and pool caverns are damp all through.
+                        let damp = match mines::feature_at(wx, wy, self.seed) {
+                            Feature::Grotto | Feature::Pool | Feature::Stream => damp.max(0.5),
+                            _ => damp,
+                        };
                         let by_wall = [(-1, 0), (1, 0), (0, -1), (0, 1)]
                             .iter()
                             .any(|&(ox, oy)| self.tile(dx + ox, dy + oy).is_some_and(solid));
@@ -185,11 +194,21 @@ impl Env<'_> {
                         }
                         let w = OnWall { wx, wy, face };
                         let salt = if face == Face::S { 0 } else { 0x80 };
+                        // What the face looks onto: bats want a high
+                        // cavern roof, glow-worms a damp grotto or pool.
+                        let (roost, damp) = match mines::feature_at(wx + ox, wy + oy, self.seed) {
+                            Feature::Cavern | Feature::Lake => (0.07, damp),
+                            Feature::Pool => (0.07, damp.max(0.3)),
+                            Feature::Grotto => (0.04, damp.max(0.6)),
+                            Feature::Stream => (0.02, damp.max(0.5)),
+                            Feature::Gallery | Feature::Drift | Feature::Crawl | Feature::Collapse => (0.025, damp),
+                            _ => (0.035, damp),
+                        };
                         let wet_below = self.tile(dx + ox, dy + oy) == Some(Tile::MineralWater);
                         if damp > 0.0 && hq(0x3F10 ^ salt) < 0.25 + 0.65 * damp {
                             n.glow.push((w, damp));
                         }
-                        if hq(0x3F11 ^ salt) < 0.035 {
+                        if hq(0x3F11 ^ salt) < roost {
                             n.roosts.push(w);
                         }
                         if hq(0x3F12 ^ salt) < 0.06 + 0.25 * damp {

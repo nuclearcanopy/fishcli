@@ -20289,7 +20289,7 @@ pub fn render_into(
             ground: &|x, z| ground(x, z).0,
             light: shade(V3::new(0.35, 0.8, 0.45).norm(), [1.0; 3], 0.0),
             faceless: &world.faceless,
-            support: &|_, _| false,
+            support: &|x, y| mine_win.timbered(x, y),
         };
         mine_life::draw(&menv, &mut t, &mut life.lights);
         lap("mine life");
