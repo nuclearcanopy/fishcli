@@ -25,6 +25,55 @@ impl App {
         (self.saved_play_secs as f64 + self.session_start.elapsed().as_secs_f64()) / 6.0
     }
 
+    /// What grows on a farm tile, its stage and when it ripens. None off
+    /// the fields.
+    pub(crate) fn crop_describe(&self, x: i32, y: i32) -> Option<String> {
+        use crate::farms::life::{self, Stage};
+        if self.world.dim != crate::world::Dimension::Surface || self.world.get_cached(x, y) != crate::world::Tile::Field {
+            return None;
+        }
+        let seed = self.world.seed;
+        let farm = crate::farms::farm_at(x, y, seed)?;
+        let (fi, f) = farm.field_at(x, y)?;
+        let t = self.farm_clock();
+        let day = (t / life::DAY).floor() as i64;
+        let cy = life::cycle(&farm, f, day);
+        let Some(i) = f.index_of(x, y) else {
+            let what = cy.crop.map(|c| c.name.to_lowercase()).unwrap_or_else(|| "fallow".into());
+            return Some(format!("A scarecrow minding the {what} of {} farm.", farm.name()));
+        };
+        let lk = life::look(&farm, fi, i, t, seed);
+        let name = |c: Option<&crate::crops::Crop>| c.map(|c| c.name).unwrap_or("crop");
+        let kind = lk.crop.map(|c| format!(" ({:?})", c.family).to_lowercase()).unwrap_or_default();
+        let ripe_in = cy.harvest_day().map(|h| h - day).filter(|&d| d > 0).map(|d| {
+            if d == 1 { " Ripe tomorrow.".to_string() } else { format!(" Ripe in about {d} days.") }
+        });
+        let ripe_in = ripe_in.unwrap_or_default();
+        let mut s = match lk.stage {
+            Stage::Fallow(g) => format!("Fallow ground resting, clover {:.0}% grown in.", g * 100.0),
+            Stage::Stubble => format!("Stubble left from the {}.", name(lk.crop).to_lowercase()),
+            Stage::Manured => "Muck spread, waiting for the plough.".into(),
+            Stage::Ploughed => "Fresh furrows, ploughed for the next crop.".into(),
+            Stage::Harrowed => "Raked fine, ready for seed.".into(),
+            Stage::Sown => format!("{}{kind} sown, nothing up yet.{ripe_in}", name(lk.crop)),
+            Stage::Growing(p) => format!("{}{kind}, {:.0}% grown.{ripe_in}", name(lk.crop), p * 100.0),
+            Stage::Ripe => format!("{}{kind}, ripe. {}", name(lk.crop), lk.crop.map(|c| c.blurb).unwrap_or("")),
+            Stage::Cut { stook: true } => format!("Mown {}, a stook drying.", name(lk.crop).to_lowercase()),
+            Stage::Cut { stook: false } => format!("Mown {}.", name(lk.crop).to_lowercase()),
+        };
+        if lk.paddy {
+            s.push_str(" A flooded paddy.");
+        }
+        if lk.wet > 0.5 {
+            s.push_str(" Freshly watered.");
+        }
+        if lk.weeds > 0.3 {
+            s.push_str(" Weeds coming through.");
+        }
+        s.push_str(&format!(" ({} farm)", farm.name()));
+        Some(s)
+    }
+
     fn farm_by_town(&self, town: (i32, i32)) -> Option<Arc<Farm>> {
         crate::farmers::farms_round((self.player.x, self.player.y), self.world.seed).into_iter().find(|f| f.town == town)
     }
@@ -364,6 +413,17 @@ mod tests {
         (app.player.x, app.player.y) = f.store_step;
         app.player.valu = 10_000;
         (app, f)
+    }
+
+    /// Every crop tile describes itself and counts as usable.
+    #[test]
+    fn crop_tiles_can_be_inspected() {
+        let (app, f) = at_store();
+        let (x, y) = f.fields[0].order[0];
+        let line = app.crop_describe(x, y).expect("a crop line");
+        assert!(line.contains(&f.name()), "{line}");
+        assert!(app.interactable_at(x, y));
+        assert!(app.crop_describe(f.store_step.0, f.store_step.1).is_none());
     }
 
     /// Joining at the counter charges the fee; a member takes produce

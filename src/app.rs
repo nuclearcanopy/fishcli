@@ -3512,7 +3512,9 @@ impl App {
         ) {
             return true;
         }
-        self.find_at(x, y).is_some() || crate::forage::forage_at(t, self.world.biome(x, y), dim).is_some()
+        self.find_at(x, y).is_some()
+            || crate::forage::forage_at(t, self.world.biome(x, y), dim).is_some()
+            || (t == Tile::Field && self.crop_describe(x, y).is_some())
     }
 
     /// Right-click on something usable: walk to the nearest tile beside
@@ -3741,6 +3743,9 @@ impl App {
             return line;
         }
         if let Some(line) = self.find_look(x, y) {
+            return line;
+        }
+        if let Some(line) = self.crop_describe(x, y) {
             return line;
         }
         let t = self.world.get(x, y);
@@ -5976,6 +5981,10 @@ impl App {
             self.narrator.say(line);
             return;
         }
+        if let Some(line) = self.crop_describe(tx, ty) {
+            self.narrator.say(line);
+            return;
+        }
         let t = self.world.get(tx, ty);
         // Inspect-to-board: if the player has a boat and the inspected
         // tile is open water, step in and become the boat. Otherwise just
@@ -6170,6 +6179,11 @@ impl App {
             return;
         }
         if self.try_forage_at(nx, ny) {
+            return;
+        }
+        // The farm's crop is not ours to pick: using it looks closer.
+        if let Some(line) = self.crop_describe(nx, ny) {
+            self.narrator.say(line);
             return;
         }
         if let Some(npc) = npc::npc_at_dim(nx, ny, self.world.dim, self.world.seed) {
