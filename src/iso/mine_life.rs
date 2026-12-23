@@ -1169,10 +1169,12 @@ mod tests {
             .find(|&(x, y)| {
                 down.get(x, y) == crate::world::Tile::MineralWater
                     && matches!(down.get(x, y - 1), crate::world::Tile::CaveWall | crate::world::Tile::Stalactite | crate::world::Tile::OreRock)
+                    && (1..=3).all(|k| down.get(x + k, y + 2).walkable())
+                    && (-3..=3).all(|k| down.get(x + k, y + 3).walkable())
             })
             .expect("a pool under a wall");
         println!("wet wall at {wet:?}");
-        dump("grotto", &down, (wet.0, wet.1 + 3), lamp, 13.0, 40.0);
+        dump("grotto", &down, (wet.0 + 2, wet.1 + 2), lamp, 13.0, 40.0);
         let (sites, hits) = (super::sites_now(), super::GLOW_HITS.with(|h| h.get()));
         println!("sites {sites:?}, glow-worms on rock {hits}");
         down.faceless = std::sync::Arc::new(vec![(a.0 + 2, a.1 + 1), (a.0 - 2, a.1 + 3)]);

@@ -25,9 +25,12 @@ accept it only if the depth buffer there is within a tolerance. So it
 sticks to whatever the rock pass built; if rock geometry changes, life
 follows or vanishes, never floats.
 
-Emissive bits (glow-worms, fungi caps, eyes) use `add`. If a lighting
-pass darkens the frame after this one, call `draw` after it or the glow
-goes dark with everything else.
+Emissive bits (glow-worms, fungi caps, eyes) use `add`, but the murk
+(`mine_light::Murk`) fades drawn pixels with distance and keeps only
+light. So `draw` also hands up to `LIGHTS` (10) glows to the frame's
+`LightSet` (through the `life` mesh in `render_into`): faceless eyes
+first, then fungi and one per damp glow-worm face, within 7 tiles. They
+share `mine_light::CAP` with the torches; raise `LIGHTS` with care.
 
 ## Hooks for the other mine branches
 
@@ -54,6 +57,14 @@ Not built: no rails exist in the mines yet. Plan: a rail query
 cell, trace the run (follow the single rail neighbour, stop at a fork
 or end) and feed it to the click-walk path at ~3x speed with a cart
 drawn under the player. Gate it off when the query returns nothing.
+
+## Cost
+
+`life_cost` (ignored) times the pass inside a 1600x1000 frame: 2.3 to
+3.4 ms measured under load average ~30 (frames 110 to 400 ms then), so
+about 1 to 2% of a frame. Sites are culled to the screen and the
+ground sampler is called once per face (`foot`): before that the pass
+was 75+ ms.
 
 ## Checks
 
