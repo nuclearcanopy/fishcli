@@ -26,3 +26,4 @@ One line per topic file. Read this, then only the file that matches the task.
 - [mine-lighting.md](mine-lighting.md): mines darkness, torches, lanterns, the player's lamp, flares; the `LightSet::push` API for emissive ores and props; dumps and bench.
 - [vegetation.md](vegetation.md): trees, groves, berry bushes and ground cover per biome; swamp mud, puddles and reeds; the tree model picker.
 - [vegetation-stands.md](vegetation-stands.md): forest stands (oak, birch, taiga, old growth, maple, cherry), savanna and desert species, ferns, logs, flowers.
+- [mine-rock.md](mine-rock.md): Mines cave rock mass, ore veins and glow, vein-state and strike hooks, floor dressing, checking.

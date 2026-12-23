@@ -1353,6 +1353,7 @@ impl App {
                 )
             })
             .collect();
+        self.show_veins();
         self.player.rods = if data.rods.max_owned == 0 {
             crate::rod::OwnedRods {
                 max_owned: 1,
@@ -4991,7 +4992,13 @@ impl App {
                     let Scene::Mining(m) = &mut self.scene else {
                         return;
                     };
-                    m.type_char(c)
+                    let before = m.typed.len();
+                    let done = m.type_char(c);
+                    // A good letter is a pick strike: chips fly in the view.
+                    if m.typed.len() > before {
+                        crate::iso::mine_rock::strike(m.dim, m.x, m.y);
+                    }
+                    done
                 };
                 if completed {
                     self.spend_stamina(1.0);
@@ -5003,6 +5010,7 @@ impl App {
                     let key = (m.dim, m.x, m.y);
                     let ore = m.ore;
                     crate::mining::record_mine(&mut self.veins, key);
+                    self.show_veins();
                     let item = crate::item::Item {
                         name: ore.name.to_string(),
                         category: crate::item::Category::Mineral,
@@ -5392,6 +5400,13 @@ impl App {
 
     /// (ore, raw_count) pairs for every ore the player has at least
     /// `ore.ore_per_ingot` raw chunks of. Used by the smelt UI.
+    /// Hand the vein table to the renderer: worked veins lose their glow.
+    fn show_veins(&self) {
+        crate::iso::mine_rock::set_veins(
+            self.veins.iter().map(|(&(d, x, y), v)| (d, x, y, v.charges_used, v.ready_at_secs)),
+        );
+    }
+
     fn smeltable_ores(&self) -> Vec<(&'static crate::mining::OreDef, u32)> {
         let mut counts: std::collections::BTreeMap<&'static str, u32> = Default::default();
         for it in &self.player.items {
