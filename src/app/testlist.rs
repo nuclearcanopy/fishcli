@@ -61,6 +61,7 @@ const ITEMS: &[(&str, &str, &str, &str)] = &[
     ("w-dry", "World", "No water inside villages", "No lake or pond inside a land village, no water house on dry streets."),
     ("w-roofs", "World", "Roofs one colour", "No two-toned roofs at the bend. Domes may now look like bell-curved hips: acceptable?"),
     ("w-tundra", "World", "The tundra", "Snowy stands of trees, cairns, ice, reindeer and foxes. Still empty or ugly anywhere?"),
+    ("w-shore", "World", "Smooth shores", "Lake and sea edges should curve and slope gently down to the water; rivers should have a clean vertical bank, no stair steps. Docks and bridge ends still meet the bank?"),
     ("w-mill", "World", "Windmill pop-in", "Buildings and their shadows should slide on screen without a flicker. Sails may still shimmer a little."),
     ("w-bridge-style", "World", "Bridges look like their village", "Hamlet: log planks on poles. Palisade town: braced, railed timber (truss if long). Stone town: rubble arch. Castle town: arches, lamps, statues, toll booth. Lake village: plank walk on piles. Far from anyone: plain timber. Desert: stone slabs. Each by day and night."),
     ("w-fence-join", "World", "Fences join up", "Roadside rail fences: one unbroken line post to post, even on slopes and bends? Hamlet palisades by day: no bright window-like patches along the middle of a run."),
