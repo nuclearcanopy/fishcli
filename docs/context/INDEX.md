@@ -19,3 +19,4 @@ One line per topic file. Read this, then only the file that matches the task.
 - [shores.md](shores.md): where ground meets water: the smoothed waterline field, cut river banks vs graded beaches, the facet cut, checks.
 - [road-water.md](road-water.md): roads keep off water: clearance rules, bridge lanes and landings, served bridge ends, checks and the survey.
 - [skill-tree.md](skill-tree.md): fishing school skill tree: tiers and gates, unlock rules, v1 save migration, the kitty-drawn tree picture and its animation.
+- [mine-lighting.md](mine-lighting.md): mines darkness, torches, lanterns, the player's lamp, flares; the `LightSet::push` API for emissive ores and props; dumps and bench.
