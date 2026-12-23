@@ -12,7 +12,7 @@
 //! built as triangles: a sparrow is six pixels and a lily pad a dozen,
 //! and the setup of a triangle that small costs more than its fill.
 
-use super::{h2, r01, smoothab, tree_kind, Cam, Target, Tree, TAU, V3};
+use super::{h2, r01, smoothab, tree_kind, Cam, Target, Tree, TreeSite, TAU, V3};
 use crate::hydro::HTile;
 use crate::world::{Biome, Tile};
 use std::cell::{Cell, RefCell};
@@ -568,18 +568,21 @@ fn perch_at(env: &Env, wx: i32, wy: i32, h: u32) -> Option<Flock> {
         Tile::TreeTrunk => {
             // The same reading of the neighbourhood the tree itself
             // makes, so crows pick the snags.
-            let (mut sandy, mut cold) = (false, false);
+            let mut site = TreeSite::default();
             for (a, b) in [(-2i32, 0i32), (2, 0), (0, -2), (0, 2), (-1, -1), (1, 1)] {
                 match env.tile(dx + a, dy + b) {
-                    Tile::Sand | Tile::Seabed => sandy = true,
-                    Tile::Mountain | Tile::MountainSnow => cold = true,
+                    Tile::Sand | Tile::Seabed => site.sandy = true,
+                    Tile::Mountain | Tile::MountainSnow => site.cold = true,
+                    Tile::Water => site.wet = true,
                     _ => {}
                 }
             }
             let bm = biome();
-            let kind = tree_kind(wx, wy, sandy, cold, bm == Biome::Tundra);
+            site.biome = Some(bm);
+            site.berry = crate::world::berry_bush_at(wx, wy, env.seed);
+            let kind = tree_kind(wx, wy, site);
             match kind {
-                Tree::Bush => None,
+                Tree::Bush | Tree::Berry => None,
                 Tree::Dead => flock(Bird::Crow, Perch::Tree, few(1, 3)),
                 Tree::Palm => flock(Bird::Gull, Perch::Tree, few(1, 2)),
                 _ if matches!(bm, Biome::Desert | Biome::Scrub | Biome::Rocky) || roll < 18 => {
