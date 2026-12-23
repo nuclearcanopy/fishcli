@@ -15,11 +15,12 @@
   bilinear past |sd| 2, plus a slow 0.12-tile wander on graded shores.
 - `steep` 0..1: 1 for running water (rivers, not rivers carried through a
   lake: `world::lake_at`), and near hard tiles (walls, roads, docks and
-  bridge decks, rock above 0.9). Blurred so a mouth blends.
+  bridge decks, rock above 0.9). Blurred so a mouth blends. Eased on
+  the inside of river bends (see river-banks.md).
 - `width`: beach width 0.8..3.4 tiles from the widest water within 8 tiles,
   carried onto the land from its nearest water tile.
 - `land_h`: land graded from the water level over `width` (t(2-t) profile),
-  or kept at full height to the line when steep. `fade` takes the fine
+  or, when steep, a face of `lip` and a shoulder over `sw` (river-banks.md). `fade` takes the fine
   relief off down a beach. `swell` lets waves die on a beach.
 - Ground mesh: no snap. A facet whose corners straddle sd = 0 is cut along
   the line (`shore::cut`, edge crossings from the edge's own corners, so the

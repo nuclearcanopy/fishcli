@@ -10,6 +10,10 @@
 //!
 //! Skill points come from fishing level-ups (1 per level) plus future
 //! achievement / mastery streams. Maxing every rank takes ~280 points.
+//!
+//! Tiers: a node's tier is its depth below the branch root. Tier `t`
+//! opens once `t * TIER_POINTS` points sit in that branch, so a build
+//! has to commit to a branch before its deep nodes.
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -80,6 +84,127 @@ pub fn nodes_in_tree(t: TreeBranch) -> Vec<&'static NodeDef> {
     nodes().iter().filter(|n| n.tree == t).collect()
 }
 
+/// Points in a branch needed per tier of depth.
+pub const TIER_POINTS: u32 = 2;
+
+/// Tier (depth below the root, 0-based) of every node, by index into
+/// `nodes()`. Longest parent chain, so a node always sits below all of
+/// its parents.
+pub fn tiers() -> &'static [u32] {
+    static T: OnceLock<Vec<u32>> = OnceLock::new();
+    T.get_or_init(|| {
+        let all = nodes();
+        let mut t: Vec<Option<u32>> = vec![None; all.len()];
+        fn depth(i: usize, all: &[NodeDef], t: &mut Vec<Option<u32>>, guard: u32) -> u32 {
+            if let Some(d) = t[i] {
+                return d;
+            }
+            let mut d = 0;
+            if guard < 64 {
+                for p in &all[i].parents {
+                    if let Some(j) = all.iter().position(|n| &n.id == p) {
+                        d = d.max(depth(j, all, t, guard + 1) + 1);
+                    }
+                }
+            }
+            t[i] = Some(d);
+            d
+        }
+        (0..all.len()).map(|i| depth(i, all, &mut t, 0)).collect()
+    })
+}
+
+pub fn tier_of(node: &NodeDef) -> u32 {
+    nodes()
+        .iter()
+        .position(|n| n.id == node.id)
+        .map(|i| tiers()[i])
+        .unwrap_or(0)
+}
+
+/// Points a branch needs before tier `t` opens.
+pub fn tier_gate(t: u32) -> u32 {
+    t * TIER_POINTS
+}
+
+/// Why a point cannot go into a node right now.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Blocker {
+    Maxed,
+    /// No parent has a rank yet.
+    NeedsParent,
+    /// The node's tier is closed: `need` points in the branch, `have` now.
+    TierLocked { need: u32, have: u32 },
+    NoPoints,
+}
+
+/// One node's seat in its branch's drawing: tier row and slot in it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Seat {
+    /// Index into `nodes_in_tree(branch)`.
+    pub idx: usize,
+    pub tier: u32,
+    pub slot: usize,
+    /// Nodes in this tier.
+    pub of: usize,
+}
+
+/// Seats for a branch, tier by tier. Within a tier nodes are ordered by
+/// the mean slot position of their parents, which keeps edges from
+/// crossing more than they must.
+pub fn layout(branch: TreeBranch) -> Vec<Seat> {
+    let list = nodes_in_tree(branch);
+    let tier: Vec<u32> = list.iter().map(|n| tier_of(n)).collect();
+    let max_t = tier.iter().copied().max().unwrap_or(0);
+    // Normalised x (0..1) of each placed node, for the barycentre sort.
+    let mut x = vec![0.5f32; list.len()];
+    let mut seats = Vec::with_capacity(list.len());
+    for t in 0..=max_t {
+        let mut row: Vec<usize> = (0..list.len()).filter(|&i| tier[i] == t).collect();
+        let key = |i: usize| {
+            let ps: Vec<f32> = list[i]
+                .parents
+                .iter()
+                .filter_map(|p| list.iter().position(|n| &n.id == p))
+                .map(|j| x[j])
+                .collect();
+            if ps.is_empty() { 0.5 } else { ps.iter().sum::<f32>() / ps.len() as f32 }
+        };
+        row.sort_by(|&a, &b| key(a).partial_cmp(&key(b)).unwrap_or(std::cmp::Ordering::Equal).then(a.cmp(&b)));
+        let of = row.len();
+        for (slot, &i) in row.iter().enumerate() {
+            x[i] = (slot as f32 + 0.5) / of as f32;
+            seats.push(Seat { idx: i, tier: t, slot, of });
+        }
+    }
+    seats
+}
+
+/// Move the cursor (index into the branch's node list) on the drawn tree:
+/// `dx` steps within a tier, `dy` steps between tiers to the nearest slot.
+pub fn step_cursor(branch: TreeBranch, cursor: usize, dx: i32, dy: i32) -> usize {
+    let seats = layout(branch);
+    let Some(cur) = seats.iter().find(|s| s.idx == cursor).copied().or(seats.first().copied()) else {
+        return 0;
+    };
+    if dy == 0 {
+        let slot = (cur.slot as i32 + dx).clamp(0, cur.of as i32 - 1) as usize;
+        return seats.iter().find(|s| s.tier == cur.tier && s.slot == slot).map_or(cur.idx, |s| s.idx);
+    }
+    let max_t = seats.iter().map(|s| s.tier).max().unwrap_or(0) as i32;
+    let t = (cur.tier as i32 + dy).clamp(0, max_t) as u32;
+    let fx = (cur.slot as f32 + 0.5) / cur.of as f32;
+    seats
+        .iter()
+        .filter(|s| s.tier == t)
+        .min_by(|a, b| {
+            let da = ((a.slot as f32 + 0.5) / a.of as f32 - fx).abs();
+            let db = ((b.slot as f32 + 0.5) / b.of as f32 - fx).abs();
+            da.partial_cmp(&db).unwrap_or(std::cmp::Ordering::Equal)
+        })
+        .map_or(cur.idx, |s| s.idx)
+}
+
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct SkillTree {
     /// node_id -> rank invested. Empty by default.
@@ -87,6 +212,18 @@ pub struct SkillTree {
     pub ranks: BTreeMap<String, u32>,
     #[serde(default)]
     pub spent: u32,
+    // v1 trees (before the data-driven one) stored ranks as named fields.
+    // Read only, folded into `ranks` by `migrate`, never written back.
+    #[serde(default, rename = "quickcatch_t1", skip_serializing)]
+    _quickcatch_t1: u32,
+    #[serde(default, rename = "quickcatch_t2", skip_serializing)]
+    _quickcatch_t2: u32,
+    #[serde(default, rename = "quickcatch_t3", skip_serializing)]
+    _quickcatch_t3: u32,
+    #[serde(default, rename = "legends_t1", skip_serializing)]
+    _legends_t1: u32,
+    #[serde(default, rename = "legends_yank", skip_serializing)]
+    _legends_yank: u32,
 }
 
 impl SkillTree {
@@ -104,7 +241,68 @@ impl SkillTree {
     }
 
     pub fn can_invest(&self, node: &NodeDef) -> bool {
-        self.rank(&node.id) < node.max_rank && self.is_unlocked(node)
+        self.blocker(node, 1).is_none()
+    }
+
+    /// Points invested across a branch.
+    pub fn branch_spent(&self, b: TreeBranch) -> u32 {
+        nodes()
+            .iter()
+            .filter(|n| n.tree == b)
+            .map(|n| self.rank(&n.id).min(n.max_rank))
+            .sum()
+    }
+
+    pub fn tier_open(&self, b: TreeBranch, tier: u32) -> bool {
+        self.branch_spent(b) >= tier_gate(tier)
+    }
+
+    /// What stops one more point going into `node`, given `available`
+    /// unspent points; `None` when it can be learned.
+    pub fn blocker(&self, node: &NodeDef, available: u32) -> Option<Blocker> {
+        if self.rank(&node.id) >= node.max_rank {
+            return Some(Blocker::Maxed);
+        }
+        let need = tier_gate(tier_of(node));
+        let have = self.branch_spent(node.tree);
+        if have < need {
+            return Some(Blocker::TierLocked { need, have });
+        }
+        if !self.is_unlocked(node) {
+            return Some(Blocker::NeedsParent);
+        }
+        if available == 0 {
+            return Some(Blocker::NoPoints);
+        }
+        None
+    }
+
+    /// Fold a pre-data-driven tree's named ranks into their matching
+    /// nodes and make `spent` agree with the ranks actually held, which
+    /// refunds points an older load dropped on the floor.
+    pub fn migrate(&mut self) {
+        let legacy = [
+            (std::mem::take(&mut self._quickcatch_t1), "ang-quick-strike"),
+            (std::mem::take(&mut self._quickcatch_t2), "ang-perfect-throw"),
+            (std::mem::take(&mut self._quickcatch_t3), "ang-effortless"),
+            (std::mem::take(&mut self._legends_t1), "ang-steady-hand"),
+            (std::mem::take(&mut self._legends_yank), "ang-heavy-yank"),
+        ];
+        for (old, id) in legacy {
+            if old == 0 {
+                continue;
+            }
+            if let Some(n) = node_by_id(id) {
+                let r = self.ranks.entry(id.to_string()).or_insert(0);
+                *r = (*r).max(old.min(n.max_rank));
+            }
+        }
+        for n in nodes() {
+            if let Some(r) = self.ranks.get_mut(&n.id) {
+                *r = (*r).min(n.max_rank);
+            }
+        }
+        self.spent = nodes().iter().map(|n| self.rank(&n.id)).sum();
     }
 
     /// Skill points the player has earned across the lifetime of the
@@ -452,6 +650,8 @@ impl SkillTree {
     }
 }
 
+/// Put one point into `node`; the caller has checked there is a point to
+/// spend (or uses `blocker` with the real count first).
 pub fn invest(tree: &mut SkillTree, node: &NodeDef) -> bool {
     if !tree.can_invest(node) {
         return false;
@@ -460,4 +660,119 @@ pub fn invest(tree: &mut SkillTree, node: &NodeDef) -> bool {
     *entry += 1;
     tree.spent += 1;
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn n(id: &str) -> &'static NodeDef {
+        node_by_id(id).unwrap()
+    }
+
+    #[test]
+    fn every_parent_sits_in_an_earlier_tier() {
+        for node in nodes() {
+            for p in &node.parents {
+                let parent = node_by_id(p).unwrap_or_else(|| panic!("{} names missing {p}", node.id));
+                assert_eq!(parent.tree, node.tree, "{}", node.id);
+                assert!(tier_of(parent) < tier_of(node), "{}", node.id);
+            }
+        }
+    }
+
+    #[test]
+    fn roots_need_nothing_but_a_point() {
+        let t = SkillTree::default();
+        assert_eq!(t.blocker(n("ang-quick-strike"), 1), None);
+        assert_eq!(t.blocker(n("ang-quick-strike"), 0), Some(Blocker::NoPoints));
+    }
+
+    #[test]
+    fn a_child_needs_a_parent_rank_and_its_tier_gate() {
+        let mut t = SkillTree::default();
+        // Tier 1 opens at 2 branch points, so one point in the root is not enough.
+        assert!(invest(&mut t, n("ang-quick-strike")));
+        assert_eq!(
+            t.blocker(n("ang-steady-hand"), 5),
+            Some(Blocker::TierLocked { need: 2, have: 1 })
+        );
+        assert!(!invest(&mut t, n("ang-steady-hand")));
+        assert!(invest(&mut t, n("ang-quick-strike")));
+        assert_eq!(t.blocker(n("ang-steady-hand"), 5), None);
+        // Tier 2 is open by points elsewhere but its parent is still unranked.
+        assert!(invest(&mut t, n("ang-quick-strike")));
+        assert!(invest(&mut t, n("ang-quick-strike")));
+        assert_eq!(t.blocker(n("ang-iron-arms"), 5), Some(Blocker::NeedsParent));
+        // Points in another branch do not open Angler tiers.
+        let mut u = SkillTree::default();
+        for _ in 0..5 {
+            invest(&mut u, n("spi-quick-learner"));
+        }
+        invest(&mut u, n("ang-quick-strike"));
+        assert!(matches!(u.blocker(n("ang-steady-hand"), 5), Some(Blocker::TierLocked { .. })));
+    }
+
+    #[test]
+    fn ranks_cap_and_each_rank_costs_one_point() {
+        let mut t = SkillTree::default();
+        let root = n("mar-sealegs");
+        assert_eq!(root.max_rank, 1);
+        assert!(invest(&mut t, root));
+        assert_eq!(t.blocker(root, 9), Some(Blocker::Maxed));
+        assert!(!invest(&mut t, root));
+        assert_eq!((t.rank(&root.id), t.spent), (1, 1));
+    }
+
+    #[test]
+    fn layout_seats_every_node_once_and_the_cursor_walks_it() {
+        for &b in TreeBranch::ALL {
+            let seats = layout(b);
+            let count = nodes_in_tree(b).len();
+            assert_eq!(seats.len(), count);
+            let mut seen = vec![false; count];
+            for s in &seats {
+                assert!(!seen[s.idx]);
+                seen[s.idx] = true;
+                assert!(s.slot < s.of);
+            }
+            // Down from the root reaches the last tier, up comes back.
+            let mut c = seats[0].idx;
+            for _ in 0..12 {
+                c = step_cursor(b, c, 0, 1);
+            }
+            let max_t = seats.iter().map(|s| s.tier).max().unwrap();
+            assert_eq!(seats.iter().find(|s| s.idx == c).unwrap().tier, max_t);
+            for _ in 0..12 {
+                c = step_cursor(b, c, 0, -1);
+            }
+            assert_eq!(c, seats[0].idx);
+        }
+    }
+
+    #[test]
+    fn a_v1_tree_folds_into_ranked_nodes() {
+        let old = r#"{"quickcatch_t1":5,"quickcatch_t2":2,"legends_t1":3,"legends_yank":1,
+            "legends_t2":4,"tamer_t1":2,"tamer_t2":0,"spent":17}"#;
+        let mut t: SkillTree = serde_json::from_str(old).unwrap();
+        t.migrate();
+        assert_eq!(t.rank("ang-quick-strike"), 5);
+        assert_eq!(t.rank("ang-perfect-throw"), 2);
+        assert_eq!(t.rank("ang-steady-hand"), 3);
+        assert_eq!(t.rank("ang-heavy-yank"), 1);
+        // Spent follows the ranks held; dropped v1 nodes are refunded.
+        assert_eq!(t.spent, 11);
+        let back = serde_json::to_string(&t).unwrap();
+        assert!(!back.contains("quickcatch"), "{back}");
+        let again: SkillTree = serde_json::from_str(&back).unwrap();
+        assert_eq!(again.ranks, t.ranks);
+    }
+
+    #[test]
+    fn a_save_without_ranks_or_spent_loads_empty() {
+        let mut t: SkillTree = serde_json::from_str("{}").unwrap();
+        t.migrate();
+        assert!(t.ranks.is_empty());
+        assert_eq!(t.spent, 0);
+    }
 }

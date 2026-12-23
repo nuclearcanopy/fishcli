@@ -1000,6 +1000,17 @@ impl Pack {
         self.push_hit(Rect { x: area.x + head.find("sort").unwrap_or(0) as u16, y: area.y + 1, width: 12, height: 1 }, Hit::Sort, None);
         let detail_h = 3u16;
         let rows = Rect { x: area.x, y: area.y + 3, width: area.width, height: area.height.saturating_sub(3 + detail_h) };
+        let (rows, card) = crate::app::preview::split(rows);
+        if let (Some(c), Some(st)) = (card, self.inv.selected()) {
+            let mut body = vec![crate::app::preview::stat("carried", format!("x{}", st.count), theme::TEXT)];
+            if st.value > 0 {
+                body.push(crate::app::preview::stat("sells", format!("{}$V each", st.value), theme::GOLD));
+                body.push(crate::app::preview::stat("stack", format!("{}$V", st.value * st.count), theme::GOLD));
+            }
+            body.push(crate::app::preview::stat("rarity", format!("{} of 5", st.rarity), theme::rarity(st.rarity)));
+            let item = crate::app::preview::for_stack(st);
+            crate::app::preview::card(f, c, &st.name.clone(), Some(item), body);
+        }
         let all = self.inv.tab == Tab::All;
         self.draw_stacks(f, rows, ListId::Inv, true, move |st| if all { st.tab.label().to_string() } else { String::new() });
         if let Some(st) = self.inv.selected() {
